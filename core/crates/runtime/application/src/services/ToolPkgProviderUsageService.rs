@@ -47,7 +47,7 @@ impl ToolPkgProviderUsageService {
             Ok(auth) => auth,
             Err(error) => return unsupported(&error),
         };
-        let registration = match auth.activeRegistration(&profile.id) {
+        let registration = match auth.activeRegistration(&profile.id).await {
             Ok(registration) => registration,
             Err(error) => return unsupported(&error),
         };

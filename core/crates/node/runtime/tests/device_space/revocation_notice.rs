@@ -7,7 +7,7 @@ async fn members_forget_a_removed_device_after_applying_the_removal() {
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
     let (routers, access, peers) =
-        revocationMesh("revoke-member", 4, &[(0, 1), (0, 2), (0, 3), (1, 2), (2, 3)]);
+        revocationMesh("revoke-member", 4, &[(0, 1), (0, 2), (0, 3), (1, 2), (2, 3)]).await;
     let removed = routers[3].localNodeId();
 
     access[0]
@@ -77,7 +77,7 @@ async fn members_forget_a_removed_device_after_applying_the_removal() {
 async fn removal_notice_is_best_effort_when_the_target_is_offline() {
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
-    let (routers, access, peers) = revocationMesh("revoke-offline", 2, &[(0, 1)]);
+    let (routers, access, peers) = revocationMesh("revoke-offline", 2, &[(0, 1)]).await;
     let removed = routers[1].localNodeId();
     peers[0].disconnectPeer(&removed).await.unwrap();
 
@@ -110,7 +110,7 @@ async fn control_exchange_rejects_relayed_foreign_authority_commands() {
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
     let (routers, _access, _peers) =
-        revocationMesh("revoke-relay", 3, &[(0, 1), (0, 2), (1, 2)]);
+        revocationMesh("revoke-relay", 3, &[(0, 1), (0, 2), (1, 2)]).await;
     let courier = routers[1].localNodeId();
     let observer = RuntimeRemoteLinkService::newWithRouter(
         (*routers[2].localCore).clone(),
@@ -121,7 +121,7 @@ async fn control_exchange_rejects_relayed_foreign_authority_commands() {
     // tries to introduce it as its own.
     routers[0]
         .networkControlStore
-        .admitMember("revoke-relay-outsider".into())
+        .admitMember("revoke-relay-outsider".into()).await
         .unwrap();
     let foreignOperations = routers[0]
         .networkControlStore
@@ -134,7 +134,7 @@ async fn control_exchange_rejects_relayed_foreign_authority_commands() {
         "exchange",
         operit_link::toCoreValue(foreignOperations).unwrap(),
     );
-    let error = crate::NodeSpaceService::acceptSpaceControlCall(&observer, &courier, request)
+    let error = crate::NodeSpaceService::acceptSpaceControlCall(&observer, &courier, request).await
         .expect_err("a member must not introduce another issuer's authority command");
     assert!(error.contains("cannot introduce another issuer"), "{error}");
 }
@@ -150,7 +150,7 @@ async fn removed_device_rejoins_after_pairing_again() {
         "revoke-rejoin",
         4,
         &[(0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3)],
-    );
+    ).await;
     let target = 0;
     let removed = routers[3].localNodeId();
 
@@ -196,7 +196,7 @@ async fn stale_removed_device_heals_into_its_own_space_when_reapplying() {
         "revoke-stale",
         4,
         &[(0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3)],
-    );
+    ).await;
     let target = 0;
     let removed = routers[3].localNodeId();
 
@@ -249,7 +249,7 @@ async fn stale_removed_device_heals_into_its_own_space_when_reapplying() {
 async fn readmitted_device_survives_its_own_removal_record_in_history() {
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
-    let (routers, access, peers) = revocationMesh("revoke-readmit", 3, &[(0, 1), (0, 2), (1, 2)]);
+    let (routers, access, peers) = revocationMesh("revoke-readmit", 3, &[(0, 1), (0, 2), (1, 2)]).await;
     let target = 0;
     let removed = routers[2].localNodeId();
 
@@ -264,7 +264,7 @@ async fn readmitted_device_survives_its_own_removal_record_in_history() {
     );
     routers[target]
         .networkControlStore
-        .admitMember(removed.clone())
+        .admitMember(removed.clone()).await
         .unwrap();
     assert!(routers[target]
         .networkControlStore
@@ -285,12 +285,12 @@ async fn readmitted_device_survives_its_own_removal_record_in_history() {
     for operation in &operations {
         routers[2]
             .networkControlStore
-            .applyBootstrapOperation(operation)
+            .applyBootstrapOperation(operation).await
             .unwrap();
     }
     let mut sharedSpace = routers[target].spaceStore.space().unwrap();
     sharedSpace.spaceRevision = routers[2].spaceStore.space().unwrap().spaceRevision + 10;
-    routers[2].spaceStore.adopt(sharedSpace).unwrap();
+    routers[2].spaceStore.adopt(sharedSpace).await.unwrap();
 
     // The retirement check sees a member and a history with its removal; the
     // device must stay in the Space.
@@ -334,7 +334,7 @@ async fn historical_removal_replay_keeps_the_fresh_pairing_of_a_reapplicant() {
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
     let (routers, access, peers) =
-        revocationMesh("revoke-keep-pairing", 3, &[(0, 1), (0, 2), (1, 2)]);
+        revocationMesh("revoke-keep-pairing", 3, &[(0, 1), (0, 2), (1, 2)]).await;
     let remover = 0;
     let member = 1;
     let removed = routers[2].localNodeId();
@@ -409,7 +409,7 @@ async fn readmitted_device_survives_replayed_history_on_every_replica() {
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
     let (routers, access, peers) =
-        revocationMesh("revoke-readmit-kept", 3, &[(0, 1), (0, 2), (1, 2)]);
+        revocationMesh("revoke-readmit-kept", 3, &[(0, 1), (0, 2), (1, 2)]).await;
     let remover = 0;
     let member = 1;
     let removed = routers[2].localNodeId();
@@ -518,7 +518,7 @@ async fn a_late_learner_keeps_the_pairing_made_after_the_removal() {
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
     let (routers, access, peers) =
-        revocationMesh("revoke-generation", 3, &[(0, 1), (0, 2), (1, 2)]);
+        revocationMesh("revoke-generation", 3, &[(0, 1), (0, 2), (1, 2)]).await;
     let remover = 0;
     let member = 1;
     let removed = routers[2].localNodeId();
@@ -595,7 +595,7 @@ async fn a_late_learner_keeps_the_pairing_made_after_the_removal() {
 async fn a_member_forgets_the_removed_device_when_the_snapshot_arrives_first() {
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
-    let (routers, access, peers) = revocationMesh("revoke-round", 3, &[(0, 1), (0, 2), (1, 2)]);
+    let (routers, access, peers) = revocationMesh("revoke-round", 3, &[(0, 1), (0, 2), (1, 2)]).await;
     let remover = 0;
     let member = 1;
     let removed = routers[2].localNodeId();
@@ -664,7 +664,7 @@ async fn a_member_forgets_the_removed_device_when_the_snapshot_arrives_first() {
 async fn a_member_that_missed_multiple_removals_forgets_the_latest_generation() {
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
-    let (routers, access, peers) = revocationMesh("revoke-multi", 3, &[(0, 1), (0, 2), (1, 2)]);
+    let (routers, access, peers) = revocationMesh("revoke-multi", 3, &[(0, 1), (0, 2), (1, 2)]).await;
     let remover = 0;
     let member = 1;
     let removed = routers[2].localNodeId();
@@ -735,7 +735,7 @@ async fn bounded_projection_negotiation_preserves_indirect_core_authority_sync()
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
     let (routers, access, peers) = revocationMesh("bounded-multihop", 4,
-        &[(0, 1), (1, 2), (0, 3)]);
+        &[(0, 1), (1, 2), (0, 3)]).await;
     let removed = routers[3].localNodeId();
     access[0].removeDeviceSpaceMember(removed.clone()).await.unwrap();
     assert!(routers[2].networkControlStore.currentState().unwrap().memberNodeIds.contains(&removed));

@@ -251,6 +251,8 @@ impl OhosSystemOperationHost {
 
 #[operit_host_api::async_trait]
 impl SystemOperationHost for OhosSystemOperationHost {
+    fn supports_app_management(&self) -> bool { true }
+    fn screenshot_scope(&self) -> &'static str { "application" }
     /// Reads the OpenHarmony system language code through the owner app.
     fn getSystemLanguageCode(&self) -> HostResult<String> {
         (self.languageReader)()

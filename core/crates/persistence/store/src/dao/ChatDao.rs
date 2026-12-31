@@ -19,74 +19,83 @@ impl ChatDao {
         Self { store }
     }
 
-    pub fn getAllChats(&self) -> Result<StateFlow<Vec<ChatEntity>>, SqliteStoreError> {
+    pub async fn getAllChats(&self) -> Result<StateFlow<Vec<ChatEntity>>, SqliteStoreError> {
         self.observeChats(
             "SELECT * FROM chats ORDER BY pinned DESC, displayOrder ASC".to_string(),
             Vec::new(),
-        )
+        ).await
     }
 
-    pub fn getTotalChatCount(&self) -> Result<i32, SqliteStoreError> {
+    pub async fn getTotalChatCount(&self) -> Result<i32, SqliteStoreError> {
         self.store
-            .queryScalar("SELECT COUNT(*) FROM chats", sqliteParams![])
+            .queryScalar("SELECT COUNT(*) FROM chats", sqliteParams![]).await
     }
 
-    pub fn getAllChatsDirectly(&self) -> Result<Vec<ChatEntity>, SqliteStoreError> {
+    pub async fn getAllChatsDirectly(&self) -> Result<Vec<ChatEntity>, SqliteStoreError> {
         self.selectChats(
             "SELECT * FROM chats ORDER BY pinned DESC, displayOrder ASC",
             sqliteParams![],
-        )
+        ).await
     }
 
     /// Observes per-conversation message counts, so metadata-only views can
     /// recognize empty conversations without hydrating message rows.
-    pub fn getMessageCountsByChatId(
+    pub async fn getMessageCountsByChatId(
         &self,
     ) -> Result<StateFlow<HashMap<String, i64>>, SqliteStoreError> {
-        let sql = "SELECT chatId, COUNT(*) AS messageCount FROM messages GROUP BY chatId".to_string();
-        self.store.observeQuery(move |store| ChatDao::new(store.clone()).selectMessageCounts(&sql))
+        self.store.observeQuery(async move |store| {
+            ChatDao::new(store.clone()).getMessageCountsByChatIdDirectly().await
+        }).await
     }
 
     /// Loads per-conversation message counts directly from persistent storage.
-    pub fn getMessageCountsByChatIdDirectly(
+    pub async fn getMessageCountsByChatIdDirectly(
         &self,
     ) -> Result<HashMap<String, i64>, SqliteStoreError> {
-        self.selectMessageCounts("SELECT chatId, COUNT(*) AS messageCount FROM messages GROUP BY chatId")
+        self.selectMessageCounts("SELECT chatId, COUNT(*) AS messageCount FROM messages GROUP BY chatId").await
     }
 
-    fn selectMessageCounts(&self, sql: &str) -> Result<HashMap<String, i64>, SqliteStoreError> {
+    async fn selectMessageCounts(&self, sql: &str) -> Result<HashMap<String, i64>, SqliteStoreError> {
         let mut messageCounts = HashMap::new();
-        for row in self.store.queryRows(sql, sqliteParams![])? {
+        for row in self.store.queryRows(sql, sqliteParams![]).await? {
             messageCounts.insert(row.get("chatId")?, row.get("messageCount")?);
         }
         Ok(messageCounts)
     }
 
     /// Check the primary key without decoding the chat's metadata and plugin extensions.
-    pub fn chatExists(&self, chatId: &str) -> Result<bool, SqliteStoreError> {
-        self.store.queryScalar("SELECT EXISTS(SELECT 1 FROM chats WHERE id = ?1)", sqliteParams![chatId])
+    pub async fn chatExists(&self, chatId: &str) -> Result<bool, SqliteStoreError> {
+        self.store.queryScalar("SELECT EXISTS(SELECT 1 FROM chats WHERE id = ?1)", sqliteParams![chatId]).await
     }
 
-    pub fn getChatById(&self, chatId: &str) -> Result<Option<ChatEntity>, SqliteStoreError> {
+    pub async fn getChatById(&self, chatId: &str) -> Result<Option<ChatEntity>, SqliteStoreError> {
         self.store
-            .queryOne("SELECT * FROM chats WHERE id = ?1", sqliteParams![chatId])?
+            .queryOne("SELECT * FROM chats WHERE id = ?1", sqliteParams![chatId]).await?
             .map(|row| mapChatEntity(&row))
             .transpose()
     }
 
+    /// Observe only the binding column, distinguishing a deleted chat from an unbound one.
+    pub async fn observeWorkspaceBinding(&self, chatId: String) -> Result<StateFlow<Option<Option<String>>>, SqliteStoreError> {
+        self.store.observeQuery(async move |store| {
+            store.queryOne("SELECT workspaceId FROM chats WHERE id = ?1", sqliteParams![chatId]).await?
+                .map(|row| row.get(0)).transpose()
+        }).await
+    }
+
     /// Selects the latest active history by activity, using sidebar order to break ties.
-    pub fn getMostRecentChatId(&self) -> Result<Option<String>, SqliteStoreError> {
+    pub async fn getMostRecentChatId(&self) -> Result<Option<String>, SqliteStoreError> {
         self.store
             .queryOne(
                 "SELECT id FROM chats ORDER BY updatedAt DESC, pinned DESC, displayOrder ASC, id ASC LIMIT 1",
                 sqliteParams![],
-            )?
+            ).await?
             .map(|row| row.get("id"))
             .transpose()
     }
 
     /// Selects a bounded set of chat metadata through the primary-key index.
-    pub fn getChatsByIds(&self, ids: &[String]) -> Result<Vec<ChatEntity>, SqliteStoreError> {
+    pub async fn getChatsByIds(&self, ids: &[String]) -> Result<Vec<ChatEntity>, SqliteStoreError> {
         if ids.is_empty() || ids.len() > 200 {
             return Err(SqliteStoreError::Message(
                 "Chat ID batch requires 1..200 identities".into(),
@@ -98,21 +107,21 @@ impl ChatDao {
                 vec!["?"; ids.len()].join(",")
             ),
             ids.iter().cloned().map(SqliteValue::Text).collect(),
-        )
+        ).await
     }
 
     /// Inserts one metadata record with validated plugin-owned namespaces.
-    pub fn insertChat(&self, chat: ChatEntity) -> Result<(), SqliteStoreError> {
+    pub async fn insertChat(&self, chat: ChatEntity) -> Result<(), SqliteStoreError> {
         self.store
-            .execute(chatInsertSql(), chatInsertParams(&chat)?)?;
-        self.store.notifyInvalidated()
+            .execute(chatInsertSql(), chatInsertParams(&chat)?).await?;
+        self.store.notifyInvalidated().await
     }
 
-    pub fn deleteChat(&self, chatId: &str) -> Result<(), SqliteStoreError> {
-        self.execute("DELETE FROM chats WHERE id = ?1", sqliteParams![chatId])
+    pub async fn deleteChat(&self, chatId: &str) -> Result<(), SqliteStoreError> {
+        self.execute("DELETE FROM chats WHERE id = ?1", sqliteParams![chatId]).await
     }
 
-    pub fn updateChatMetadata(
+    pub async fn updateChatMetadata(
         &self,
         chatId: &str,
         title: String,
@@ -124,11 +133,11 @@ impl ChatDao {
         self.execute(
             "UPDATE chats SET updatedAt = ?2, title = ?3, inputTokens = ?4, outputTokens = ?5, currentWindowSize = ?6 WHERE id = ?1",
             sqliteParams![chatId, timestamp, title, inputTokens, outputTokens, currentWindowSize],
-        )
+        ).await
     }
 
     /// Updates a recalculated context window without replacing concurrent token totals.
-    pub fn updateChatContextWindow(
+    pub async fn updateChatContextWindow(
         &self,
         chatId: &str,
         currentWindowSize: i64,
@@ -137,10 +146,10 @@ impl ChatDao {
         self.execute(
             "UPDATE chats SET currentWindowSize = ?2, updatedAt = ?3 WHERE id = ?1",
             sqliteParams![chatId, currentWindowSize, timestamp],
-        )
+        ).await
     }
 
-    pub fn updateChatTitle(
+    pub async fn updateChatTitle(
         &self,
         chatId: &str,
         title: String,
@@ -149,10 +158,10 @@ impl ChatDao {
         self.execute(
             "UPDATE chats SET title = ?2, updatedAt = ?3 WHERE id = ?1",
             sqliteParams![chatId, title, timestamp],
-        )
+        ).await
     }
 
-    pub fn updateChatWorkspaceId(
+    pub async fn updateChatWorkspaceId(
         &self,
         chatId: &str,
         workspaceId: Option<String>,
@@ -161,10 +170,10 @@ impl ChatDao {
         self.execute(
             "UPDATE chats SET workspaceId = ?2, updatedAt = ?3 WHERE id = ?1",
             sqliteParams![chatId, workspaceId, timestamp],
-        )
+        ).await
     }
 
-    pub fn updateChatTitleAndWorkspaceId(
+    pub async fn updateChatTitleAndWorkspaceId(
         &self,
         chatId: &str,
         title: String,
@@ -174,10 +183,10 @@ impl ChatDao {
         self.execute(
             "UPDATE chats SET title = ?2, workspaceId = ?3, updatedAt = ?4 WHERE id = ?1",
             sqliteParams![chatId, title, workspaceId, timestamp],
-        )
+        ).await
     }
 
-    pub fn updateChatLocked(
+    pub async fn updateChatLocked(
         &self,
         chatId: &str,
         locked: bool,
@@ -186,10 +195,10 @@ impl ChatDao {
         self.execute(
             "UPDATE chats SET locked = ?2, updatedAt = ?3 WHERE id = ?1",
             sqliteParams![chatId, locked, timestamp],
-        )
+        ).await
     }
 
-    pub fn updateChatPinned(
+    pub async fn updateChatPinned(
         &self,
         chatId: &str,
         pinned: bool,
@@ -198,35 +207,35 @@ impl ChatDao {
         self.execute(
             "UPDATE chats SET pinned = ?2, updatedAt = ?3 WHERE id = ?1",
             sqliteParams![chatId, pinned, timestamp],
-        )
+        ).await
     }
 
     /// Removes only the parent relationship of an existing conversation.
-    pub fn promoteChatToRoot(&self, chatId: &str, timestamp: i64) -> Result<(), SqliteStoreError> {
+    pub async fn promoteChatToRoot(&self, chatId: &str, timestamp: i64) -> Result<(), SqliteStoreError> {
         self.execute(
             "UPDATE chats SET parentChatId = NULL, updatedAt = ?2 WHERE id = ?1",
             sqliteParams![chatId, timestamp],
-        )
+        ).await
     }
 
     /// Promotes an active chat without changing its pin, workspace, or plugin namespaces.
-    pub fn moveChatToFront(&self, chatId: &str, timestamp: i64) -> Result<(), SqliteStoreError> {
+    pub async fn moveChatToFront(&self, chatId: &str, timestamp: i64) -> Result<(), SqliteStoreError> {
         self.execute(
             "UPDATE chats SET displayOrder = MIN(-?2, (SELECT MIN(displayOrder) FROM chats) - 1), updatedAt = ?2 WHERE id = ?1",
             sqliteParams![chatId, timestamp],
-        )
+        ).await
     }
 
     /// Updates only the ordering of one existing chat record.
-    pub fn updateChatOrder(&self, chatId: &str, displayOrder: i64) -> Result<(), SqliteStoreError> {
+    pub async fn updateChatOrder(&self, chatId: &str, displayOrder: i64) -> Result<(), SqliteStoreError> {
         self.execute(
             "UPDATE chats SET displayOrder = ?2 WHERE id = ?1",
             sqliteParams![chatId, displayOrder],
-        )
+        ).await
     }
 
     /// Updates host-owned metadata without replacing any plugin extension namespace.
-    pub fn updateChats(&self, chats: Vec<ChatEntity>) -> Result<(), SqliteStoreError> {
+    pub async fn updateChats(&self, chats: Vec<ChatEntity>) -> Result<(), SqliteStoreError> {
         self.store.transaction(|transaction| {
             for chat in chats {
                 transaction.execute(
@@ -235,21 +244,21 @@ impl ChatDao {
                 )?;
             }
             Ok(())
-        })?;
-        self.store.notifyInvalidated()
+        }).await?;
+        self.store.notifyInvalidated().await
     }
 
-    pub fn getBranchesByParentId(
+    pub async fn getBranchesByParentId(
         &self,
         parentChatId: &str,
     ) -> Result<Vec<ChatEntity>, SqliteStoreError> {
         self.selectChatsWithOne(
             "SELECT * FROM chats WHERE parentChatId = ?1 ORDER BY pinned DESC, displayOrder ASC",
             parentChatId,
-        )
+        ).await
     }
 
-    pub fn getBranchesByParentIdFlow(
+    pub async fn getBranchesByParentIdFlow(
         &self,
         parentChatId: &str,
     ) -> Result<StateFlow<Vec<ChatEntity>>, SqliteStoreError> {
@@ -257,56 +266,56 @@ impl ChatDao {
             "SELECT * FROM chats WHERE parentChatId = ?1 ORDER BY pinned DESC, displayOrder ASC"
                 .to_string(),
             vec![parentChatId.to_string()],
-        )
+        ).await
     }
 
-    pub fn getMainChats(&self) -> Result<Vec<ChatEntity>, SqliteStoreError> {
+    pub async fn getMainChats(&self) -> Result<Vec<ChatEntity>, SqliteStoreError> {
         self.selectChats(
             "SELECT * FROM chats WHERE parentChatId IS NULL ORDER BY pinned DESC, displayOrder ASC",
             sqliteParams![],
-        )
+        ).await
     }
 
-    pub fn getMainChatsFlow(&self) -> Result<StateFlow<Vec<ChatEntity>>, SqliteStoreError> {
+    pub async fn getMainChatsFlow(&self) -> Result<StateFlow<Vec<ChatEntity>>, SqliteStoreError> {
         self.observeChats(
             "SELECT * FROM chats WHERE parentChatId IS NULL ORDER BY pinned DESC, displayOrder ASC"
                 .to_string(),
             Vec::new(),
-        )
+        ).await
     }
 
-    fn execute(&self, sql: &str, params: Vec<SqliteValue>) -> Result<(), SqliteStoreError> {
-        self.store.execute(sql, params)?;
-        self.store.notifyInvalidated()
+    async fn execute(&self, sql: &str, params: Vec<SqliteValue>) -> Result<(), SqliteStoreError> {
+        self.store.execute(sql, params).await?;
+        self.store.notifyInvalidated().await
     }
 
-    fn execute_count(&self, sql: &str, params: Vec<SqliteValue>) -> Result<i32, SqliteStoreError> {
-        let count = self.store.execute(sql, params)? as i32;
-        self.store.notifyInvalidated()?;
+    async fn execute_count(&self, sql: &str, params: Vec<SqliteValue>) -> Result<i32, SqliteStoreError> {
+        let count = self.store.execute(sql, params).await? as i32;
+        self.store.notifyInvalidated().await?;
         Ok(count)
     }
 
-    fn selectChats(
+    async fn selectChats(
         &self,
         sql: &str,
         params: Vec<SqliteValue>,
     ) -> Result<Vec<ChatEntity>, SqliteStoreError> {
         self.store
-            .queryRows(sql, params)?
+            .queryRows(sql, params).await?
             .into_iter()
             .map(|row| mapChatEntity(&row))
             .collect()
     }
 
-    fn selectChatsWithOne(
+    async fn selectChatsWithOne(
         &self,
         sql: &str,
         value: &str,
     ) -> Result<Vec<ChatEntity>, SqliteStoreError> {
-        self.selectChats(sql, sqliteParams![value])
+        self.selectChats(sql, sqliteParams![value]).await
     }
 
-    fn execute_for_chat_ids(
+    async fn execute_for_chat_ids(
         &self,
         sqlPrefix: &str,
         chatIds: Vec<String>,
@@ -317,26 +326,26 @@ impl ChatDao {
         for chatId in &chatIds {
             leadingParams.push(toSqliteValue(chatId));
         }
-        let count = self.store.execute(&sql, leadingParams)? as i32;
-        self.store.notifyInvalidated()?;
+        let count = self.store.execute(&sql, leadingParams).await? as i32;
+        self.store.notifyInvalidated().await?;
         Ok(count)
     }
 
-    fn observeChats(
+    async fn observeChats(
         &self,
         sql: String,
         values: Vec<String>,
     ) -> Result<StateFlow<Vec<ChatEntity>>, SqliteStoreError> {
-        self.store.observeQuery(move |store| ChatDao::new(store.clone()).selectChatsByValues(&sql, &values))
+        self.store.observeQuery(async move |store| ChatDao::new(store.clone()).selectChatsByValues(&sql, &values).await).await
     }
 
-    fn selectChatsByValues(
+    async fn selectChatsByValues(
         &self,
         sql: &str,
         values: &[String],
     ) -> Result<Vec<ChatEntity>, SqliteStoreError> {
         self.store
-            .queryRows(sql, values.iter().map(toSqliteValue).collect::<Vec<_>>())?
+            .queryRows(sql, values.iter().map(toSqliteValue).collect::<Vec<_>>()).await?
             .into_iter()
             .map(|row| mapChatEntity(&row))
             .collect()

@@ -83,6 +83,8 @@ async fn streamed_attachment_worker() {
         root.join("runtime"),
         root.join("workspaces"),
     ));
+    operit_store::CoreNodeIdentityStore::CoreNodeIdentityStore::new(storage.clone())
+        .initialize().await.unwrap();
     let scheduler = Arc::new(NativeHostRuntimeTaskSchedulerHost::new());
     setDefaultHostRuntimeTaskSchedulerHost(scheduler.clone());
     let host = HostManager {
@@ -95,13 +97,13 @@ async fn streamed_attachment_worker() {
         ..HostManager::default()
     };
     let transfer = AttachmentTransferManager::getInstance(&host).unwrap();
-    let proxy = LocalCoreProxy::new(OperitApplication::newWithContext(host));
+    let proxy = LocalCoreProxy::new(OperitApplication::newWithContext(host).await);
     let target =
         LocalCoreProxy::generatedTargetForSchema("services.attachmentTransferManager").unwrap();
     let chat_id = {
-        let manager = operit_store::repository::ChatHistoryManager::ChatHistoryManager::getInstanceWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(), operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost(), operit_store::RuntimeStorePaths::RuntimeStorePaths::default()).unwrap();
-        let draft = manager.newChatDraft("Streamed attachments".into(), Default::default(), None, None).unwrap();
-        manager.commitChatDraft(draft, None).unwrap().id
+        let manager = operit_store::repository::ChatHistoryManager::ChatHistoryManager::getInstanceWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(), operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost(), operit_store::RuntimeStorePaths::RuntimeStorePaths::default()).await.unwrap();
+        let draft = manager.newChatDraft("Streamed attachments".into(), Default::default(), None, None).await.unwrap();
+        manager.commitChatDraft(draft, None).await.unwrap().id
     };
     let size = 3_388_128i64;
     let id = transfer
@@ -137,9 +139,9 @@ async fn streamed_attachment_worker() {
     storage.writeBytes("workspaces/broken/.operit/sync.json", b"invalid").unwrap();
     assert!(operit_store::WorkspaceFileSyncStore::WorkspaceFileSyncStore::new(
         storage.clone(), "runtime/sync",
-    ).inventory().await.scan().is_err());
+    ).inventory().await.scan().await.is_err());
     let attachment = transfer
-        .completeSelectedAttachment(chat_id.clone(), id.clone(), "大文件.apk".into(), Some(size))
+        .completeSelectedAttachment(chat_id.clone(), id.clone(), "大文件.apk".into(), Some(size)).await
         .unwrap();
     storage.delete("workspaces/broken/.operit/sync.json", false).unwrap();
     assert_eq!(attachment.fileSize, size);
@@ -173,7 +175,7 @@ async fn streamed_attachment_worker() {
             .unwrap();
         assert_eq!(
             transfer
-                .completeSelectedAttachment(chat_id.clone(), id.clone(), "empty".into(), Some(0))
+                .completeSelectedAttachment(chat_id.clone(), id.clone(), "empty".into(), Some(0)).await
                 .unwrap()
                 .fileSize,
             0
@@ -190,7 +192,7 @@ async fn streamed_attachment_worker() {
     }, transfer.writeSelectedAttachment(chat_id.clone(), id.clone(), "unknown".into(), None, input));
     written.unwrap();
     let unknown = transfer
-        .completeSelectedAttachment(chat_id.clone(), id.clone(), "unknown".into(), Some(3))
+        .completeSelectedAttachment(chat_id.clone(), id.clone(), "unknown".into(), Some(3)).await
         .unwrap();
     assert_eq!(std::fs::read(&unknown.filePath).unwrap(), [0, 1, 255]);
 
@@ -270,7 +272,7 @@ async fn streamed_attachment_worker() {
         );
         assert!(
             transfer
-                .completeSelectedAttachment(chat_id.clone(), id.clone(), "bad".into(), None)
+                .completeSelectedAttachment(chat_id.clone(), id.clone(), "bad".into(), None).await
                 .is_err()
         );
     }

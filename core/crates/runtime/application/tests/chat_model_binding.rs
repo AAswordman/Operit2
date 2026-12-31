@@ -76,11 +76,11 @@ async fn conversation_model_selection_uses_sql_and_preserves_unavailable_choices
     setDefaultRuntimeStorageHost(host.clone());
     setDefaultRuntimeSqliteHost(host.clone());
     setDefaultHostRuntimeTaskSchedulerHost(Arc::new(SelectionScheduler::default()));
-    let database = AppDatabase::getDatabaseWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost(), RuntimeStorePaths::default()).unwrap();
+    let database = AppDatabase::getDatabaseWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost(), RuntimeStorePaths::default()).await.unwrap();
     for id in ["chat-a", "chat-b", "chat-c"] {
         database
             .chatDao()
-            .insertChat(ChatEntity::new(id.into(), id.into(), 1))
+            .insertChat(ChatEntity::new(id.into(), id.into(), 1)).await
             .unwrap();
     }
     let models = ModelConfigManager::withStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost());
@@ -108,26 +108,26 @@ async fn conversation_model_selection_uses_sql_and_preserves_unavailable_choices
             FunctionType::CHAT,
             "provider-a".into(),
             "shared-model".into(),
-        )
+        ).await
         .unwrap();
     let filesystem = Arc::new(
         VisualFileSystem::fromStorage(Arc::new(PosixFileSystemHost::new()), host).unwrap(),
     );
-    let core = ChatServiceCore::new(ChatSelectionMode::FOLLOW_GLOBAL, filesystem.clone(), operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(), operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost());
+    let core = ChatServiceCore::new(ChatSelectionMode::FOLLOW_GLOBAL, filesystem.clone(), operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(), operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost()).await;
     let global = FunctionModelBinding::new("provider-a".into(), "shared-model".into());
     let fixed = FunctionModelBinding::new("provider-b".into(), "shared-model".into());
-    assert_eq!(core.chatModelBinding("chat-a".into()).unwrap(), global);
+    assert_eq!(core.chatModelBinding("chat-a".into()).await.unwrap(), global);
     // Explicitly choosing the current global pair pins it to this conversation.
-    core.setChatModelBinding("chat-c".into(), Some(global.clone()))
+    core.setChatModelBinding("chat-c".into(), Some(global.clone())).await
         .unwrap();
-    assert_eq!(core.chatModelBinding("chat-c".into()).unwrap(), global);
-    core.setChatModelBinding("chat-a".into(), Some(fixed.clone()))
+    assert_eq!(core.chatModelBinding("chat-c".into()).await.unwrap(), global);
+    core.setChatModelBinding("chat-a".into(), Some(fixed.clone())).await
         .unwrap();
-    assert_eq!(core.chatModelBinding("chat-a".into()).unwrap(), fixed);
-    assert_eq!(core.chatModelBinding("chat-b".into()).unwrap(), global);
+    assert_eq!(core.chatModelBinding("chat-a".into()).await.unwrap(), fixed);
+    assert_eq!(core.chatModelBinding("chat-b".into()).await.unwrap(), global);
     assert_eq!(
         functional
-            .getModelBindingForFunction(FunctionType::CHAT)
+            .getModelBindingForFunction(FunctionType::CHAT).await
             .unwrap(),
         global
     );
@@ -137,18 +137,18 @@ async fn conversation_model_selection_uses_sql_and_preserves_unavailable_choices
             FunctionType::CHAT,
             "provider-a".into(),
             "global-next".into(),
-        )
+        ).await
         .unwrap();
     let next = FunctionModelBinding::new("provider-a".into(), "global-next".into());
-    assert_eq!(core.chatModelBinding("chat-a".into()).unwrap(), fixed);
-    assert_eq!(core.chatModelBinding("chat-b".into()).unwrap(), next);
-    assert_eq!(core.chatModelBinding("chat-c".into()).unwrap(), global);
-    core.setChatModelBinding("chat-c".into(), None).unwrap();
-    assert_eq!(core.chatModelBinding("chat-c".into()).unwrap(), next);
-    let reopened = ChatServiceCore::new(ChatSelectionMode::FOLLOW_GLOBAL, filesystem, operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(), operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost());
-    assert_eq!(reopened.chatModelBinding("chat-a".into()).unwrap(), fixed);
+    assert_eq!(core.chatModelBinding("chat-a".into()).await.unwrap(), fixed);
+    assert_eq!(core.chatModelBinding("chat-b".into()).await.unwrap(), next);
+    assert_eq!(core.chatModelBinding("chat-c".into()).await.unwrap(), global);
+    core.setChatModelBinding("chat-c".into(), None).await.unwrap();
+    assert_eq!(core.chatModelBinding("chat-c".into()).await.unwrap(), next);
+    let reopened = ChatServiceCore::new(ChatSelectionMode::FOLLOW_GLOBAL, filesystem, operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(), operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost()).await;
+    assert_eq!(reopened.chatModelBinding("chat-a".into()).await.unwrap(), fixed);
     assert!(core
-        .setChatModelBinding("missing".into(), Some(fixed.clone()))
+        .setChatModelBinding("missing".into(), Some(fixed.clone())).await
         .is_err());
     assert!(core
         .setChatModelBinding(
@@ -157,71 +157,71 @@ async fn conversation_model_selection_uses_sql_and_preserves_unavailable_choices
                 "missing".into(),
                 "shared-model".into()
             ))
-        )
+        ).await
         .is_err());
 
-    let lease = database.store().beginChatExecution("chat-a").unwrap();
-    core.setChatModelBinding("chat-a".into(), Some(global.clone()))
+    let lease = database.store().beginChatExecution("chat-a").await.unwrap();
+    core.setChatModelBinding("chat-a".into(), Some(global.clone())).await
         .unwrap();
-    assert_eq!(core.chatModelBinding("chat-a".into()).unwrap(), global);
-    assert_eq!(core.chatModelBinding("chat-b".into()).unwrap(), next);
-    core.setChatModelBinding("chat-a".into(), None).unwrap();
-    assert_eq!(core.chatModelBinding("chat-a".into()).unwrap(), next);
-    core.setChatModelBinding("chat-a".into(), Some(fixed.clone()))
+    assert_eq!(core.chatModelBinding("chat-a".into()).await.unwrap(), global);
+    assert_eq!(core.chatModelBinding("chat-b".into()).await.unwrap(), next);
+    core.setChatModelBinding("chat-a".into(), None).await.unwrap();
+    assert_eq!(core.chatModelBinding("chat-a".into()).await.unwrap(), next);
+    core.setChatModelBinding("chat-a".into(), Some(fixed.clone())).await
         .unwrap();
-    assert_eq!(core.chatModelBinding("chat-a".into()).unwrap(), fixed);
-    assert!(database.store().beginChatExecution("chat-a").is_err());
-    let history = ChatHistoryManager::getInstanceWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(), operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost(), operit_store::RuntimeStorePaths::RuntimeStorePaths::default()).unwrap();
+    assert_eq!(core.chatModelBinding("chat-a".into()).await.unwrap(), fixed);
+    assert!(database.store().beginChatExecution("chat-a").await.is_err());
+    let history = ChatHistoryManager::getInstanceWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(), operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost(), operit_store::RuntimeStorePaths::RuntimeStorePaths::default()).await.unwrap();
     let target = PluginExtensionTarget::Chat { chatId: "chat-a".into() };
-    models.deleteModel("provider-b", "shared-model").unwrap();
-    assert_eq!(core.chatModelBinding("chat-a".into()).unwrap(), fixed);
-    assert!(models.getResolvedModelConfig(&fixed.providerId, &fixed.modelId).is_err());
+    models.deleteModel("provider-b", "shared-model").await.unwrap();
+    assert_eq!(core.chatModelBinding("chat-a".into()).await.unwrap(), fixed);
+    assert!(models.getResolvedModelConfig(&fixed.providerId, &fixed.modelId).await.is_err());
     lease.release().unwrap();
-    assert!(history.readPluginExtension("host.chat.model.selection", &target).unwrap().is_some());
+    assert!(history.readPluginExtension("host.chat.model.selection", &target).await.unwrap().is_some());
     models.importAllProvidersFromBackupContent(&serde_json::to_string(&vec![other.clone()]).unwrap()).await.unwrap();
-    assert_eq!(core.chatModelBinding("chat-a".into()).unwrap(), fixed);
+    assert_eq!(core.chatModelBinding("chat-a".into()).await.unwrap(), fixed);
     let replacement = FunctionModelBinding::new("provider-b".into(), "global-next".into());
-    core.setChatModelBinding("chat-a".into(), Some(replacement.clone())).unwrap();
+    core.setChatModelBinding("chat-a".into(), Some(replacement.clone())).await.unwrap();
     models.deleteProvider("provider-b").await.unwrap();
-    assert_eq!(core.chatModelBinding("chat-a".into()).unwrap(), replacement);
-    assert!(history.readPluginExtension("host.chat.model.selection", &target).unwrap().is_some());
+    assert_eq!(core.chatModelBinding("chat-a".into()).await.unwrap(), replacement);
+    assert!(history.readPluginExtension("host.chat.model.selection", &target).await.unwrap().is_some());
     models.importAllProvidersFromBackupContent(&serde_json::to_string(&vec![other]).unwrap()).await.unwrap();
-    assert_eq!(core.chatModelBinding("chat-a".into()).unwrap(), replacement);
+    assert_eq!(core.chatModelBinding("chat-a".into()).await.unwrap(), replacement);
 
-    core.setChatModelBinding("chat-a".into(), Some(global.clone()))
+    core.setChatModelBinding("chat-a".into(), Some(global.clone())).await
         .unwrap();
-    core.setChatModelBinding("chat-a".into(), Some(next.clone()))
+    core.setChatModelBinding("chat-a".into(), Some(next.clone())).await
         .unwrap();
     functional
         .setModelForFunction(
             FunctionType::CHAT,
             global.providerId.clone(),
             global.modelId.clone(),
-        )
+        ).await
         .unwrap();
-    assert_eq!(core.chatModelBinding("chat-a".into()).unwrap(), next);
+    assert_eq!(core.chatModelBinding("chat-a".into()).await.unwrap(), next);
 
     // Clearing a conversation override resumes global inheritance.
-    core.setChatModelBinding("chat-a".into(), None).unwrap();
-    assert_eq!(core.chatModelBinding("chat-a".into()).unwrap(), global);
-    core.setChatModelBinding("chat-a".into(), Some(fixed.clone()))
+    core.setChatModelBinding("chat-a".into(), None).await.unwrap();
+    assert_eq!(core.chatModelBinding("chat-a".into()).await.unwrap(), global);
+    core.setChatModelBinding("chat-a".into(), Some(fixed.clone())).await
         .unwrap();
-    core.setChatModelBinding("chat-c".into(), Some(fixed.clone()))
+    core.setChatModelBinding("chat-c".into(), Some(fixed.clone())).await
         .unwrap();
     let unrelated = serde_json::json!({"enabled": true});
     history
-        .writePluginExtension("another-owner", &target, unrelated.clone())
+        .writePluginExtension("another-owner", &target, unrelated.clone()).await
         .unwrap();
-    let operation_count = || {
+    let operation_count = async || {
         database
             .store()
-            .queryScalar::<i64>("SELECT count(*) FROM sync_sql_operations", vec![])
+            .queryScalar::<i64>("SELECT count(*) FROM sync_sql_operations", vec![]).await
             .unwrap()
     };
-    let before = operation_count();
-    core.setChatModelBinding("chat-a".into(), Some(fixed.clone()))
+    let before = operation_count().await;
+    core.setChatModelBinding("chat-a".into(), Some(fixed.clone())).await
         .unwrap();
-    assert_eq!(operation_count(), before);
+    assert_eq!(operation_count().await, before);
 
     // Updating the global binding neither rewrites nor clears conversation extensions.
     functional
@@ -229,39 +229,39 @@ async fn conversation_model_selection_uses_sql_and_preserves_unavailable_choices
             FunctionType::CHAT,
             fixed.providerId.clone(),
             fixed.modelId.clone(),
-        )
+        ).await
         .unwrap();
-    assert_eq!(operation_count(), before);
+    assert_eq!(operation_count().await, before);
     assert!(history
-        .readPluginExtension("host.chat.model.selection", &target)
+        .readPluginExtension("host.chat.model.selection", &target).await
         .unwrap()
         .is_some());
 
-    core.setChatModelBinding("chat-a".into(), None).unwrap();
-    let after_clear = operation_count();
+    core.setChatModelBinding("chat-a".into(), None).await.unwrap();
+    let after_clear = operation_count().await;
     assert!(history
-        .readPluginExtension("host.chat.model.selection", &target)
+        .readPluginExtension("host.chat.model.selection", &target).await
         .unwrap()
         .is_none());
     assert_eq!(
-        history.readPluginExtension("another-owner", &target).unwrap(),
+        history.readPluginExtension("another-owner", &target).await.unwrap(),
         Some(unrelated)
     );
-    core.setChatModelBinding("chat-a".into(), None).unwrap();
-    assert_eq!(operation_count(), after_clear);
+    core.setChatModelBinding("chat-a".into(), None).await.unwrap();
+    assert_eq!(operation_count().await, after_clear);
 
     functional
         .setModelForFunction(
             FunctionType::CHAT,
             next.providerId.clone(),
             next.modelId.clone(),
-        )
+        ).await
         .unwrap();
-    assert_eq!(operation_count(), after_clear);
-    assert_eq!(core.chatModelBinding("chat-a".into()).unwrap(), next);
-    assert_eq!(reopened.chatModelBinding("chat-a".into()).unwrap(), next);
-    assert_eq!(core.chatModelBinding("chat-b".into()).unwrap(), next);
-    assert_eq!(core.chatModelBinding("chat-c".into()).unwrap(), fixed);
+    assert_eq!(operation_count().await, after_clear);
+    assert_eq!(core.chatModelBinding("chat-a".into()).await.unwrap(), next);
+    assert_eq!(reopened.chatModelBinding("chat-a".into()).await.unwrap(), next);
+    assert_eq!(core.chatModelBinding("chat-b".into()).await.unwrap(), next);
+    assert_eq!(core.chatModelBinding("chat-c".into()).await.unwrap(), fixed);
 
     // Plugin installation scope must not create a second model-selection store.
     let storage = operit_store::RuntimeStorageHost::defaultRuntimeStorageHost();
@@ -270,7 +270,7 @@ async fn conversation_model_selection_uses_sql_and_preserves_unavailable_choices
         "builtin": false, "members": ["fixture-provider"], "enabledNames": [],
         "disabledNames": [], "subpackageStates": {}, "order": 0,
         "installationId": "11111111111111111111111111111111",
-    })).unwrap();
+    })).await.unwrap();
     let mut plugin = ProviderProfile::new(
         "plugin-provider".into(), "Plugin".into(), ApiProviderType::OTHER, "https://example.test".into(),
     );
@@ -278,16 +278,16 @@ async fn conversation_model_selection_uses_sql_and_preserves_unavailable_choices
     plugin.models = vec![ModelProfile::new("plugin-model".into())];
     models.importAllProvidersFromBackupContent(&serde_json::to_string(&vec![plugin]).unwrap()).await.unwrap();
     let plugin_binding = FunctionModelBinding::new("plugin-provider".into(), "plugin-model".into());
-    core.setChatModelBinding("chat-a".into(), Some(plugin_binding.clone())).unwrap();
-    assert_eq!(history.readPluginExtension("host.chat.model.selection", &target).unwrap(),
+    core.setChatModelBinding("chat-a".into(), Some(plugin_binding.clone())).await.unwrap();
+    assert_eq!(history.readPluginExtension("host.chat.model.selection", &target).await.unwrap(),
         Some(serde_json::json!({"providerId": "plugin-provider", "modelId": "plugin-model"})));
-    functional.setModelForFunction(FunctionType::CHAT, "plugin-provider".into(), "plugin-model".into()).unwrap();
+    functional.setModelForFunction(FunctionType::CHAT, "plugin-provider".into(), "plugin-model".into()).await.unwrap();
     let persisted = operit_store::PreferencesDataStore::PreferencesDataStore::newWithStorage(
         storage.clone(), operit_util::RuntimeStorageLayout::FUNCTIONAL_CONFIGS_PREFERENCES_PATH,
-    ).data().unwrap();
+    ).data().await.unwrap();
     assert_eq!(persisted.get(&operit_store::PreferencesDataStore::stringPreferencesKey("function_model_binding"))
         .unwrap()["CHAT"]["providerId"], "plugin-provider");
-    assert_eq!(reopened.chatModelBinding("chat-b".into()).unwrap(), plugin_binding);
+    assert_eq!(reopened.chatModelBinding("chat-b".into()).await.unwrap(), plugin_binding);
     for path in ["runtime/state/chat_model_selection.preferences.json",
         "runtime/state/function_model_bindings.preferences.json", "runtime/state/provider_quota.preferences.json"] {
         assert!(!storage.exists(path).unwrap(), "unexpected duplicate store: {path}");

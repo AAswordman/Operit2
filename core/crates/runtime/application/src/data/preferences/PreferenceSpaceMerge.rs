@@ -207,14 +207,13 @@ pub(crate) fn layout(
         0 => {
             let extensions =
                 operit_store::ExtensionStore::ExtensionStore::new(migration.storage.clone());
-            extensions
-                .migrateLegacyLayout()
-                .map_err(PreferencesDataStoreError::Message)?;
-            for kind in ["package", "skill", "mcp"] {
-                extensions
-                    .records(kind)
-                    .map_err(PreferencesDataStoreError::Message)?;
-            }
+            migration.run(Box::pin(async move {
+                extensions.migrateLegacyLayout().await.map_err(PreferencesDataStoreError::Message)?;
+                for kind in ["package", "skill", "mcp"] {
+                    extensions.records(kind).await.map_err(PreferencesDataStoreError::Message)?;
+                }
+                Ok(())
+            }));
             migration.retireFile(PACKAGE_MANAGER_PREFERENCES_PATH);
             migration.retireFile(SKILL_VISIBILITY_PREFERENCES_PATH);
             migration.retireDirectory(
@@ -237,20 +236,20 @@ pub(crate) fn layout(
 }
 
 /// Publishes all ready layout decisions before owner discovery and transaction application.
-pub(crate) fn prepareLayout(storage: Arc<dyn RuntimeStorageHost>) -> Result<(), String> {
-    layout(storage.clone()).prepare()?;
-    crate::data::backup::CharacterPluginLayout::prepare(storage)
+pub(crate) async fn prepareLayout(storage: Arc<dyn RuntimeStorageHost>) -> Result<(), String> {
+    layout(storage.clone()).prepare().await?;
+    crate::data::backup::CharacterPluginLayout::prepare(storage).await
 }
 
 /// Prepares existing datasets through the same migration, import and replay path as incoming data.
-pub(crate) fn prepare(storage: Arc<dyn RuntimeStorageHost>) -> Vec<String> {
+pub(crate) async fn prepare(storage: Arc<dyn RuntimeStorageHost>) -> Vec<String> {
     use operit_store::PreferenceMerge::applyIndependentOperations;
     let mut errors = Vec::new();
-    if let Err(error) = prepareLayout(storage.clone()) {
+    if let Err(error) = prepareLayout(storage.clone()).await {
         errors.push(format!("preference layout: {error}"));
     }
     let schema = schema();
-    for outcome in applyIndependentOperations(storage, &schema, &[], &[], |_, _| true) {
+    for outcome in applyIndependentOperations(storage, &schema, &[], &[], |_, _| true).await {
         if let Err(error) = outcome.result {
             errors.push(format!(
                 "preference migration paths={:?}: {error}",
@@ -302,27 +301,27 @@ mod tests {
     }
 
     /// Checks sparse storage, production rendering, invalid drafts and reset on a real host.
-    #[test]
-    fn summary_prompt_round_trip_preserves_only_custom_fields() {
+    #[tokio::test]
+    async fn summary_prompt_round_trip_preserves_only_custom_fields() {
         use super::super::UserPreferencesManager::UserPreferencesManager;
         let fixture = Fixture::new();
         let open = || UserPreferencesManager::withStorage(fixture.host.clone());
-        let settings = open().getSummaryPromptSettings().unwrap();
+        let settings = open().getSummaryPromptSettings().await.unwrap();
         assert_eq!(settings.defaults, settings.current);
         let mut draft = settings.current;
         draft.globalRules = "保留用户原话".into();
         draft.sections[0].title = "任务进度".into();
         draft.sections[1].enabled = false;
         draft.sections[3].instruction = "记录关键细节".into();
-        let preview = open().previewSummaryPrompt(draft.clone()).unwrap();
-        assert_eq!(open().summaryPrompt().unwrap(), settings.defaults);
-        open().saveSummaryPrompt(draft.clone()).unwrap();
-        let saved = open().summaryPrompt().unwrap();
+        let preview = open().previewSummaryPrompt(draft.clone()).await.unwrap();
+        assert_eq!(open().summaryPrompt().await.unwrap(), settings.defaults);
+        open().saveSummaryPrompt(draft.clone()).await.unwrap();
+        let saved = open().summaryPrompt().await.unwrap();
         assert_eq!(saved, draft);
         assert_eq!(saved.instruction(false), preview);
         let store = UserPreferencesManager::store(fixture.host.clone());
         let key = stringPreferencesKey("conversation_summary_prompt");
-        let data = store.data().unwrap();
+        let data = store.data().await.unwrap();
         let sections = &data.get(&key).unwrap()["sections"];
         assert!(sections.get("progress").is_none());
         assert!(sections["core_task"].get("instruction").is_none());
@@ -330,17 +329,17 @@ mod tests {
         for section in &mut draft.sections {
             section.enabled = false;
         }
-        assert!(open().previewSummaryPrompt(draft.clone()).is_err());
-        assert!(open().saveSummaryPrompt(draft).is_err());
-        assert_eq!(open().summaryPrompt().unwrap(), saved);
-        open().saveSummaryPrompt(settings.defaults.clone()).unwrap();
-        assert!(store.data().unwrap().get(&key).is_none());
-        assert_eq!(open().summaryPrompt().unwrap(), settings.defaults);
+        assert!(open().previewSummaryPrompt(draft.clone()).await.is_err());
+        assert!(open().saveSummaryPrompt(draft).await.is_err());
+        assert_eq!(open().summaryPrompt().await.unwrap(), saved);
+        open().saveSummaryPrompt(settings.defaults.clone()).await.unwrap();
+        assert!(store.data().await.unwrap().get(&key).is_none());
+        assert_eq!(open().summaryPrompt().await.unwrap(), settings.defaults);
     }
 
     /// The top bar writes the mode independently of the editable summary template.
-    #[test]
-    fn summary_prompt_tracks_compression_mode_without_changing_the_draft() {
+    #[tokio::test]
+    async fn summary_prompt_tracks_compression_mode_without_changing_the_draft() {
         use super::super::PreferenceStorageManager::PreferenceStorageManager;
         use super::super::UserPreferencesManager::UserPreferencesManager;
         use operit_providers::chat::config::FunctionalPrompts::FunctionalPrompts;
@@ -348,9 +347,9 @@ mod tests {
         let fixture = Fixture::new();
         let preferences = UserPreferencesManager::withStorage(fixture.host.clone());
         let storage = PreferenceStorageManager::withStorage(fixture.host.clone());
-        let defaults = preferences.getSummaryPromptSettings().unwrap().defaults;
+        let defaults = preferences.getSummaryPromptSettings().await.unwrap().defaults;
         let preservation = FunctionalPrompts::dynamicSummaryPreservationInstruction(false);
-        assert_eq!(preferences.summaryPrompt().unwrap(), defaults);
+        assert_eq!(preferences.summaryPrompt().await.unwrap(), defaults);
         let mut draft = defaults.clone();
         draft.globalRules = "保留用户指定的验收条件".into();
         draft.sections[0].title = "当前状态".into();
@@ -359,40 +358,40 @@ mod tests {
         for dynamic in [true, false, true] {
             storage.setPreferences("user_preferences.preferences.json", [
                 ("dynamic_context_compression".into(), json!(dynamic)),
-            ].into()).unwrap();
-            let preview = preferences.previewSummaryPrompt(draft.clone()).unwrap();
+            ].into()).await.unwrap();
+            let preview = preferences.previewSummaryPrompt(draft.clone()).await.unwrap();
             assert_eq!(preview.matches(preservation).count(), usize::from(dynamic));
             assert!(preview.contains("【当前状态】"));
             assert!(!preview.contains(&defaults.sections[1].title));
             assert!(preview.contains(&draft.globalRules));
-            preferences.saveSummaryPrompt(draft.clone()).unwrap();
-            assert_eq!(preferences.getSummaryPromptSettings().unwrap().current, draft);
-            assert_eq!(preferences.summaryPrompt().unwrap().instruction(false), preview);
+            preferences.saveSummaryPrompt(draft.clone()).await.unwrap();
+            assert_eq!(preferences.getSummaryPromptSettings().await.unwrap().current, draft);
+            assert_eq!(preferences.summaryPrompt().await.unwrap().instruction(false), preview);
             if !dynamic {
                 assert_eq!(preview, draft.instruction(false));
             }
         }
-        preferences.saveSummaryPrompt(defaults.clone()).unwrap();
-        assert_eq!(preferences.getSummaryPromptSettings().unwrap().current, defaults);
-        assert!(preferences.summaryPrompt().unwrap().instruction(false).contains(preservation));
+        preferences.saveSummaryPrompt(defaults.clone()).await.unwrap();
+        assert_eq!(preferences.getSummaryPromptSettings().await.unwrap().current, defaults);
+        assert!(preferences.summaryPrompt().await.unwrap().instruction(false).contains(preservation));
         for mode in ["detailed", "minimal", "dynamic"] {
             storage.setPreferences("user_preferences.preferences.json", [
                 ("context_compression_mode".into(), json!(mode)),
-            ].into()).unwrap();
-            let actual = preferences.summaryPrompt().unwrap().instruction(false);
-            assert_eq!(actual, preferences.previewSummaryPrompt(defaults.clone()).unwrap());
+            ].into()).await.unwrap();
+            let actual = preferences.summaryPrompt().await.unwrap().instruction(false);
+            assert_eq!(actual, preferences.previewSummaryPrompt(defaults.clone()).await.unwrap());
             assert_eq!(actual.contains("详细保留模式"), mode == "detailed");
             assert_eq!(actual.contains("不少于3段"), mode == "minimal");
             let mut edited = defaults.clone();
             edited.sections.iter_mut().find(|s| s.id == "progress").unwrap().instruction = "自定义历程".into();
-            assert!(preferences.previewSummaryPrompt(edited).unwrap().contains("自定义历程"));
+            assert!(preferences.previewSummaryPrompt(edited).await.unwrap().contains("自定义历程"));
             assert_eq!(actual.contains(preservation), mode == "dynamic");
         }
     }
 
     /// Keeps language persistent per device while accepting historical shared language writes.
-    #[test]
-    fn app_language_stays_local_across_space_replay() {
+    #[tokio::test]
+    async fn app_language_stays_local_across_space_replay() {
         use super::super::UserPreferencesManager::UserPreferencesManager;
         use operit_store::PreferenceMerge::applyOperations;
 
@@ -402,7 +401,7 @@ mod tests {
         assert!(!schema().stores.iter().any(|store| store.path == path));
         for (device, language) in devices.iter().zip(["fr", "en"]) {
             let manager = UserPreferencesManager::languageStore(device.host.clone());
-            manager.edit(|values| values.set(&key, language)).unwrap();
+            manager.edit(|values| values.set(&key, language)).await.unwrap();
             assert!(!device
                 .host
                 .exists(RuntimeStorageLayout::RUNTIME_SYNC_DIR_PATH)
@@ -420,10 +419,11 @@ mod tests {
                 historical(path, "app_language", json!("zh"), 0, false, 11),
             ];
             applyOperations(device.host.clone(), &schema(), &[], &incoming, |_, _| true)
+                .await
                 .unwrap();
             assert_eq!(
                 UserPreferencesManager::languageStore(device.host.clone())
-                    .data()
+                    .data().await
                     .unwrap()
                     .get(&key),
                 Some(&json!(language)),
@@ -432,14 +432,14 @@ mod tests {
                 device.host.clone(),
                 RuntimeStorageLayout::RUNTIME_SYNC_DIR_PATH,
             )
-            .writeOrdinaryBytes(path, b"remote language")
+            .writeOrdinaryBytes(path, b"remote language").await
             .is_err());
         }
     }
 
     /// Upgrades existing layouts and acknowledges shared selection history without changing either device.
-    #[test]
-    fn current_chat_selection_stays_local_while_legacy_transactions_complete() {
+    #[tokio::test]
+    async fn current_chat_selection_stays_local_while_legacy_transactions_complete() {
         use operit_store::PreferencesDataStore::CoreNodeStateStore;
         use operit_store::SyncOperationStore::{SyncOperationKnowledge, SyncOperationStore};
         let path = RuntimeStorageLayout::CURRENT_CHAT_ID_PREFERENCES_PATH;
@@ -450,39 +450,39 @@ mod tests {
             // One device upgrades a v1 layout; the other starts with no layout progress.
             if index == 0 {
                 CoreNodeStateStore::newWithStorage(device.host.clone(), RuntimeStorageLayout::RUNTIME_SYNC_PREFERENCE_LAYOUT_PATH)
-                    .withSchema(1, |_, _| Ok(())).data().unwrap();
+                    .withSchema(1, |_, _| Ok(())).data().await.unwrap();
             }
             PreferencesDataStore::newWithStorage(device.host.clone(), path)
-                .edit(|values| values.set(&key, format!("local-{index}"))).unwrap();
+                .edit(|values| values.set(&key, format!("local-{index}"))).await.unwrap();
             let journal = SyncOperationStore::new(device.host.clone(), RuntimeStorageLayout::RUNTIME_SYNC_DIR_PATH);
-            originals.extend(journal.preferenceHistory().unwrap());
+            originals.extend(journal.preferenceHistory().await.unwrap());
         }
         assert_eq!(originals.len(), 2);
         for (index, device) in devices.iter().enumerate() {
             let journal = SyncOperationStore::new(device.host.clone(), RuntimeStorageLayout::RUNTIME_SYNC_DIR_PATH);
-            journal.receiveOperations(&originals).unwrap();
+            journal.receiveOperations(&originals).await.unwrap();
             let selection = CoreNodeStateStore::newWithStorage(device.host.clone(), path);
             let saved = device.host.readBytes(path).unwrap();
             assert_eq!(RuntimeStorageLayout::runtimeStorageOwnership(path).unwrap(), RuntimeStorageLayout::RuntimeStorageOwnership::CoreNode);
             assert!(operit_store::RuntimeFileSyncStore::RuntimeFileSyncStore::new(device.host.clone(), RuntimeStorageLayout::RUNTIME_SYNC_DIR_PATH)
-                .writeOrdinaryBytes(path, b"remote selection").is_err());
-            prepareLayout(device.host.clone()).unwrap();
+                .writeOrdinaryBytes(path, b"remote selection").await.is_err());
+            prepareLayout(device.host.clone()).await.unwrap();
             let declarations = schema();
-            let registry = operit_store::PreferenceMerge::registry(device.host.clone(), &declarations, [], |_, _| true).unwrap();
-            let report = registry.receive(&[]).unwrap();
+            let registry = operit_store::PreferenceMerge::registry(device.host.clone(), &declarations, [], |_, _| true).await.unwrap();
+            let report = registry.receive(&[]).await.unwrap();
             assert!(report.errors.is_empty(), "{:?}", report.errors);
             assert!(report.pending.is_empty());
             assert_eq!(report.skipped, 1);
-            assert!(prepare(device.host.clone()).is_empty());
+            assert!(prepare(device.host.clone()).await.is_empty());
             assert_eq!(device.host.readBytes(path).unwrap(), saved);
-            assert_eq!(selection.data().unwrap().get(&key), Some(&json!(format!("local-{index}"))));
-            selection.edit(|values| values.set(&key, format!("next-{index}"))).unwrap();
-            assert!(journal.publishPreferenceOutboxes().unwrap().is_empty());
-            assert_eq!(journal.preferenceHistory().unwrap().len(), originals.len());
-            assert!(registry.receive(&[]).unwrap().pending.is_empty());
-            assert!(registry.snapshots().unwrap().0.iter().all(|snapshot| snapshot.data.owner.path != path));
-            let history = journal.preferenceHistory().unwrap();
-            let receipt = journal.receipt().unwrap();
+            assert_eq!(selection.data().await.unwrap().get(&key), Some(&json!(format!("local-{index}"))));
+            selection.edit(|values| values.set(&key, format!("next-{index}"))).await.unwrap();
+            assert!(journal.publishPreferenceOutboxes().await.unwrap().is_empty());
+            assert_eq!(journal.preferenceHistory().await.unwrap().len(), originals.len());
+            assert!(registry.receive(&[]).await.unwrap().pending.is_empty());
+            assert!(registry.snapshots().await.unwrap().0.iter().all(|snapshot| snapshot.data.owner.path != path));
+            let history = journal.preferenceHistory().await.unwrap();
+            let receipt = journal.receipt().await.unwrap();
             for original in &originals {
                 assert!(history.contains(original));
                 assert!(receipt.containsSequence(&original.originDeviceId, original.sequence));
@@ -515,8 +515,8 @@ mod tests {
     }
 
     /// State upgrades and historical atomic transactions use the actual owners' same migration.
-    #[test]
-    fn catalog_migrations_commute_for_state_and_atomic_history() {
+    #[tokio::test]
+    async fn catalog_migrations_commute_for_state_and_atomic_history() {
         use operit_store::{PreferenceMerge::applyOperations, SyncOperationStore::SyncOperationStore};
 
         fn legacy_store(host: Arc<dyn RuntimeStorageHost>, path: &str) -> PreferencesDataStore {
@@ -567,36 +567,38 @@ mod tests {
                         json!([record["id"]]).to_string(),
                     );
                     values.set(&stringPreferencesKey(key), record.to_string());
-                })
+                }).await
                 .unwrap();
             let originals = SyncOperationStore::new(
                 state.host.clone(),
                 RuntimeStorageLayout::RUNTIME_SYNC_DIR_PATH,
             )
-            .preferenceHistory()
+            .preferenceHistory().await
             .unwrap();
             assert_eq!(originals.len(), 1);
             assert_eq!(originals[0].semantics, SyncOperationSemantics::Transaction);
-            let baseline = legacy.syncSnapshot().unwrap();
+            let baseline = legacy.syncSnapshot().await.unwrap();
             assert!(legacy
-                .repairSyncedSnapshot(&baseline.token().unwrap(), &baseline)
+                .repairSyncedSnapshot(&baseline.token().unwrap(), &baseline).await
                 .unwrap());
             let migrated = open(state.host.clone(), path)
                 .unwrap()
-                .syncSnapshot()
+                .syncSnapshot().await
                 .unwrap();
 
             // Both sides start at schema one; schema-zero TTS initialization is a separate step.
-            legacy_store(replay.host.clone(), path).data().unwrap();
+            legacy_store(replay.host.clone(), path).data().await.unwrap();
             open(replay.host.clone(), path)
                 .unwrap()
-                .syncSnapshot()
+                .syncSnapshot().await
                 .unwrap();
             for _ in 0..2 {
-                applyOperations(replay.host.clone(), &schema(), &[], &originals, |_, _| true).unwrap();
+                applyOperations(replay.host.clone(), &schema(), &[], &originals, |_, _| true)
+                    .await
+                    .unwrap();
                 let replayed = open(replay.host.clone(), path)
                     .unwrap()
-                    .syncSnapshot()
+                    .syncSnapshot().await
                     .unwrap();
                 assert_eq!(replayed.data, migrated.data, "{path}");
                 let business_ids = |snapshot: &operit_store::Transaction::Snapshot| snapshot.covered.iter()
@@ -609,7 +611,7 @@ mod tests {
                 replay.host.clone(),
                 RuntimeStorageLayout::RUNTIME_SYNC_DIR_PATH,
             )
-            .preferenceHistory()
+            .preferenceHistory().await
             .unwrap();
             assert_eq!(
                 history, originals,
@@ -643,8 +645,10 @@ mod tests {
             let incoming = [index_write, deletion, first.clone()];
             for _ in 0..2 {
                 for host in [state.host.clone(), replay.host.clone()] {
-                    applyOperations(host.clone(), &schema(), &[], &incoming, |_, _| true).unwrap();
-                    let data = open(host, path).unwrap().syncSnapshot().unwrap().data;
+                    applyOperations(host.clone(), &schema(), &[], &incoming, |_, _| true)
+                        .await
+                        .unwrap();
+                    let data = open(host, path).unwrap().syncSnapshot().await.unwrap().data;
                     assert!(!data.values.contains_key(key));
                     assert!(!data.values.contains_key(index));
                     assert!(data.deleted.contains(key));
@@ -654,12 +658,12 @@ mod tests {
             assert_eq!(
                 open(state.host.clone(), path)
                     .unwrap()
-                    .syncSnapshot()
+                    .syncSnapshot().await
                     .unwrap()
                     .data,
                 open(replay.host.clone(), path)
                     .unwrap()
-                    .syncSnapshot()
+                    .syncSnapshot().await
                     .unwrap()
                     .data
             );
@@ -667,8 +671,8 @@ mod tests {
     }
 
     /// An offline upgrade must not publish a newer edit over a peer's post-upgrade choice.
-    #[test]
-    fn model_tool_defaults_migrate_once_across_peers() {
+    #[tokio::test]
+    async fn model_tool_defaults_migrate_once_across_peers() {
         use operit_store::PreferenceMerge::applyOperations;
         use operit_store::SyncOperationStore::SyncOperationStore;
 
@@ -683,31 +687,33 @@ mod tests {
         let journal = SyncOperationStore::new(first.host.clone(), RuntimeStorageLayout::RUNTIME_SYNC_DIR_PATH);
         PreferencesDataStore::newWithStorage(first.host.clone(), path)
             .withSchema(10, |_, _| Ok(()))
-            .edit(|prefs| prefs.set(&key, old.clone())).unwrap();
-        let history = journal.preferenceHistory().unwrap();
+            .edit(|prefs| prefs.set(&key, old.clone())).await.unwrap();
+        let history = journal.preferenceHistory().await.unwrap();
         assert!(!history.is_empty());
         let store = ModelConfigManager::preferenceStore(first.host.clone(), path);
         let mut enabled = old.clone();
         enabled["models"][0]["capabilitiesOverride"]["toolCall"] = json!(true);
         enabled["models"][0]["requestOverride"]["supportsStructuredTools"] = json!(true);
-        assert_eq!(store.data().unwrap().get(&key), Some(&enabled));
-        assert_eq!(journal.preferenceHistory().unwrap().len(), history.len());
+        assert_eq!(store.data().await.unwrap().get(&key), Some(&enabled));
+        assert_eq!(journal.preferenceHistory().await.unwrap().len(), history.len());
 
-        let sync = |ops: &[SyncOperation]| {
-            applyOperations(second.host.clone(), &schema(), &[], ops, |_, _| true).unwrap();
+        let sync = async |ops: &[SyncOperation]| {
+            applyOperations(second.host.clone(), &schema(), &[], ops, |_, _| true)
+                .await
+                .unwrap();
         };
-        let read = || ModelConfigManager::preferenceStore(second.host.clone(), path).data().unwrap();
-        sync(&history);
-        assert_eq!(read().get(&key), Some(&enabled));
-        store.edit(|prefs| prefs.set(&key, old.clone())).unwrap();
-        sync(&journal.preferenceHistory().unwrap());
-        sync(&history);
-        assert_eq!(read().get(&key), Some(&old));
+        let read = async || ModelConfigManager::preferenceStore(second.host.clone(), path).data().await.unwrap();
+        sync(&history).await;
+        assert_eq!(read().await.get(&key), Some(&enabled));
+        store.edit(|prefs| prefs.set(&key, old.clone())).await.unwrap();
+        sync(&journal.preferenceHistory().await.unwrap()).await;
+        sync(&history).await;
+        assert_eq!(read().await.get(&key), Some(&old));
     }
 
     /// Resets the old Flutter limit once without requiring a new peer schema.
-    #[test]
-    fn provider_concurrency_default_migrates_once_across_peers() {
+    #[tokio::test]
+    async fn provider_concurrency_default_migrates_once_across_peers() {
         use operit_model::ModelConfigData::{default_deepseek_provider, ApiProviderType, ProviderProfile};
         use operit_store::PreferenceMerge::applyOperations;
         use operit_store::SyncOperationStore::SyncOperationStore;
@@ -726,38 +732,40 @@ mod tests {
             .edit(|prefs| {
                 prefs.set(&limited_key, json!(limited));
                 prefs.set(&custom_key, json!(custom));
-            })
+            }).await
             .unwrap();
         let journal = SyncOperationStore::new(first.host.clone(), RuntimeStorageLayout::RUNTIME_SYNC_DIR_PATH);
-        let sync = |ops: &[SyncOperation]| {
-            applyOperations(second.host.clone(), &schema(), &[], ops, |_, _| true).unwrap();
+        let sync = async |ops: &[SyncOperation]| {
+            applyOperations(second.host.clone(), &schema(), &[], ops, |_, _| true)
+                .await
+                .unwrap();
         };
-        sync(&journal.preferenceHistory().unwrap());
+        sync(&journal.preferenceHistory().await.unwrap()).await;
         let peer = ModelConfigManager::preferenceStore(second.host.clone(), path);
-        assert_eq!(peer.data().unwrap().get(&limited_key), Some(&json!(limited)));
+        assert_eq!(peer.data().await.unwrap().get(&limited_key), Some(&json!(limited)));
 
-        ModelConfigManager::migrateProviderConcurrencyDefault(first.host.clone()).unwrap();
+        ModelConfigManager::migrateProviderConcurrencyDefault(first.host.clone()).await.unwrap();
         let store = ModelConfigManager::preferenceStore(first.host.clone(), path);
         let mut migrated = limited.clone();
         migrated.maxConcurrentRequests = 0;
-        let local = store.data().unwrap();
+        let local = store.data().await.unwrap();
         assert_eq!(local.get(&limited_key), Some(&json!(migrated)));
         assert_eq!(local.get(&custom_key), Some(&json!(custom)));
 
-        sync(&journal.preferenceHistory().unwrap());
-        assert_eq!(peer.data().unwrap().get(&limited_key), Some(&json!(migrated)));
-        assert_eq!(peer.data().unwrap().get(&custom_key), Some(&json!(custom)));
+        sync(&journal.preferenceHistory().await.unwrap()).await;
+        assert_eq!(peer.data().await.unwrap().get(&limited_key), Some(&json!(migrated)));
+        assert_eq!(peer.data().await.unwrap().get(&custom_key), Some(&json!(custom)));
 
-        store.edit(|prefs| prefs.set(&limited_key, json!(limited))).unwrap();
-        ModelConfigManager::migrateProviderConcurrencyDefault(first.host.clone()).unwrap();
-        assert_eq!(store.data().unwrap().get(&limited_key), Some(&json!(limited)));
-        sync(&journal.preferenceHistory().unwrap());
-        assert_eq!(peer.data().unwrap().get(&limited_key), Some(&json!(limited)));
+        store.edit(|prefs| prefs.set(&limited_key, json!(limited))).await.unwrap();
+        ModelConfigManager::migrateProviderConcurrencyDefault(first.host.clone()).await.unwrap();
+        assert_eq!(store.data().await.unwrap().get(&limited_key), Some(&json!(limited)));
+        sync(&journal.preferenceHistory().await.unwrap()).await;
+        assert_eq!(peer.data().await.unwrap().get(&limited_key), Some(&json!(limited)));
     }
 
     /// Migrates released catalog files on the sender before replaying their current-version operations.
-    #[test]
-    fn owners_prepare_migrated_catalogs_before_peer_replay() {
+    #[tokio::test]
+    async fn owners_prepare_migrated_catalogs_before_peer_replay() {
         use operit_store::PreferencesDataStore::CoreNodeSecretStore;
         use operit_store::SyncOperationStore::SyncOperationStore;
         let source = Fixture::new();
@@ -791,16 +799,16 @@ mod tests {
         ] {
             CoreNodeSecretStore::newWithStorage(source.host.clone(), path)
                 .withSchema(version, |_, _| Ok(()))
-                .edit(|preferences| preferences.set(&stringPreferencesKey(key), value))
+                .edit(|preferences| preferences.set(&stringPreferencesKey(key), value)).await
                 .unwrap();
         }
-        assert!(prepare(source.host.clone()).is_empty());
+        assert!(prepare(source.host.clone()).await.is_empty());
         let models = ModelConfigManager::preferenceStore(
             source.host.clone(),
             RuntimeStorageLayout::MODEL_CONFIGS_PREFERENCES_PATH,
         );
         let mut migrated = models
-            .data()
+            .data().await
             .unwrap()
             .get(&stringPreferencesKey(&providerKey))
             .unwrap()
@@ -809,20 +817,21 @@ mod tests {
         models
             .edit(|preferences| {
                 preferences.set(&stringPreferencesKey(&providerKey), migrated.clone())
-            })
+            }).await
             .unwrap();
         let journal = SyncOperationStore::new(
             source.host.clone(),
             RuntimeStorageLayout::RUNTIME_SYNC_DIR_PATH,
         );
-        let operations = journal.preferenceHistory().unwrap();
+        let operations = journal.preferenceHistory().await.unwrap();
         let outcomes = applyIndependentOperations(
             target.host.clone(),
             &schema(),
             &[],
             &operations,
             |_, _| true,
-        );
+        )
+        .await;
         assert!(
             outcomes
                 .iter()
@@ -838,7 +847,7 @@ mod tests {
                 target.host.clone(),
                 RuntimeStorageLayout::MODEL_CONFIGS_PREFERENCES_PATH
             )
-            .data()
+            .data().await
             .unwrap()
             .get(&stringPreferencesKey(&providerKey)),
             Some(&migrated)
@@ -848,7 +857,7 @@ mod tests {
                 target.host.clone(),
                 RuntimeStorageLayout::TTS_CONFIGS_PREFERENCES_PATH
             )
-            .data()
+            .data().await
             .unwrap()
             .get(&stringPreferencesKey("tts_config_remote-tts_json"))
             .unwrap()["id"],
@@ -859,7 +868,7 @@ mod tests {
                 target.host.clone(),
                 RuntimeStorageLayout::STT_CONFIGS_PREFERENCES_PATH
             )
-            .data()
+            .data().await
             .unwrap()
             .get(&stringPreferencesKey("stt_config_remote-stt_json")),
             Some(&stt)
@@ -868,7 +877,7 @@ mod tests {
             target.host.clone(),
             RuntimeStorageLayout::RUNTIME_SYNC_DIR_PATH,
         )
-        .preferenceHistory()
+        .preferenceHistory().await
         .unwrap();
         for operation in &operations {
             assert!(
@@ -876,12 +885,12 @@ mod tests {
                 "original operation must remain immutable"
             );
         }
-        assert_eq!(journal.preferenceHistory().unwrap(), operations);
+        assert_eq!(journal.preferenceHistory().await.unwrap(), operations);
     }
 
     /// Imports historical counters locally and preserves current-version transactions on repeated delivery.
-    #[test]
-    fn upgraded_api_owner_publishes_current_counter_transactions() {
+    #[tokio::test]
+    async fn upgraded_api_owner_publishes_current_counter_transactions() {
         use super::super::ApiPreferences::ApiPreferences;
         use operit_store::PreferencesDataStore::CoreNodeStateStore;
         use operit_store::SyncOperationStore::SyncOperationStore;
@@ -891,21 +900,21 @@ mod tests {
         let counter = stringPreferencesKey("token_input_test");
         CoreNodeStateStore::newWithStorage(source.host.clone(), path)
             .withSchema(1, |_, _| Ok(()))
-            .edit(|preferences| preferences.set(&counter, "10"))
+            .edit(|preferences| preferences.set(&counter, "10")).await
             .unwrap();
-        assert!(prepare(source.host.clone()).is_empty());
+        assert!(prepare(source.host.clone()).await.is_empty());
         ApiPreferences::store(source.host.clone())
             .try_edit_result(|preferences| {
                 preferences.incrementInteger(&counter, 2)?;
                 preferences.set(&stringPreferencesKey("enable_tools"), true);
                 Ok::<(), operit_store::PreferencesDataStore::PreferencesDataStoreError>(())
-            })
+            }).await
             .unwrap();
         let operations = SyncOperationStore::new(
             source.host.clone(),
             RuntimeStorageLayout::RUNTIME_SYNC_DIR_PATH,
         )
-        .preferenceHistory()
+        .preferenceHistory().await
         .unwrap();
         assert!(operations
             .iter()
@@ -917,7 +926,8 @@ mod tests {
                 &[],
                 &operations,
                 |_, _| true,
-            );
+            )
+            .await;
             assert!(
                 outcomes
                     .iter()
@@ -928,7 +938,7 @@ mod tests {
                     .map(|outcome| &outcome.result)
                     .collect::<Vec<_>>()
             );
-            let data = ApiPreferences::store(target.host.clone()).data().unwrap();
+            let data = ApiPreferences::store(target.host.clone()).data().await.unwrap();
             assert_eq!(data.get(&counter), Some(&json!(12)));
             assert_eq!(
                 data.get(&stringPreferencesKey("enable_tools")),
@@ -938,8 +948,8 @@ mod tests {
     }
 
     /// Old business originals cannot overwrite leased topology already imported by live projection.
-    #[test]
-    fn historical_topology_is_receipted_without_replay_or_file_correction() {
+    #[tokio::test]
+    async fn historical_topology_is_receipted_without_replay_or_file_correction() {
         let fixture = Fixture::new();
         let path = format!("{}/old-peer.preferences.json", RuntimeStorageLayout::RUNTIME_SPACE_TOPOLOGY_DIR_PATH);
         let bytes = serde_json::to_vec(&json!({"__operit_preferences_schema_version":3,
@@ -948,18 +958,18 @@ mod tests {
         let operation = historical(&path, "record", json!({"nodeId":"old-peer","updatedAt":1}), 0, false, 1);
         let journal = operit_store::SyncOperationStore::SyncOperationStore::new(
             fixture.host.clone(), RuntimeStorageLayout::RUNTIME_SYNC_DIR_PATH);
-        journal.receiveOperations(std::slice::from_ref(&operation)).unwrap();
-        assert!(prepare(fixture.host.clone()).is_empty());
-        assert_eq!(journal.pendingOperationCount().unwrap(), 0);
+        journal.receiveOperations(std::slice::from_ref(&operation)).await.unwrap();
+        assert!(prepare(fixture.host.clone()).await.is_empty());
+        assert_eq!(journal.pendingOperationCount().await.unwrap(), 0);
         assert!(operit_store::SyncOperationStore::SyncOperationKnowledge::containsSequence(
-            &journal.receipt().unwrap(), &operation.originDeviceId, operation.sequence));
+            &journal.receipt().await.unwrap(), &operation.originDeviceId, operation.sequence));
         assert_eq!(fixture.host.readBytes(&path).unwrap(), bytes);
         assert!(schema().owner(&path).unwrap().is_none());
     }
 
     /// Released Space journals omitted schemaVersion and stored record as encoded JSON.
-    #[test]
-    fn historical_space_records_stay_typed_after_replay_and_reopen() {
+    #[tokio::test]
+    async fn historical_space_records_stay_typed_after_replay_and_reopen() {
         use operit_store::CoreSpaceStore::CoreSpaceStore;
         let fixture = Fixture::new();
         let record = json!({"spaceId":"old-space","spaceName":"ios-aarch64","spaceRevision":12,
@@ -987,11 +997,11 @@ mod tests {
             // Anchor the archived source before the opaque record codec upgrades it.
             let source = PreferencesDataStore::newWithStorage(fixture.host.clone(), &path)
                 .withSchema(0, |_, _| Ok(()));
-            let checkpoint = source.syncSnapshot().unwrap();
-            assert!(source.repairSyncedSnapshot(&checkpoint.token().unwrap(), &checkpoint).unwrap());
+            let checkpoint = source.syncSnapshot().await.unwrap();
+            assert!(source.repairSyncedSnapshot(&checkpoint.token().unwrap(), &checkpoint).await.unwrap());
             // Released schema-2 files could still hold the archived JSON string.
             PreferencesDataStore::newWithStorage(fixture.host.clone(), &path)
-                .withSchema(2, |_, _| Ok(())).data().unwrap();
+                .withSchema(2, |_, _| Ok(())).data().await.unwrap();
             let mut operation = historical(
                 &path,
                 "record",
@@ -1011,7 +1021,7 @@ mod tests {
             fixture.host.clone(),
             RuntimeStorageLayout::RUNTIME_SYNC_DIR_PATH,
         );
-        journal.receiveOperations(&operations).unwrap();
+        journal.receiveOperations(&operations).await.unwrap();
         for _ in 0..2 {
             let outcomes = applyIndependentOperations(
                 fixture.host.clone(),
@@ -1019,7 +1029,8 @@ mod tests {
                 &[],
                 &operations,
                 |_, _| true,
-            );
+            )
+            .await;
             assert!(
                 outcomes.iter().all(|outcome| outcome.result.is_ok()),
                 "{:?}",
@@ -1029,17 +1040,17 @@ mod tests {
                     .collect::<Vec<_>>()
             );
             assert!(outcomes.iter().all(|outcome| !outcome.skipped));
-            assert_eq!(journal.pendingOperationCount().unwrap(), 0);
-            for op in &operations { assert!(journal.preferenceHistory().unwrap().contains(op)); }
+            assert_eq!(journal.pendingOperationCount().await.unwrap(), 0);
+            for op in &operations { assert!(journal.preferenceHistory().await.unwrap().contains(op)); }
             for operation in &operations {
                 let path = operation.payload["storagePath"].as_str().unwrap();
                 let data = PreferencesDataStore::newWithStorage(fixture.host.clone(), path)
-                    .data()
+                    .data().await
                     .unwrap();
                 assert_eq!(data.get(&stringPreferencesKey("record")), Some(&record));
             }
             CoreSpaceStore::new(fixture.host.clone())
-                .initialize()
+                .initialize().await
                 .unwrap();
         }
         let journal = operit_store::SyncOperationStore::SyncOperationStore::new(
@@ -1048,20 +1059,20 @@ mod tests {
         );
         for operation in operations {
             assert!(
-                journal.preferenceHistory().unwrap().contains(&operation),
+                journal.preferenceHistory().await.unwrap().contains(&operation),
                 "original operation must remain immutable"
             );
         }
     }
 
     /// Generic string entries remain strings even when their contents happen to be valid JSON.
-    #[test]
-    fn declared_plain_string_values_are_never_guessed_as_encoded_json() {
+    #[tokio::test]
+    async fn declared_plain_string_values_are_never_guessed_as_encoded_json() {
         let fixture = Fixture::new();
         let path = &format!("{}/literal.preferences.json", RuntimeStorageLayout::CONFIG_PREFERENCES_DIR_PATH);
         PreferencesDataStore::newWithStorage(fixture.host.clone(), path)
             .withSchema(1, |_, _| Ok(()))
-            .data()
+            .data().await
             .unwrap();
         let original = json!("{\"id\":\"literal\"}");
         let operation = historical(path, "literal", original.clone(), 1, false, 1);
@@ -1080,7 +1091,8 @@ mod tests {
             &[],
             &[operation],
             |_, _| true,
-        );
+        )
+        .await;
         assert!(
             outcomes.iter().all(|outcome| outcome.result.is_ok()),
             "{:?}",
@@ -1091,7 +1103,7 @@ mod tests {
         );
         assert_eq!(
             PreferencesDataStore::newWithStorage(fixture.host.clone(), path)
-                .data()
+                .data().await
                 .unwrap()
                 .get(&stringPreferencesKey("literal")),
             Some(&original)
@@ -1099,8 +1111,8 @@ mod tests {
     }
 
     /// Converges two real storage hosts after disconnected edits, reversed pages and repeated delivery.
-    #[test]
-    fn two_hosts_converge_after_offline_counter_transactions() {
+    #[tokio::test]
+    async fn two_hosts_converge_after_offline_counter_transactions() {
         use super::super::ApiPreferences::ApiPreferences;
         use operit_store::SyncOperationStore::SyncOperationStore;
         let first = Fixture::new();
@@ -1117,29 +1129,30 @@ mod tests {
         );
         let key = stringPreferencesKey("token_input_test");
         firstStore
-            .edit(|preferences| preferences.set(&key, 10))
+            .edit(|preferences| preferences.set(&key, 10)).await
             .unwrap();
-        let baseline = firstJournal.preferenceHistory().unwrap();
+        let baseline = firstJournal.preferenceHistory().await.unwrap();
         let outcomes = applyIndependentOperations(
             second.host.clone(),
             &schema(),
             &[],
             &baseline,
             |_, _| true,
-        );
+        )
+        .await;
         assert!(outcomes.iter().all(|outcome| outcome.result.is_ok()));
         firstStore
             .edit(|preferences| {
                 preferences.incrementInteger(&key, 2).unwrap();
-            })
+            }).await
             .unwrap();
         secondStore
             .edit(|preferences| {
                 preferences.incrementInteger(&key, 3).unwrap();
-            })
+            }).await
             .unwrap();
-        let firstHistory = firstJournal.preferenceHistory().unwrap();
-        let secondHistory = secondJournal.preferenceHistory().unwrap();
+        let firstHistory = firstJournal.preferenceHistory().await.unwrap();
+        let secondHistory = secondJournal.preferenceHistory().await.unwrap();
         for (host, incoming) in [
             (first.host.clone(), secondHistory),
             (second.host.clone(), firstHistory),
@@ -1148,34 +1161,35 @@ mod tests {
                 SyncOperationStore::new(host.clone(), RuntimeStorageLayout::RUNTIME_SYNC_DIR_PATH);
             for _ in 0..2 {
                 for operation in incoming.iter().rev() {
-                    journal.receiveOperations(&[operation.clone()]).unwrap();
-                    let history = journal.preferenceHistory().unwrap();
+                    journal.receiveOperations(&[operation.clone()]).await.unwrap();
+                    let history = journal.preferenceHistory().await.unwrap();
                     let outcomes = applyIndependentOperations(
                         host.clone(),
                         &schema(),
                         &history,
                         &[operation.clone()],
                         |_, _| true,
-                    );
+                    )
+                    .await;
                     assert!(outcomes.iter().all(|outcome| outcome.result.is_ok()));
-                    journal.completeOperations(&[operation.clone()]).unwrap();
+                    journal.completeOperations(&[operation.clone()]).await.unwrap();
                 }
             }
         }
-        assert_eq!(firstStore.data().unwrap().get(&key), Some(&json!(15)));
-        assert_eq!(secondStore.data().unwrap().get(&key), Some(&json!(15)));
+        assert_eq!(firstStore.data().await.unwrap().get(&key), Some(&json!(15)));
+        assert_eq!(secondStore.data().await.unwrap().get(&key), Some(&json!(15)));
         assert_eq!(
-            firstJournal.preferenceHistory().unwrap(),
-            secondJournal.preferenceHistory().unwrap()
+            firstJournal.preferenceHistory().await.unwrap(),
+            secondJournal.preferenceHistory().await.unwrap()
         );
-        assert_eq!(firstJournal.preferenceHistory().unwrap().len(), 3);
-        assert!(firstJournal.pendingOperations().unwrap().is_empty());
-        assert!(secondJournal.pendingOperations().unwrap().is_empty());
+        assert_eq!(firstJournal.preferenceHistory().await.unwrap().len(), 3);
+        assert!(firstJournal.pendingOperations().await.unwrap().is_empty());
+        assert!(secondJournal.pendingOperations().await.unwrap().is_empty());
     }
 
     /// Background sync imports unopened preference owners without reviving retired extension settings.
-    #[test]
-    fn preparation_imports_unopened_owners_once_through_the_shared_schema() {
+    #[tokio::test]
+    async fn preparation_imports_unopened_owners_once_through_the_shared_schema() {
         let fixture = Fixture::new();
         let sidebar = operit_util::RuntimeStorageLayout::SIDEBAR_DOCK_PREFERENCES_PATH.to_owned();
         let extension = operit_store::ExtensionStore::legacySettingsPath("package", "unopened", "space").unwrap();
@@ -1187,16 +1201,16 @@ mod tests {
             .host
             .writeBytesAtomically(&extension, br#"{"settings":"{\"enabled\":true}"}"#)
             .unwrap();
-        assert_eq!(prepare(fixture.host.clone()), Vec::<String>::new());
+        assert_eq!(prepare(fixture.host.clone()).await, Vec::<String>::new());
         let journal = operit_store::SyncOperationStore::SyncOperationStore::new(
             fixture.host.clone(),
             RuntimeStorageLayout::RUNTIME_SYNC_DIR_PATH,
         );
-        let history = journal.preferenceHistory().unwrap();
+        let history = journal.preferenceHistory().await.unwrap();
         assert_eq!(history.len(), 1);
         assert_eq!(
             PreferencesDataStore::newWithStorage(fixture.host.clone(), &sidebar)
-                .data()
+                .data().await
                 .unwrap()
                 .get(&stringPreferencesKey("layout")),
             Some(&json!({"wide":true}))
@@ -1208,12 +1222,12 @@ mod tests {
             .host
             .exists(RuntimeStorageLayout::MODEL_CONFIGS_PREFERENCES_PATH)
             .unwrap());
-        assert!(prepare(fixture.host.clone()).is_empty());
-        assert_eq!(journal.preferenceHistory().unwrap(), history);
+        assert!(prepare(fixture.host.clone()).await.is_empty());
+        assert_eq!(journal.preferenceHistory().await.unwrap(), history);
     }
 
     /// Creates the three retired source paths that previously left fifteen operations pending.
-    fn retired_extension_operations(source: &Fixture) -> Vec<SyncOperation> {
+    async fn retired_extension_operations(source: &Fixture) -> Vec<SyncOperation> {
         for path in [
             RuntimeStorageLayout::PACKAGE_MANAGER_PREFERENCES_PATH.to_owned(),
             operit_store::ExtensionStore::legacySettingsPath("package", "demo", "space").unwrap(),
@@ -1225,7 +1239,7 @@ mod tests {
                 store
                     .edit(|preferences| {
                         preferences.set(&stringPreferencesKey("settings"), json!({"order":order}))
-                    })
+                    }).await
                     .unwrap();
             }
         }
@@ -1233,18 +1247,18 @@ mod tests {
             source.host.clone(),
             RuntimeStorageLayout::RUNTIME_SYNC_DIR_PATH,
         );
-        let operations = journal.preferenceHistory().unwrap();
+        let operations = journal.preferenceHistory().await.unwrap();
         assert_eq!(operations.len(), 15);
         operations
     }
 
     /// Commits the existing extension migration before retiring sources and keeps new-owner edits authoritative.
-    #[test]
-    fn layout_migrates_local_extension_settings_and_confirms_retired_history() {
+    #[tokio::test]
+    async fn layout_migrates_local_extension_settings_and_confirms_retired_history() {
         use operit_store::ExtensionStore::{ExtensionRecord, ExtensionStore};
         use operit_store::SyncOperationStore::SyncOperationStore;
         let source = Fixture::new();
-        let incoming = retired_extension_operations(&source);
+        let incoming = retired_extension_operations(&source).await;
         let target = Fixture::new();
         let recordPath = operit_store::ExtensionStore::recordPath("package", "demo", "space").unwrap();
         let settingsPath =
@@ -1277,20 +1291,20 @@ mod tests {
             target.host.clone(),
             RuntimeStorageLayout::RUNTIME_SYNC_DIR_PATH,
         );
-        journal.receiveOperations(&incoming).unwrap();
-        let mut pending = journal.pendingOperations().unwrap();
-        let mut history = journal.preferenceMergeHistory().unwrap();
+        journal.receiveOperations(&incoming).await.unwrap();
+        let mut pending = journal.pendingOperations().await.unwrap();
+        let mut history = journal.preferenceMergeHistory().await.unwrap();
         assert_eq!(
             layout(target.host.clone())
-                .prepareOperations(&mut history, &mut pending)
+                .prepareOperations(&mut history, &mut pending).await
                 .unwrap(),
             0
         );
         assert_eq!(pending.len(), 15);
-        assert_eq!(journal.pendingOperationCount().unwrap(), 15);
-        assert!(journal.preferenceHistory().unwrap().is_empty());
+        assert_eq!(journal.pendingOperationCount().await.unwrap(), 15);
+        assert!(journal.preferenceHistory().await.unwrap().is_empty());
         let extensions = ExtensionStore::new(target.host.clone());
-        let mut migrated = extensions.record("package", "demo").unwrap();
+        let mut migrated = extensions.record("package", "demo").await.unwrap();
         assert_eq!(migrated.schemaVersion, 1);
         assert_eq!(migrated.settings["order"], 7);
         assert_eq!(migrated.settings["builtin"], false);
@@ -1300,50 +1314,50 @@ mod tests {
             .unwrap());
         migrated.settings["order"] = json!(9);
         extensions
-            .setSettings("package", "demo", migrated.settings)
+            .setSettings("package", "demo", migrated.settings).await
             .unwrap();
         PreferencesDataStore::newWithStorage(source.host.clone(), settingsPath)
             .withSchema(2, |_, _| Ok(()))
             .edit(|preferences| {
                 preferences.set(&stringPreferencesKey("settings"), json!({"order":99}))
-            })
+            }).await
             .unwrap();
         let delayed = SyncOperationStore::new(
             source.host.clone(),
             RuntimeStorageLayout::RUNTIME_SYNC_DIR_PATH,
         )
-        .preferenceHistory()
+        .preferenceHistory().await
         .unwrap();
-        journal.receiveOperations(&delayed).unwrap();
-        let mut pending = journal.pendingOperations().unwrap();
+        journal.receiveOperations(&delayed).await.unwrap();
+        let mut pending = journal.pendingOperations().await.unwrap();
         assert_eq!(
             layout(target.host.clone())
-                .prepareOperations(&mut history, &mut pending)
+                .prepareOperations(&mut history, &mut pending).await
                 .unwrap(),
             0
         );
         assert_eq!(
-            extensions.record("package", "demo").unwrap().settings["order"],
+            extensions.record("package", "demo").await.unwrap().settings["order"],
             9
         );
-        assert_eq!(journal.pendingOperationCount().unwrap(), 16);
+        assert_eq!(journal.pendingOperationCount().await.unwrap(), 16);
         assert!(pending.iter().any(|op|op.payload["settings"] == json!(99) || op.payload["value"]["order"] == 99));
         let declarations = schema();
-        let registry = operit_store::PreferenceMerge::registry(target.host.clone(), &declarations, [], |_, _| true).unwrap();
-        let report = registry.receive(&[]).unwrap();
+        let registry = operit_store::PreferenceMerge::registry(target.host.clone(), &declarations, [], |_, _| true).await.unwrap();
+        let report = registry.receive(&[]).await.unwrap();
         assert!(report.errors.is_empty(), "{:?}", report.errors);
         assert!(report.pending.is_empty());
         assert_eq!(report.skipped, 16);
-        assert_eq!(extensions.record("package", "demo").unwrap().settings["order"], 9);
-        assert_eq!(journal.preferenceHistory().unwrap().len(), 16);
+        assert_eq!(extensions.record("package", "demo").await.unwrap().settings["order"], 9);
+        assert_eq!(journal.preferenceHistory().await.unwrap().len(), 16);
     }
 
     /// Failed business migration leaves the layout uncommitted and preserves all received originals.
-    #[test]
-    fn failed_extension_layout_preserves_pending_until_business_migration_succeeds() {
+    #[tokio::test]
+    async fn failed_extension_layout_preserves_pending_until_business_migration_succeeds() {
         use operit_store::SyncOperationStore::SyncOperationStore;
         let source = Fixture::new();
-        let incoming = retired_extension_operations(&source);
+        let incoming = retired_extension_operations(&source).await;
         let target = Fixture::new();
         let broken = &format!("{}/package-{}.json", operit_store::ExtensionStore::SPACE_EXTENSION_RECORDS, "a".repeat(64));
         target
@@ -1354,15 +1368,15 @@ mod tests {
             target.host.clone(),
             RuntimeStorageLayout::RUNTIME_SYNC_DIR_PATH,
         );
-        journal.receiveOperations(&incoming).unwrap();
-        let mut pending = journal.pendingOperations().unwrap();
+        journal.receiveOperations(&incoming).await.unwrap();
+        let mut pending = journal.pendingOperations().await.unwrap();
         let before = pending.clone();
         let mut history = Vec::new();
         assert!(layout(target.host.clone())
-            .prepareOperations(&mut history, &mut pending)
+            .prepareOperations(&mut history, &mut pending).await
             .is_err());
         assert_eq!(pending, before);
-        assert_eq!(journal.pendingOperationCount().unwrap(), 15);
+        assert_eq!(journal.pendingOperationCount().await.unwrap(), 15);
         assert!(!target
             .host
             .exists(RuntimeStorageLayout::RUNTIME_SYNC_PREFERENCE_LAYOUT_PATH)
@@ -1370,17 +1384,17 @@ mod tests {
         target.host.delete(broken, false).unwrap();
         assert_eq!(
             layout(target.host.clone())
-                .prepareOperations(&mut history, &mut pending)
+                .prepareOperations(&mut history, &mut pending).await
                 .unwrap(),
             0
         );
-        assert_eq!(journal.pendingOperationCount().unwrap(), 15);
-        assert_eq!(journal.pendingOperations().unwrap(), before);
-        assert!(journal.preferenceHistory().unwrap().is_empty());
+        assert_eq!(journal.pendingOperationCount().await.unwrap(), 15);
+        assert_eq!(journal.pendingOperations().await.unwrap(), before);
+        assert!(journal.preferenceHistory().await.unwrap().is_empty());
     }
     /// The production theme owner retains collection absence through migration and correction.
-    #[test]
-    fn theme_collection_migration_and_correction_preserve_late_history_priority() {
+    #[tokio::test]
+    async fn theme_collection_migration_and_correction_preserve_late_history_priority() {
         use operit_store::{PreferenceMerge::applyOperations, Transaction};
         use super::super::UserPreferencesManager::UserPreferencesManager;
         let source = Fixture::new();
@@ -1395,33 +1409,39 @@ mod tests {
             merge: StoragePreferencesMergeDescriptor {version:1,catalog:None,references:vec![],projection:None},
         }] };
         let original = historical(path,"theme_configs",json!([record("kept")]),2,false,50);
-        applyOperations(source.host.clone(),&old_schema,&[],&[original],|_,_|true).unwrap();
+        applyOperations(source.host.clone(),&old_schema,&[],&[original],|_,_|true)
+            .await
+            .unwrap();
         let old = PreferencesDataStore::newWithStorage(source.host.clone(),path).withSchema(2,|_,_|Ok(()));
-        let checkpoint = old.syncSnapshot().unwrap();
-        assert!(old.repairSyncedSnapshot(&checkpoint.token().unwrap(),&checkpoint).unwrap());
+        let checkpoint = old.syncSnapshot().await.unwrap();
+        assert!(old.repairSyncedSnapshot(&checkpoint.token().unwrap(),&checkpoint).await.unwrap());
         let source_store = UserPreferencesManager::store(source.host.clone());
-        source_store.prepareSync().unwrap();
-        applyOperations(source.host.clone(),&schema(),&[],&[],|_,_|true).unwrap();
-        let authority = source_store.syncSnapshot().unwrap();
+        source_store.prepareSync().await.unwrap();
+        applyOperations(source.host.clone(),&schema(),&[],&[],|_,_|true)
+            .await
+            .unwrap();
+        let authority = source_store.syncSnapshot().await.unwrap();
         // Preserve source context before installing the authority's canonical correction.
         let target_source = (old_schema.stores[0].open)(target.host.clone(), path);
-        assert!(target_source.repairSyncedSnapshot(&target_source.syncSnapshot().unwrap().token().unwrap(), &checkpoint).unwrap());
+        assert!(target_source.repairSyncedSnapshot(&target_source.syncSnapshot().await.unwrap().token().unwrap(), &checkpoint).await.unwrap());
         let target_store = UserPreferencesManager::store(target.host.clone());
-        target_store.prepareSync().unwrap();
-        assert!(target_store.repairSyncedSnapshot(&target_store.syncSnapshot().unwrap().token().unwrap(),&authority).unwrap());
+        target_store.prepareSync().await.unwrap();
+        assert!(target_store.repairSyncedSnapshot(&target_store.syncSnapshot().await.unwrap().token().unwrap(),&authority).await.unwrap());
         for revision in [40,60] {
             let incoming = historical(path,"theme_configs",json!([record("kept"),record("unseen")]),2,false,revision);
             for host in [source.host.clone(),target.host.clone()] {
-                applyOperations(host,&schema(),&[],&[incoming.clone()],|_,_|true).unwrap();
+                applyOperations(host,&schema(),&[],&[incoming.clone()],|_,_|true)
+                    .await
+                    .unwrap();
             }
-            assert_eq!(target_store.data().unwrap().contains(&stringPreferencesKey("theme_config_unseen")),revision == 60);
-            assert_eq!(source_store.syncSnapshot().unwrap().data,target_store.syncSnapshot().unwrap().data);
+            assert_eq!(target_store.data().await.unwrap().contains(&stringPreferencesKey("theme_config_unseen")),revision == 60);
+            assert_eq!(source_store.syncSnapshot().await.unwrap().data,target_store.syncSnapshot().await.unwrap().data);
         }
         assert_eq!(authority.data.revision,checkpoint.data.revision);
         assert!(checkpoint.covered.is_subset(&authority.covered));
         assert_eq!(authority.covered.difference(&checkpoint.covered).count(), 1);
         assert!(authority.covered.difference(&checkpoint.covered).all(|id| id.starts_with("~init:")));
-        assert!(Transaction::compare(&source_store.syncSnapshot().unwrap(),&target_store.syncSnapshot().unwrap()).unwrap().is_none());
+        assert!(Transaction::compare(&source_store.syncSnapshot().await.unwrap(),&target_store.syncSnapshot().await.unwrap()).unwrap().is_none());
     }
 
 }

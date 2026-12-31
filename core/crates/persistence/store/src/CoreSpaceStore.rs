@@ -1,3 +1,5 @@
+use std::future::Future;
+use std::pin::Pin;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -160,14 +162,17 @@ impl CompactTopologyV1 {
     }
 }
 
+type RecordWrite<'a> = Pin<Box<dyn Future<Output = Result<(), PreferencesDataStoreError>> + Send + 'a>>;
+
 /// Persists Space membership as one synchronized preferences entity per CoreNode.
 #[derive(Clone)]
 pub struct CoreSpaceStore {
     storage: Arc<dyn RuntimeStorageHost>,
     recordSyncOperations: bool,
     recordStoreFn: fn(Arc<dyn RuntimeStorageHost>, String) -> PreferencesDataStore,
-    replaceRecordFn: fn(&PreferencesDataStore, Preferences) -> Result<(), PreferencesDataStoreError>,
-    importTopologyFn: fn(&PreferencesDataStore, &'static str, serde_json::Value) -> Result<(), PreferencesDataStoreError>,
+    initializeRecordFn: for<'a> fn(&'a PreferencesDataStore, serde_json::Value) -> RecordWrite<'a>,
+    replaceRecordFn: for<'a> fn(&'a PreferencesDataStore, Preferences) -> RecordWrite<'a>,
+    importTopologyFn: for<'a> fn(&'a PreferencesDataStore, &'static str, serde_json::Value) -> RecordWrite<'a>,
 }
 
 impl CoreSpaceStore {
@@ -176,8 +181,9 @@ impl CoreSpaceStore {
         Self { storage, recordSyncOperations: true,
             recordStoreFn: |storage, path| PreferencesDataStore::newWithStorage(storage, path)
                 .withSchema(CORE_SPACE_RECORD_VERSION, Self::migrateRecord),
-            replaceRecordFn: PreferencesDataStore::replaceWithScope::<false>,
-            importTopologyFn: Self::importTopologyWithScope::<false> }
+            initializeRecordFn: |store, record| Box::pin(Self::initializeRecordWithScope::<false>(store, record)),
+            replaceRecordFn: |store, preferences| Box::pin(store.replaceWithScope::<false>(preferences)),
+            importTopologyFn: |store, key, value| Box::pin(Self::importTopologyWithScope::<false>(store, key, value)) }
     }
 
     /// Keeps an endpoint's membership/profile projection without making it a
@@ -187,20 +193,21 @@ impl CoreSpaceStore {
         Self { storage, recordSyncOperations: false,
             recordStoreFn: |storage, path| (*CoreNodeStateStore::newWithStorage(storage, path)
                 .withSchema(CORE_SPACE_RECORD_VERSION, Self::migrateRecord)).clone(),
-            replaceRecordFn: PreferencesDataStore::replaceWithScope::<true>,
-            importTopologyFn: Self::importTopologyWithScope::<true> }
+            initializeRecordFn: |store, record| Box::pin(Self::initializeRecordWithScope::<true>(store, record)),
+            replaceRecordFn: |store, preferences| Box::pin(store.replaceWithScope::<true>(preferences)),
+            importTopologyFn: |store, key, value| Box::pin(Self::importTopologyWithScope::<true>(store, key, value)) }
     }
 
     /// Creates the local singleton Space membership and returns the converged state.
-    pub fn initialize(&self) -> Result<CoreSpace, String> {
-        self.initializeNamed(defaultSpaceName())
+    pub async fn initialize(&self) -> Result<CoreSpace, String> {
+        self.initializeNamed(defaultSpaceName()).await
     }
 
     /// Creates the local singleton Space with an explicit initial display name.
     #[allow(non_snake_case)]
-    pub fn initializeNamed(&self, initialSpaceName: String) -> Result<CoreSpace, String> {
+    pub async fn initializeNamed(&self, initialSpaceName: String) -> Result<CoreSpace, String> {
         validateSpaceName(&initialSpaceName)?;
-        let identity = CoreNodeIdentityStore::new(self.storage.clone()).initialize()?;
+        let identity = CoreNodeIdentityStore::new(self.storage.clone()).initialize().await?;
         let records = self.memberRecords()?;
         if records.contains_key(&identity.nodeId) {
             return coreSpaceFromRecords(records, &identity.nodeId);
@@ -214,23 +221,32 @@ impl CoreSpaceStore {
             joinedAt: now,
             updatedAt: now,
         };
-        self.writeMemberRecord(&record)?;
+        let store = self.recordStore(format!("{RUNTIME_SPACE_MEMBERS_DIR_PATH}/{}.preferences.json", record.nodeId));
+        (self.initializeRecordFn)(&store, serde_json::to_value(&record).map_err(|error| error.to_string())?)
+            .await.map_err(|error| error.to_string())?;
         coreSpaceFromRecords(self.memberRecords()?, &record.nodeId)
     }
 
     /// Returns the current converged Space membership.
     pub fn space(&self) -> Result<CoreSpace, String> {
-        let identity = CoreNodeIdentityStore::new(self.storage.clone()).initialize()?;
+        let identity = CoreNodeIdentityStore::new(self.storage.clone()).identity()?;
         coreSpaceFromRecords(self.memberRecords()?, &identity.nodeId)
     }
 
-    /// Reads the local Space identity without enumerating other members during authorization.
-    pub fn initializeSpaceId(&self) -> Result<String, String> {
-        let identity = CoreNodeIdentityStore::new(self.storage.clone()).initialize()?;
+    /// Initializes membership when needed and returns the local Space identifier.
+    pub async fn initializeSpaceId(&self) -> Result<String, String> {
+        let identity = CoreNodeIdentityStore::new(self.storage.clone()).initialize().await?;
         let path = format!("{RUNTIME_SPACE_MEMBERS_DIR_PATH}/{}.preferences.json", identity.nodeId);
-        if !self.storage.exists(&path).map_err(|error|error.to_string())? {
-            return self.initialize().map(|space| space.spaceId);
+        if !self.storage.exists(&path).map_err(|error| error.to_string())? {
+            return self.initialize().await.map(|space| space.spaceId);
         }
+        self.spaceId()
+    }
+
+    /// Reads the local Space identity without enumerating other members during authorization.
+    pub fn spaceId(&self) -> Result<String, String> {
+        let identity = CoreNodeIdentityStore::new(self.storage.clone()).identity()?;
+        let path = format!("{RUNTIME_SPACE_MEMBERS_DIR_PATH}/{}.preferences.json", identity.nodeId);
         let record = self.readRecord::<CoreSpaceMemberRecord>(&path)?;
         validateMemberRecord(&record)?;
         if record.nodeId != identity.nodeId { return Err("record node id does not match its file".into()); }
@@ -238,21 +254,23 @@ impl CoreSpaceStore {
     }
 
     /// Joins an explicitly selected peer Space while preserving the peer identity.
-    pub fn merge(&self, peerSpace: CoreSpace) -> Result<CoreSpace, String> {
+    pub async fn merge(&self, peerSpace: CoreSpace) -> Result<CoreSpace, String> {
+        validateCoreSpace(&peerSpace)?;
+        self.initialize().await?;
         let merged = self.mergedProjection(peerSpace)?;
         self.writeSpaceProjection(
             merged.spaceId,
             merged.spaceName,
             merged.spaceRevision,
             merged.members.into_iter().collect(),
-        )
+        ).await
     }
 
     /// Builds the exact membership projection proposed by joining the current Space to one peer.
     #[allow(non_snake_case)]
     pub fn mergedProjection(&self, peerSpace: CoreSpace) -> Result<CoreSpace, String> {
         validateCoreSpace(&peerSpace)?;
-        let localSpace = self.initialize()?;
+        let localSpace = self.space()?;
         Ok(CoreSpace {
             spaceId: peerSpace.spaceId,
             spaceName: peerSpace.spaceName,
@@ -266,15 +284,15 @@ impl CoreSpaceStore {
     }
 
     /// Adopts a joined Space projection produced by an explicit pairing workflow.
-    pub fn adopt(&self, joinedSpace: CoreSpace) -> Result<CoreSpace, String> {
-        self.adoptAt(joinedSpace, currentTimeMillis())
+    pub async fn adopt(&self, joinedSpace: CoreSpace) -> Result<CoreSpace, String> {
+        self.adoptAt(joinedSpace, currentTimeMillis()).await
     }
 
     /// A claimed admission supplies a stable timestamp across partial retries.
     #[allow(non_snake_case)]
-    pub fn adoptAt(&self, joinedSpace: CoreSpace, timestamp: i64) -> Result<CoreSpace, String> {
+    pub async fn adoptAt(&self, joinedSpace: CoreSpace, timestamp: i64) -> Result<CoreSpace, String> {
         validateCoreSpace(&joinedSpace)?;
-        let localSpace = self.initialize()?;
+        let localSpace = self.initialize().await?;
         if joinedSpace.spaceRevision < localSpace.spaceRevision {
             return Err(format!(
                 "joined device space revision is older: local={}, incoming={}",
@@ -298,12 +316,12 @@ impl CoreSpaceStore {
             joinedSpace.spaceRevision,
             members,
             timestamp,
-        )
+        ).await
     }
 
     /// Records the Space projection announced by one directly paired device.
     #[allow(non_snake_case)]
-    pub fn observePairedDeviceSpace(
+    pub async fn observePairedDeviceSpace(
         &self,
         pairedNodeId: String,
         pairedSpace: CoreSpace,
@@ -318,7 +336,7 @@ impl CoreSpaceStore {
             return Err("Paired device is not a member of its announced device space".to_string());
         }
 
-        let localSpace = self.initialize()?;
+        let localSpace = self.initialize().await?;
         let records = self.memberRecords()?;
         if let Some(currentPeerRecord) = records.get(&pairedNodeId) {
             if pairedSpace.spaceRevision < currentPeerRecord.spaceRevision {
@@ -353,7 +371,7 @@ impl CoreSpaceStore {
                 pairedSpace.spaceName,
                 pairedSpace.spaceRevision,
                 members,
-            );
+            ).await;
         }
 
         let now = currentTimeMillis();
@@ -373,15 +391,15 @@ impl CoreSpaceStore {
             .map(|existing| existing.hasSameMembershipAs(&record))
             .unwrap_or(false)
         {
-            self.writeMemberRecord(&record)?;
+            self.writeMemberRecord(&record).await?;
         }
         self.space()
     }
 
     /// Renames the current Space and advances its synchronized identity revision.
-    pub fn rename(&self, spaceName: String) -> Result<CoreSpace, String> {
+    pub async fn rename(&self, spaceName: String) -> Result<CoreSpace, String> {
         validateSpaceName(&spaceName)?;
-        let localSpace = self.initialize()?;
+        let localSpace = self.initialize().await?;
         let nextRevision = localSpace
             .spaceRevision
             .checked_add(1)
@@ -391,12 +409,12 @@ impl CoreSpaceStore {
             spaceName,
             nextRevision,
             localSpace.members.into_iter().collect(),
-        )
+        ).await
     }
 
     /// Leaves the current device space and creates a new single-device space.
-    pub fn leave(&self) -> Result<CoreSpace, String> {
-        let identity = CoreNodeIdentityStore::new(self.storage.clone()).initialize()?;
+    pub async fn leave(&self) -> Result<CoreSpace, String> {
+        let identity = CoreNodeIdentityStore::new(self.storage.clone()).initialize().await?;
         // Only the local files are useful here. Neither a malformed peer nor
         // a missing profile may stop an explicit local exit.
         let memberPath = format!("{RUNTIME_SPACE_MEMBERS_DIR_PATH}/{}.preferences.json", identity.nodeId);
@@ -423,9 +441,9 @@ impl CoreSpaceStore {
         // Discard the old local record without requiring its bytes or schema
         // to be readable. Commit the exit before touching other devices.
         CoreNodeStateStore::newWithStorage(self.storage.clone(), memberPath.clone())
-            .delete().map_err(|error| error.to_string())?;
-        self.writeMemberRecord(&member)?;
-        if let Err(error) = self.writeDeviceProfile(&profile) {
+            .delete().await.map_err(|error| error.to_string())?;
+        self.writeMemberRecord(&member).await?;
+        if let Err(error) = self.writeDeviceProfile(&profile).await {
             operit_util::AppLogger::AppLogger::w("CoreSpaceStore", &format!("Exit Space: local profile: {error}"));
         }
         for directory in [RUNTIME_SPACE_MEMBERS_DIR_PATH, RUNTIME_SPACE_TOPOLOGY_DIR_PATH,
@@ -442,7 +460,7 @@ impl CoreSpaceStore {
                     || !Self::ownsPreferencePath(&entry.path) {
                     continue;
                 }
-                if let Err(error) = CoreNodeStateStore::newWithStorage(self.storage.clone(), entry.path.clone()).delete() {
+                if let Err(error) = CoreNodeStateStore::newWithStorage(self.storage.clone(), entry.path.clone()).delete().await {
                     operit_util::AppLogger::AppLogger::w("CoreSpaceStore", &format!("Exit Space: delete {}: {error}", entry.path));
                 }
             }
@@ -457,7 +475,7 @@ impl CoreSpaceStore {
 
     /// A non-replicating endpoint caches only the current membership projection.
     /// Full Core history and journals are never pruned by this operation.
-    pub fn pruneNodeLocalProjection(&self) -> Result<(), String> {
+    pub async fn pruneNodeLocalProjection(&self) -> Result<(), String> {
         if self.recordSyncOperations { return Ok(()); }
         let spaceId = self.space()?.spaceId;
         // Profiles imported ahead of an admission have no membership record
@@ -470,7 +488,7 @@ impl CoreSpaceStore {
             for directory in [RUNTIME_SPACE_DEVICE_PROFILES_DIR_PATH, RUNTIME_SPACE_TOPOLOGY_DIR_PATH, RUNTIME_SPACE_MEMBERS_DIR_PATH] {
                 let path = format!("{directory}/{node}.preferences.json");
                 CoreNodeStateStore::newWithStorage(self.storage.clone(), path)
-                    .delete().map_err(|e| e.to_string())?;
+                    .delete().await.map_err(|e| e.to_string())?;
             }
         }
         Ok(())
@@ -498,13 +516,13 @@ impl CoreSpaceStore {
     /// republished at an advanced revision. The caller owns the matching
     /// NetworkControl policy removal and pairing revocation.
     #[allow(non_snake_case)]
-    pub fn removeRemoteMember(&self, nodeId: String) -> Result<CoreSpace, String> {
+    pub async fn removeRemoteMember(&self, nodeId: String) -> Result<CoreSpace, String> {
         validateNodeId(&nodeId)?;
-        let identity = CoreNodeIdentityStore::new(self.storage.clone()).initialize()?;
+        let identity = CoreNodeIdentityStore::new(self.storage.clone()).initialize().await?;
         if nodeId == identity.nodeId {
             return Err("current device must use leave instead of removing itself".to_string());
         }
-        let space = self.initialize()?;
+        let space = self.initialize().await?;
         if !space.members.iter().any(|member| member == &nodeId) {
             return self.space();
         }
@@ -518,13 +536,13 @@ impl CoreSpaceStore {
             for directory in [RUNTIME_SPACE_DEVICE_PROFILES_DIR_PATH, RUNTIME_SPACE_TOPOLOGY_DIR_PATH] {
                 CoreNodeStateStore::newWithStorage(self.storage.clone(),
                     format!("{directory}/{nodeId}.preferences.json"))
-                    .delete().map_err(|error| error.to_string())?;
+                    .delete().await.map_err(|error| error.to_string())?;
             }
             self.writeSpaceProjection(space.spaceId, space.spaceName, nextRevision,
-                space.members.into_iter().filter(|member| member != &nodeId).collect())?;
+                space.members.into_iter().filter(|member| member != &nodeId).collect()).await?;
             CoreNodeStateStore::newWithStorage(self.storage.clone(),
                 format!("{RUNTIME_SPACE_MEMBERS_DIR_PATH}/{nodeId}.preferences.json"))
-                .delete().map_err(|error| error.to_string())?;
+                .delete().await.map_err(|error| error.to_string())?;
             return self.space();
         }
         let displayName = self
@@ -540,7 +558,7 @@ impl CoreSpaceStore {
             nodeId: nodeId.clone(),
             joinedAt: now,
             updatedAt: now,
-        })?;
+        }).await?;
         let nextRevision = space
             .spaceRevision
             .checked_add(1)
@@ -554,7 +572,7 @@ impl CoreSpaceStore {
                 .into_iter()
                 .filter(|member| member != &nodeId)
                 .collect(),
-        )
+        ).await
     }
 
     /// Rewrites one remote participant's membership record to match the policy
@@ -564,13 +582,13 @@ impl CoreSpaceStore {
     /// Space. Idempotent for already aligned records. The local device never
     /// aligns through here: its own membership is retired explicitly.
     #[allow(non_snake_case)]
-    pub fn alignRemoteMemberRecord(&self, nodeId: String, member: bool) -> Result<CoreSpace, String> {
+    pub async fn alignRemoteMemberRecord(&self, nodeId: String, member: bool) -> Result<CoreSpace, String> {
         validateNodeId(&nodeId)?;
-        let identity = CoreNodeIdentityStore::new(self.storage.clone()).initialize()?;
+        let identity = CoreNodeIdentityStore::new(self.storage.clone()).initialize().await?;
         if nodeId == identity.nodeId {
             return Err("current device membership is retired by leave, not record alignment".to_string());
         }
-        let space = self.initialize()?;
+        let space = self.initialize().await?;
         let hasRecord = self.memberRecords()?.get(&nodeId)
             .map(|record| record.spaceId == space.spaceId)
             .unwrap_or(false);
@@ -591,14 +609,14 @@ impl CoreSpaceStore {
                 nodeId: nodeId.clone(),
                 joinedAt: now,
                 updatedAt: now,
-            })?;
+            }).await?;
             let revision = space.spaceRevision.checked_add(1)
                 .ok_or_else(|| "Device space revision overflow".to_string())?;
             let mut members: std::collections::BTreeSet<String> = space.members.into_iter().collect();
             members.insert(nodeId);
-            self.writeSpaceProjection(space.spaceId, space.spaceName, revision, members)
+            self.writeSpaceProjection(space.spaceId, space.spaceName, revision, members).await
         } else {
-            self.removeRemoteMember(nodeId)
+            self.removeRemoteMember(nodeId).await
         }
     }
 
@@ -607,7 +625,7 @@ impl CoreSpaceStore {
     /// matching NetworkControl admission separately; this method owns only the
     /// converged membership and presentation records.
     #[allow(non_snake_case)]
-    pub fn admitRemoteMember(
+    pub async fn admitRemoteMember(
         &self,
         nodeId: String,
         displayName: String,
@@ -620,7 +638,7 @@ impl CoreSpaceStore {
         validateDeviceProfileField("platform", &platform)?;
         validateDeviceProfileField("model", &model)?;
         validateDeviceProfileField("core version", &coreVersion)?;
-        let space = self.initialize()?;
+        let space = self.initialize().await?;
         let profile = CoreSpaceDeviceProfile {
             protocolVersion: None,
             nodeId: nodeId.clone(),
@@ -632,7 +650,7 @@ impl CoreSpaceStore {
             pairingIncarnation: None,
             updatedAt: currentTimeMillis(),
         };
-        self.writeDeviceProfile(&profile)?;
+        self.writeDeviceProfile(&profile).await?;
         if space.members.iter().any(|member| member == &nodeId) {
             return self.space();
         }
@@ -649,17 +667,17 @@ impl CoreSpaceStore {
                 .into_iter()
                 .chain(std::iter::once(nodeId))
                 .collect(),
-        )
+        ).await
     }
 
     /// Refreshes protocol identity without treating software releases as compatibility changes.
-    pub fn writeLocalProtocol(&self, version: u32) -> Result<(), String> {
-        let identity = CoreNodeIdentityStore::new(self.storage.clone()).initialize()?;
+    pub async fn writeLocalProtocol(&self, version: u32) -> Result<(), String> {
+        let identity = CoreNodeIdentityStore::new(self.storage.clone()).initialize().await?;
         if let Some(mut profile) = self.deviceProfiles()?.remove(&identity.nodeId) {
             if profile.protocolVersion != Some(version) {
                 profile.protocolVersion = Some(version);
                 profile.updatedAt = currentTimeMillis().max(profile.updatedAt.saturating_add(1));
-                self.importDeviceProfiles(vec![profile])?;
+                self.importDeviceProfiles(vec![profile]).await?;
             }
         }
         Ok(())
@@ -667,7 +685,7 @@ impl CoreSpaceStore {
 
     /// Publishes the current device presentation as synchronized device-space metadata.
     #[allow(non_snake_case)]
-    pub fn writeLocalDeviceProfile(
+    pub async fn writeLocalDeviceProfile(
         &self,
         displayName: String,
         platform: String,
@@ -679,15 +697,15 @@ impl CoreSpaceStore {
         validateDeviceProfileField("platform", &platform)?;
         validateDeviceProfileField("model", &model)?;
         validateDeviceProfileField("core version", &coreVersion)?;
-        let initialSpace = self.initializeNamed(displayName.clone())?;
+        let initialSpace = self.initializeNamed(displayName.clone()).await?;
         if initialSpace.spaceRevision == 1
             && initialSpace.members.len() == 1
             && initialSpace.spaceName == defaultSpaceName()
             && initialSpace.spaceName != displayName
         {
-            self.rename(displayName.clone())?;
+            self.rename(displayName.clone()).await?;
         }
-        let identity = CoreNodeIdentityStore::new(self.storage.clone()).initialize()?;
+        let identity = CoreNodeIdentityStore::new(self.storage.clone()).initialize().await?;
         let profiles = self.deviceProfiles()?;
         let profile = match profiles.get(&identity.nodeId) {
             Some(profile)
@@ -722,18 +740,18 @@ impl CoreSpaceStore {
                 updatedAt: currentTimeMillis(),
             },
         };
-        self.writeDeviceProfile(&profile)?;
+        self.writeDeviceProfile(&profile).await?;
         Ok(profile)
     }
 
     /// Publishes the configured user name owned by the current device identity.
     #[allow(non_snake_case)]
-    pub fn writeLocalDeviceUserName(
+    pub async fn writeLocalDeviceUserName(
         &self,
         userName: String,
     ) -> Result<CoreSpaceDeviceProfile, String> {
         validateDeviceUserName(&userName)?;
-        let identity = CoreNodeIdentityStore::new(self.storage.clone()).initialize()?;
+        let identity = CoreNodeIdentityStore::new(self.storage.clone()).initialize().await?;
         let mut profile = self
             .deviceProfiles()?
             .remove(&identity.nodeId)
@@ -743,7 +761,7 @@ impl CoreSpaceStore {
         }
         profile.userName = userName;
         profile.updatedAt = currentTimeMillis();
-        self.writeDeviceProfile(&profile)?;
+        self.writeDeviceProfile(&profile).await?;
         Ok(profile)
     }
 
@@ -799,7 +817,7 @@ impl CoreSpaceStore {
 
     /// Imports synchronized device presentations carried by the Space control protocol.
     #[allow(non_snake_case)]
-    pub fn importDeviceProfiles(
+    pub async fn importDeviceProfiles(
         &self,
         profiles: Vec<CoreSpaceDeviceProfile>,
     ) -> Result<(), String> {
@@ -809,20 +827,20 @@ impl CoreSpaceStore {
             if existing.get(&profile.nodeId).is_some_and(|current| current.updatedAt >= profile.updatedAt) {
                 continue;
             }
-            self.writeDeviceProfile(&profile)?;
+            self.writeDeviceProfile(&profile).await?;
         }
         Ok(())
     }
 
     /// Publishes the current device availability as synchronized device-space metadata.
     #[allow(non_snake_case)]
-    pub fn writeLocalDevicePresence(
+    pub async fn writeLocalDevicePresence(
         &self,
         active: bool,
         baseUrl: String,
         version: String,
     ) -> Result<CoreSpaceDevicePresence, String> {
-        let identity = CoreNodeIdentityStore::new(self.storage.clone()).initialize()?;
+        let identity = CoreNodeIdentityStore::new(self.storage.clone()).initialize().await?;
         let presence = CoreSpaceDevicePresence {
             nodeId: identity.nodeId,
             active,
@@ -830,17 +848,17 @@ impl CoreSpaceStore {
             version,
             updatedAt: currentTimeMillis(),
         };
-        self.writeDevicePresence(&presence)?;
+        self.writeDevicePresence(&presence).await?;
         Ok(presence)
     }
 
     /// Imports one observed device availability announcement into synchronized metadata.
     #[allow(non_snake_case)]
-    pub fn writeObservedDevicePresence(
+    pub async fn writeObservedDevicePresence(
         &self,
         presence: CoreSpaceDevicePresence,
     ) -> Result<(), String> {
-        self.writeDevicePresence(&presence)
+        self.writeDevicePresence(&presence).await
     }
 
     /// Reads every synchronized device availability announcement visible to this CoreNode.
@@ -851,8 +869,8 @@ impl CoreSpaceStore {
 
     /// Replaces the local CoreNode topology announcement from the active Peer Link registry.
     #[allow(non_snake_case)]
-    pub fn setDirectPeers(&self, peerNodeIds: Vec<String>) -> Result<(), String> {
-        let identity = CoreNodeIdentityStore::new(self.storage.clone()).initialize()?;
+    pub async fn setDirectPeers(&self, peerNodeIds: Vec<String>) -> Result<(), String> {
+        let identity = CoreNodeIdentityStore::new(self.storage.clone()).initialize().await?;
         let peerSet = peerNodeIds.into_iter().collect::<BTreeSet<_>>();
         for peerNodeId in &peerSet {
             validateNodeId(peerNodeId)?;
@@ -880,17 +898,17 @@ impl CoreSpaceStore {
             automaticPeers: Vec::new(),
             dialHints: BTreeMap::new(),
             updatedAt: currentTimeMillis(),
-        })
+        }).await
     }
 
     /// Publishes the newest locally measured quality for one active direct Peer Link.
     #[allow(non_snake_case)]
-    pub fn publishLocalLinkAdvertisement(
+    pub async fn publishLocalLinkAdvertisement(
         &self,
         advertisement: CoreSpaceLinkAdvertisement,
     ) -> Result<(), String> {
         validateLinkAdvertisement(&advertisement)?;
-        let identity = CoreNodeIdentityStore::new(self.storage.clone()).initialize()?;
+        let identity = CoreNodeIdentityStore::new(self.storage.clone()).initialize().await?;
         if advertisement.targetNodeId == identity.nodeId {
             return Err("A device cannot publish a link to itself".to_string());
         }
@@ -913,7 +931,7 @@ impl CoreSpaceStore {
             automaticPeers: record.automaticPeers.clone(),
             dialHints: record.dialHints.clone(),
             updatedAt: currentTimeMillis(),
-        })
+        }).await
     }
 
     /// Publishes the local adjacency announcement for one live direct-peer set.
@@ -924,7 +942,7 @@ impl CoreSpaceStore {
     /// carries no measured quality yet, so route selection stays at hop count. Returns
     /// whether the local record changed.
     #[allow(non_snake_case)]
-    pub fn publishLocalAdjacency(
+    pub async fn publishLocalAdjacency(
         &self,
         directPeerNodeIds: Vec<String>,
         linkTtlMs: i64,
@@ -933,7 +951,7 @@ impl CoreSpaceStore {
         if linkTtlMs <= 0 || refreshMarginMs < 0 || refreshMarginMs >= linkTtlMs {
             return Err("Device space adjacency lifetimes are invalid".to_string());
         }
-        let identity = CoreNodeIdentityStore::new(self.storage.clone()).initialize()?;
+        let identity = CoreNodeIdentityStore::new(self.storage.clone()).initialize().await?;
         let mut peerSet = BTreeSet::new();
         for peerNodeId in directPeerNodeIds {
             validateNodeId(&peerNodeId)?;
@@ -1015,13 +1033,13 @@ impl CoreSpaceStore {
             automaticPeers,
             dialHints,
             updatedAt: now,
-        })?;
+        }).await?;
         Ok(true)
     }
 
     /// Attaches connection provenance to the same owner-authored topology announcement.
-    pub fn publishLocalConnectionMetadata(&self, automatic: &BTreeSet<String>, dialHints: BTreeMap<String, Vec<String>>) -> Result<(), String> {
-        let local = CoreNodeIdentityStore::new(self.storage.clone()).initialize()?.nodeId;
+    pub async fn publishLocalConnectionMetadata(&self, automatic: &BTreeSet<String>, dialHints: BTreeMap<String, Vec<String>>) -> Result<(), String> {
+        let local = CoreNodeIdentityStore::new(self.storage.clone()).initialize().await?.nodeId;
         let mut record = self.topologyRecords()?.remove(&local).ok_or("Local topology is not initialized")?;
         let automaticPeers = record.peers.iter().filter(|peer| automatic.contains(*peer)).cloned().collect::<Vec<_>>();
         let dialHints = dialHints.into_iter().filter(|(peer, _)| record.peers.contains(peer)).collect::<BTreeMap<_, _>>();
@@ -1029,7 +1047,7 @@ impl CoreSpaceStore {
         record.automaticPeers = automaticPeers;
         record.dialHints = dialHints;
         record.updatedAt = currentTimeMillis().max(record.updatedAt.saturating_add(1));
-        self.writeTopologyRecord(&record)
+        self.writeTopologyRecord(&record).await
     }
 
     /// Returns every directed direct-device connection inside the current device space.
@@ -1111,7 +1129,7 @@ impl CoreSpaceStore {
         transitNodeIds: BTreeSet<String>,
     ) -> Result<Option<CoreSpaceRoutePlan>, String> {
         validateNodeId(&targetNodeId)?;
-        let identity = CoreNodeIdentityStore::new(self.storage.clone()).initialize()?;
+        let identity = CoreNodeIdentityStore::new(self.storage.clone()).identity()?;
         if identity.nodeId == targetNodeId {
             return Err("The route target is the current device".to_string());
         }
@@ -1249,7 +1267,7 @@ impl CoreSpaceStore {
         nodeId: fn(&T) -> &String, requireLocal: bool,
     ) -> Result<BTreeMap<String, T>, String> {
         let localPath = if requireLocal {
-            let identity = CoreNodeIdentityStore::new(self.storage.clone()).initialize()?;
+            let identity = CoreNodeIdentityStore::new(self.storage.clone()).identity()?;
             Some(format!("{directory}/{}.preferences.json", identity.nodeId))
         } else { None };
         let mut records = BTreeMap::new();
@@ -1279,30 +1297,31 @@ impl CoreSpaceStore {
     }
 
     /// Writes one member as an independently synchronized preferences entity.
-    fn writeMemberRecord(&self, record: &CoreSpaceMemberRecord) -> Result<(), String> {
+    async fn writeMemberRecord(&self, record: &CoreSpaceMemberRecord) -> Result<(), String> {
         validateMemberRecord(record)?;
         let mut preferences = emptyPreferences();
         preferences.set(
             &stringPreferencesKey(CORE_SPACE_RECORD_KEY),
             serde_json::to_value(record).map_err(|error| error.to_string())?,
         );
-        self.replaceRecord(format!("{RUNTIME_SPACE_MEMBERS_DIR_PATH}/{}.preferences.json", record.nodeId), preferences)
+        self.replaceRecord(format!("{RUNTIME_SPACE_MEMBERS_DIR_PATH}/{}.preferences.json", record.nodeId), preferences).await
     }
 
     /// Writes one complete membership projection under a shared Space identity revision.
     #[allow(non_snake_case)]
-    fn writeSpaceProjection(
+    async fn writeSpaceProjection(
         &self,
         spaceId: String,
         spaceName: String,
         spaceRevision: i64,
         members: BTreeSet<String>,
     ) -> Result<CoreSpace, String> {
-        self.writeSpaceProjectionAt(spaceId, spaceName, spaceRevision, members, currentTimeMillis())
+        self.writeSpaceProjectionAt(spaceId, spaceName, spaceRevision, members, currentTimeMillis()).await
     }
 
+    /// Publishes the membership revision with a stable timestamp.
     #[allow(non_snake_case)]
-    fn writeSpaceProjectionAt(&self, spaceId: String, spaceName: String, spaceRevision: i64, members: BTreeSet<String>, now: i64) -> Result<CoreSpace, String> {
+    async fn writeSpaceProjectionAt(&self, spaceId: String, spaceName: String, spaceRevision: i64, members: BTreeSet<String>, now: i64) -> Result<CoreSpace, String> {
         validateSpaceName(&spaceName)?;
         if spaceRevision <= 0 {
             return Err("Device space revision must be greater than zero".to_string());
@@ -1329,35 +1348,35 @@ impl CoreSpaceStore {
             {
                 continue;
             }
-            self.writeMemberRecord(&record)?;
+            self.writeMemberRecord(&record).await?;
         }
         self.space()
     }
 
     /// Imports validated directed link announcements without replacing fresher local observations.
-    pub fn importTopologyRecords(&self, records: Vec<CoreSpaceTopologyRecord>) -> Result<(), String> {
+    pub async fn importTopologyRecords(&self, records: Vec<CoreSpaceTopologyRecord>) -> Result<(), String> {
         for record in &records { validateTopologyRecord(record)?; }
         let current = self.topologyRecords()?;
-        let local = CoreNodeIdentityStore::new(self.storage.clone()).initialize()?.nodeId;
+        let local = CoreNodeIdentityStore::new(self.storage.clone()).initialize().await?.nodeId;
         for record in records {
             if record.nodeId == local || current.get(&record.nodeId).is_some_and(|old| old.updatedAt >= record.updatedAt) {
                 continue;
             }
-            self.writeTopologyRecord(&record)?;
+            self.writeTopologyRecord(&record).await?;
         }
         Ok(())
     }
 
     /// Stores leased local or imported topology without advancing durable business clocks.
-    fn writeTopologyRecord(&self, record: &CoreSpaceTopologyRecord) -> Result<(), String> {
+    async fn writeTopologyRecord(&self, record: &CoreSpaceTopologyRecord) -> Result<(), String> {
         let (key, value) = self.topologyRecordValue(record)?;
         let store = self.recordStore(format!(
             "{RUNTIME_SPACE_TOPOLOGY_DIR_PATH}/{}.preferences.json", record.nodeId));
-        (self.importTopologyFn)(&store, key, value).map_err(|error| error.to_string())
+        (self.importTopologyFn)(&store, key, value).await.map_err(|error| error.to_string())
     }
 
     /// Preserves the constructor's scope while publishing topology without a sync operation.
-    fn importTopologyWithScope<const NODE_LOCAL: bool>(
+    async fn importTopologyWithScope<const NODE_LOCAL: bool>(
         store: &PreferencesDataStore, key: &'static str, value: serde_json::Value,
     ) -> Result<(), PreferencesDataStoreError> {
         store.try_edit_result_internal::<NODE_LOCAL, _, _, _>(|preferences| -> Result<(), PreferencesDataStoreError> {
@@ -1365,7 +1384,7 @@ impl CoreSpaceStore {
             preferences.remove(&stringPreferencesKey(COMPACT_TOPOLOGY_V1));
             preferences.set(&stringPreferencesKey(key), value);
             Ok(())
-        }, false)
+        }, false).await
     }
 
     /// Reads every synchronized topology announcement visible to this CoreNode.
@@ -1414,7 +1433,7 @@ impl CoreSpaceStore {
 
     /// Writes one synchronized device availability announcement owned by its device identity.
     #[allow(non_snake_case)]
-    fn writeDevicePresence(&self, presence: &CoreSpaceDevicePresence) -> Result<(), String> {
+    async fn writeDevicePresence(&self, presence: &CoreSpaceDevicePresence) -> Result<(), String> {
         validateDevicePresence(presence)?;
         let mut preferences = emptyPreferences();
         preferences.set(
@@ -1426,12 +1445,12 @@ impl CoreSpaceStore {
                 "{RUNTIME_SPACE_DEVICE_PRESENCE_DIR_PATH}/{}.preferences.json",
                 presence.nodeId
             ), preferences,
-        )
+        ).await
     }
 
     /// Writes one synchronized device presentation owned by its device identity.
     #[allow(non_snake_case)]
-    fn writeDeviceProfile(&self, profile: &CoreSpaceDeviceProfile) -> Result<(), String> {
+    async fn writeDeviceProfile(&self, profile: &CoreSpaceDeviceProfile) -> Result<(), String> {
         validateDeviceProfile(profile)?;
         let mut preferences = emptyPreferences();
         preferences.set(
@@ -1443,13 +1462,26 @@ impl CoreSpaceStore {
                 "{RUNTIME_SPACE_DEVICE_PROFILES_DIR_PATH}/{}.preferences.json",
                 profile.nodeId
             ), preferences,
-        )
+        ).await
+    }
+
+    /// Installs singleton membership once even when several initializers race.
+    async fn initializeRecordWithScope<const NODE_LOCAL: bool>(
+        store: &PreferencesDataStore, record: serde_json::Value,
+    ) -> Result<(), PreferencesDataStoreError> {
+        store.try_edit_result_internal::<NODE_LOCAL, _, _, _>(|preferences| {
+            let key = stringPreferencesKey(CORE_SPACE_RECORD_KEY);
+            if preferences.get(&key).is_none() {
+                preferences.set(&key, record);
+            }
+            Ok(())
+        }, true).await
     }
 
     /// Preserve the constructor's scope at the publication boundary. A runtime
     /// boolean alone keeps the complete replica recovery engine in endpoint builds.
-    fn replaceRecord(&self, path: impl Into<String>, preferences: Preferences) -> Result<(), String> {
-        (self.replaceRecordFn)(&self.recordStore(path), preferences).map_err(|error| error.to_string())
+    async fn replaceRecord(&self, path: impl Into<String>, preferences: Preferences) -> Result<(), String> {
+        (self.replaceRecordFn)(&self.recordStore(path), preferences).await.map_err(|error| error.to_string())
     }
 
     /// Reads a selected Space record directly through its shared schema without a generic JSON tree.
@@ -1822,8 +1854,8 @@ mod tests {
     use crate::SyncOperationStore::{NewSyncOperation, SyncOperationSemantics};
 
     /// Schema 2 could be overwritten by raw historical JSON; reopening must repair it once.
-    #[test]
-    fn schema_two_space_records_recover_without_changing_membership() {
+    #[tokio::test]
+    async fn schema_two_space_records_recover_without_changing_membership() {
         let host = Arc::new(MemoryStorageHost::default());
         let record = serde_json::json!({"spaceId":"old-space","spaceName":"ios-aarch64",
             "spaceRevision":12,"nodeId":"old-peer","joinedAt":1,"updatedAt":2});
@@ -1833,15 +1865,15 @@ mod tests {
         host.writeBytesAtomically(&path, &serde_json::to_vec(&corrupted).unwrap()).unwrap();
         for _ in 0..2 {
             let store = CoreSpaceStore::new(host.clone());
-            store.initialize().unwrap();
+            store.initialize().await.unwrap();
             assert_eq!(serde_json::to_value(&store.memberRecords().unwrap()["old-peer"]).unwrap(), record);
-            assert_eq!(store.recordStore(&path).schemaVersion().unwrap(), CORE_SPACE_RECORD_VERSION);
+            assert_eq!(store.recordStore(&path).schemaVersion().await.unwrap(), CORE_SPACE_RECORD_VERSION);
         }
         let malformed = serde_json::json!({"record":"broken-json","__operit_preferences_schema_version":2});
         let badPath = format!("{RUNTIME_SPACE_MEMBERS_DIR_PATH}/broken-peer.preferences.json");
         let bytes = serde_json::to_vec(&malformed).unwrap();
         host.writeBytesAtomically(&badPath, &bytes).unwrap();
-        assert!(CoreSpaceStore::new(host.clone()).initialize().is_ok());
+        assert!(CoreSpaceStore::new(host.clone()).initialize().await.is_ok());
         assert_eq!(host.readBytes(&badPath).unwrap(), bytes);
     }
 
@@ -1856,24 +1888,24 @@ mod tests {
     }
 
     /// Authorization reads the live local membership without listing unrelated members.
-    #[test]
-    fn policy_reads_use_local_space_identity_and_observe_space_changes() {
+    #[tokio::test]
+    async fn policy_reads_use_local_space_identity_and_observe_space_changes() {
         let host = Arc::new(MemoryStorageHost::default());
         let space = CoreSpaceStore::new(host.clone());
-        let initial = space.initialize().unwrap();
+        let initial = space.initialize().await.unwrap();
         let control = NetworkControlStore::new(host.clone()).unwrap();
         let expected = control.currentState().unwrap();
         host.failedLists.lock().unwrap().insert(RUNTIME_SPACE_MEMBERS_DIR_PATH.into());
-        assert_eq!(space.initializeSpaceId().unwrap(), initial.spaceId);
-        let local = CoreNodeIdentityStore::new(host.clone()).initialize().unwrap().nodeId;
+        assert_eq!(space.spaceId().unwrap(), initial.spaceId);
+        let local = CoreNodeIdentityStore::new(host.clone()).initialize().await.unwrap().nodeId;
         assert!(space.containsInSpace(&local, &initial.spaceId).unwrap());
         assert!(!space.containsInSpace("missing", &initial.spaceId).unwrap());
         assert!(!space.containsInSpace(&local, "other-space").unwrap());
         assert_eq!(control.currentState().unwrap(), expected);
         host.failedLists.lock().unwrap().clear();
-        let next = space.leave().unwrap();
+        let next = space.leave().await.unwrap();
         assert_ne!(next.spaceId, initial.spaceId);
-        assert_eq!(space.initializeSpaceId().unwrap(), next.spaceId);
+        assert_eq!(space.spaceId().unwrap(), next.spaceId);
         assert!(control.withCurrentSpaceIdState(|id, _| id == next.spaceId).unwrap());
     }
 
@@ -2006,9 +2038,9 @@ mod tests {
     }
 
     /// Reads the highest local sync sequence stored by one memory host.
-    fn localSyncSequence(host: Arc<dyn RuntimeStorageHost>) -> i64 {
+    async fn localSyncSequence(host: Arc<dyn RuntimeStorageHost>) -> i64 {
         SyncOperationStore::new(host, RUNTIME_SYNC_DIR_PATH.to_string())
-            .localClock()
+            .localClock().await
             .expect("test sync clock must be readable")
             .sequences
             .values()
@@ -2043,7 +2075,7 @@ mod tests {
     }
 
     /// Writes a directed topology record used only by graph algorithm tests.
-    fn writeTestTopology(
+    async fn writeTestTopology(
         store: &CoreSpaceStore,
         nodeId: &str,
         links: Vec<CoreSpaceLinkAdvertisement>,
@@ -2060,14 +2092,14 @@ mod tests {
                 automaticPeers: Vec::new(),
                 dialHints: BTreeMap::new(),
                 updatedAt: currentTimeMillis(),
-            })
+            }).await
             .expect("test topology record must write");
     }
 
     /// Adds one member to the current Space projection for control-policy tests.
-    fn addTestSpaceMember(store: &CoreSpaceStore, nodeId: &str) {
+    async fn addTestSpaceMember(store: &CoreSpaceStore, nodeId: &str) {
         let space = store
-            .initialize()
+            .initialize().await
             .expect("test Space must initialize before adding a member");
         let members = space
             .members
@@ -2080,7 +2112,7 @@ mod tests {
                 space.spaceName,
                 space.spaceRevision + 1,
                 members,
-            )
+            ).await
             .expect("test Space member projection must write");
         store
             .writeDeviceProfile(&CoreSpaceDeviceProfile {
@@ -2093,12 +2125,12 @@ mod tests {
                 coreVersion: Some("test".to_string()),
                 pairingIncarnation: None,
                 updatedAt: currentTimeMillis(),
-            })
+            }).await
             .expect("test member device profile must write");
     }
 
     /// Initializes the local device presentation required by control audit labels.
-    fn initializeTestDeviceProfile(store: &CoreSpaceStore) {
+    async fn initializeTestDeviceProfile(store: &CoreSpaceStore) {
         store
             .writeLocalDeviceProfile(
                 "Test device".to_string(),
@@ -2106,17 +2138,17 @@ mod tests {
                 "test".to_string(),
                 "test".to_string(),
                 None,
-            )
+            ).await
             .expect("test device profile must initialize");
     }
 
-    #[test]
-    fn selected_device_profile_matches_inventory_and_rejects_wrong_identity() {
+    #[tokio::test]
+    async fn selected_device_profile_matches_inventory_and_rejects_wrong_identity() {
         let storage = Arc::new(MemoryStorageHost::default());
         let store = CoreSpaceStore::new(storage.clone());
-        store.initialize().unwrap();
-        initializeTestDeviceProfile(&store);
-        addTestSpaceMember(&store, "profile-peer");
+        store.initialize().await.unwrap();
+        initializeTestDeviceProfile(&store).await;
+        addTestSpaceMember(&store, "profile-peer").await;
         let profiles = store.deviceProfiles().unwrap();
         assert_eq!(store.deviceProfile("profile-peer").unwrap().as_ref(), profiles.get("profile-peer"));
         assert!(store.deviceProfile("unknown").unwrap().is_none());
@@ -2126,20 +2158,20 @@ mod tests {
         assert!(store.deviceProfile("wrong").is_err());
     }
 
-    #[test]
-    fn protocol_version_survives_software_updates_and_legacy_profiles_decode() {
+    #[tokio::test]
+    async fn protocol_version_survives_software_updates_and_legacy_profiles_decode() {
         let host = Arc::new(MemoryStorageHost::default());
         let store = CoreSpaceStore::new(host);
-        initializeTestDeviceProfile(&store);
-        store.writeLocalProtocol(3).unwrap();
-        let profile = store.writeLocalDeviceProfile("Device".into(), "test".into(), "test".into(), "99.0.0".into(), None).unwrap();
+        initializeTestDeviceProfile(&store).await;
+        store.writeLocalProtocol(3).await.unwrap();
+        let profile = store.writeLocalDeviceProfile("Device".into(), "test".into(), "test".into(), "99.0.0".into(), None).await.unwrap();
         assert_eq!(profile.protocolVersion, Some(3));
         assert_eq!(profile.coreVersion.as_deref(), Some("99.0.0"));
         let mut legacy = serde_json::to_value(profile).unwrap();
         legacy.as_object_mut().unwrap().remove("protocolVersion");
         assert_eq!(serde_json::from_value::<CoreSpaceDeviceProfile>(legacy).unwrap().protocolVersion, None);
-        store.writeLocalProtocol(4).unwrap();
-        let identity = CoreNodeIdentityStore::new(store.storage.clone()).initialize().unwrap();
+        store.writeLocalProtocol(4).await.unwrap();
+        let identity = CoreNodeIdentityStore::new(store.storage.clone()).initialize().await.unwrap();
         assert_eq!(store.deviceProfiles().unwrap()[&identity.nodeId].protocolVersion, Some(4));
     }
 
@@ -2157,8 +2189,8 @@ mod tests {
     }
 
     /// A corrupt peer cannot hide healthy records; the original bytes stay available for diagnostics.
-    #[test]
-    fn record_readers_isolate_corrupt_committed_files() {
+    #[tokio::test]
+    async fn record_readers_isolate_corrupt_committed_files() {
         for directory in [
             RUNTIME_SPACE_MEMBERS_DIR_PATH,
             RUNTIME_SPACE_TOPOLOGY_DIR_PATH,
@@ -2167,9 +2199,9 @@ mod tests {
         ] {
             let host = Arc::new(MemoryStorageHost::default());
             let store = CoreSpaceStore::new(host.clone());
-            initializeTestDeviceProfile(&store);
-            store.setDirectPeers(Vec::new()).unwrap();
-            store.writeLocalDevicePresence(true, "http://local".into(), "1".into()).unwrap();
+            initializeTestDeviceProfile(&store).await;
+            store.setDirectPeers(Vec::new()).await.unwrap();
+            store.writeLocalDevicePresence(true, "http://local".into(), "1".into()).await.unwrap();
             host.writeBytes(
                 &format!("{directory}/.corrupt.preferences.json"),
                 b"invalid",
@@ -2187,12 +2219,12 @@ mod tests {
         }
     }
 
-    #[test]
-    fn local_exit_replaces_invalid_membership_and_missing_profile_without_reading_peers() {
+    #[tokio::test]
+    async fn local_exit_replaces_invalid_membership_and_missing_profile_without_reading_peers() {
         for endpoint in [false, true] {
             let host = Arc::new(MemoryStorageHost::default());
             let store = if endpoint { CoreSpaceStore::newNodeLocal(host.clone()) } else { CoreSpaceStore::new(host.clone()) };
-            let original = store.initialize().unwrap();
+            let original = store.initialize().await.unwrap();
             let local = original.members[0].clone();
             let mut preferences = emptyPreferences();
             preferences.set(&stringPreferencesKey(CORE_SPACE_RECORD_KEY), serde_json::json!({
@@ -2201,34 +2233,34 @@ mod tests {
             }));
             preferences.set(&stringPreferencesKey("__operit_preferences_schema_version"), serde_json::json!(CORE_SPACE_RECORD_VERSION));
             CoreNodeStateStore::newWithStorage(host.clone(), format!("{RUNTIME_SPACE_MEMBERS_DIR_PATH}/{local}.preferences.json"))
-                .replace(preferences).unwrap();
+                .replace(preferences).await.unwrap();
             host.writeBytes(&format!("{RUNTIME_SPACE_MEMBERS_DIR_PATH}/broken-peer.preferences.json"), b"invalid").unwrap();
             assert!(store.space().unwrap_err().contains("missing its id"));
-            let fresh = store.leave().unwrap();
+            let fresh = store.leave().await.unwrap();
             assert_ne!(fresh.spaceId, original.spaceId);
             assert_eq!(fresh.members, vec![local.clone()]);
             assert_eq!(fresh.spaceRevision, 1);
             assert!(store.deviceProfiles().unwrap().contains_key(&local));
             assert!(!host.exists(&format!("{RUNTIME_SPACE_MEMBERS_DIR_PATH}/broken-peer.preferences.json")).unwrap());
-            assert_eq!(store.initialize().unwrap(), fresh);
+            assert_eq!(store.initialize().await.unwrap(), fresh);
         }
     }
 
-    #[test]
-    fn local_exit_commits_before_cleanup_and_preserves_unowned_files() {
+    #[tokio::test]
+    async fn local_exit_commits_before_cleanup_and_preserves_unowned_files() {
         for endpoint in [false, true] {
             let host = Arc::new(MemoryStorageHost::default());
             let store = if endpoint { CoreSpaceStore::newNodeLocal(host.clone()) } else { CoreSpaceStore::new(host.clone()) };
-            let original = store.initialize().unwrap();
+            let original = store.initialize().await.unwrap();
             let remote = "old-peer";
-            store.admitRemoteMember(remote.into(), "Peer".into(), "test".into(), "test".into(), "test".into()).unwrap();
+            store.admitRemoteMember(remote.into(), "Peer".into(), "test".into(), "test".into(), "test".into()).await.unwrap();
             let remoteMember = format!("{RUNTIME_SPACE_MEMBERS_DIR_PATH}/{remote}.preferences.json");
             let remoteProfile = format!("{RUNTIME_SPACE_DEVICE_PROFILES_DIR_PATH}/{remote}.preferences.json");
             let unowned = format!("{RUNTIME_SPACE_MEMBERS_DIR_PATH}/notes.txt");
             host.writeBytes(&unowned, b"user data").unwrap();
             host.failedLists.lock().unwrap().insert(RUNTIME_SPACE_MEMBERS_DIR_PATH.into());
             host.failedDeletes.lock().unwrap().insert(remoteProfile.clone());
-            let fresh = store.leave().expect("remote cleanup must not prevent local exit");
+            let fresh = store.leave().await.expect("remote cleanup must not prevent local exit");
             assert_ne!(fresh.spaceId, original.spaceId);
             assert_eq!(fresh.members, original.members);
             assert!(host.exists(&remoteMember).unwrap());
@@ -2236,7 +2268,7 @@ mod tests {
             host.failedLists.lock().unwrap().clear();
             assert_eq!(store.space().unwrap(), fresh, "retained remote records cannot restore the old membership");
             host.failedDeletes.lock().unwrap().clear();
-            let next = store.leave().unwrap();
+            let next = store.leave().await.unwrap();
             assert_eq!(store.space().unwrap(), next);
             assert!(!host.exists(&remoteMember).unwrap());
             assert!(!host.exists(&remoteProfile).unwrap());
@@ -2246,11 +2278,11 @@ mod tests {
 
     /// Verifies remote member ejection rewrites the member as a standalone
     /// Space, advances the projection, and is idempotent for non-members.
-    #[test]
-    fn remove_remote_member_tombstones_member_and_advances_projection() {
+    #[tokio::test]
+    async fn remove_remote_member_tombstones_member_and_advances_projection() {
         let host = Arc::new(MemoryStorageHost::default());
         let store = CoreSpaceStore::new(host.clone());
-        initializeTestDeviceProfile(&store);
+        initializeTestDeviceProfile(&store).await;
         let peerNodeId = "core-peer-eject";
         let joined = store
             .admitRemoteMember(
@@ -2259,12 +2291,12 @@ mod tests {
                 "test".to_string(),
                 "test".to_string(),
                 "test".to_string(),
-            )
+            ).await
             .expect("remote member must be admitted first");
         assert!(store.contains(peerNodeId.to_string()).unwrap());
 
         let space = store
-            .removeRemoteMember(peerNodeId.to_string())
+            .removeRemoteMember(peerNodeId.to_string()).await
             .expect("remote member must be removed");
         assert!(!space.members.iter().any(|member| member == peerNodeId));
         assert_eq!(space.spaceRevision, joined.spaceRevision + 1);
@@ -2272,70 +2304,70 @@ mod tests {
 
         // Idempotent: removing an absent member keeps the projection stable.
         let stable = store
-            .removeRemoteMember(peerNodeId.to_string())
+            .removeRemoteMember(peerNodeId.to_string()).await
             .expect("removing an absent member must not fail");
         assert_eq!(stable.spaceRevision, space.spaceRevision);
     }
 
     /// Verifies the current device cannot eject itself through the remote path.
-    #[test]
-    fn remove_remote_member_rejects_the_current_device() {
+    #[tokio::test]
+    async fn remove_remote_member_rejects_the_current_device() {
         let host = Arc::new(MemoryStorageHost::default());
         let store = CoreSpaceStore::new(host.clone());
-        initializeTestDeviceProfile(&store);
-        let identity = CoreNodeIdentityStore::new(host).initialize().unwrap();
+        initializeTestDeviceProfile(&store).await;
+        let identity = CoreNodeIdentityStore::new(host).initialize().await.unwrap();
         assert!(store
-            .removeRemoteMember(identity.nodeId)
+            .removeRemoteMember(identity.nodeId).await
             .is_err());
     }
 
     /// Reimporting the same device after local exit must recreate its file,
     /// not mistake a deleted preferences cache entry for durable storage.
-    #[test]
-    fn node_local_exit_then_identical_profile_reimport_restores_the_file() {
+    #[tokio::test]
+    async fn node_local_exit_then_identical_profile_reimport_restores_the_file() {
         let host = Arc::new(MemoryStorageHost::default());
         let store = CoreSpaceStore::newNodeLocal(host.clone());
-        initializeTestDeviceProfile(&store);
+        initializeTestDeviceProfile(&store).await;
         let remote = "returning-core".to_string();
-        store.admitRemoteMember(remote.clone(), "Core".into(), "windows".into(), "desktop".into(), "1".into()).unwrap();
+        store.admitRemoteMember(remote.clone(), "Core".into(), "windows".into(), "desktop".into(), "1".into()).await.unwrap();
         let profile = store.deviceProfiles().unwrap().remove(&remote).unwrap();
         let path = format!("{RUNTIME_SPACE_DEVICE_PROFILES_DIR_PATH}/{remote}.preferences.json");
-        store.leave().unwrap();
-        store.pruneNodeLocalProjection().unwrap();
+        store.leave().await.unwrap();
+        store.pruneNodeLocalProjection().await.unwrap();
         assert!(!host.exists(&path).unwrap());
-        store.importDeviceProfiles(vec![profile.clone()]).unwrap();
+        store.importDeviceProfiles(vec![profile.clone()]).await.unwrap();
         assert!(host.exists(&path).unwrap(), "reimport incorrectly skipped a write because the deleted path was still cached");
         assert_eq!(store.deviceProfiles().unwrap().get(&remote), Some(&profile));
     }
 
     /// Verifies that repeating the same paired Space observation records no new transaction.
-    #[test]
-    fn observe_paired_space_is_idempotent_for_identical_membership() {
+    #[tokio::test]
+    async fn observe_paired_space_is_idempotent_for_identical_membership() {
         let host = Arc::new(MemoryStorageHost::default());
         let store = CoreSpaceStore::new(host.clone());
         store
-            .initializeNamed("local-space".to_string())
+            .initializeNamed("local-space".to_string()).await
             .expect("test space must initialize");
         let peerNodeId = "core-peer-observe";
         store
-            .observePairedDeviceSpace(peerNodeId.to_string(), peerSpace(peerNodeId))
+            .observePairedDeviceSpace(peerNodeId.to_string(), peerSpace(peerNodeId)).await
             .expect("first peer space observation must succeed");
-        let sequenceAfterFirstObserve = localSyncSequence(host.clone());
+        let sequenceAfterFirstObserve = localSyncSequence(host.clone()).await;
 
         store
-            .observePairedDeviceSpace(peerNodeId.to_string(), peerSpace(peerNodeId))
+            .observePairedDeviceSpace(peerNodeId.to_string(), peerSpace(peerNodeId)).await
             .expect("second peer space observation must succeed");
 
-        assert_eq!(localSyncSequence(host), sequenceAfterFirstObserve);
+        assert_eq!(localSyncSequence(host).await, sequenceAfterFirstObserve);
     }
 
     /// Verifies that adopting the same joined Space projection records no new transaction.
-    #[test]
-    fn adopt_joined_space_is_idempotent_for_identical_membership() {
+    #[tokio::test]
+    async fn adopt_joined_space_is_idempotent_for_identical_membership() {
         let host = Arc::new(MemoryStorageHost::default());
         let store = CoreSpaceStore::new(host.clone());
         let localSpace = store
-            .initializeNamed("local-space".to_string())
+            .initializeNamed("local-space".to_string()).await
             .expect("test space must initialize");
         let joinedSpace = CoreSpace {
             spaceId: localSpace.spaceId,
@@ -2344,27 +2376,27 @@ mod tests {
             members: localSpace.members,
         };
         store
-            .adopt(joinedSpace.clone())
+            .adopt(joinedSpace.clone()).await
             .expect("first joined space adoption must succeed");
-        let sequenceAfterFirstAdopt = localSyncSequence(host.clone());
+        let sequenceAfterFirstAdopt = localSyncSequence(host.clone()).await;
 
         store
-            .adopt(joinedSpace)
+            .adopt(joinedSpace).await
             .expect("second joined space adoption must succeed");
 
-        assert_eq!(localSyncSequence(host), sequenceAfterFirstAdopt);
+        assert_eq!(localSyncSequence(host).await, sequenceAfterFirstAdopt);
     }
 
     /// Verifies that the weighted router prefers a lower-cost two-hop path over a slow direct link.
-    #[test]
-    fn weighted_route_prefers_low_latency_multi_hop_path() {
+    #[tokio::test]
+    async fn weighted_route_prefers_low_latency_multi_hop_path() {
         let host = Arc::new(MemoryStorageHost::default());
         let store = CoreSpaceStore::new(host.clone());
         let localSpace = store
-            .initializeNamed("local-space".to_string())
+            .initializeNamed("local-space".to_string()).await
             .expect("test space must initialize");
         let localNodeId = CoreNodeIdentityStore::new(host)
-            .initialize()
+            .initialize().await
             .expect("test node identity must initialize")
             .nodeId;
         let relayNodeId = "node-relay";
@@ -2379,14 +2411,14 @@ mod tests {
                     relayNodeId.to_string(),
                     targetNodeId.to_string(),
                 ]),
-            )
+            ).await
             .expect("test space projection must include route nodes");
         writeTestTopology(
             &store,
             &localNodeId,
             vec![testLink(targetNodeId, 300), testLink(relayNodeId, 10)],
-        );
-        writeTestTopology(&store, relayNodeId, vec![testLink(targetNodeId, 10)]);
+        ).await;
+        writeTestTopology(&store, relayNodeId, vec![testLink(targetNodeId, 10)]).await;
 
         let nextHop = store
             .reachableNextHopThroughPeers(
@@ -2399,15 +2431,15 @@ mod tests {
     }
 
     /// Verifies that an active direct peer is reachable before its first measurement arrives.
-    #[test]
-    fn active_direct_peer_is_reachable_without_measurement() {
+    #[tokio::test]
+    async fn active_direct_peer_is_reachable_without_measurement() {
         let host = Arc::new(MemoryStorageHost::default());
         let store = CoreSpaceStore::new(host.clone());
         let localSpace = store
-            .initializeNamed("local-space".to_string())
+            .initializeNamed("local-space".to_string()).await
             .expect("test space must initialize");
         let localNodeId = CoreNodeIdentityStore::new(host)
-            .initialize()
+            .initialize().await
             .expect("test node identity must initialize")
             .nodeId;
         let targetNodeId = "node-unmeasured";
@@ -2417,10 +2449,10 @@ mod tests {
                 localSpace.spaceName,
                 localSpace.spaceRevision,
                 BTreeSet::from([localNodeId.clone(), targetNodeId.to_string()]),
-            )
+            ).await
             .expect("test space projection must include target");
         store
-            .setDirectPeers(vec![targetNodeId.to_string()])
+            .setDirectPeers(vec![targetNodeId.to_string()]).await
             .expect("test direct peer must persist");
 
         let route = store
@@ -2434,15 +2466,15 @@ mod tests {
     }
 
     /// Verifies adjacency publication is idempotent, refreshes expiring links and prunes peers.
-    #[test]
-    fn adjacency_publication_refreshes_only_what_expired() {
+    #[tokio::test]
+    async fn adjacency_publication_refreshes_only_what_expired() {
         let host = Arc::new(MemoryStorageHost::default());
         let store = CoreSpaceStore::new(host.clone());
         let localSpace = store
-            .initializeNamed("adjacency-space".to_string())
+            .initializeNamed("adjacency-space".to_string()).await
             .expect("test space must initialize");
         let localNodeId = CoreNodeIdentityStore::new(host)
-            .initialize()
+            .initialize().await
             .expect("test node identity must initialize")
             .nodeId;
         store
@@ -2451,13 +2483,13 @@ mod tests {
                 localSpace.spaceName,
                 localSpace.spaceRevision,
                 BTreeSet::from([localNodeId.clone(), "node-peer".to_string()]),
-            )
+            ).await
             .expect("test space projection must include the peer");
 
         let ttl = 600_000_i64;
         let margin = 300_000_i64;
         assert!(store
-            .publishLocalAdjacency(vec!["node-peer".to_string()], ttl, margin)
+            .publishLocalAdjacency(vec!["node-peer".to_string()], ttl, margin).await
             .expect("first adjacency publication must succeed"));
         let record = store
             .topologyRecords()
@@ -2470,13 +2502,13 @@ mod tests {
 
         // A second publication with a fresh link changes nothing.
         assert!(!store
-            .publishLocalAdjacency(vec!["node-peer".to_string()], ttl, margin)
+            .publishLocalAdjacency(vec!["node-peer".to_string()], ttl, margin).await
             .expect("idempotent adjacency publication must succeed"));
 
         // A link nearing its expiry is rewritten with a fresh lifetime and sequence.
-        writeTestTopology(&store, &localNodeId, vec![testLink("node-peer", 0)]);
+        writeTestTopology(&store, &localNodeId, vec![testLink("node-peer", 0)]).await;
         assert!(store
-            .publishLocalAdjacency(vec!["node-peer".to_string()], ttl, margin)
+            .publishLocalAdjacency(vec!["node-peer".to_string()], ttl, margin).await
             .expect("refreshing adjacency publication must succeed"));
         let refreshed = store
             .topologyRecords()
@@ -2488,7 +2520,7 @@ mod tests {
 
         // Dropping the peer prunes both the announcement and its link.
         assert!(store
-            .publishLocalAdjacency(Vec::new(), ttl, margin)
+            .publishLocalAdjacency(Vec::new(), ttl, margin).await
             .expect("pruning adjacency publication must succeed"));
         let pruned = store
             .topologyRecords()
@@ -2501,19 +2533,19 @@ mod tests {
 
     /// Verifies snapshot imports persist remote announcements without
     /// re-authoring them as local synchronization operations.
-    #[test]
-    fn importing_a_remote_topology_record_publishes_no_local_operation() {
+    #[tokio::test]
+    async fn importing_a_remote_topology_record_publishes_no_local_operation() {
         let host = Arc::new(MemoryStorageHost::default());
         let store = CoreSpaceStore::new(host.clone());
         store
-            .initializeNamed("import-space".to_string())
+            .initializeNamed("import-space".to_string()).await
             .expect("test space must initialize");
         let localNodeId = CoreNodeIdentityStore::new(host.clone())
-            .initialize()
+            .initialize().await
             .expect("test node identity must initialize")
             .nodeId;
         let syncStore = SyncOperationStore::new(host.clone(), RUNTIME_SYNC_DIR_PATH.to_string());
-        let beforePublication = syncStore.localClock().expect("local clock must read before topology publication");
+        let beforePublication = syncStore.localClock().await.expect("local clock must read before topology publication");
         store
             .writeTopologyRecord(&CoreSpaceTopologyRecord {
                 nodeId: localNodeId.clone(),
@@ -2522,10 +2554,10 @@ mod tests {
                 automaticPeers: Vec::new(),
                 dialHints: BTreeMap::new(),
                 updatedAt: currentTimeMillis(),
-            })
+            }).await
             .expect("local topology must publish");
         // The same outbox flush used by synchronization must see no topology operation.
-        let before = syncStore.localClock().expect("local clock must read");
+        let before = syncStore.localClock().await.expect("local clock must read");
         assert_eq!(before, beforePublication, "leased topology must not advance durable business clocks");
         assert!(CoreSpaceStore::preferenceSyncStore(&format!(
             "{RUNTIME_SPACE_TOPOLOGY_DIR_PATH}/{localNodeId}.preferences.json")).is_none(),
@@ -2544,29 +2576,29 @@ mod tests {
             updatedAt: currentTimeMillis() + 1,
         };
         store
-            .importTopologyRecords(vec![imported.clone()])
+            .importTopologyRecords(vec![imported.clone()]).await
             .expect("remote announcement import must succeed");
         assert_eq!(
             store.topologyRecords().expect("topology must read")["node-remote"],
             imported
         );
         assert_eq!(
-            syncStore.localClock().expect("local clock must read"),
+            syncStore.localClock().await.expect("local clock must read"),
             before,
             "importing a snapshot record must not stage a local operation"
         );
     }
 
     /// Verifies published adjacency resolves one tree path through the middle device.
-    #[test]
-    fn adjacency_publication_resolves_tree_route_plan() {
+    #[tokio::test]
+    async fn adjacency_publication_resolves_tree_route_plan() {
         let host = Arc::new(MemoryStorageHost::default());
         let store = CoreSpaceStore::new(host.clone());
         let localSpace = store
-            .initializeNamed("tree-space".to_string())
+            .initializeNamed("tree-space".to_string()).await
             .expect("test space must initialize");
         let localNodeId = CoreNodeIdentityStore::new(host)
-            .initialize()
+            .initialize().await
             .expect("test node identity must initialize")
             .nodeId;
         let middleNodeId = "node-middle";
@@ -2581,13 +2613,13 @@ mod tests {
                     middleNodeId.to_string(),
                     leafNodeId.to_string(),
                 ]),
-            )
+            ).await
             .expect("test space projection must include both devices");
         store
-            .publishLocalAdjacency(vec![middleNodeId.to_string()], 600_000, 300_000)
+            .publishLocalAdjacency(vec![middleNodeId.to_string()], 600_000, 300_000).await
             .expect("local adjacency must publish");
         // The middle device announces its own leaf link the same way production does.
-        writeTestTopology(&store, middleNodeId, vec![testLink(leafNodeId, 0)]);
+        writeTestTopology(&store, middleNodeId, vec![testLink(leafNodeId, 0)]).await;
 
         let plan = store
             .routePlanThroughPeers(
@@ -2615,15 +2647,15 @@ mod tests {
     }
 
     /// Verifies a non-relay device cannot be selected as a multi-hop forwarding node.
-    #[test]
-    fn weighted_route_requires_relay_transit_capability() {
+    #[tokio::test]
+    async fn weighted_route_requires_relay_transit_capability() {
         let host = Arc::new(MemoryStorageHost::default());
         let store = CoreSpaceStore::new(host.clone());
         let localSpace = store
-            .initializeNamed("relay-space".to_string())
+            .initializeNamed("relay-space".to_string()).await
             .expect("test space must initialize");
         let localNodeId = CoreNodeIdentityStore::new(host)
-            .initialize()
+            .initialize().await
             .expect("test node identity must initialize")
             .nodeId;
         let ordinaryNodeId = "node-ordinary";
@@ -2640,15 +2672,15 @@ mod tests {
                     relayNodeId.to_string(),
                     targetNodeId.to_string(),
                 ]),
-            )
+            ).await
             .expect("test space projection must include route nodes");
         writeTestTopology(
             &store,
             &localNodeId,
             vec![testLink(ordinaryNodeId, 5), testLink(relayNodeId, 20)],
-        );
-        writeTestTopology(&store, ordinaryNodeId, vec![testLink(targetNodeId, 5)]);
-        writeTestTopology(&store, relayNodeId, vec![testLink(targetNodeId, 20)]);
+        ).await;
+        writeTestTopology(&store, ordinaryNodeId, vec![testLink(targetNodeId, 5)]).await;
+        writeTestTopology(&store, relayNodeId, vec![testLink(targetNodeId, 20)]).await;
 
         let nextHop = store
             .reachableNextHopThroughPeersWithTransitNodes(
@@ -2662,70 +2694,88 @@ mod tests {
     }
 
     /// A busy authority must not prevent another storage host from bootstrapping.
-    #[test]
-    fn network_control_writers_follow_storage_identity() {
+    #[tokio::test]
+    async fn network_control_writers_follow_storage_identity() {
         use crate::NetworkControlStore::controlWriter;
         let first: Arc<dyn RuntimeStorageHost> = Arc::new(MemoryStorageHost::default());
         let second: Arc<dyn RuntimeStorageHost> = Arc::new(MemoryStorageHost::default());
+        CoreNodeIdentityStore::new(first.clone()).initialize().await.unwrap();
+        CoreNodeIdentityStore::new(second.clone()).initialize().await.unwrap();
         let writer = controlWriter(&first);
-        let _held = writer.lock().unwrap();
-        assert!(controlWriter(&first).try_lock().is_err());
+        let held = writer.lock().await;
+        let same = NetworkControlStore::new(first).unwrap();
+        let mut waiting = std::pin::pin!(same.bootstrapCurrentSpace());
+        let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+        assert!(std::future::Future::poll(waiting.as_mut(), &mut context).is_pending());
+
         let independent = NetworkControlStore::new(second).unwrap();
-        independent.bootstrapCurrentSpace().unwrap();
+        independent.bootstrapCurrentSpace().await.unwrap();
         assert!(independent.currentState().unwrap().initialized);
+
+        drop(held);
+        assert!(waiting.await.unwrap().initialized);
     }
 
-    /// A synchronous observer may author a follow-up command on the same control store.
-    #[test]
-    fn network_control_listener_can_commit_after_bootstrap() {
+    /// Observers run after the writer releases and can enqueue a follow-up command.
+    #[tokio::test]
+    async fn network_control_listener_can_commit_after_bootstrap() {
         let host = Arc::new(MemoryStorageHost::default());
         let space = CoreSpaceStore::new(host.clone());
-        space.initialize().unwrap();
-        initializeTestDeviceProfile(&space);
+        space.initialize().await.unwrap();
+        initializeTestDeviceProfile(&space).await;
+        let turn = crate::NetworkControlStore::controlWriter(&(host.clone() as Arc<dyn RuntimeStorageHost>));
         let control = NetworkControlStore::new(host).unwrap();
         let writer = control.clone();
+        let (finished, mut committed) = tokio::sync::mpsc::unbounded_channel();
         let thread = std::thread::current().id();
         let entered = std::sync::atomic::AtomicBool::new(false);
         let _subscription = crate::SyncOperationStore::subscribeSyncMutations(move || {
             if std::thread::current().id() == thread && writer.currentState().unwrap().initialized
                 && !entered.swap(true, std::sync::atomic::Ordering::AcqRel) {
-                writer.updatePolicy("sync.transactionRetentionDays".into(), "14".into()).unwrap();
+                assert!(turn.try_lock().is_ok());
+                let finished = finished.clone();
+                let writer = writer.clone();
+                tokio::spawn(async move {
+                    writer.updatePolicy("sync.transactionRetentionDays".into(), "14".into()).await.unwrap();
+                    finished.send(()).unwrap();
+                });
             }
         });
-        control.bootstrapCurrentSpace().unwrap();
+        control.bootstrapCurrentSpace().await.unwrap();
+        committed.recv().await.unwrap();
         assert_eq!(control.currentState().unwrap().transactionRetentionDays(), 14);
     }
 
     /// Verifies custom roles, delegated capabilities, command auditing, and member revocation.
-    #[test]
-    fn network_control_authorizes_custom_roles_and_audits_rejected_commands() {
+    #[tokio::test]
+    async fn network_control_authorizes_custom_roles_and_audits_rejected_commands() {
         let host = Arc::new(MemoryStorageHost::default());
         let spaceStore = CoreSpaceStore::new(host.clone());
         let space = spaceStore
-            .initializeNamed("control-space".to_string())
+            .initializeNamed("control-space".to_string()).await
             .expect("test Space must initialize");
-        initializeTestDeviceProfile(&spaceStore);
+        initializeTestDeviceProfile(&spaceStore).await;
         let control =
             NetworkControlStore::new(host.clone()).expect("network control store must initialize");
         control
-            .bootstrapCurrentSpace()
+            .bootstrapCurrentSpace().await
             .expect("Space creator must bootstrap administrator policy");
-        addTestSpaceMember(&spaceStore, "peer-archive");
+        addTestSpaceMember(&spaceStore, "peer-archive").await;
         control
-            .admitMember("peer-archive".to_string())
+            .admitMember("peer-archive".to_string()).await
             .expect("administrator must admit the test member");
         control
             .defineRole(NetworkControlRole {
                 roleId: "archive_operator".to_string(),
                 displayName: "Archive operator".to_string(),
                 capabilities: BTreeSet::from(["storage.provide".to_string()]),
-            })
+            }).await
             .expect("administrator must define a custom role");
         control
             .setIdentity(NetworkControlIdentityAssignment {
                 nodeId: "peer-archive".to_string(),
                 roleId: "archive_operator".to_string(),
-            })
+            }).await
             .expect("administrator must grant a custom role");
         assert!(control
             .nodeHasCapability("peer-archive", "storage.provide", None)
@@ -2754,10 +2804,10 @@ mod tests {
                     })
                     .expect("untrusted command must serialize"),
                 },
-            )
+            ).await
             .expect("untrusted command must be present for audit replay");
         control
-            .applySyncedOperation(&rejected)
+            .applySyncedOperation(&rejected).await
             .expect("received control command must append for audit replay");
         assert!(control
             .audit()
@@ -2766,7 +2816,7 @@ mod tests {
             .any(|entry| entry.commandId == "untrusted-role" && !entry.accepted));
 
         control
-            .removeMember("peer-archive".to_string())
+            .removeMember("peer-archive".to_string()).await
             .expect("administrator must revoke a member");
         assert!(!control
             .nodeHasCapability("peer-archive", "storage.provide", None)
@@ -2774,29 +2824,29 @@ mod tests {
     }
 
     /// Verifies administrator admission restores a device intentionally disconnected by policy.
-    #[test]
-    fn network_control_admission_clears_disconnected_device_state() {
+    #[tokio::test]
+    async fn network_control_admission_clears_disconnected_device_state() {
         let host = Arc::new(MemoryStorageHost::default());
         let spaceStore = CoreSpaceStore::new(host.clone());
-        initializeTestDeviceProfile(&spaceStore);
+        initializeTestDeviceProfile(&spaceStore).await;
         let control =
             NetworkControlStore::new(host).expect("network control store must initialize");
         control
-            .bootstrapCurrentSpace()
+            .bootstrapCurrentSpace().await
             .expect("Space creator must bootstrap administrator policy");
-        addTestSpaceMember(&spaceStore, "peer-rejoin");
+        addTestSpaceMember(&spaceStore, "peer-rejoin").await;
         control
-            .admitMember("peer-rejoin".to_string())
+            .admitMember("peer-rejoin".to_string()).await
             .expect("administrator must admit the test member");
         control
-            .disconnectNode("peer-rejoin".to_string())
+            .disconnectNode("peer-rejoin".to_string()).await
             .expect("administrator must disconnect a device");
         assert!(control
             .nodeIsDisconnected("peer-rejoin")
             .expect("disconnection state must materialize"));
 
         control
-            .admitMember("peer-rejoin".to_string())
+            .admitMember("peer-rejoin".to_string()).await
             .expect("administrator must readmit a disconnected device");
 
         assert!(!control
@@ -2805,41 +2855,43 @@ mod tests {
     }
 
     /// Verifies a newly admitted member receives the complete default user capability set.
-    #[test]
-    fn node_local_membership_and_policy_do_not_create_replica_metadata() {
+    #[tokio::test]
+    async fn node_local_membership_and_policy_do_not_create_replica_metadata() {
         let host = Arc::new(MemoryStorageHost::default());
         let space = CoreSpaceStore::newNodeLocal(host.clone());
-        initializeTestDeviceProfile(&space);
+        initializeTestDeviceProfile(&space).await;
         let control = NetworkControlStore::newNodeLocal(host.clone()).unwrap();
-        control.initializeCurrentSpace().unwrap();
+        control.initializeCurrentSpace().await.unwrap();
         let before = control.currentState().unwrap();
         assert!(host.list(RUNTIME_SYNC_DIR_PATH).unwrap().is_empty());
-        let restored = NetworkControlStore::newNodeLocal(host.clone()).unwrap();
+        // Reopen the same files under a fresh host identity to bypass the cached policy.
+        let coldHost = Arc::new(host.as_ref().clone());
+        let restored = NetworkControlStore::newNodeLocal(coldHost).unwrap();
         assert_eq!(restored.currentState().unwrap(), before);
         assert!(host.list(RUNTIME_SYNC_DIR_PATH).unwrap().is_empty());
     }
 
-    #[test]
-    fn node_local_removal_releases_capacity_and_retries_interrupted_cleanup() {
+    #[tokio::test]
+    async fn node_local_removal_releases_capacity_and_retries_interrupted_cleanup() {
         for failure in [None, Some(RUNTIME_SPACE_DEVICE_PROFILES_DIR_PATH),
             Some(RUNTIME_SPACE_TOPOLOGY_DIR_PATH), Some(RUNTIME_SPACE_MEMBERS_DIR_PATH)] {
             let host = Arc::new(MemoryStorageHost::default());
             let store = CoreSpaceStore::newNodeLocal(host.clone());
-            initializeTestDeviceProfile(&store);
+            initializeTestDeviceProfile(&store).await;
             let peer = "endpoint-retired-peer";
-            let joined = store.admitRemoteMember(peer.into(), "Peer".into(), "test".into(), "test".into(), "test".into()).unwrap();
-            writeTestTopology(&store, peer, Vec::new());
-            let identity = CoreNodeIdentityStore::new(host.clone()).initialize().unwrap();
+            let joined = store.admitRemoteMember(peer.into(), "Peer".into(), "test".into(), "test".into(), "test".into()).await.unwrap();
+            writeTestTopology(&store, peer, Vec::new()).await;
+            let identity = CoreNodeIdentityStore::new(host.clone()).initialize().await.unwrap();
             let limit = host.files.lock().unwrap().values().map(Vec::len).sum();
             *host.writeLimit.lock().unwrap() = Some(limit);
             let memberPath = format!("{RUNTIME_SPACE_MEMBERS_DIR_PATH}/{peer}.preferences.json");
             if let Some(directory) = failure {
                 *host.failDelete.lock().unwrap() = Some(format!("{directory}/{peer}.preferences.json"));
-                assert!(store.removeRemoteMember(peer.into()).is_err());
+                assert!(store.removeRemoteMember(peer.into()).await.is_err());
                 assert!(host.exists(&memberPath).unwrap(), "interrupted cleanup lost its retry marker");
             }
             let restored = CoreSpaceStore::newNodeLocal(host.clone());
-            let removed = restored.removeRemoteMember(peer.into()).unwrap();
+            let removed = restored.removeRemoteMember(peer.into()).await.unwrap();
             assert_eq!(removed.spaceId, joined.spaceId);
             assert!(removed.spaceRevision > joined.spaceRevision);
             assert_eq!(removed.members, vec![identity.nodeId.clone()]);
@@ -2848,75 +2900,76 @@ mod tests {
             }
             assert!(host.list(RUNTIME_SYNC_DIR_PATH).unwrap().is_empty());
             let before = host.files.lock().unwrap().clone();
-            assert_eq!(restored.removeRemoteMember(peer.into()).unwrap(), removed);
+            assert_eq!(restored.removeRemoteMember(peer.into()).await.unwrap(), removed);
             assert_eq!(*host.files.lock().unwrap(), before);
-            assert_eq!(CoreNodeIdentityStore::new(host).initialize().unwrap(), identity);
+            assert_eq!(CoreNodeIdentityStore::new(host).initialize().await.unwrap(), identity);
         }
     }
 
-    #[test]
-    fn endpoint_migration_preserves_authority_and_removes_only_replica_metadata() {
+    #[tokio::test]
+    async fn endpoint_migration_preserves_authority_and_removes_only_replica_metadata() {
         let host = Arc::new(MemoryStorageHost::default());
-        let legacySpace = CoreSpaceStore::new(host.clone()); initializeTestDeviceProfile(&legacySpace);
+        let legacySpace = CoreSpaceStore::new(host.clone()); initializeTestDeviceProfile(&legacySpace).await;
         let legacyPolicy = NetworkControlStore::new(host.clone()).unwrap();
-        legacyPolicy.initializeCurrentSpace().unwrap();
+        legacyPolicy.initializeCurrentSpace().await.unwrap();
         let original = legacyPolicy.currentState().unwrap();
         let identity = host.readBytes(operit_util::RuntimeStorageLayout::RUNTIME_LINK_ACCESS_IDENTITY_PATH);
         let endpoint = NetworkControlStore::newNodeLocal(host.clone()).unwrap();
-        endpoint.migrateNodeLocalProjection(host.as_ref()).unwrap();
+        endpoint.migrateNodeLocalProjection(host.as_ref()).await.unwrap();
         assert!(host.list(RUNTIME_SYNC_DIR_PATH).unwrap().is_empty());
-        assert_eq!(NetworkControlStore::newNodeLocal(host.clone()).unwrap().currentState().unwrap(), original);
+        let coldHost = Arc::new(host.as_ref().clone());
+        assert_eq!(NetworkControlStore::newNodeLocal(coldHost).unwrap().currentState().unwrap(), original);
         assert_eq!(host.readBytes(operit_util::RuntimeStorageLayout::RUNTIME_LINK_ACCESS_IDENTITY_PATH).ok(), identity.ok());
     }
 
-    #[test]
-    fn endpoint_migration_refuses_unknown_business_journals_without_deleting_anything() {
+    #[tokio::test]
+    async fn endpoint_migration_refuses_unknown_business_journals_without_deleting_anything() {
         let host = Arc::new(MemoryStorageHost::default());
-        let legacySpace = CoreSpaceStore::new(host.clone()); initializeTestDeviceProfile(&legacySpace);
-        let legacyPolicy = NetworkControlStore::new(host.clone()).unwrap(); legacyPolicy.initializeCurrentSpace().unwrap();
+        let legacySpace = CoreSpaceStore::new(host.clone()); initializeTestDeviceProfile(&legacySpace).await;
+        let legacyPolicy = NetworkControlStore::new(host.clone()).unwrap(); legacyPolicy.initializeCurrentSpace().await.unwrap();
         let log = SyncOperationStore::new(host.clone(), RUNTIME_SYNC_DIR_PATH);
-        let id = CoreNodeIdentityStore::new(host.clone()).initialize().unwrap().nodeId;
+        let id = CoreNodeIdentityStore::new(host.clone()).initialize().await.unwrap().nodeId;
         log.appendLocalOperation(&id, NewSyncOperation { domain: "chat".into(), entityType: "test".into(),
             entityId: "keep-message".into(), operation: "write".into(), semantics: SyncOperationSemantics::Transaction,
-            payload: serde_json::json!({}) }).unwrap();
+            payload: serde_json::json!({}) }).await.unwrap();
         let before = host.files.lock().unwrap().clone();
-        assert!(NetworkControlStore::newNodeLocal(host.clone()).unwrap().migrateNodeLocalProjection(host.as_ref()).is_err());
+        assert!(NetworkControlStore::newNodeLocal(host.clone()).unwrap().migrateNodeLocalProjection(host.as_ref()).await.is_err());
         assert_eq!(*host.files.lock().unwrap(), before);
     }
 
     /// Keeps business clocks separate from authority projection and checks explicit storage revocation.
-    #[test]
-    fn authority_projection_does_not_skip_older_business_operations_after_storage_grant() {
+    #[tokio::test]
+    async fn authority_projection_does_not_skip_older_business_operations_after_storage_grant() {
         let source = Arc::new(MemoryStorageHost::default());
         let sourceSpace = CoreSpaceStore::new(source.clone());
-        initializeTestDeviceProfile(&sourceSpace);
+        initializeTestDeviceProfile(&sourceSpace).await;
         let sourcePolicy = NetworkControlStore::new(source.clone()).unwrap();
-        sourcePolicy.initializeCurrentSpace().unwrap();
-        addTestSpaceMember(&sourceSpace, "projection-member");
-        sourcePolicy.admitMember("projection-member".into()).unwrap();
-        sourcePolicy.setIdentity(NetworkControlIdentityAssignment { nodeId: "projection-member".into(), roleId: "edge".into() }).unwrap();
+        sourcePolicy.initializeCurrentSpace().await.unwrap();
+        addTestSpaceMember(&sourceSpace, "projection-member").await;
+        sourcePolicy.admitMember("projection-member".into()).await.unwrap();
+        sourcePolicy.setIdentity(NetworkControlIdentityAssignment { nodeId: "projection-member".into(), roleId: "edge".into() }).await.unwrap();
         let sourceLog = SyncOperationStore::new(source.clone(), RUNTIME_SYNC_DIR_PATH);
-        let business = sourceLog.appendLocalOperation(&CoreNodeIdentityStore::new(source.clone()).initialize().unwrap().nodeId, NewSyncOperation {
+        let business = sourceLog.appendLocalOperation(&CoreNodeIdentityStore::new(source.clone()).initialize().await.unwrap().nodeId, NewSyncOperation {
             domain: "chat".into(), entityType: "test".into(), entityId: "older-message".into(),
             operation: "write".into(), semantics: SyncOperationSemantics::Transaction, payload: serde_json::json!({}),
-        }).unwrap();
+        }).await.unwrap();
         sourcePolicy.defineRole(NetworkControlRole { roleId: "replica".into(), displayName: "Test replica".into(),
-            capabilities: BTreeSet::from(["storage.provide".into()]) }).unwrap();
-        sourcePolicy.setIdentity(NetworkControlIdentityAssignment { nodeId: "projection-member".into(), roleId: "replica".into() }).unwrap();
+            capabilities: BTreeSet::from(["storage.provide".into()]) }).await.unwrap();
+        sourcePolicy.setIdentity(NetworkControlIdentityAssignment { nodeId: "projection-member".into(), roleId: "replica".into() }).await.unwrap();
         let receiver = Arc::new(MemoryStorageHost::default());
-        CoreNodeIdentityStore::new(receiver.clone()).writeNodeId("projection-member".into()).unwrap();
+        CoreNodeIdentityStore::new(receiver.clone()).writeNodeId("projection-member".into()).await.unwrap();
         let receiverSpace = CoreSpaceStore::newNodeLocal(receiver.clone());
-        receiverSpace.initialize().unwrap(); receiverSpace.adopt(sourceSpace.space().unwrap()).unwrap();
+        receiverSpace.initialize().await.unwrap(); receiverSpace.adopt(sourceSpace.space().unwrap()).await.unwrap();
         let receiverPolicy = NetworkControlStore::newNodeLocal(receiver.clone()).unwrap();
         let mut commands = sourcePolicy.currentSpaceOperations().unwrap();
-        receiverPolicy.projectControlOperations(&commands).unwrap();
+        receiverPolicy.projectControlOperations(&commands).await.unwrap();
         assert!(receiverPolicy.nodeHasCapability("projection-member", "storage.provide", None).unwrap());
-        let clock = SyncOperationStore::new(receiver.clone(), RUNTIME_SYNC_DIR_PATH).localClock().unwrap();
+        let clock = SyncOperationStore::new(receiver.clone(), RUNTIME_SYNC_DIR_PATH).localClock().await.unwrap();
         assert_eq!(clock.sequenceFor(&business.originDeviceId), 0);
-        assert!(sourceLog.operationsSince(&clock, &["chat".into()], 512).unwrap().iter().any(|op| op.opId == business.opId));
+        assert!(sourceLog.operationsSince(&clock, &["chat".into()], 512).await.unwrap().iter().any(|op| op.opId == business.opId));
         let before = receiver.readBytes("runtime/link_access/space_policy.preferences.json").unwrap();
         commands[0].domain = "chat".into();
-        assert!(receiverPolicy.projectControlOperations(&commands).is_err());
+        assert!(receiverPolicy.projectControlOperations(&commands).await.is_err());
         assert_eq!(receiver.readBytes("runtime/link_access/space_policy.preferences.json").unwrap(), before);
         let mut forgedRoot = sourcePolicy.currentSpaceOperations().unwrap().into_iter()
             .find(|operation| matches!(serde_json::from_value::<NetworkControlCommandRecord>(operation.payload.clone()).unwrap().command,
@@ -2927,48 +2980,48 @@ mod tests {
         forgedRoot.opId = "forged-root".into(); forgedRoot.entityId = "forged-root".into();
         forgedRoot.originDeviceId = "projection-member".into(); forgedRoot.createdAt -= 1;
         forgedRoot.payload = serde_json::to_value(forged).unwrap();
-        assert!(receiverPolicy.projectPeerControlOperations("projection-member", &[forgedRoot]).is_err());
+        assert!(receiverPolicy.projectPeerControlOperations("projection-member", &[forgedRoot]).await.is_err());
         assert_eq!(receiver.readBytes("runtime/link_access/space_policy.preferences.json").unwrap(), before);
-        let admin = CoreNodeIdentityStore::new(source.clone()).initialize().unwrap().nodeId;
-        let next = sourcePolicy.updatePolicy("projection-test".into(), "value".into()).unwrap();
-        assert!(receiverPolicy.projectPeerControlOperations("projection-member", std::slice::from_ref(&next)).is_err(),
+        let admin = CoreNodeIdentityStore::new(source.clone()).initialize().await.unwrap().nodeId;
+        let next = sourcePolicy.updatePolicy("projection-test".into(), "value".into()).await.unwrap();
+        assert!(receiverPolicy.projectPeerControlOperations("projection-member", std::slice::from_ref(&next)).await.is_err(),
             "a storage member cannot forge an unknown command attributed to the administrator");
         assert_eq!(receiver.readBytes("runtime/link_access/space_policy.preferences.json").unwrap(), before);
-        receiverPolicy.projectPeerControlOperations(&admin, std::slice::from_ref(&next)).unwrap();
-        let reset = sourcePolicy.clearIdentity("projection-member".into()).unwrap();
-        receiverPolicy.projectPeerControlOperations(&admin, std::slice::from_ref(&reset)).unwrap();
+        receiverPolicy.projectPeerControlOperations(&admin, std::slice::from_ref(&next)).await.unwrap();
+        let reset = sourcePolicy.clearIdentity("projection-member".into()).await.unwrap();
+        receiverPolicy.projectPeerControlOperations(&admin, std::slice::from_ref(&reset)).await.unwrap();
         assert!(receiverPolicy.nodeHasCapability("projection-member", "storage.provide", None).unwrap());
         let revoke = sourcePolicy.setIdentity(NetworkControlIdentityAssignment {
             nodeId: "projection-member".into(), roleId: "edge".into(),
-        }).unwrap();
-        receiverPolicy.projectPeerControlOperations(&admin, std::slice::from_ref(&revoke)).unwrap();
+        }).await.unwrap();
+        receiverPolicy.projectPeerControlOperations(&admin, std::slice::from_ref(&revoke)).await.unwrap();
         assert!(!receiverPolicy.nodeHasCapability("projection-member", "storage.provide", None).unwrap());
         sourcePolicy.defineRole(NetworkControlRole { roleId: "limited-manager".into(), displayName: "Limited manager".into(),
-            capabilities: BTreeSet::from(["network.identity.manage".into()]) }).unwrap();
-        sourcePolicy.setIdentity(NetworkControlIdentityAssignment { nodeId: "projection-member".into(), roleId: "limited-manager".into() }).unwrap();
-        receiverPolicy.projectPeerControlOperations(&admin, &sourcePolicy.currentSpaceOperations().unwrap()).unwrap();
-        let privileged = sourcePolicy.updatePolicy("cannot-impersonate-admin".into(), "value".into()).unwrap();
+            capabilities: BTreeSet::from(["network.identity.manage".into()]) }).await.unwrap();
+        sourcePolicy.setIdentity(NetworkControlIdentityAssignment { nodeId: "projection-member".into(), roleId: "limited-manager".into() }).await.unwrap();
+        receiverPolicy.projectPeerControlOperations(&admin, &sourcePolicy.currentSpaceOperations().unwrap()).await.unwrap();
+        let privileged = sourcePolicy.updatePolicy("cannot-impersonate-admin".into(), "value".into()).await.unwrap();
         let before = receiver.readBytes("runtime/link_access/space_policy.preferences.json").unwrap();
-        assert!(receiverPolicy.projectPeerControlOperations("projection-member", &[privileged]).is_err(),
+        assert!(receiverPolicy.projectPeerControlOperations("projection-member", &[privileged]).await.is_err(),
             "a limited identity manager must not acquire full administrator relay authority");
         assert_eq!(receiver.readBytes("runtime/link_access/space_policy.preferences.json").unwrap(), before);
-        assert_eq!(SyncOperationStore::new(receiver, RUNTIME_SYNC_DIR_PATH).localClock().unwrap().sequenceFor(&admin), 0);
+        assert_eq!(SyncOperationStore::new(receiver, RUNTIME_SYNC_DIR_PATH).localClock().await.unwrap().sequenceFor(&admin), 0);
     }
 
     /// Gives ordinary admitted members the declared shared storage capability.
-    #[test]
-    fn network_control_admission_assigns_the_default_user_capabilities_with_storage() {
+    #[tokio::test]
+    async fn network_control_admission_assigns_the_default_user_capabilities_with_storage() {
         let host = Arc::new(MemoryStorageHost::default());
         let spaceStore = CoreSpaceStore::new(host.clone());
-        initializeTestDeviceProfile(&spaceStore);
+        initializeTestDeviceProfile(&spaceStore).await;
         let control =
             NetworkControlStore::new(host).expect("network control store must initialize");
         control
-            .bootstrapCurrentSpace()
+            .bootstrapCurrentSpace().await
             .expect("Space creator must bootstrap administrator policy");
-        addTestSpaceMember(&spaceStore, "peer-member");
+        addTestSpaceMember(&spaceStore, "peer-member").await;
         control
-            .admitMember("peer-member".to_string())
+            .admitMember("peer-member".to_string()).await
             .expect("administrator must admit a member");
 
         assert!(control
@@ -2987,39 +3040,39 @@ mod tests {
     }
 
     /// Verifies removal revokes elevated roles and readmission restores only ordinary membership.
-    #[test]
-    fn network_control_removal_does_not_restore_prior_elevated_roles() {
+    #[tokio::test]
+    async fn network_control_removal_does_not_restore_prior_elevated_roles() {
         let host = Arc::new(MemoryStorageHost::default());
         let spaceStore = CoreSpaceStore::new(host.clone());
-        initializeTestDeviceProfile(&spaceStore);
+        initializeTestDeviceProfile(&spaceStore).await;
         let control =
             NetworkControlStore::new(host.clone()).expect("network control store must initialize");
         control
-            .bootstrapCurrentSpace()
+            .bootstrapCurrentSpace().await
             .expect("Space creator must bootstrap administrator policy");
-        addTestSpaceMember(&spaceStore, "peer-runner");
+        addTestSpaceMember(&spaceStore, "peer-runner").await;
         control
-            .admitMember("peer-runner".to_string())
+            .admitMember("peer-runner".to_string()).await
             .expect("administrator must admit a member");
         control.defineRole(NetworkControlRole {
             roleId: "history-reader".into(), displayName: "History reader".into(),
             capabilities: BTreeSet::from(["network.audit.read".into()]),
-        }).unwrap();
+        }).await.unwrap();
         control
             .setIdentity(NetworkControlIdentityAssignment {
                 nodeId: "peer-runner".to_string(),
                 roleId: "history-reader".to_string(),
-            })
+            }).await
             .expect("administrator must grant custom history reader role");
         assert!(control
             .nodeHasCapability("peer-runner", "network.audit.read", None)
             .expect("audit capability must materialize"));
 
         control
-            .removeMember("peer-runner".to_string())
+            .removeMember("peer-runner".to_string()).await
             .expect("administrator must remove the member");
         control
-            .admitMember("peer-runner".to_string())
+            .admitMember("peer-runner".to_string()).await
             .expect("administrator must readmit the member");
 
         assert!(!control
@@ -3034,26 +3087,26 @@ mod tests {
     }
 
     /// Verifies identity definitions are immutable and each device has one current identity.
-    #[test]
-    fn network_control_preserves_identity_definition_and_device_state_invariants() {
+    #[tokio::test]
+    async fn network_control_preserves_identity_definition_and_device_state_invariants() {
         let host = Arc::new(MemoryStorageHost::default());
         let spaceStore = CoreSpaceStore::new(host.clone());
-        initializeTestDeviceProfile(&spaceStore);
+        initializeTestDeviceProfile(&spaceStore).await;
         let control =
             NetworkControlStore::new(host.clone()).expect("network control store must initialize");
         control
-            .bootstrapCurrentSpace()
+            .bootstrapCurrentSpace().await
             .expect("Space creator must bootstrap administrator policy");
-        addTestSpaceMember(&spaceStore, "peer-identity");
+        addTestSpaceMember(&spaceStore, "peer-identity").await;
         control
-            .admitMember("peer-identity".to_string())
+            .admitMember("peer-identity".to_string()).await
             .expect("administrator must admit the identity test device");
         control
             .defineRole(NetworkControlRole {
                 roleId: "archive".to_string(),
                 displayName: "Archive".to_string(),
                 capabilities: BTreeSet::from(["storage.provide".to_string()]),
-            })
+            }).await
             .expect("administrator must define the archive role");
         assert!(
             control
@@ -3061,7 +3114,7 @@ mod tests {
                     roleId: "archive".to_string(),
                     displayName: "Replacement archive".to_string(),
                     capabilities: BTreeSet::from(["storage.provide".to_string()]),
-                })
+                }).await
                 .is_err(),
             "a role id must have one immutable definition"
         );
@@ -3069,13 +3122,13 @@ mod tests {
             .setIdentity(NetworkControlIdentityAssignment {
                 nodeId: "peer-identity".to_string(),
                 roleId: "archive".to_string(),
-            })
+            }).await
             .expect("administrator must grant the archive role");
         control
             .setIdentity(NetworkControlIdentityAssignment {
                 nodeId: "peer-identity".to_string(),
                 roleId: "user".to_string(),
-            })
+            }).await
             .expect("setting a new identity must replace the device's current identity");
         assert_eq!(
             control
@@ -3088,7 +3141,7 @@ mod tests {
             "each device must expose only its current identity"
         );
         control
-            .removeMember("peer-identity".to_string())
+            .removeMember("peer-identity".to_string()).await
             .expect("administrator must remove the identity test device");
         assert!(
             control
@@ -3102,22 +3155,22 @@ mod tests {
     }
 
     /// Verifies no command can leave a Space control policy without an administrator.
-    #[test]
-    fn network_control_rejects_removing_or_revoking_the_last_administrator() {
+    #[tokio::test]
+    async fn network_control_rejects_removing_or_revoking_the_last_administrator() {
         let host = Arc::new(MemoryStorageHost::default());
         let spaceStore = CoreSpaceStore::new(host.clone());
-        initializeTestDeviceProfile(&spaceStore);
+        initializeTestDeviceProfile(&spaceStore).await;
         let administratorNodeId = CoreNodeIdentityStore::new(host.clone())
-            .initialize()
+            .initialize().await
             .expect("test node identity must initialize")
             .nodeId;
         let control =
             NetworkControlStore::new(host).expect("network control store must initialize");
         control
-            .bootstrapCurrentSpace()
+            .bootstrapCurrentSpace().await
             .expect("Space creator must bootstrap administrator policy");
         assert!(
-            control.removeMember(administratorNodeId.clone()).is_err(),
+            control.removeMember(administratorNodeId.clone()).await.is_err(),
             "the last administrator must not be removable"
         );
         assert!(
@@ -3125,12 +3178,12 @@ mod tests {
                 .setIdentity(NetworkControlIdentityAssignment {
                     nodeId: administratorNodeId.clone(),
                     roleId: "user".to_string(),
-                })
+                }).await
                 .is_err(),
             "the last administrator identity must not be replaceable"
         );
         assert!(
-            control.clearIdentity(administratorNodeId).is_err(),
+            control.clearIdentity(administratorNodeId).await.is_err(),
             "the last administrator identity must not be clearable"
         );
     }

@@ -215,7 +215,7 @@ async fn collectCoreResponseStream(
     let mut transforms = HashMap::<String, (NativeTextTransformStream, usize)>::new();
     let mut checkpoints = HashMap::new();
     let mut error = None;
-    let mut collect = |event: AiResponseEvent| {
+    let mut collect = async |event: AiResponseEvent| {
         if error.is_some() { return; }
         if let Err(failure) = state.apply(&event) { error = Some(failure); return; }
         match event {
@@ -259,10 +259,12 @@ async fn collectCoreResponseStream(
                             let name = if part.toolName.as_deref() == Some("package_proxy") {
                                 part.arguments.as_ref().and_then(|arguments| arguments.string("tool_name"))
                             } else { part.toolName.as_deref() };
-                            if let Some(display) = name.and_then(|name| handler.toolDisplayDeclaration(name)) {
-                                let mut projected = part.clone();
-                                projected.attributes.insert("display".into(), serde_json::to_string(&display).expect("tool display serializes"));
-                                displayed = Some(projected);
+                            if let Some(name) = name {
+                                if let Some(display) = handler.toolDisplayDeclaration(name).await {
+                                    let mut projected = part.clone();
+                                    projected.attributes.insert("display".into(), serde_json::to_string(&display).expect("tool display serializes"));
+                                    displayed = Some(projected);
+                                }
                             }
                         }
                     }
@@ -303,10 +305,10 @@ async fn collectCoreResponseStream(
             for (index, event) in snapshot.into_iter().enumerate() {
                 if index % 16 == 15 { tokio::task::yield_now().await; }
                 if sender.is_closed() { return; }
-                collect(event);
+                collect(event).await;
             }
             boundary("messageSnapshotEnd");
-            while let Some(event) = tail.recv().await { collect(event); }
+            while let Some(event) = tail.recv().await { collect(event).await; }
         } => {},
     }
     drop(collect);
@@ -780,6 +782,8 @@ pub struct ChatToastEvent {
 /// Manages message send state, streaming persistence, cancellation, and UI flows.
 pub struct MessageProcessingDelegate {
     pub(crate) pendingQueueStore: Arc<PendingChatQueueStore>,
+    /// Only the submitting delegate can acknowledge this queued input.
+    pub(crate) queuedInputCommitted: Option<Arc<AtomicBool>>,
     pub(crate) chatInputRuntime: Option<operit_plugin_sdk::js_sdk::chat::ChatRuntime>,
     pub(crate) tokenStatisticsDelegate: TokenStatisticsDelegate,
     pub functionalConfigManager: FunctionalConfigManager,
@@ -819,11 +823,13 @@ struct MessageProcessingCallbacks {
 
 impl SendMessageCallbacks for MessageProcessingCallbacks {
     /// Records the actual finalized device prompt only for persisted executions.
-    fn onSystemPrompt(&self, system: &mut String, toolsEnabled: bool) -> Result<Option<PromptTurn>, String> {
-        match &self.environment {
-            Some(submission) => submission.prepare(system, toolsEnabled),
-            None => Ok(None),
-        }
+    fn onSystemPrompt<'a>(&'a self, system: &'a mut String, toolsEnabled: bool) -> BoxFuture<'a, Result<Option<PromptTurn>, String>> {
+        Box::pin(async move {
+            match &self.environment {
+                Some(submission) => submission.prepare(system, toolsEnabled).await,
+                None => Ok(None),
+            }
+        })
     }
 
     /// Routes retries through the current turn's state subscription and keeps plugin warnings separate.
@@ -851,6 +857,7 @@ impl MessageProcessingDelegate {
             functionalConfigManager,
             modelConfigManager,
             pendingQueueStore: Arc::new(PendingChatQueueStore::new()),
+            queuedInputCommitted: None,
             chatInputRuntime: None,
             tokenStatisticsDelegate: TokenStatisticsDelegate::default(),
             filesystem: None,
@@ -883,6 +890,7 @@ impl MessageProcessingDelegate {
             functionalConfigManager: self.functionalConfigManager.clone(),
             modelConfigManager: self.modelConfigManager.clone(),
             pendingQueueStore: self.pendingQueueStore.clone(),
+            queuedInputCommitted: None,
             chatInputRuntime: self.chatInputRuntime.clone(),
             tokenStatisticsDelegate: self.tokenStatisticsDelegate.clone(),
             filesystem: self.filesystem.clone(),
@@ -968,7 +976,7 @@ impl MessageProcessingDelegate {
                                 if !generated_title.is_empty()
                                     && current_title.as_deref() == Some(provisional_title.as_str())
                                 {
-                                    chat_history_delegate.updateChatTitle(chat_id, generated_title);
+                                    chat_history_delegate.updateChatTitle(chat_id, generated_title).await;
                                 }
                             }
                             Err(error) => {
@@ -999,7 +1007,7 @@ impl MessageProcessingDelegate {
 
     /// Emits a toast message for its originating conversation.
     #[allow(non_snake_case)]
-    pub fn showToastForChat(&mut self, chatId: Option<String>, message: String) {
+    pub fn showToastForChat(&self, chatId: Option<String>, message: String) {
         self.toastEventFlow.set_value(Some(ChatToastEvent {
             chatId,
             message,
@@ -1598,7 +1606,7 @@ impl MessageProcessingDelegate {
         let loadModelConfigStartTime = messageTimingNow();
         let currentModelConfig = self
             .modelConfigManager
-            .getResolvedModelConfig(&binding.providerId, &binding.modelId)
+            .getResolvedModelConfig(&binding.providerId, &binding.modelId).await
             .map_err(|error| {
                 operit_providers::chat::llmprovider::AIService::AiServiceError::RequestFailed(
                     error.to_string(),
@@ -1710,7 +1718,7 @@ impl MessageProcessingDelegate {
                         return Ok(None);
                     }
                 }
-                let committed = history.commitUserMessage(chatId, message).inspect_err(|_| {
+                let committed = history.commitUserMessage(chatId, message).await.inspect_err(|_| {
                     if let Some(id) = waitingId { self.pendingQueueStore.requeue(chatId, &[id], false); }
                 })?;
                 if let Some(id) = waitingId { self.pendingQueueStore.delivered(chatId, id); }
@@ -1785,19 +1793,20 @@ impl MessageProcessingDelegate {
         chatId: String,
         keepPartialResponse: bool,
     ) -> impl std::future::Future<Output = Result<Option<ChatMessage>, String>> + 'static {
-        self.cancelMessageInternalForTurn(chatId, keepPartialResponse, None, std::convert::identity)
+        self.cancelMessageInternalForTurn(chatId, keepPartialResponse, None, std::future::ready)
     }
 
     /// Cancels only the execution reserved by an exact background-work action.
     pub(crate) async fn cancelWorkGeneration(&mut self, chatId: String, turnId: u64) -> Result<(), String> {
-        self.cancelMessageInternalForTurn(chatId, true, Some(turnId), std::convert::identity).await.map(|_| ())
+        self.cancelMessageInternalForTurn(chatId, true, Some(turnId), std::future::ready).await.map(|_| ())
     }
 
     /// Reserves cancellation and validates optional generation ownership under one runtime lock.
-    fn cancelMessageInternalForTurn(
+    fn cancelMessageInternalForTurn<F>(
         &mut self, chatId: String, keepPartialResponse: bool, expectedTurnId: Option<u64>,
-        settleCancellation: impl FnOnce(Result<Option<ChatMessage>, String>) -> Result<Option<ChatMessage>, String> + 'static,
-    ) -> impl std::future::Future<Output = Result<Option<ChatMessage>, String>> + 'static {
+        settleCancellation: impl FnOnce(Result<Option<ChatMessage>, String>) -> F + Send + 'static,
+    ) -> impl std::future::Future<Output = Result<Option<ChatMessage>, String>> + 'static
+    where F: std::future::Future<Output = Result<Option<ChatMessage>, String>> + Send + 'static {
         if expectedTurnId.is_none() { self.cancelSummaryTasks(Some(&chatId)); }
         let cancellation = self.withExistingRuntime(Some(chatId.clone()), |runtime| {
             runtime.reserveCancellationState(expectedTurnId, self.isChatProcessing(&chatId)).map(|reservation|
@@ -1837,7 +1846,7 @@ impl MessageProcessingDelegate {
             }
             // Commit partial output and settle its receipt before admitting another turn.
             // Duplicate cancellation reservations never reach this callback.
-            let result = settleCancellation(usageResult.map(|()| partialMessage).map_err(|error| error.to_string()));
+            let result = settleCancellation(usageResult.map(|()| partialMessage).map_err(|error| error.to_string())).await;
             let cancelled = delegate
                 .withExistingRuntime(Some(chatId.clone()), |runtime| {
                     if runtime.activeTurnId != cancellationTurnId || !runtime.isCancelling {
@@ -1871,10 +1880,11 @@ impl MessageProcessingDelegate {
 
     /// Settles the cancelled turn's partial output and receipt before releasing its execution ownership.
     #[allow(non_snake_case)]
-    pub fn cancelMessage(
+    pub fn cancelMessage<F>(
         &mut self, chatId: String,
-        settleCancellation: impl FnOnce(Result<Option<ChatMessage>, String>) -> Result<Option<ChatMessage>, String> + 'static,
-    ) -> impl std::future::Future<Output = Result<Option<ChatMessage>, String>> + 'static {
+        settleCancellation: impl FnOnce(Result<Option<ChatMessage>, String>) -> F + Send + 'static,
+    ) -> impl std::future::Future<Output = Result<Option<ChatMessage>, String>> + 'static
+    where F: std::future::Future<Output = Result<Option<ChatMessage>, String>> + Send + 'static {
         self.cancelMessageInternalForTurn(chatId, true, None, settleCancellation)
     }
 
@@ -1882,7 +1892,7 @@ impl MessageProcessingDelegate {
     #[allow(non_snake_case)]
     pub async fn cancelMessageForDestructiveMutation(&mut self, chatId: String) -> Result<(), String> {
         let processing = self.clone_for_core();
-        self.cancelMessageInternalForTurn(chatId.clone(), false, None, move |result| {
+        self.cancelMessageInternalForTurn(chatId.clone(), false, None, move |result| async move {
             match &result {
                 Ok(_) => processing.completeCancelledTurnReceipt(&chatId, None),
                 Err(error) => processing.failTurnReceipt(&chatId, error.clone()),
@@ -2138,12 +2148,12 @@ impl MessageProcessingDelegate {
                 && originalMessageText.is_empty()
                 && request.attachments.is_empty())
             ;
-        let isFirstMessage = !request.chatHistoryDelegate.hasUserMessage(chatId.clone());
+        let isFirstMessage = !request.chatHistoryDelegate.hasUserMessage(chatId.clone()).await;
         let provisionalTitle = if request.turnOptions.persistTurn && isFirstMessage {
             let title = Self::provisionalConversationTitle(&request.attachments);
             request
                 .chatHistoryDelegate
-                .updateChatTitle(chatId.clone(), title.clone());
+                .updateChatTitle(chatId.clone(), title.clone()).await;
             Some(title)
         } else {
             None
@@ -2228,7 +2238,7 @@ impl MessageProcessingDelegate {
                     ),
                 ],
             );
-            let committedUser = request.chatHistoryDelegate.commitUserMessage(&chatId, userMessage.clone())
+            let committedUser = request.chatHistoryDelegate.commitUserMessage(&chatId, userMessage.clone()).await
                 .map_err(operit_providers::chat::llmprovider::AIService::AiServiceError::RequestFailed)?;
             ChainLogger::verbose(
                 MESSAGE_STORE_CHAIN,
@@ -2239,6 +2249,9 @@ impl MessageProcessingDelegate {
                 ],
             );
 
+            if let Some(committed) = self.queuedInputCommitted.take() {
+                committed.store(true, Ordering::Release);
+            }
             self.recordCommittedUser(&chatId, turnId, committedUser.timestamp);
             userMessageAdded = true;
             if let Some(provisionalTitle) = provisionalTitle {
@@ -2325,7 +2338,7 @@ impl MessageProcessingDelegate {
                     Box::pin(async move {
                         let mut history = history.lock().await;
                         if !delegate.isCurrentChatTurn(&chatId, workerTurnId) { return Ok(()); }
-                        history.commitAssistantMessageSegment(chatId.clone(), message.clone(), None)?;
+                        history.commitAssistantMessageSegment(chatId.clone(), message.clone(), None).await?;
                         delegate.withExistingRuntime(Some(chatId), |runtime| {
                             if runtime.activeTurnId == workerTurnId && !runtime.isCancelling {
                                 runtime.activeStreamingAiMessage = Some(message.clone());
@@ -2483,7 +2496,7 @@ impl MessageProcessingDelegate {
             userMessage.sentAt = workerRequestSentAt;
             request
                 .chatHistoryDelegate
-                .addMessageToChat(userMessage, Some(chatId.clone()));
+                .addMessageToChat(userMessage, Some(chatId.clone())).await;
         }
         if workerTurnOptions.persistTurn {
             ChainLogger::verbose(
@@ -2496,7 +2509,7 @@ impl MessageProcessingDelegate {
             );
             request
                 .chatHistoryDelegate
-                .addMessageToChat(aiMessage.clone(), Some(chatId.clone()));
+                .addMessageToChat(aiMessage.clone(), Some(chatId.clone())).await;
         }
         let chunkChatId = workerChatId.clone();
         let chunkOutputObserver = workerTurnOptions.outputObserver.clone();
@@ -2551,7 +2564,7 @@ impl MessageProcessingDelegate {
                                     if persistMessageProcessingDelegate.isCurrentChatTurn(&persistChatId, persistTurnId) {
                                         let mut streamingMessage = (*persistAiMessage.load_full()).clone();
                                         streamingMessage.parts = snapshot.to_vec();
-                                        history.addMessageToChat(streamingMessage, Some(persistChatId.clone()));
+                                        history.addMessageToChat(streamingMessage, Some(persistChatId.clone())).await;
                                     }
                                 }
                             }
@@ -2642,7 +2655,7 @@ impl MessageProcessingDelegate {
                                 let committed = completionChatHistoryDelegate
                                     .commitAssistantMessageSegment(
                                         completionChatId.clone(), failedMessage.clone(), None,
-                                    );
+                                    ).await;
                                 match committed {
                                     Ok(_) => completionMessageProcessingDelegate
                                         .recordCommittedAssistant(
@@ -2704,7 +2717,7 @@ impl MessageProcessingDelegate {
                                     completionChatId.clone(),
                                     completedMessage.clone(),
                                     nextWindowSize,
-                                );
+                                ).await;
                             if let Err(error) = commitResult {
                                 let message = format!(
                                     "failed to commit completed assistant message: {error}"
@@ -2725,7 +2738,7 @@ impl MessageProcessingDelegate {
                                 .recordCommittedAssistant(&completionChatId, completionTurnId, &completedMessage, 0);
                             // Bind the cached provider prefix only to history that actually committed.
                             match AIMessageManager::committedConversationContextSource(
-                                workerChatHistoryDelegate.getRuntimeChatHistory(completionChatId.clone()),
+                                workerChatHistoryDelegate.getRuntimeChatHistory(completionChatId.clone()).await,
                                 &completionContextConfiguration, assistantMessageTimestamp, summaryContextBase,
                                 environment.as_ref().and_then(|submission| submission.committedSwitch()).as_deref(),
                             ) {
@@ -2801,16 +2814,16 @@ impl MessageProcessingDelegate {
                         }
                         let pendingRouteChange = workerService.takePendingRouteChange();
                         let hasRouteChange = pendingRouteChange.is_some();
-                        let routeResumeContext = pendingRouteChange.as_ref().map(|_| {
+                        let routeResumeContext = if pendingRouteChange.is_some() {
                             let completionChatHistory = completionChatHistoryDelegate
-                                .getRuntimeChatHistory(completionChatId.clone());
+                                .getRuntimeChatHistory(completionChatId.clone()).await;
                             let mut turnOptions = completionTurnOptions.clone();
                             if let Some(timestamp) = guidanceContinuationTimestamp {
                                 turnOptions.continuation = Some(ChatTurnContinuation {
                                     userMessageTimestamp: timestamp,
                                 });
                             }
-                            CoreRouteResumeContext {
+                            Some(CoreRouteResumeContext {
                                 runtimeChatHistory: completionChatHistory,
                                 workspacePath: completionContextWorkspacePath.clone(),
                                 promptFunctionType: completionContextPromptFunctionType.clone(),
@@ -2822,8 +2835,8 @@ impl MessageProcessingDelegate {
                                 chatProviderIdOverride: completionContextProviderIdOverride.clone(),
                                 chatModelIdOverride: completionContextModelIdOverride.clone(),
                                 turnOptions,
-                            }
-                        });
+                            })
+                        } else { None };
                         if let Some(routeChange) = pendingRouteChange {
                             if !completionMessageProcessingDelegate
                                 .releaseExecutionForRoute(&completionChatId, completionTurnId)
@@ -2943,7 +2956,8 @@ impl MessageProcessingDelegate {
                                 },
                                 nextWindowSize,
                                 completionTurnOptions.clone(),
-                            );
+                            )
+                            .await;
                     })
                 }),
             )
@@ -2971,7 +2985,7 @@ impl MessageProcessingDelegate {
         let workspaceFolders = request
             .chatHistoryDelegate
             .chatHistoryManager
-            .getWorkspaceForChat(&request.chatId)
+            .getWorkspaceForChat(&request.chatId).await
             .ok()
             .flatten()
             .map(|workspace| workspace.folderPaths())
@@ -3177,32 +3191,48 @@ impl MessageProcessingDelegate {
         }
     }
 
-    /// Records a persisted revision independently of the operating system notification policy.
-    fn publishCompletedReply(&self, chatId: &str, message: &ChatMessage, notify: bool) {
+    /// Prepares reply revision persistence and notification with no borrow of the chat runtime.
+    fn publishCompletedReply(
+        &self, chatId: &str, message: &ChatMessage, notify: bool,
+    ) -> impl std::future::Future<Output = ()> + 'static {
         use crate::data::preferences::PreferenceStorageManager::PreferenceStorageManager;
         let handler = self.toolPkgHandler.as_ref().expect("Chat replies require a runtime handler");
-        let storage = handler.getContext().runtimeStorageHost.clone().expect("Chat replies require runtime storage");
+        let context = handler.getContext();
+        let storage = context.runtimeStorageHost.clone().expect("Chat replies require runtime storage");
+        let key = format!("reply:{chatId}");
         let revision = format!("{}:{}", message.timestamp, message.selectedVariantIndex);
-        if let Err(error) = PreferenceStorageManager::withStorage(storage).setPreference(
-            "chat_replies.preferences.json", &format!("reply:{chatId}"), revision.into(),
-        ) {
-            AppLogger::e("MessageProcessingDelegate", &format!("Failed to record completed reply: {error}"));
-        }
-        if notify {
-            let Some(preview) = completedReplyPreview(message) else { return; };
-            publishOwnerAppNotificationScoped(&handler.getContext().ownerInteractionScope, RuntimeHostInteractionAppNotificationPayload {
-                notificationType: "ai_message_completed".to_string(),
-                title: "Operit".to_string(),
-                message: preview,
-                chatId: Some(chatId.to_string()),
-                messageTimestamp: Some(message.timestamp),
-            });
+        let notification = if notify {
+            completedReplyPreview(message).map(|preview| {
+                (
+                    context.ownerInteractionScope.clone(),
+                    RuntimeHostInteractionAppNotificationPayload {
+                        notificationType: "ai_message_completed".to_string(),
+                        title: "Operit".to_string(),
+                        message: preview,
+                        chatId: Some(chatId.to_string()),
+                        messageTimestamp: Some(message.timestamp),
+                    },
+                )
+            })
+        } else {
+            None
+        };
+        async move {
+            if let Err(error) = PreferenceStorageManager::withStorage(storage)
+                .setPreference("chat_replies.preferences.json", &key, revision.into())
+                .await
+            {
+                AppLogger::e("MessageProcessingDelegate", &format!("Failed to record completed reply: {error}"));
+            }
+            if let Some((scope, payload)) = notification {
+                publishOwnerAppNotificationScoped(&scope, payload);
+            }
         }
     }
 
     /// Finalizes a completed AI message and publishes completion notifications.
     #[allow(non_snake_case)]
-    pub fn finalizeMessageAndNotify(
+    pub async fn finalizeMessageAndNotify(
         &mut self,
         chatId: String,
         turnId: u64,
@@ -3212,6 +3242,13 @@ impl MessageProcessingDelegate {
     ) {
         if !self.isCurrentChatTurn(&chatId, turnId) {
             return;
+        }
+        if turnOptions.persistTurn && !turnOptions.deferSequenceCompletion {
+            self.publishCompletedReply(&chatId, &aiMessage, turnOptions.notifyReply != Some(false))
+                .await;
+            if !self.isCurrentChatTurn(&chatId, turnId) {
+                return;
+            }
         }
         let pendingAsyncSummaryUi = self.hasPendingAsyncSummaryUiForChat(&chatId);
         self.publishWorkState(&chatId, &InputProcessingState::Completed);
@@ -3233,18 +3270,15 @@ impl MessageProcessingDelegate {
         self.turnCompleteCounterByChatId = counters.clone();
         self.turnCompleteCounterByChatIdFlow.set_value(counters);
         }
-        if turnOptions.persistTurn && !turnOptions.deferSequenceCompletion {
-            self.publishCompletedReply(&chatId, &aiMessage, turnOptions.notifyReply != Some(false));
-        }
         self.completeTurnReceipt(&chatId, turnId, MessageSendStatus::Completed, Some(&aiMessage));
         let _ = nextWindowSize;
     }
 
-    /// Publishes one native sequence completion using only its actually persisted records and terminal status.
+    /// Finalizes native sequence state and prepares publication from its persisted records.
     pub(crate) fn finalizeSequenceAndNotify(
         &mut self, chatId: &str, status: &operit_tools::runtime_support::ChatSequenceStatus,
         error: Option<&str>, hasCommittedUser: bool, assistant: Option<&ChatMessage>, notifyReply: bool,
-    ) -> Result<(), String> {
+    ) -> Result<Option<impl std::future::Future<Output = ()> + 'static>, String> {
         use operit_tools::runtime_support::ChatSequenceStatus;
         if self.isChatLoading(chatId.to_string()) { return Err("Cannot finalize a sequence with an active generation".to_string()); }
         let terminal = match status {
@@ -3266,11 +3300,11 @@ impl MessageProcessingDelegate {
             self.turnCompleteCounterByChatIdFlow.set_value(counters);
             if *status == ChatSequenceStatus::Completed {
                 if let Some(assistant) = assistant {
-                    self.publishCompletedReply(chatId, assistant, notifyReply);
+                    return Ok(Some(self.publishCompletedReply(chatId, assistant, notifyReply)));
                 }
             }
         }
-        Ok(())
+        Ok(None)
     }
 }
 
@@ -3332,23 +3366,23 @@ mod tests {
     #[tokio::test]
     async fn guidance_attachments_reach_continuation_history() {
         use crate::services::ChatServiceCore::pending_queue_attachment_tests::queueTestCore;
-        let mut core = queueTestCore();
+        let mut core = queueTestCore().await;
         let manager = core.chatHistoryDelegate.chatHistoryManager.clone();
-        let draft = manager.newChatDraft("Guide".into(), Default::default(), None, None).unwrap();
-        let id = manager.commitChatDraft(draft, None).unwrap().id;
+        let draft = manager.newChatDraft("Guide".into(), Default::default(), None, None).await.unwrap();
+        let id = manager.commitChatDraft(draft, None).await.unwrap().id;
         core.chatHistoryDelegate.currentChatIdFlow.set_value(Some(id.clone()));
         core.handleAttachment("pasted_text:a < b".into()).await;
         let paste = core.attachments();
         assert_eq!(paste.len(), 1);
-        assert!(core.steerMessage(id.clone(), String::new(), paste.clone(), false).is_err());
+        assert!(core.steerMessage(id.clone(), String::new(), paste.clone(), false).await.is_err());
         assert_eq!(core.attachments(), paste);
 
-        let lease = manager.beginChatExecution(&id).unwrap();
+        let lease = manager.beginChatExecution(&id).await.unwrap();
         let mut worker = core.messageProcessingDelegate.clone_for_core();
         let turn = worker.beginChatTurn(id.clone(), Default::default(), lease.clone());
         worker.setChatExecutionStateForTest(id.clone(), activeExecutionState());
         let inbox = worker.readRuntime(Some(id.clone()), |runtime| runtime.guidanceInbox.clone()).unwrap().unwrap();
-        let bindings = worker.functionalConfigManager.functionModelBindingFlow().unwrap().first().unwrap();
+        let bindings = worker.functionalConfigManager.functionModelBindingFlow().await.unwrap().first().unwrap();
         let binding = &bindings[&super::FunctionType::CHAT];
         let profile = serde_json::json!({
             "id":"model:chat", "name":"Model", "avatarUri":null, "introPrompt":"",
@@ -3362,15 +3396,15 @@ mod tests {
         })).unwrap();
         config.extensionOwner = "host.chat.model".into();
 
-        core.steerMessage(id.clone(), "queued".into(), paste.clone(), true).unwrap();
+        core.steerMessage(id.clone(), "queued".into(), paste.clone(), true).await.unwrap();
         assert_eq!(core.attachments(), paste);
         core.handleAttachment("pasted_text:new draft".into()).await;
-        core.steerMessage(id.clone(), String::new(), paste, false).unwrap();
+        core.steerMessage(id.clone(), String::new(), paste, false).await.unwrap();
         assert_eq!(core.attachments().len(), 1);
         assert_eq!(core.attachments()[0].content, "new draft");
         let last = worker.commitGuidanceMessages(&id, turn, &inbox, &mut core.chatHistoryDelegate,
             &lease, &config, None).await.unwrap();
-        let history = core.chatHistoryDelegate.getRuntimeChatHistory(id);
+        let history = core.chatHistoryDelegate.getRuntimeChatHistory(id).await;
         assert_eq!(history.len(), 2);
         assert_eq!(last, Some(history[1].timestamp));
         let prompt = super::AIMessageManager::getMemoryFromMessages(history, &config).unwrap();

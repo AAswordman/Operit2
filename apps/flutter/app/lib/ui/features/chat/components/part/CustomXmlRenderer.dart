@@ -1053,18 +1053,16 @@ class _ThinkPanelState extends State<_ThinkPanel>
                                     constraints: bodyConstraints,
                                     child: NotificationListener<Notification>(
                                       onNotification: _handleScrollNotification,
-                                      child: SingleChildScrollView(
+                                      child: _ThinkMarkdownBody(
                                         controller: _scrollController,
                                         physics: bodyScrollPhysics,
-                                        child: _ThinkMarkdownBody(
-                                          contentText: contentText,
-                                          contentStream: hasStreamingMarkdown
-                                              ? widget.markdownEventStream
-                                              : null,
-                                          textColor: widget.textColor,
-                                          splitMarkdownContent:
-                                              widget.splitMarkdownContent,
-                                        ),
+                                        contentText: contentText,
+                                        contentStream: hasStreamingMarkdown
+                                            ? widget.markdownEventStream
+                                            : null,
+                                        textColor: widget.textColor,
+                                        splitMarkdownContent:
+                                            widget.splitMarkdownContent,
                                       ),
                                     ),
                                   ),
@@ -1086,17 +1084,22 @@ class _ThinkPanelState extends State<_ThinkPanel>
 
 class _ThinkMarkdownBody extends StatelessWidget {
   const _ThinkMarkdownBody({
+    required this.controller,
+    required this.physics,
     required this.contentText,
     required this.contentStream,
     required this.textColor,
     required this.splitMarkdownContent,
   });
 
+  final ScrollController controller;
+  final ScrollPhysics? physics;
   final String contentText;
   final Stream<Object>? contentStream;
   final Color textColor;
   final MarkdownContentSplitter splitMarkdownContent;
 
+  /// Lets the Markdown list size short thoughts and lazily lay out taller ones.
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -1107,22 +1110,17 @@ class _ThinkMarkdownBody extends StatelessWidget {
           bodyMedium: theme.textTheme.bodySmall,
         ),
       ),
-      child: stream == null
-          ? StreamMarkdownRenderer(
-              content: contentText,
-              isStreaming: false,
-              textColor: textColor.withValues(alpha: 0.6),
-              backgroundColor: Colors.transparent,
-              splitMarkdownContent: splitMarkdownContent,
-            )
-          : StreamMarkdownRenderer(
-              content: '',
-              contentStream: stream,
-              isStreaming: true,
-              textColor: textColor.withValues(alpha: 0.6),
-              backgroundColor: Colors.transparent,
-              splitMarkdownContent: splitMarkdownContent,
-            ),
+      child: StreamMarkdownRenderer(
+        content: stream == null ? contentText : '',
+        contentStream: stream,
+        isStreaming: stream != null,
+        scrollController: controller,
+        scrollPhysics: physics,
+        shrinkWrap: true,
+        textColor: textColor.withValues(alpha: 0.6),
+        backgroundColor: Colors.transparent,
+        splitMarkdownContent: splitMarkdownContent,
+      ),
     );
   }
 }

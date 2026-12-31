@@ -72,7 +72,7 @@ pub(crate) fn create_host_context(startup: &BridgeStartup) -> Result<HostManager
     let terminal = AndroidTerminalHost::new()
         .withManualBashAccess(Arc::new(move || {
             use operit_tools::tools::ToolPermissionSystem::{AiPermissionMode, ToolPermissionSystem};
-            matches!(ToolPermissionSystem::withStorage(storage.clone()).getAiPermissionMode(),
+            matches!(ToolPermissionSystem::withStorage(storage.clone()).committedAiPermissionMode(),
                 Ok(AiPermissionMode::Full))
         }))
         .withTermuxLauncher(Arc::new(
@@ -158,17 +158,17 @@ pub(crate) fn release_host() {
 
 impl crate::OperitFlutterBridge {
     /// Starts Android using storage roots and identity supplied by its owner.
-    pub(crate) fn new_with_storage_roots(
+    pub(crate) async fn new_with_storage_roots(
         runtimeRoot: PathBuf,
         workspaceRoot: PathBuf,
         archiveRuntimeRoot: PathBuf,
         model: String,
     ) -> Result<Self, String> {
-        crate::PlatformRuntimeFactory::startBridge(BridgeStartup {
+        crate::PlatformRuntimeFactory::startEmbeddedBridge(BridgeStartup {
             runtimeRoot,
             workspaceRoot,
             metadata: StartupMetadata::AndroidDevice { model, archiveRuntimeRoot },
-        })
+        }).await
     }
 }
 

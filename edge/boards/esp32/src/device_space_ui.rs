@@ -436,7 +436,7 @@ impl DeviceSpaceUi {
             Box::new(move || {
                 Box::pin(async move {
                     // Recover a pending request after firmware/simulator restart from the shared store.
-                    let result = match space.outgoingDeviceSpaceJoins() {
+                    let result = match space.outgoingDeviceSpaceJoins().await {
                         Ok(requests) => {
                             let previous = state.lock().unwrap().request.clone().filter(active);
                             let request = requests

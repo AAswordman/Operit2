@@ -73,7 +73,7 @@ impl SttRecognitionService {
         contentType: String,
         language: Option<String>,
     ) -> Result<SttRecognitionResult, String> {
-        let config = self.configManager.getCurrentSttConfig()?;
+        let config = self.configManager.getCurrentSttConfig().await?;
         self.transcribeWithConfig(config, audioBytes, fileName, contentType, language).await
     }
 
@@ -86,7 +86,7 @@ impl SttRecognitionService {
         contentType: String,
         language: Option<String>,
     ) -> Result<SttRecognitionResult, String> {
-        let config = self.configManager.getSttConfig(&configId)?;
+        let config = self.configManager.getSttConfig(&configId).await?;
         self.transcribeWithConfig(config, audioBytes, fileName, contentType, language).await
     }
 
@@ -180,14 +180,14 @@ impl SttRecognitionService {
 
     /// Opens one live STT stream session bound to [configId], or to the selected
     /// configuration when it is `None`. Pushed audio must be 16 kHz mono PCM16.
-    pub fn startStreamSession(
+    pub async fn startStreamSession(
         &self,
         configId: Option<String>,
         language: Option<String>,
     ) -> Result<String, String> {
         let config = match configId {
-            Some(configId) => self.configManager.getSttConfig(&configId)?,
-            None => self.configManager.getCurrentSttConfig()?,
+            Some(configId) => self.configManager.getSttConfig(&configId).await?,
+            None => self.configManager.getCurrentSttConfig().await?,
         };
         let incremental =
             SttProviderType::normalize(&config.providerType) == SttProviderType::LOCAL_MODEL;

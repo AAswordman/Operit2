@@ -3,9 +3,9 @@ use operit_host_api::{
     HostError, HostJavaScriptAsyncJsonCallback, HostJavaScriptExecutionInterrupt,
     HostJavaScriptInterruptController, HostJavaScriptInterruptSubscription, HostJavaScriptCallback, HostJavaScriptRuntime,
     HostJavaScriptValue, HostJavaScriptCommand, HostJavaScriptRuntimeHost, HostJavaScriptRuntimeState, HostJavaScriptRuntimeStateAsyncTask,
-    HostJavaScriptRuntimeStateFactory, HostJavaScriptRuntimeStateHandle,
-    HostJavaScriptRuntimeStateOutput, HostJavaScriptRuntimeStateOutputFuture,
-    HostJavaScriptRuntimeStateTask, HostResult,
+    HostJavaScriptRuntimeStateCreationFuture, HostJavaScriptRuntimeStateFactory,
+    HostJavaScriptRuntimeStateHandle, HostJavaScriptRuntimeStateOutput,
+    HostJavaScriptRuntimeStateOutputFuture, HostResult,
 };
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -523,47 +523,20 @@ impl HostJavaScriptRuntimeHost for WebHostJavaScriptRuntimeHost {
         _taskName: &str,
         _kind: operit_host_api::HostJavaScriptRuntimeStateKind,
         factory: HostJavaScriptRuntimeStateFactory,
-    ) -> HostResult<HostJavaScriptRuntimeStateHandle> {
-        let stateId = NEXT_JAVASCRIPT_STATE_ID.fetch_add(1, Ordering::Relaxed);
-        let state = factory()?;
-        JAVASCRIPT_STATES.with(|states| {
-            states.borrow_mut().insert(stateId, state);
-        });
-        JAVASCRIPT_STATE_LOCKS.with(|locks| {
-            locks
-                .borrow_mut()
-                .insert(stateId, Rc::new(tokio::sync::Mutex::new(())));
-        });
-        Ok(HostJavaScriptRuntimeStateHandle { id: stateId })
-    }
-
-    /// Executes one blocking operation against a browser-affine JavaScript state.
-    fn executeHostJavaScriptRuntimeStateTask(
-        &self,
-        handle: HostJavaScriptRuntimeStateHandle,
-        interrupt: HostJavaScriptExecutionInterrupt,
-        task: HostJavaScriptRuntimeStateTask,
-    ) -> HostResult<HostJavaScriptRuntimeStateOutput> {
-        let state = JAVASCRIPT_STATES
-            .with(|states| states.borrow_mut().remove(&handle.id))
-            .ok_or_else(|| {
-                HostError::new(format!(
-                    "JavaScript runtime state is unavailable: {}",
-                    handle.id
-                ))
-            })?;
-        let mut lease = JavaScriptStateLease {
-            stateId: handle.id,
-            state: Some(state),
-        };
-        task(
-            lease
-                .state
-                .as_mut()
-                .expect("JavaScript state lease must own its state")
-                .as_mut(),
-            interrupt,
-        )
+    ) -> HostJavaScriptRuntimeStateCreationFuture {
+        Box::pin(async move {
+            let stateId = NEXT_JAVASCRIPT_STATE_ID.fetch_add(1, Ordering::Relaxed);
+            let state = factory()?;
+            JAVASCRIPT_STATES.with(|states| {
+                states.borrow_mut().insert(stateId, state);
+            });
+            JAVASCRIPT_STATE_LOCKS.with(|locks| {
+                locks
+                    .borrow_mut()
+                    .insert(stateId, Rc::new(tokio::sync::Mutex::new(())));
+            });
+            Ok(HostJavaScriptRuntimeStateHandle { id: stateId })
+        })
     }
 
     /// Posts one asynchronous continuation through the browser event loop and existing state lease.

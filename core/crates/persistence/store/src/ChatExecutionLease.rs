@@ -2,6 +2,7 @@ use crate::SqliteStore::{SqliteStore, SqliteStoreError, SqliteTransaction};
 use arc_swap::{ArcSwap, Guard};
 use operit_model::PluginExtensionTarget::PluginExtensionTarget;
 use std::collections::{BTreeMap, BTreeSet};
+use std::future::Future;
 use std::sync::Arc;
 
 /// Tracks active generations and exclusive idle operations for one database.
@@ -194,13 +195,15 @@ impl ChatExecutionLease {
 
 impl SqliteStore {
     /// Keeps a database-wide restore exclusive with execution admission and maintenance.
-    pub fn withIdleConversations<T>(&self, action: impl FnOnce() -> Result<T, SqliteStoreError>) -> Result<T, SqliteStoreError> {
+    pub async fn withIdleConversations<T, F: Future<Output = Result<T, SqliteStoreError>>>(
+        &self, action: impl FnOnce() -> F,
+    ) -> Result<T, SqliteStoreError> {
         let _reservation = self.executionLeases.reserve(DatabaseOperation::Idle)?;
-        action()
+        action().await
     }
 
     /// Checks protection inside the write transaction so later reads see any mutation already admitted.
-    pub(crate) fn withPluginExtensionMutation<T>(
+    pub(crate) async fn withPluginExtensionMutation<T>(
         &self,
         target: &PluginExtensionTarget,
         action: impl FnOnce(&mut SqliteTransaction<'_>) -> Result<T, SqliteStoreError>,
@@ -215,7 +218,7 @@ impl SqliteStore {
                 }
             }
             action(transaction)
-        })
+        }).await
     }
 }
 

@@ -21,6 +21,19 @@ unsafe impl Send for WebSystemOperationHost {}
 unsafe impl Sync for WebSystemOperationHost {}
 
 impl WebSystemOperationHost {
+    fn screen_bytes() -> HostResult<(JsValue, Vec<u8>)> {
+        let response = call_system("captureScreenshot", &[])?;
+        if let Some(error) = Reflect::get(&response, &JsValue::from_str("error")).map_err(js_error)?.as_string() {
+            return Err(HostError::new(error));
+        }
+        let value = Reflect::get(&response, &JsValue::from_str("bytes")).map_err(js_error)?;
+        let bytes = Uint8Array::new(&value).to_vec();
+        if bytes.is_empty() {
+            return Err(HostError::new("Browser screen capture returned no image bytes"));
+        }
+        Ok((response, bytes))
+    }
+
     pub fn new() -> Self {
         Self
     }
@@ -47,6 +60,7 @@ impl ClipboardHost for WebSystemOperationHost {
 
 #[operit_host_api::async_trait]
 impl SystemOperationHost for WebSystemOperationHost {
+    fn screenshot_scope(&self) -> &'static str { "userSelected" }
     fn getSystemLanguageCode(&self) -> HostResult<String> {
         read_string_property(&call_system("getSystemLanguageCode", &[])?, "languageCode")
     }
@@ -229,15 +243,16 @@ impl SystemOperationHost for WebSystemOperationHost {
         Self::readDeviceInfo()
     }
 
+    /// Write the browser-authorized PNG directly to the tool's VFS destination.
+    async fn captureScreenshotTo(&self, target: &dyn operit_host_api::FileTarget) -> HostResult<()> {
+        let (_, bytes) = Self::screen_bytes()?;
+        target.writeBytes(&bytes)
+    }
+
     /// Persists browser display bytes in the runtime worker's file-system host.
     async fn captureScreenshot(&self) -> HostResult<String> {
-        let response = call_system("captureScreenshot", &[])?;
+        let (response, bytes) = Self::screen_bytes()?;
         let path = read_string_property(&response, "path")?;
-        let value = Reflect::get(&response, &JsValue::from_str("bytes")).map_err(js_error)?;
-        let bytes = Uint8Array::new(&value).to_vec();
-        if bytes.is_empty() {
-            return Err(HostError::new("Browser screen capture returned no image bytes"));
-        }
         let (directory, _) = path.rsplit_once('/')
             .ok_or_else(|| HostError::new("Browser screen capture path has no parent directory"))?;
         let files = WebFileSystemHost::new();

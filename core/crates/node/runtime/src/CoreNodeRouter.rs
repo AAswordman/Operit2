@@ -302,26 +302,26 @@ impl CoreNodeRouter {
     }
 
     /// Creates a router over the local Core and its runtime-owned Link Access records.
-    pub fn new(localCore: CoreNodeLocalRuntime) -> Result<Self, String> {
+    pub async fn new(localCore: CoreNodeLocalRuntime) -> Result<Self, String> {
         let bindingStore = Arc::new(
-            CoreNodeBindingStore::new(localCore.runtimeStorageHost())? ,
+            CoreNodeBindingStore::new(localCore.runtimeStorageHost()).await?,
         );
-        bindingStore.prepareRouting()?;
-        Self::newWithRuntime(Arc::new(localCore), bindingStore)
+        bindingStore.prepareRouting().await?;
+        Self::newWithRuntime(Arc::new(localCore), bindingStore).await
     }
 
     /// Creates a router over one concrete local Core runtime implementation.
     #[allow(non_snake_case)]
-    fn newWithRuntime(
+    async fn newWithRuntime(
         localCore: Arc<CoreNodeLocalRuntime>,
         bindingStore: Arc<dyn CoreNodeBindingRuntime>,
     ) -> Result<Self, String> {
         let localNodeId = CoreNodeIdentityStore::new(localCore.runtimeStorageHost())
-            .initialize()?
+            .initialize().await?
             .nodeId;
         let spaceStore = CoreSpaceStore::new(localCore.runtimeStorageHost());
         let networkControlStore = NetworkControlStore::withLocalNodeId(localCore.runtimeStorageHost(), localNodeId.clone());
-        if let Err(error) = crate::fault_isolation::run("initialize Space membership", || spaceStore.initialize().map(|_| ())) {
+        if let Err(error) = crate::fault_isolation::operation("initialize Space membership", spaceStore.initialize()).await {
             AppLogger::w("CoreNodeRouter", &error);
         }
         let peerServices = localCore.peerServices.clone();
@@ -840,7 +840,7 @@ impl CoreNodeRouter {
             if let Err(error) = self.requireSpaceProtocolPeer(&targetNodeId, &request.methodName) {
                 return CoreCallResponse::err(requestId, error);
             }
-            let spaceId = match self.spaceStore.initializeSpaceId() {
+            let spaceId = match self.spaceStore.initializeSpaceId().await {
                 Ok(spaceId) => spaceId,
                 Err(error) => return CoreCallResponse::err(requestId, CoreLinkError::internal(error)),
             };
@@ -939,7 +939,7 @@ impl CoreNodeRouter {
         request: CoreCallRequest,
     ) -> CoreCallResponse {
         let requestId = request.requestId.clone();
-        let space = match self.spaceStore.initialize() {
+        let space = match self.spaceStore.initialize().await {
             Ok(space) => space,
             Err(error) => return CoreCallResponse::err(requestId, CoreLinkError::internal(error)),
         };
@@ -967,13 +967,13 @@ impl CoreNodeRouter {
         if route.createBindingCapability.is_empty() { return Ok(()); }
         self.requireRoutePermission(route, origin, &self.localNodeId)?;
         let profiles = self.spaceStore.deviceProfiles().map_err(CoreLinkError::internal)?;
-        let bindings = CoreNodeBindingStore::new(self.localCore.runtimeStorageHost()).map_err(CoreLinkError::internal)?;
+        let bindings = CoreNodeBindingStore::new(self.localCore.runtimeStorageHost()).await.map_err(CoreLinkError::internal)?;
         let commit = if let Some(binding) = bindings.bindingOptional(key).map_err(CoreLinkError::internal)? {
             if !profiles.get(&binding.nodeId).is_some_and(|profile| profile.coreVersion.is_some())
                 || !self.networkControlStore.nodeHasCapability(&binding.nodeId, route.createBindingCapability, None).map_err(CoreLinkError::internal)? {
                 return Err(CoreLinkError::new("ROUTE_UNAVAILABLE", "Binding target cannot host Core execution"));
             }
-            bindings.compareAndSet(key, &binding.nodeId, &binding.nodeId).map_err(CoreLinkError::internal)?
+            bindings.compareAndSet(key, &binding.nodeId, &binding.nodeId).await.map_err(CoreLinkError::internal)?
         } else {
             let mut members = self.spaceStore.space().map_err(CoreLinkError::internal)?.members;
             members.sort_by_key(|id| (id != &self.localNodeId, id.clone()));
@@ -986,7 +986,7 @@ impl CoreNodeRouter {
                 }
             }
             let target = selected.ok_or_else(|| CoreLinkError::new("ROUTE_UNAVAILABLE", "No reachable node has the required execution capability"))?;
-            bindings.create(key, &target).map_err(CoreLinkError::internal)?
+            bindings.create(key, &target).await.map_err(CoreLinkError::internal)?
         };
         if commit.binding.nodeId != self.localNodeId {
             let args = operit_link::toCoreValue(serde_json::json!({"operation": commit.operation}))
@@ -1671,7 +1671,7 @@ impl CoreNodeToolRuntime for CoreNodeToolRouteRuntime {
     /// Returns every device-space member with current route reachability.
     #[allow(non_snake_case)]
     fn coreNodeRouteState(&self) -> Result<RuntimeCoreNodeRouteState, String> {
-        let space = self.spaceStore.initialize()?;
+        let space = self.spaceStore.space()?;
         let profiles = self.spaceStore.deviceProfiles()?;
         let peers = self.peerServices.get()
             .ok_or_else(|| "Node services are not installed".to_string())?
@@ -1910,7 +1910,7 @@ impl CoreNodeRouter {
             return CoreCallResponse::err(requestId, error);
         }
         if request.payload.target == NODE_SPACE_TARGET {
-            let result = (|| {
+            let result = async {
                 if request.targetNodeId != self.localNodeId
                     || request.originNodeId != previousNodeId
                     || request.ttl != 0
@@ -1920,9 +1920,9 @@ impl CoreNodeRouter {
                 }
                 self.requireSpaceProtocolPeer(&previousNodeId, &request.payload.methodName)?;
                 RuntimeRemoteLinkService::newWithRouter((*self.localCore).clone(), self.clone())
-                    .acceptPeerSpaceCall(&previousNodeId, request.payload)
+                    .acceptPeerSpaceCall(&previousNodeId, request.payload).await
                     .map_err(crate::NodeSpaceService::spaceCallError)
-            })();
+            }.await;
             return CoreCallResponse { requestId, result };
         }
         if request.payload.target == NODE_SYNC_TARGET {
@@ -2011,7 +2011,7 @@ impl CoreNodeRouter {
                         return CoreCallResponse::err(requestId, CoreLinkError::new("CONTROL_ROUTE_INVALID", "Control exchange requires an explicit same-Space target"));
                     }
                     let service = RuntimeRemoteLinkService::newWithRouter((*self.localCore).clone(), self.clone());
-                    let result = crate::NodeSpaceService::acceptSpaceControlCall(&service, &request.originNodeId, request.payload)
+                    let result = crate::NodeSpaceService::acceptSpaceControlCall(&service, &request.originNodeId, request.payload).await
                         .map_err(crate::NodeSpaceService::spaceCallError);
                     return CoreCallResponse { requestId, result };
                 }
@@ -3045,7 +3045,7 @@ mod tests {
             if request.target == "core/server.application"
                 && request.methodName == "syncApplyImmediateBindingOperation"
             {
-                let result = (|| {
+                let result = async {
                     let CoreValue::Map(args) = &request.args else {
                         return Err(CoreLinkError::internal("Missing binding arguments"));
                     };
@@ -3053,10 +3053,10 @@ mod tests {
                         args.get("operation").cloned().ok_or_else(|| CoreLinkError::internal("Missing binding operation"))?,
                     ).map_err(|error| CoreLinkError::internal(error.to_string()))?;
                     self.bindingStore.as_ref().ok_or_else(|| CoreLinkError::internal("Missing binding store"))?
-                        .applyImmediateOperation(&operation).map_err(CoreLinkError::internal)?;
+                        .applyImmediateOperation(&operation).await.map_err(CoreLinkError::internal)?;
                     operit_link::toCoreValue(serde_json::json!({"applied": true}))
                         .map_err(|error| CoreLinkError::internal(error.to_string()))
-                })();
+                }.await;
                 return CoreCallResponse { requestId: request.requestId, result };
             }
             self.spaceRuntime.call(request).await
@@ -3145,8 +3145,8 @@ mod tests {
 
     /// Creates a local runtime shell for tests that route every exercised request remotely.
     #[allow(non_snake_case)]
-    fn testLocalRuntime(storage: Arc<dyn RuntimeStorageHost>) -> CoreNodeLocalRuntime {
-        testLocalRuntimeWithHolder(storage).0
+    async fn testLocalRuntime(storage: Arc<dyn RuntimeStorageHost>) -> CoreNodeLocalRuntime {
+        testLocalRuntimeWithHolder(storage).await.0
     }
 
     #[tokio::test]
@@ -3157,7 +3157,7 @@ mod tests {
         installTestRuntimeScheduler();
         let storage: Arc<dyn RuntimeStorageHost> = Arc::new(TestRuntimeStorageHost::default());
         let store = CoreSpaceStore::new(storage.clone());
-        let initial = store.initialize().unwrap();
+        let initial = store.initialize().await.unwrap();
         let localId = initial.members[0].clone();
         let peerId = "overview-watch-peer".to_string();
         store
@@ -3176,10 +3176,10 @@ mod tests {
                         pairingIncarnation: None,
                     })
                     .collect(),
-            )
+            ).await
             .unwrap();
-        let runtime = testLocalRuntime(storage.clone());
-        let router = CoreNodeRouter::new(runtime.clone()).unwrap();
+        let runtime = testLocalRuntime(storage.clone()).await;
+        let router = CoreNodeRouter::new(runtime.clone()).await.unwrap();
         let peers = TestPeerService::new(localId.clone(), peerId.clone(), Arc::new(TestClientEndpoint));
         peers.close();
         router.installNodeServices(NodeServices::new(peers)).unwrap();
@@ -3192,7 +3192,7 @@ mod tests {
                 members: vec![localId, peerId],
                 spaceRevision: initial.spaceRevision + 1,
                 ..initial
-            })
+            }).await
             .unwrap();
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
             while watch.value().space.members.len() != 2 {
@@ -3202,7 +3202,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(watch.value().topology.devices.len(), 2);
-        store.rename("renamed-from-peer".to_string()).unwrap();
+        store.rename("renamed-from-peer".to_string()).await.unwrap();
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
             while watch.value().space.spaceName != "renamed-from-peer" {
                 tokio::time::sleep(std::time::Duration::from_millis(10)).await;
@@ -3214,7 +3214,7 @@ mod tests {
 
     /// Creates a local runtime shell and returns its real chat holder for end-to-end tests.
     #[allow(non_snake_case)]
-    fn testLocalRuntimeWithHolder(
+    async fn testLocalRuntimeWithHolder(
         storage: Arc<dyn RuntimeStorageHost>,
     ) -> (
         CoreNodeLocalRuntime,
@@ -3235,7 +3235,7 @@ mod tests {
         ));
 
         let chatRuntimeHolder = Arc::new(tokio::sync::Mutex::new(ChatRuntimeHolder::new(
-            testFileSystem(), operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(), operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost())));
+            testFileSystem(), operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(), operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost()).await));
         let spaceRuntime = Arc::new(SpaceRuntime::new(chatRuntimeHolder.clone()));
         let sharedClient: Arc<dyn CoreLinkSharedClient + Send + Sync> =
             Arc::new(TestSpaceRuntimeSharedClient {
@@ -3352,11 +3352,11 @@ mod tests {
     async fn offline_binding_uses_local_source_without_changing_owner() {
         let _globalGuard = routeTestGlobalLock().lock().await;
         installTestRuntimeScheduler();
-        let router = testCoreNodeRouter("offline-client", "offline-owner", "offline-chat");
+        let router = testCoreNodeRouter("offline-client", "offline-owner", "offline-chat").await;
         let peers = TestPeerService::new(router.localNodeId(), "offline-owner".into(), Arc::new(TestClientEndpoint));
         peers.close();
         router.installNodeServices(NodeServices::new(peers.clone())).unwrap();
-        router.spaceStore.setDirectPeers(Vec::new()).unwrap();
+        router.spaceStore.setDirectPeers(Vec::new()).await.unwrap();
         let args = CoreValue::Map(BTreeMap::from([
             ("chatId".to_string(), CoreValue::String("offline-chat".to_string())),
         ]));
@@ -3405,11 +3405,11 @@ mod tests {
     async fn core_node_route_state_reports_direct_peers_reachable() {
         let _guard = routeTestGlobalLock().lock().await;
         installTestRuntimeScheduler();
-        let mut router = testCoreNodeRouter("route-state-core", "route-state-peer", "route-state-chat");
+        let mut router = testCoreNodeRouter("route-state-core", "route-state-peer", "route-state-chat").await;
         router.spaceStore.admitRemoteMember(
             "route-state-ghost".into(), "Ghost".into(), "test".into(), "core".into(), "1".into(),
-        ).unwrap();
-        router.networkControlStore.admitMember("route-state-ghost".into()).unwrap();
+        ).await.unwrap();
+        router.networkControlStore.admitMember("route-state-ghost".into()).await.unwrap();
         let peers = TestPeerService::new(
             "route-state-core".into(),
             "route-state-peer".into(),
@@ -3447,7 +3447,7 @@ mod tests {
     async fn peer_sync_keeps_pairing_space_and_management_boundaries() {
         let _guard = routeTestGlobalLock().lock().await;
         installTestRuntimeScheduler();
-        let mut router = testCoreNodeRouter("sync-local", "sync-peer", "sync-binding");
+        let mut router = testCoreNodeRouter("sync-local", "sync-peer", "sync-binding").await;
         let peers = TestPeerService::new("sync-local".into(), "sync-peer".into(), Arc::new(TestClientEndpoint));
         router.installNodeServices(NodeServices::new(peers)).unwrap();
         let space = router.spaceStore.space().unwrap();
@@ -3470,7 +3470,7 @@ mod tests {
         let mut wrongMethod = request.clone();
         wrongMethod.payload.methodName = "startPairing".into();
         assert!(router.routedCall("sync-peer".into(), wrongMethod).await.result.is_err());
-        router.networkControlStore.disconnectNode("sync-peer".into()).unwrap();
+        router.networkControlStore.disconnectNode("sync-peer".into()).await.unwrap();
         assert!(router.routedCall("sync-peer".into(), request).await.result.is_err());
     }
 
@@ -3482,7 +3482,7 @@ mod tests {
     async fn space_peer_gate_admits_any_current_pairing_direction() {
         let _guard = routeTestGlobalLock().lock().await;
         installTestRuntimeScheduler();
-        let router = testCoreNodeRouter("space-local", "space-peer", "space-binding");
+        let router = testCoreNodeRouter("space-local", "space-peer", "space-binding").await;
         let peers = TestPeerService::new("space-local".into(), "space-peer".into(), Arc::new(TestClientEndpoint));
         router.installNodeServices(NodeServices::new(peers.clone())).unwrap();
 
@@ -3497,7 +3497,7 @@ mod tests {
         let error = router.requireDirectPeer("space-peer", PairingDirection::Either).unwrap_err();
         assert_eq!(error.code, "PEER_NOT_AUTHORIZED");
         peers.setPairingDirections(true, true);
-        router.networkControlStore.disconnectNode("space-peer".into()).unwrap();
+        router.networkControlStore.disconnectNode("space-peer".into()).await.unwrap();
         let error = router.requireDirectPeer("space-peer", PairingDirection::Either).unwrap_err();
         assert_eq!(error.code, "CORE_NODE_REVOKED");
     }
@@ -3517,11 +3517,11 @@ mod tests {
         };
         let (source, _) = testCoreNodeRouterInJoinedSpace(
             sourceId, targetId, chatId, sourceId, space.clone(),
-        );
+        ).await;
         let (mut target, _) = testCoreNodeRouterInJoinedSpace(
             targetId, sourceId, chatId, sourceId, space,
-        );
-        let targetBindingStore = CoreNodeBindingStore::new(target.localCore.runtimeStorageHost()).unwrap();
+        ).await;
+        let targetBindingStore = CoreNodeBindingStore::new(target.localCore.runtimeStorageHost()).await.unwrap();
         let targetRuntime = Arc::make_mut(&mut target.localCore);
         targetRuntime.targetForSchema = Arc::new(|schema: &str| {
             if schema == "application" { Some("core/server.application") } else { None }
@@ -3530,9 +3530,9 @@ mod tests {
             spaceRuntime: targetRuntime.spaceRuntime.clone(),
             bindingStore: Some(targetBindingStore.clone()),
         });
-        let sourceBindingStore = CoreNodeBindingStore::new(source.localCore.runtimeStorageHost()).unwrap();
-        sourceBindingStore.create(chatId, sourceId).unwrap();
-        let commit = sourceBindingStore.compareAndSet(chatId, sourceId, targetId).unwrap();
+        let sourceBindingStore = CoreNodeBindingStore::new(source.localCore.runtimeStorageHost()).await.unwrap();
+        sourceBindingStore.create(chatId, sourceId).await.unwrap();
+        let commit = sourceBindingStore.compareAndSet(chatId, sourceId, targetId).await.unwrap();
         let peer = installTestPeer(&source, targetId.into(), TestCoreNodeRouterEndpoint::new(target)).unwrap();
         let service = RuntimeRemoteLinkService::newWithRouter((*source.localCore).clone(), source.clone());
 
@@ -3552,15 +3552,15 @@ mod tests {
         let _guard = routeTestGlobalLock().lock().await;
         installTestRuntimeScheduler();
         let storage = Arc::new(TestRuntimeStorageHost::default());
-        let (runtime, holder) = testLocalRuntimeWithHolder(storage);
+        let (runtime, holder) = testLocalRuntimeWithHolder(storage).await;
         let active = {
             let mut holder = holder.lock().await;
             let manager = &holder.getCore(ChatRuntimeSlot::MAIN).chatHistoryDelegate.chatHistoryManager;
             for id in ["upload-active", "upload-other"] {
                 manager.saveChatHistory(operit_model::ChatEntity::ChatEntity::new(
-                    id.into(), id.into(), 0).toChatHistory(Vec::new())).unwrap();
+                    id.into(), id.into(), 0).toChatHistory(Vec::new())).await.unwrap();
             }
-            manager.beginChatExecution("upload-active").unwrap()
+            manager.beginChatExecution("upload-active").await.unwrap()
         };
         let request = CorePushRequest::new("stalled-chat-upload", CORE_INTERNAL_TARGET, "sendUserMessageStream")
             .withArgs(operit_link::toCoreValue(serde_json::json!({
@@ -3583,7 +3583,7 @@ mod tests {
             core.switchChatLocal("upload-other".into()).await.unwrap();
             core.chatHistoryDelegate.chatHistoryManager.saveChatHistory(
                 operit_model::ChatEntity::ChatEntity::new("upload-new".into(), "New Chat".into(), 0)
-                    .toChatHistory(Vec::new())).unwrap();
+                    .toChatHistory(Vec::new())).await.unwrap();
             holder.getCore(ChatRuntimeSlot::DETACHED("upload-window".into()))
                 .switchChatLocal("upload-new".into()).await.unwrap();
         }
@@ -3600,7 +3600,7 @@ mod tests {
         active.release().unwrap();
         let holder = holder.lock().await;
         assert!(!holder.cores[&ChatRuntimeSlot::MAIN].chatHistoryDelegate.chatHistoryManager
-            .hasUserMessage("upload-active".into()).unwrap());
+            .hasUserMessage("upload-active".into()).await.unwrap());
     }
 
     /// Manual selection moves the binding without resuming a turn and preserves it on rejection.
@@ -3655,20 +3655,20 @@ mod tests {
             async fn watch(&self, _: CoreWatchRequest) -> Result<CoreEventStream, CoreLinkError> { unreachable!() }
             async fn openPush(&self, _: CorePushRequest) -> Result<Box<dyn CoreLinkPushSession>, CoreLinkError> { unreachable!() }
         }
-        let mut router = testCoreNodeRouter("select-local", "select-peer", "select-chat");
+        let mut router = testCoreNodeRouter("select-local", "select-peer", "select-chat").await;
         router.spaceStore.writeLocalDeviceProfile(
             "Local".into(), "test".into(), "core".into(), "1".into(), Some("test-core".into()),
-        ).unwrap();
-        let store = CoreNodeBindingStore::new(router.localCore.runtimeStorageHost()).unwrap();
-        store.create("select-chat", "select-peer").unwrap();
+        ).await.unwrap();
+        let store = CoreNodeBindingStore::new(router.localCore.runtimeStorageHost()).await.unwrap();
+        store.create("select-chat", "select-peer").await.unwrap();
         router.bindingStore = Arc::new(store.clone());
         let lifecycle = Arc::new(LifecycleClient {
             calls: StdMutex::new(Vec::new()),
             busy: std::sync::atomic::AtomicBool::new(true),
         });
         let (mut owner, _) = testCoreNodeRouterInJoinedSpace(
-            "select-peer", "select-local", "select-chat", "select-peer", router.spaceStore.initialize().unwrap(),
-        );
+            "select-peer", "select-local", "select-chat", "select-peer", router.spaceStore.initialize().await.unwrap(),
+        ).await;
         Arc::make_mut(&mut owner.localCore).spaceRuntime = lifecycle.clone();
         let peer = installTestPeer(&router, "select-peer".into(), TestCoreNodeRouterEndpoint::new(owner)).unwrap();
         let readiness = Arc::new(FileReadinessClient::default());
@@ -3717,25 +3717,25 @@ mod tests {
             };
             let (mut router, _) = testCoreNodeRouterInJoinedSpace(
                 localId, peerId, chatId, ownerId, space.clone(),
-            );
+            ).await;
             router.spaceStore.writeLocalDeviceProfile(
                 "Local".into(), "test".into(), "core".into(), "1".into(), Some("test-core".into()),
-            ).unwrap();
+            ).await.unwrap();
             let mut profiles = router.spaceStore.deviceProfiles().unwrap();
             for node in [peerId, ownerId] {
                 let profile = profiles.get_mut(node).unwrap();
                 profile.coreVersion = Some("test-core".into());
                 profile.updatedAt += 1;
             }
-            router.spaceStore.importDeviceProfiles(profiles.into_values().collect()).unwrap();
-            let store = CoreNodeBindingStore::new(router.localCore.runtimeStorageHost()).unwrap();
-            let initial = store.create(chatId, ownerId).unwrap();
+            router.spaceStore.importDeviceProfiles(profiles.into_values().collect()).await.unwrap();
+            let store = CoreNodeBindingStore::new(router.localCore.runtimeStorageHost()).await.unwrap();
+            let initial = store.create(chatId, ownerId).await.unwrap();
             router.bindingStore = Arc::new(store.clone());
             let (mut target, _) = testCoreNodeRouterInJoinedSpace(
                 peerId, localId, chatId, ownerId, space,
-            );
-            let targetStore = CoreNodeBindingStore::new(target.localCore.runtimeStorageHost()).unwrap();
-            targetStore.applySyncedOperation(&initial.operation).unwrap();
+            ).await;
+            let targetStore = CoreNodeBindingStore::new(target.localCore.runtimeStorageHost()).await.unwrap();
+            targetStore.applySyncedOperation(&initial.operation).await.unwrap();
             target.bindingStore = Arc::new(targetStore.clone());
             let runtime = Arc::make_mut(&mut target.localCore);
             runtime.targetForSchema = Arc::new(|schema: &str| {
@@ -3775,7 +3775,7 @@ mod tests {
             if targetId == peerId {
                 assert_eq!(targetStore.binding(chatId).unwrap(), binding);
             }
-            assert!(store.compareAndSet(chatId, ownerId, peerId).is_err());
+            assert!(store.compareAndSet(chatId, ownerId, peerId).await.is_err());
             peer.close();
         }
     }
@@ -3784,7 +3784,7 @@ mod tests {
     async fn core_route_candidates_report_live_execution_capacity() {
         let _guard = routeTestGlobalLock().lock().await;
         installTestRuntimeScheduler();
-        let router = testCoreNodeRouter("capacity-local", "capacity-peer", "capacity-chat");
+        let router = testCoreNodeRouter("capacity-local", "capacity-peer", "capacity-chat").await;
         let link = installTestPeer(&router, "capacity-peer".into(), Arc::new(TestClientEndpoint)).unwrap();
         let runtime = CoreNodeToolRouteRuntime {
             peerServices: router.peerServices.clone(), localNodeId: router.localNodeId.clone(),
@@ -3795,10 +3795,10 @@ mod tests {
             let mut profile = router.spaceStore.deviceProfiles().unwrap().remove("capacity-peer").unwrap();
             profile.coreVersion = hasCore.then(|| "test-core".into());
             profile.updatedAt += 1;
-            router.spaceStore.importDeviceProfiles(vec![profile]).unwrap();
+            router.spaceStore.importDeviceProfiles(vec![profile]).await.unwrap();
             router.networkControlStore.setIdentity(operit_store::NetworkControlStore::NetworkControlIdentityAssignment {
                 nodeId: "capacity-peer".into(), roleId: role.into(),
-            }).unwrap();
+            }).await.unwrap();
             let state = runtime.coreNodeRouteState().unwrap();
             let candidate = state.nodes.iter().find(|node| node.nodeId == "capacity-peer").unwrap();
             assert!(candidate.reachable);
@@ -3826,14 +3826,14 @@ mod tests {
         link.close();
     }
 
-    fn grantTestReplicaRole(control: &NetworkControlStore, node: &str) {
+    async fn grantTestReplicaRole(control: &NetworkControlStore, node: &str) {
         control.defineRole(operit_store::NetworkControlStore::NetworkControlRole {
             roleId: "replica".into(), displayName: "Test replica".into(),
             capabilities: BTreeSet::from(["storage.provide".into()]),
-        }).unwrap();
+        }).await.unwrap();
         control.setIdentity(operit_store::NetworkControlStore::NetworkControlIdentityAssignment {
             nodeId: node.into(), roleId: "replica".into(),
-        }).unwrap();
+        }).await.unwrap();
     }
 
     /// Verifies built-in storage roles authorize both replication endpoints without custom grants.
@@ -3841,11 +3841,11 @@ mod tests {
     async fn admin_user_and_relay_roles_provide_space_storage() {
         let _guard = routeTestGlobalLock().lock().await;
         installTestRuntimeScheduler();
-        let router = testCoreNodeRouter("role-local", "role-peer", "role-binding");
+        let router = testCoreNodeRouter("role-local", "role-peer", "role-binding").await;
         for role in ["admin", "user", "relay"] {
             router.networkControlStore.setIdentity(operit_store::NetworkControlStore::NetworkControlIdentityAssignment {
                 nodeId: "role-peer".into(), roleId: role.into(),
-            }).unwrap();
+            }).await.unwrap();
             assert!(router.requirePeerStorageProviders("role-local", "role-peer").is_ok(), "{role}");
             assert!(router.requirePeerStorageProviders("role-peer", "role-local").is_ok(), "{role}");
         }
@@ -3856,7 +3856,7 @@ mod tests {
     async fn non_storage_members_cannot_enter_replication_or_blob_receivers() {
         let _guard = routeTestGlobalLock().lock().await;
         installTestRuntimeScheduler();
-        let mut router = testCoreNodeRouter("storage-local", "storage-peer", "storage-binding");
+        let mut router = testCoreNodeRouter("storage-local", "storage-peer", "storage-binding").await;
         router.installNodeServices(NodeServices::new(TestPeerService::new(
             "storage-local".into(), "storage-peer".into(), Arc::new(TestClientEndpoint),
         ))).unwrap();
@@ -3891,13 +3891,13 @@ mod tests {
         control.payload = CoreCallRequest::new("control-allowed", crate::NodeSpaceService::NODE_SPACE_CONTROL_TARGET,
             "exchange", operit_link::toCoreValue(Vec::<operit_store::SyncOperationStore::SyncOperation>::new()).unwrap());
         assert!(router.routedCall("storage-peer".into(), control).await.result.is_ok());
-        grantTestReplicaRole(&router.networkControlStore, "storage-peer");
+        grantTestReplicaRole(&router.networkControlStore, "storage-peer").await;
         assert!(router.requirePeerStorageProviders("storage-peer", "storage-local").is_ok());
-        router.networkControlStore.clearIdentity("storage-peer".into()).unwrap();
+        router.networkControlStore.clearIdentity("storage-peer".into()).await.unwrap();
         assert!(router.requirePeerStorageProviders("storage-peer", "storage-local").is_ok());
         router.networkControlStore.setIdentity(operit_store::NetworkControlStore::NetworkControlIdentityAssignment {
             nodeId: "storage-peer".into(), roleId: "edge".into(),
-        }).unwrap();
+        }).await.unwrap();
         assert_eq!(router.routedCall("storage-peer".into(), request).await.result.unwrap_err().code,
             "SPACE_STORAGE_PERMISSION_DENIED");
     }
@@ -3918,15 +3918,15 @@ mod tests {
     async fn storage_revocation_stops_an_already_open_blob_stream_before_commit() {
         let _guard = routeTestGlobalLock().lock().await;
         installTestRuntimeScheduler();
-        let router = testCoreNodeRouter("stream-local", "stream-peer", "stream-binding");
-        grantTestReplicaRole(&router.networkControlStore, "stream-peer");
+        let router = testCoreNodeRouter("stream-local", "stream-peer", "stream-binding").await;
+        grantTestReplicaRole(&router.networkControlStore, "stream-peer").await;
         let count = Arc::new(AtomicUsize::new(0));
         let mut stream = router.guardPeerSyncPush("stream-peer".into(), "stream-local".into(),
             router.spaceStore.space().unwrap().spaceId, Box::new(CountingSyncPush(count.clone())));
         stream.send(CoreValue::Null).await.unwrap();
         router.networkControlStore.setIdentity(operit_store::NetworkControlStore::NetworkControlIdentityAssignment {
             nodeId: "stream-peer".into(), roleId: "edge".into(),
-        }).unwrap();
+        }).await.unwrap();
         assert_eq!(stream.send(CoreValue::Null).await.unwrap_err().code, "SPACE_STORAGE_PERMISSION_DENIED");
         assert_eq!(stream.close().await.unwrap_err().code, "SPACE_STORAGE_PERMISSION_DENIED");
         assert_eq!(count.load(Ordering::SeqCst), 1, "no chunk or final commit reaches persistence after revocation");
@@ -3937,19 +3937,19 @@ mod tests {
         let _guard = routeTestGlobalLock().lock().await;
         installTestRuntimeScheduler();
         for leave in [false, true] {
-            let router = testCoreNodeRouter("stream-local", "stream-peer", "stream-binding");
-            grantTestReplicaRole(&router.networkControlStore, "stream-peer");
+            let router = testCoreNodeRouter("stream-local", "stream-peer", "stream-binding").await;
+            grantTestReplicaRole(&router.networkControlStore, "stream-peer").await;
             let count = Arc::new(AtomicUsize::new(0));
             let mut stream = router.guardPeerSyncPush("stream-peer".into(), "stream-local".into(),
                 router.spaceStore.space().unwrap().spaceId, Box::new(CountingSyncPush(count.clone())));
             stream.send(CoreValue::Null).await.unwrap();
             if leave {
-                router.spaceStore.leave().unwrap();
+                router.spaceStore.leave().await.unwrap();
             } else {
                 let mut profile = router.spaceStore.deviceProfile("stream-peer").unwrap().unwrap();
                 profile.coreVersion = None;
                 profile.updatedAt += 1;
-                router.spaceStore.importDeviceProfiles(vec![profile]).unwrap();
+                router.spaceStore.importDeviceProfiles(vec![profile]).await.unwrap();
             }
             assert_eq!(stream.send(CoreValue::Null).await.unwrap_err().code, "SPACE_STORAGE_PERMISSION_DENIED");
             assert_eq!(stream.close().await.unwrap_err().code, "SPACE_STORAGE_PERMISSION_DENIED");
@@ -3961,24 +3961,25 @@ mod tests {
     async fn shared_control_snapshot_releases_model_lock_before_callback() {
         let _guard = routeTestGlobalLock().lock().await;
         installTestRuntimeScheduler();
-        let router = testCoreNodeRouter("snapshot-local", "snapshot-peer", "snapshot-binding");
-        grantTestReplicaRole(&router.networkControlStore, "snapshot-peer");
-        router.networkControlStore.withCurrentSpaceState(|space, state| {
+        let router = testCoreNodeRouter("snapshot-local", "snapshot-peer", "snapshot-binding").await;
+        grantTestReplicaRole(&router.networkControlStore, "snapshot-peer").await;
+        let snapshot = router.networkControlStore.withCurrentSpaceState(|space, state| {
             assert_eq!(space.spaceId, state.spaceId);
-            assert!(state.nodeHasCapability("snapshot-peer", "storage.provide", None).unwrap());
-            router.networkControlStore.setIdentity(operit_store::NetworkControlStore::NetworkControlIdentityAssignment {
-                nodeId: "snapshot-peer".into(), roleId: "edge".into(),
-            }).unwrap();
-            assert!(state.nodeHasCapability("snapshot-peer", "storage.provide", None).unwrap());
-            assert!(!router.networkControlStore.nodeHasCapability("snapshot-peer", "storage.provide", None).unwrap());
+            assert!(router.networkControlStore.nodeHasCapability("snapshot-peer", "storage.provide", None).unwrap());
+            state.clone()
         }).unwrap();
+        router.networkControlStore.setIdentity(operit_store::NetworkControlStore::NetworkControlIdentityAssignment {
+            nodeId: "snapshot-peer".into(), roleId: "edge".into(),
+        }).await.unwrap();
+        assert!(snapshot.nodeHasCapability("snapshot-peer", "storage.provide", None).unwrap());
+        assert!(!router.networkControlStore.nodeHasCapability("snapshot-peer", "storage.provide", None).unwrap());
     }
 
     #[tokio::test]
     async fn persistence_worker_skips_non_storage_members_and_endpoint_engines() {
         let _guard = routeTestGlobalLock().lock().await;
         installTestRuntimeScheduler();
-        let router = testCoreNodeRouter("worker-local", "worker-peer", "worker-binding");
+        let router = testCoreNodeRouter("worker-local", "worker-peer", "worker-binding").await;
         let endpoint = TestRoutedCallEndpoint::newPolicyOnly();
         let link = installTestPeer(&router, "worker-peer".into(), endpoint.clone()).unwrap();
         let worker = crate::SpacePersistenceSyncService::SpacePersistenceSyncService::new(
@@ -3986,25 +3987,25 @@ mod tests {
         );
         let syncStore = operit_store::SyncOperationStore::SyncOperationStore::new(
             router.localCore.runtimeStorageHost(), operit_util::RuntimeStorageLayout::RUNTIME_SYNC_DIR_PATH);
-        let before = syncStore.localClock().unwrap();
+        let before = syncStore.localClock().await.unwrap();
         assert!(!worker.storageReplicationAllowed("worker-peer").unwrap());
         worker.synchronizeReachablePeer("worker-peer".into(), 512).await.unwrap();
         assert_eq!(endpoint.callCount.load(Ordering::SeqCst), 2);
-        assert_eq!(syncStore.localClock().unwrap(), before);
-        grantTestReplicaRole(&router.networkControlStore, "worker-peer");
+        assert_eq!(syncStore.localClock().await.unwrap(), before);
+        grantTestReplicaRole(&router.networkControlStore, "worker-peer").await;
         assert!(router.requirePeerStorageProviders("worker-local", "worker-peer").is_ok());
         let mut profile = router.spaceStore.deviceProfiles().unwrap().remove("worker-peer").unwrap();
         profile.coreVersion = None; profile.updatedAt += 1;
-        router.spaceStore.importDeviceProfiles(vec![profile.clone()]).unwrap();
-        let before = syncStore.localClock().unwrap();
+        router.spaceStore.importDeviceProfiles(vec![profile.clone()]).await.unwrap();
+        let before = syncStore.localClock().await.unwrap();
         // A lightweight endpoint has no Core store even with a broad user role.
         assert!(!worker.storageReplicationAllowed("worker-peer").unwrap());
         worker.synchronizeReachablePeer("worker-peer".into(), 512).await.unwrap();
         assert_eq!(endpoint.methodNames(), vec!["exchange", "exchangePreferences", "exchange", "exchangePreferences"]);
-        assert_eq!(syncStore.localClock().unwrap(), before,
+        assert_eq!(syncStore.localClock().await.unwrap(), before,
             "skipped initial sync must not reset/advance replication clocks");
         profile.coreVersion = Some("test-core-version".into()); profile.updatedAt += 1;
-        router.spaceStore.importDeviceProfiles(vec![profile]).unwrap();
+        router.spaceStore.importDeviceProfiles(vec![profile]).await.unwrap();
         assert!(worker.storageReplicationAllowed("worker-peer").unwrap());
         link.close();
     }
@@ -4014,7 +4015,7 @@ mod tests {
     async fn storage_grant_preserves_existing_replication_clock() {
         let _guard = routeTestGlobalLock().lock().await;
         installTestRuntimeScheduler();
-        let router = testCoreNodeRouter("grant-local", "grant-peer", "grant-binding");
+        let router = testCoreNodeRouter("grant-local", "grant-peer", "grant-binding").await;
         let worker = crate::SpacePersistenceSyncService::SpacePersistenceSyncService::new(
             router.localCore.clone(),
             router.clone(),
@@ -4026,7 +4027,7 @@ mod tests {
             .readBytes("runtime/sync/clocks.json")
             .unwrap();
         assert!(!worker.storageReplicationAllowed("grant-peer").unwrap());
-        grantTestReplicaRole(&router.networkControlStore, "grant-peer");
+        grantTestReplicaRole(&router.networkControlStore, "grant-peer").await;
         let afterGrant = router
             .localCore
             .runtimeStorageHost()
@@ -4053,22 +4054,22 @@ mod tests {
 
     /// Creates one real router with synthetic local runtime and in-memory route state.
     #[allow(non_snake_case)]
-    fn testCoreNodeRouter(
+    async fn testCoreNodeRouter(
         localNodeId: &str,
         targetNodeId: &str,
         bindingKey: &str,
     ) -> CoreNodeRouter {
         let storage: Arc<dyn RuntimeStorageHost> = Arc::new(TestRuntimeStorageHost::default());
         CoreNodeIdentityStore::new(storage.clone())
-            .writeNodeId(localNodeId.to_string())
+            .writeNodeId(localNodeId.to_string()).await
             .expect("test node identity must be writable");
         let spaceStore = CoreSpaceStore::new(storage.clone());
         let localSpace = spaceStore
-            .initializeNamed("route-test-space".to_string())
+            .initializeNamed("route-test-space".to_string()).await
             .expect("test space must initialize");
         let networkControlStore = NetworkControlStore::new(storage.clone()).unwrap();
-        spaceStore.writeLocalDeviceProfile("Test".into(), "test".into(), "core".into(), "1".into(), None).unwrap();
-        networkControlStore.initializeCurrentSpace().unwrap();
+        spaceStore.writeLocalDeviceProfile("Test".into(), "test".into(), "core".into(), "1".into(), None).await.unwrap();
+        networkControlStore.initializeCurrentSpace().await.unwrap();
         let joinedSpace = CoreSpace {
             spaceId: localSpace.spaceId.clone(),
             spaceName: localSpace.spaceName.clone(),
@@ -4076,18 +4077,18 @@ mod tests {
             members: vec![localNodeId.to_string(), targetNodeId.to_string()],
         };
         spaceStore
-            .adopt(joinedSpace)
+            .adopt(joinedSpace).await
             .expect("test space must contain the route target");
         spaceStore
-            .setDirectPeers(vec![targetNodeId.to_string()])
+            .setDirectPeers(vec![targetNodeId.to_string()]).await
             .expect("test space topology must contain the direct peer");
         let networkControlStore = NetworkControlStore::new(storage.clone())
             .expect("test network control store must initialize");
-        spaceStore.admitRemoteMember(targetNodeId.into(), "Target".into(), "test".into(), "core".into(), "1".into()).unwrap();
-        networkControlStore.admitMember(targetNodeId.to_string()).unwrap();
+        spaceStore.admitRemoteMember(targetNodeId.into(), "Target".into(), "test".into(), "core".into(), "1".into()).await.unwrap();
+        networkControlStore.admitMember(targetNodeId.to_string()).await.unwrap();
         networkControlStore.setIdentity(operit_store::NetworkControlStore::NetworkControlIdentityAssignment {
             nodeId: targetNodeId.to_string(), roleId: "edge".into(),
-        }).unwrap();
+        }).await.unwrap();
         let bindingStore: Arc<dyn CoreNodeBindingRuntime> = Arc::new(TestBindingRuntime::new(
             bindingKey,
             targetNodeId.to_string(),
@@ -4097,7 +4098,7 @@ mod tests {
             receipts: Default::default(),
             deviceToolService: Arc::new(std::sync::OnceLock::new()),
             peerServices: Arc::new(OnceLock::new()),
-            localCore: Arc::new(testLocalRuntime(storage)),
+            localCore: Arc::new(testLocalRuntime(storage).await),
             bindingStore,
             localNodeId: localNodeId.to_string(),
             spaceStore,
@@ -4109,14 +4110,14 @@ mod tests {
     async fn edge_binding_ingress_resolves_to_existing_space_route() {
         let _guard = routeTestGlobalLock().lock().await;
         installTestRuntimeScheduler();
-        let mut router = testCoreNodeRouter("edge-ingress-core", "edge-executor", "edge-chat");
+        let mut router = testCoreNodeRouter("edge-ingress-core", "edge-executor", "edge-chat").await;
         router.spaceStore.admitRemoteMember(
             "edge-client".into(), "Edge".into(), "test".into(), "edge".into(), "1".into(),
-        ).unwrap();
-        router.networkControlStore.admitMember("edge-client".into()).unwrap();
+        ).await.unwrap();
+        router.networkControlStore.admitMember("edge-client".into()).await.unwrap();
         router.networkControlStore.setIdentity(operit_store::NetworkControlStore::NetworkControlIdentityAssignment {
             nodeId: "edge-client".into(), roleId: "relay".into(),
-        }).unwrap();
+        }).await.unwrap();
         assert!(!router.networkControlStore.nodeHasCapability("edge-client", "runtime.execute", None).unwrap());
         let target = TestRoutedCallEndpoint::new();
         let link = installTestPeer(&router, "edge-executor".into(), target.clone()).unwrap();
@@ -4138,7 +4139,7 @@ mod tests {
         // existing chat Binding; execution capacity is checked when selecting it.
         router
             .networkControlStore
-            .clearIdentity("edge-executor".into())
+            .clearIdentity("edge-executor".into()).await
             .unwrap();
         let retried = router.routedCall("edge-client".into(), request).await;
         assert!(retried.result.is_ok(), "{:?}", retried.result);
@@ -4150,7 +4151,7 @@ mod tests {
 
     /// Creates one router inside an explicit two-node Space projection.
     #[allow(non_snake_case)]
-    fn testCoreNodeRouterInJoinedSpace(
+    async fn testCoreNodeRouterInJoinedSpace(
         localNodeId: &str,
         peerNodeId: &str,
         bindingKey: &str,
@@ -4163,13 +4164,13 @@ mod tests {
             bindingKey,
             bindingNodeId,
             joinedSpace,
-        );
+        ).await;
         (router, holder)
     }
 
     /// Creates one router in an explicit Space and returns its mutable test Binding runtime.
     #[allow(non_snake_case)]
-    fn testCoreNodeRouterInJoinedSpaceWithBindingRuntime(
+    async fn testCoreNodeRouterInJoinedSpaceWithBindingRuntime(
         localNodeId: &str,
         peerNodeId: &str,
         bindingKey: &str,
@@ -4182,33 +4183,33 @@ mod tests {
     ) {
         let storage: Arc<dyn RuntimeStorageHost> = Arc::new(TestRuntimeStorageHost::default());
         CoreNodeIdentityStore::new(storage.clone())
-            .writeNodeId(localNodeId.to_string())
+            .writeNodeId(localNodeId.to_string()).await
             .expect("test node identity must be writable");
         let spaceStore = CoreSpaceStore::new(storage.clone());
         let mut singleton = joinedSpace.clone();
         singleton.members = vec![localNodeId.to_string()];
-        spaceStore.adopt(singleton).unwrap();
-        spaceStore.writeLocalDeviceProfile("Test".into(), "test".into(), "core".into(), "1".into(), None).unwrap();
+        spaceStore.adopt(singleton).await.unwrap();
+        spaceStore.writeLocalDeviceProfile("Test".into(), "test".into(), "core".into(), "1".into(), None).await.unwrap();
         let networkControlStore = NetworkControlStore::new(storage.clone()).unwrap();
-        networkControlStore.initializeCurrentSpace().unwrap();
+        networkControlStore.initializeCurrentSpace().await.unwrap();
         let members = joinedSpace.members.clone();
         spaceStore
-            .adopt(joinedSpace)
+            .adopt(joinedSpace).await
             .expect("test joined Space must be adopted");
         for member in members.into_iter().filter(|member| member != localNodeId) {
-            spaceStore.admitRemoteMember(member.clone(), "Target".into(), "test".into(), "core".into(), "1".into()).unwrap();
-            networkControlStore.admitMember(member.clone()).unwrap();
+            spaceStore.admitRemoteMember(member.clone(), "Target".into(), "test".into(), "core".into(), "1".into()).await.unwrap();
+            networkControlStore.admitMember(member.clone()).await.unwrap();
             networkControlStore.setIdentity(operit_store::NetworkControlStore::NetworkControlIdentityAssignment {
                 nodeId: member.clone(),
                 roleId: if member == bindingNodeId { "edge".into() } else { "user".into() },
-            }).unwrap();
+            }).await.unwrap();
         }
         spaceStore
-            .setDirectPeers(vec![peerNodeId.to_string()])
+            .setDirectPeers(vec![peerNodeId.to_string()]).await
             .expect("test joined Space topology must contain the direct peer");
         let networkControlStore = NetworkControlStore::new(storage.clone())
             .expect("test network control store must initialize");
-        let (localRuntime, holder) = testLocalRuntimeWithHolder(storage);
+        let (localRuntime, holder) = testLocalRuntimeWithHolder(storage).await;
         let bindingStore = Arc::new(TestBindingRuntime::new(
             bindingKey,
             bindingNodeId.to_string(),
@@ -4233,12 +4234,12 @@ mod tests {
 
     /// Creates one real router whose Binding store has no record for the exercised chat.
     #[allow(non_snake_case)]
-    fn testCoreNodeRouterWithoutBinding(localNodeId: &str) -> CoreNodeRouter {
+    async fn testCoreNodeRouterWithoutBinding(localNodeId: &str) -> CoreNodeRouter {
         let storage: Arc<dyn RuntimeStorageHost> = Arc::new(TestRuntimeStorageHost::default());
         CoreNodeIdentityStore::new(storage.clone())
-            .writeNodeId(localNodeId.to_string())
+            .writeNodeId(localNodeId.to_string()).await
             .expect("test node identity must be writable");
-        CoreNodeRouter::new(testLocalRuntime(storage)).unwrap()
+        CoreNodeRouter::new(testLocalRuntime(storage).await).await.unwrap()
     }
 
     /// Returns the sender feeding the long-lived local Tokio executor used by host tasks.
@@ -4479,8 +4480,8 @@ mod tests {
 
     impl TestRealChatSpaceEndpoint {
         /// Creates a Space endpoint that dispatches through generated ChatServiceCore routes.
-        fn new() -> Arc<Self> {
-            let holder = Arc::new(tokio::sync::Mutex::new(ChatRuntimeHolder::new(testFileSystem(), operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(), operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost())));
+        async fn new() -> Arc<Self> {
+            let holder = Arc::new(tokio::sync::Mutex::new(ChatRuntimeHolder::new(testFileSystem(), operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(), operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost()).await));
             let spaceRuntime = Arc::new(SpaceRuntime::new(holder.clone()));
             Arc::new(Self {
                 holder,
@@ -5186,7 +5187,7 @@ mod tests {
                 spaceRevision: 2,
                 members: vec![local.into(), remote.into()],
             },
-        );
+        ).await;
         let source = TestSpaceEndpoint::new();
         let peer = installTestPeer(&router, remote.into(), source).unwrap();
         let request = CoreWatchRequest::new(
@@ -5205,7 +5206,7 @@ mod tests {
 
         // A persistent mutation must still rebind an otherwise silent stream.
         binding.setNodeId(local.into());
-        router.spaceStore.writeLocalDeviceProfile(local.into(), "test".into(), "test".into(), "1".into(), None).unwrap();
+        router.spaceStore.writeLocalDeviceProfile(local.into(), "test".into(), "test".into(), "1".into(), None).await.unwrap();
         let next = tokio::time::timeout(Duration::from_secs(5), watch.recv()).await.unwrap().unwrap();
         assert_eq!(next.kind, CoreEventKind::Changed);
         assert!(binding.reads.load(Ordering::SeqCst) > reads);
@@ -5224,7 +5225,7 @@ mod tests {
                 spaceId: "burst-space".into(), spaceName: "Burst".into(),
                 spaceRevision: 2, members: vec![local.into(), remote.into()],
             },
-        );
+        ).await;
         let endpoint = TestSpaceEndpoint::new();
         let (segments, mut opened) = tokio::sync::mpsc::unbounded_channel();
         endpoint.streamPool.adoptAll(vec![operit_link::CoreStreamAttachment {
@@ -5283,7 +5284,7 @@ mod tests {
                 spaceId: "changed-space".into(), spaceName: "Changed".into(),
                 spaceRevision: 2, members: vec![local.into(), remote.into()],
             },
-        );
+        ).await;
         let peer = installTestPeer(&router, remote.into(), TestSpaceEndpoint::new()).unwrap();
         let request = CoreWatchRequest::new("changed-watch", CORE_INTERNAL_TARGET, "chatMessagesFlow",
             CoreValue::Map(BTreeMap::from([("chatId".into(), CoreValue::String(key.into()))])));
@@ -5297,7 +5298,7 @@ mod tests {
         // Poll until the original segment is waiting, then queue both pieces of evidence.
         assert!(futures_util::FutureExt::now_or_never(pump.as_mut()).is_none());
         binding.binding.lock().unwrap().generation += 1;
-        router.spaceStore.writeLocalDeviceProfile(local.into(), "test".into(), "test".into(), "1".into(), None).unwrap();
+        router.spaceStore.writeLocalDeviceProfile(local.into(), "test".into(), "test".into(), "1".into(), None).await.unwrap();
         source.send(CoreEvent {
             requestId: Some(request.requestId), target: request.target,
             propertyName: request.propertyName, kind: CoreEventKind::Changed,
@@ -5317,10 +5318,10 @@ mod tests {
     }
 
     /// A reader awakened by journal publication must observe the committed Binding cache.
-    #[test]
-    fn binding_notification_reader_waits_for_committed_cache() {
-        let store = CoreNodeBindingStore::new(Arc::new(TestRuntimeStorageHost::default())).unwrap();
-        store.create("notification-chat", "before").unwrap();
+    #[tokio::test]
+    async fn binding_notification_reader_waits_for_committed_cache() {
+        let store = CoreNodeBindingStore::new(Arc::new(TestRuntimeStorageHost::default())).await.unwrap();
+        store.create("notification-chat", "before").await.unwrap();
         let (observed, result) = std::sync::mpsc::channel();
         let writerThread = std::thread::current().id();
         let started = AtomicBool::new(false);
@@ -5342,7 +5343,7 @@ mod tests {
             // Hold the writer inside publication while the reader attempts its read.
             let _ = finish.recv_timeout(Duration::from_millis(100));
         });
-        let committed = store.compareAndSet("notification-chat", "before", "after").unwrap();
+        let committed = store.compareAndSet("notification-chat", "before", "after").await.unwrap();
         assert_eq!(result.recv_timeout(Duration::from_secs(5)).unwrap().unwrap(), committed.binding);
     }
 
@@ -5394,7 +5395,7 @@ mod tests {
         installTestRuntimeScheduler();
         let (local, remote, chatId, streamId) = (
             "embedded-client", "embedded-owner", "embedded-chat", "embedded-stream");
-        let router = testCoreNodeRouter(local, remote, chatId);
+        let router = testCoreNodeRouter(local, remote, chatId).await;
         let endpoint = TestSpaceEndpoint::new();
         let opens = Arc::new(AtomicUsize::new(0));
         let (segments, mut opened) = tokio::sync::mpsc::unbounded_channel();
@@ -5472,7 +5473,7 @@ mod tests {
     async fn node_addressed_service_uses_space_route_without_binding_lookup() {
         let _guard = routeTestGlobalLock().lock().await;
         installTestRuntimeScheduler();
-        let router = testCoreNodeRouter("quota-client", "quota-target", "unused-chat");
+        let router = testCoreNodeRouter("quota-client", "quota-target", "unused-chat").await;
         let target = TestRoutedCallEndpoint::new();
         let link = installTestPeer(&router, "quota-target".into(), target.clone()).unwrap();
         let args = CoreValue::Map(BTreeMap::from([
@@ -5496,7 +5497,7 @@ mod tests {
     async fn node_session_annotations_route_calls_watches_and_pushes() {
         let _guard = routeTestGlobalLock().lock().await;
         installTestRuntimeScheduler();
-        let router = testCoreNodeRouter("session-client", "session-target", "unused-chat");
+        let router = testCoreNodeRouter("session-client", "session-target", "unused-chat").await;
         let target = TestRoutedCallEndpoint::new();
         let link = installTestPeer(&router, "session-target".into(), target.clone()).unwrap();
         let args = CoreValue::Map(BTreeMap::from([
@@ -5544,7 +5545,7 @@ mod tests {
                 &chatId,
                 &targetNodeId,
                 joinedSpace,
-            );
+            ).await;
         let target = TestRoutedCallEndpoint::new();
         let peerHandle = installTestPeer(&localRouter, targetNodeId.clone(), target.clone())
         .expect("in-memory PeerLink must connect route wrapper call endpoints");
@@ -5644,7 +5645,7 @@ mod tests {
         let localNodeId = "core-node-router-client".to_string();
         let targetNodeId = "core-node-router-source".to_string();
         let chatId = "chat-router-a".to_string();
-        let router = testCoreNodeRouter(&localNodeId, &targetNodeId, &chatId);
+        let router = testCoreNodeRouter(&localNodeId, &targetNodeId, &chatId).await;
         let source = TestSpaceEndpoint::new();
         let peerHandle = installTestPeer(&router, targetNodeId.clone(), source.clone())
         .expect("in-memory PeerLink must connect router and Space endpoint");
@@ -5702,8 +5703,8 @@ mod tests {
         let localNodeId = "core-node-real-chat-client".to_string();
         let targetNodeId = "core-node-real-chat-source".to_string();
         let chatId = "chat-real-flow-a".to_string();
-        let router = testCoreNodeRouter(&localNodeId, &targetNodeId, &chatId);
-        let source = TestRealChatSpaceEndpoint::new();
+        let router = testCoreNodeRouter(&localNodeId, &targetNodeId, &chatId).await;
+        let source = TestRealChatSpaceEndpoint::new().await;
         let peerHandle = installTestPeer(&router, targetNodeId.clone(), source.clone())
         .expect("in-memory PeerLink must connect router and real Space endpoint");
         let routeRuntime: Arc<dyn CoreRouteRuntime> = Arc::new(router);
@@ -5763,8 +5764,8 @@ mod tests {
         let localNodeId = "core-node-real-chat-live-client".to_string();
         let targetNodeId = "core-node-real-chat-live-source".to_string();
         let chatId = "chat-real-flow-live".to_string();
-        let router = testCoreNodeRouter(&localNodeId, &targetNodeId, &chatId);
-        let source = TestRealChatSpaceEndpoint::new();
+        let router = testCoreNodeRouter(&localNodeId, &targetNodeId, &chatId).await;
+        let source = TestRealChatSpaceEndpoint::new().await;
         let peerHandle = installTestPeer(&router, targetNodeId.clone(), source.clone())
         .expect("in-memory PeerLink must connect router and live Space endpoint");
         let routeRuntime: Arc<dyn CoreRouteRuntime> = Arc::new(router);
@@ -5871,14 +5872,14 @@ mod tests {
             &chatId,
             &targetNodeId,
             joinedSpace.clone(),
-        );
+        ).await;
         let (targetRouter, targetHolder) = testCoreNodeRouterInJoinedSpace(
             &targetNodeId,
             &localNodeId,
             &chatId,
             &targetNodeId,
             joinedSpace,
-        );
+        ).await;
         let peerHandle = installTestPeer(&localRouter, targetNodeId.clone(), TestCoreNodeRouterEndpoint::new(targetRouter))
         .expect("in-memory PeerLink must connect both real CoreNodeRouters");
         let _routeGuard = installTestCoreRouteRuntime(Arc::new(localRouter));
@@ -5957,14 +5958,14 @@ mod tests {
             &chatId,
             &targetNodeId,
             joinedSpace.clone(),
-        );
+        ).await;
         let (targetRouter, targetHolder) = testCoreNodeRouterInJoinedSpace(
             &targetNodeId,
             &localNodeId,
             &chatId,
             &targetNodeId,
             joinedSpace,
-        );
+        ).await;
         let peerHandle = installTestPeer(&localRouter, targetNodeId.clone(), TestCoreNodeRouterEndpoint::new(targetRouter))
         .expect("in-memory PeerLink must connect both structured CoreNodes");
         let _routeGuard = installTestCoreRouteRuntime(Arc::new(localRouter));
@@ -6119,7 +6120,7 @@ mod tests {
             fileSystemHost: Some(Arc::new(TestFileSystemHost)),
             hostJavaScriptRuntimeHost: Some(Arc::new(NativeHostJavaScriptRuntimeHost::new())),
             ..HostManager::default()
-        });
+        }).await;
         let service = app.chatRuntimeHolder.lock().await.getCore(ChatRuntimeSlot::MAIN)
             .enhancedAiService.clone();
         holder.lock().await.getCore(ChatRuntimeSlot::MAIN).enhancedAiService = service;
@@ -6145,7 +6146,7 @@ mod tests {
             &chatId,
             &targetNodeId,
             joinedSpace.clone(),
-        );
+        ).await;
         installChatStateService(&localRouter, &localHolder).await;
         let (targetRouter, targetHolder) = testCoreNodeRouterInJoinedSpace(
             &targetNodeId,
@@ -6153,7 +6154,7 @@ mod tests {
             &chatId,
             &targetNodeId,
             joinedSpace,
-        );
+        ).await;
         installChatStateService(&targetRouter, &targetHolder).await;
         // 注入服务与连接上线是两件事：先安装离线服务，再测试同一服务的晚到连接。
         let endpoint = TestCoreNodeRouterEndpoint::new(targetRouter);
@@ -6201,9 +6202,9 @@ mod tests {
     async fn rust_internal_annotated_chat_messages_flow_without_binding_opens_local_flow() {
         let _globalGuard = routeTestGlobalLock().lock().await;
         installTestRuntimeScheduler();
-        let router = testCoreNodeRouterWithoutBinding("core-node-local-without-binding");
+        let router = testCoreNodeRouterWithoutBinding("core-node-local-without-binding").await;
         let _routeGuard = installTestCoreRouteRuntime(Arc::new(router));
-        let mut clientHolder = ChatRuntimeHolder::new(testFileSystem(), operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(), operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost());
+        let mut clientHolder = ChatRuntimeHolder::new(testFileSystem(), operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(), operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost()).await;
         let flow = clientHolder
             .getCore(ChatRuntimeSlot::MAIN)
             .chatMessagesFlow("chat-without-binding-record".to_string())

@@ -118,10 +118,10 @@ async fn legacy_market_archives_update_in_place_without_losing_their_scope() {
     verify_market_update(true).await;
 }
 
-fn application(
+async fn application(
     filesystem: Arc<dyn FileSystemHost>,
 ) -> (Arc<TestRuntimeStorageHost>, OperitApplication) {
-    let storage = register_test_runtime_roots();
+    let storage = register_test_runtime_roots().await;
     let mut hosts = HostManager::withFileSystemHost(filesystem);
     hosts.runtimeStorageHost = Some(storage.clone());
     hosts.runtimeSqliteHost = Some(storage.clone());
@@ -129,14 +129,14 @@ fn application(
     hosts.hostJavaScriptRuntimeHost = Some(Arc::new(NativeHostJavaScriptRuntimeHost::new()));
     hosts.hostRuntimeTaskSchedulerHost = Some(Arc::new(NativeHostRuntimeTaskSchedulerHost::new()));
     ui_resource_tests::configure_package_hosts(&mut hosts);
-    (storage, OperitApplication::newWithContext(hosts))
+    (storage, OperitApplication::newWithContext(hosts).await)
 }
 
 /// Rejects market replacement without authenticated ownership and allows clearing its diagnostic.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn external_manifest_origin_alone_cannot_authorize_market_replacement() {
     let _guard = SHARED_CONCURRENCY_TEST_LOCK.lock().await;
-    let (storage, app) = application(Arc::new(FaultFileSystem::default()));
+    let (storage, app) = application(Arc::new(FaultFileSystem::default())).await;
     let packages = app.packageManager();
     RuntimePackageManager::reloadRegistry(Arc::clone(&packages)).await.unwrap();
     let original = ToolPkgProtection::unwrapMarketArchive(&archive("1.0.0", "publisher")).unwrap();
@@ -154,7 +154,7 @@ async fn external_manifest_origin_alone_cannot_authorize_market_replacement() {
         .unwrap();
     assert_eq!(runtime.sourceType, ToolPkgSourceType::EXTERNAL);
     let store = ExtensionStore::new(storage);
-    let before = store.record("package", &runtime.packageName).unwrap();
+    let before = store.record("package", &runtime.packageName).await.unwrap();
     let incoming = archive("2.0.0", "publisher");
     let result = import_artifact(&packages,
         incoming.clone(),
@@ -176,7 +176,7 @@ async fn external_manifest_origin_alone_cannot_authorize_market_replacement() {
     let refreshed = app.getExtensionCatalogSnapshot().await.unwrap();
     assert!(refreshed.diagnostics.iter().all(|issue| issue.source_path != failed_source));
 
-    assert_eq!(store.record("package", &runtime.packageName).unwrap(), before);
+    assert_eq!(store.record("package", &runtime.packageName).await.unwrap(), before);
     assert_eq!(vfs.readFileBytes(&runtime.sourcePath).unwrap(), original);
     assert_eq!(
         packages.load_full()
@@ -201,7 +201,7 @@ async fn import_artifact(
 /// Exercises authenticated and legacy updates through the asynchronous registration boundary.
 async fn verify_market_update(legacy: bool) {
     let filesystem = Arc::new(FaultFileSystem::default());
-    let (storage, app) = application(filesystem.clone());
+    let (storage, app) = application(filesystem.clone()).await;
     let vfs = (&app.hostManager).vfs().unwrap();
     let packages = app.packageManager();
     RuntimePackageManager::reloadRegistry(Arc::clone(&packages)).await.unwrap();
@@ -232,13 +232,13 @@ async fn verify_market_update(legacy: bool) {
             ToolPkgSourceType::MARKET
         }
     );
-    operit_tools::tools::packTool::RuntimePackageManager::RuntimePackageManager::edit(&packages, |owner| owner.setPackageScope(name, "space")).await.unwrap();
+    packages.load_full().setPackageScope(name, "space").await.unwrap();
     let enable = operit_tools::tools::packTool::RuntimePackageManager::RuntimePackageManager::edit(&packages, |owner| owner.setEnabledPackageNames(&[name.into()])).await;
     enable.await.unwrap();
     let store = ExtensionStore::new(storage.clone());
-    let config = format!("{}/keep.json", store.configPath(name).unwrap());
+    let config = format!("{}/keep.json", store.configPath(name).await.unwrap());
     storage.writeBytes(&config, br#"{"value":"keep"}"#).unwrap();
-    let before = store.record("package", name).unwrap();
+    let before = store.record("package", name).await.unwrap();
     let old_runtime = packages.load_full().getToolPkgContainerRuntime(name).unwrap();
     let next = archive("2.0.0", "contributor");
     let result = import_artifact(&packages,
@@ -252,12 +252,12 @@ async fn verify_market_update(legacy: bool) {
     assert_eq!(runtime.marketOrigin.as_ref().unwrap().author, ["contributor"]);
     assert_eq!(runtime.sourceType, ToolPkgSourceType::MARKET);
     assert_eq!(runtime.sourcePath, old_runtime.sourcePath);
-    let after = store.record("package", name).unwrap();
+    let after = store.record("package", name).await.unwrap();
     assert_eq!(after.scope, "space");
     assert_eq!(after.sourceName, before.sourceName);
     assert_eq!(after.settings, before.settings);
     assert_eq!(storage.readBytes(&config).unwrap(), br#"{"value":"keep"}"#);
-    assert!(packages.load_full().getEnabledPackageNames().contains(&name.into()));
+    assert!(packages.load_full().getEnabledPackageNames().await.contains(&name.into()));
     // A failed move (after deleting the old destination), or a failed reload
     // after the swap, must restore both the old archive and installation state.
     let before_archive = vfs.readFileBytes(&runtime.sourcePath).unwrap();
@@ -282,12 +282,12 @@ async fn verify_market_update(legacy: bool) {
             "2.0.0"
         );
         assert_eq!(
-            store.record("package", name).unwrap().settings,
+            store.record("package", name).await.unwrap().settings,
             after.settings
         );
-        assert_eq!(store.record("package", name).unwrap().scope, "space");
+        assert_eq!(store.record("package", name).await.unwrap().scope, "space");
         assert_eq!(storage.readBytes(&config).unwrap(), br#"{"value":"keep"}"#);
-        assert!(packages.load_full().getEnabledPackageNames().contains(&name.into()));
+        assert!(packages.load_full().getEnabledPackageNames().await.contains(&name.into()));
     }
     // A different market with the same package ID cannot replace this installation.
     let before_archive = packages.load_full().readToolPkgArchiveBytes(name).unwrap();
@@ -308,17 +308,17 @@ async fn verify_market_update(legacy: bool) {
         "2.0.0"
     );
     // Disabled catalog metadata must retain authenticated publisher identity for updates.
-    operit_tools::tools::packTool::RuntimePackageManager::RuntimePackageManager::edit(&packages, |owner| owner.disablePackage(name)).await;
+    packages.load_full().disablePackage(name).await;
     RuntimePackageManager::reloadRegistry(Arc::clone(&packages)).await.unwrap();
-    let disabledSettings = store.record("package", name).unwrap().settings;
+    let disabledSettings = store.record("package", name).await.unwrap().settings;
     let update = archive("4.0.0", "publisher");
     let result = import_artifact(&packages,
         update.clone(), "plugin.toolpkg".into(), format!("{:x}", Sha256::digest(&update)),
     ).await;
     assert!(result.starts_with("Successfully"), "{result}");
     assert_eq!(packages.load_full().getToolPkgContainerRuntime(name).unwrap().version, "4.0.0");
-    assert!(!packages.load_full().isPackageEnabled(name), "updating a disabled installation must preserve disablement");
-    assert_eq!(store.record("package", name).unwrap().settings, disabledSettings);
+    assert!(!packages.load_full().isPackageEnabled(name).await, "updating a disabled installation must preserve disablement");
+    assert_eq!(store.record("package", name).await.unwrap().settings, disabledSettings);
     assert_eq!(storage.readBytes(&config).unwrap(), br#"{"value":"keep"}"#);
 }
 
@@ -354,7 +354,7 @@ async fn standalone_market_scripts_update_without_uninstalling_or_resetting_conf
     let _guard = SHARED_CONCURRENCY_TEST_LOCK.lock().await;
     for extension in ["js", "ts"] {
         let filesystem = Arc::new(FaultFileSystem::default());
-        let (storage, app) = application(filesystem.clone());
+        let (storage, app) = application(filesystem.clone()).await;
         let vfs = (&app.hostManager).vfs().unwrap();
         let packages = app.packageManager();
         RuntimePackageManager::reloadRegistry(Arc::clone(&packages)).await.unwrap();
@@ -366,15 +366,15 @@ async fn standalone_market_scripts_update_without_uninstalling_or_resetting_conf
             format!("{:x}", Sha256::digest(&first)),
         ).await;
         assert!(result.starts_with("Successfully"), "{result}");
-        operit_tools::tools::packTool::RuntimePackageManager::RuntimePackageManager::edit(&packages, |owner| owner.setPackageScope(name, "space")).await.unwrap();
+        packages.load_full().setPackageScope(name, "space").await.unwrap();
         let enable = operit_tools::tools::packTool::RuntimePackageManager::RuntimePackageManager::edit(&packages, |owner| owner.setEnabledPackageNames(&[name.into()])).await;
         enable.await.unwrap();
         let store = ExtensionStore::new(storage.clone());
-        let config = format!("{}/keep.json", store.configPath(name).unwrap());
+        let config = format!("{}/keep.json", store.configPath(name).await.unwrap());
         storage
             .writeBytes(&config, b"keep-script-settings")
             .unwrap();
-        let record = store.record("package", name).unwrap();
+        let record = store.record("package", name).await.unwrap();
         let path = operit_store::RuntimeStorePaths::RuntimeStorePaths::default()
             .runtime_storage_path(&format!(
                 "{}/{}",
@@ -393,11 +393,11 @@ async fn standalone_market_scripts_update_without_uninstalling_or_resetting_conf
             .script
             .contains("2.0.0"));
         assert_eq!(
-            store.record("package", name).unwrap().settings,
+            store.record("package", name).await.unwrap().settings,
             record.settings
         );
         assert_eq!(
-            store.record("package", name).unwrap().sourceName,
+            store.record("package", name).await.unwrap().sourceName,
             record.sourceName
         );
         for fail_move in [true, false] {
@@ -419,12 +419,12 @@ async fn standalone_market_scripts_update_without_uninstalling_or_resetting_conf
                 .script
                 .contains("2.0.0"));
             assert_eq!(
-                store.record("package", name).unwrap().settings,
+                store.record("package", name).await.unwrap().settings,
                 record.settings
             );
-            assert_eq!(store.record("package", name).unwrap().scope, "space");
+            assert_eq!(store.record("package", name).await.unwrap().scope, "space");
             assert_eq!(storage.readBytes(&config).unwrap(), b"keep-script-settings");
-            assert!(packages.load_full().getEnabledPackageNames().contains(&name.into()));
+            assert!(packages.load_full().getEnabledPackageNames().await.contains(&name.into()));
         }
         let incoming = script_from_market("3.0.0", "contributor", "Other market");
         let result = import_artifact(&packages,

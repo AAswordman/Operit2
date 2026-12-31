@@ -74,6 +74,7 @@ class _ChatContextStatsTopBarButtonState
   late DeviceSpaceState _space;
   String? _spaceId;
   List<core_proxy.SpaceSyncObservation> _observedSync = const [];
+  Stream<core_proxy.WorkspaceSyncActivity?>? _fileActivity;
   bool _pollingObservedSync = false;
   int _observationEpoch = 0;
   bool _compacting = false;
@@ -168,6 +169,7 @@ class _ChatContextStatsTopBarButtonState
 
   /// Shares the local progress watch with other Space surfaces.
   void _attachSpace() {
+    _fileActivity = null;
     _space = DeviceSpaceState.of(widget.viewModel.clients);
     _spaceId = _space.snapshot?.space.spaceId;
     _space.addListener(_onSpaceChanged);
@@ -594,6 +596,7 @@ class _ChatContextStatsTopBarButtonState
       _compressionMode = null;
       _compressionModeLoading = false;
       _compressionModeSaving = false;
+      _fileActivity = null;
       _clearObservations();
     });
   }
@@ -647,13 +650,14 @@ class _ChatContextStatsTopBarButtonState
       anchor: anchor,
       direction: direction,
     );
+    final hasSync = _space.syncProgress.isNotEmpty || _observedSync.isNotEmpty;
     return OperitModalOverlay(
       onDismiss: () => unawaited(_dismissMenu()),
       children: <Widget>[
         LayoutBuilder(
           builder: (context, constraints) {
             final width = math.min(
-              276.0,
+              hasSync ? 312.0 : 276.0,
               math.max(0.0, constraints.maxWidth - 24),
             );
             final left = layout
@@ -689,7 +693,7 @@ class _ChatContextStatsTopBarButtonState
                       child: ConstrainedBox(
                         constraints: BoxConstraints(
                           maxHeight: math.min(
-                            480.0,
+                            hasSync ? 660.0 : 480.0,
                             mediaQuery.size.height - 24,
                           ),
                         ),
@@ -728,6 +732,12 @@ class _ChatContextStatsTopBarButtonState
                                 switchingDeviceId: _switchingDeviceId,
                                 switchError: _switchError,
                                 ownerDeviceId: _ownerDeviceId,
+                                fileActivity: _fileActivity ??= widget
+                                    .viewModel
+                                    .clients
+                                    .server
+                                    .runtimeRemoteLinkService
+                                    .workspaceSyncActivityFlow(),
                                 localSync: _space.syncProgress.toList(),
                                 observedSync: _observedSync,
                                 displayMode: _nodeDisplayMode,

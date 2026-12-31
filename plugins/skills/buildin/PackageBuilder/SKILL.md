@@ -29,12 +29,15 @@ Operit2 的 ToolPkg API 支持版本为 `2.0.0` 和 `2.0.1`；对 `1.0.0` 和 `1
 ```text
 PackageBuilder/
   SKILL.md
+  FLOATING_WINDOWS.md
+  TOOL_PERMISSIONS.md
   references/
     PLUGIN_CREATION_WORKFLOW.md
     SCRIPT_DEV_GUIDE.md
     TOOLPKG_FORMAT_GUIDE.md
   types/
     index.d.ts
+    quickjs-runtime.d.ts
     core.d.ts
     toolpkg.d.ts
     ...
@@ -58,8 +61,8 @@ PackageBuilder/
 
 1. 阅读 `references/PLUGIN_CREATION_WORKFLOW.md`。调用 operit_editor 工具并传入 `{"args":"skill show PackageBuilder"}` 读取真实 Skill 目录，通过终端 host 信息和实际文件访问确定用户同意使用的 `<dev_root>`；不要写死平台目录，也不要把 VFS 地址直接当作终端或导入路径。
 2. 确定稳定的 package id，在 `<dev_root>/<package_id>/` 保存项目，把本 Skill 的 `types/` 完整复制到 `<dev_root>/types/`。继续开发时先核验原项目与源码，不根据已安装包名声称源码已找到。
-3. 使用当前类型定义，按上述 VFS 入口自行查阅已安装插件中实际存在的 manifest、入口与源码作为参考。脚本开发看 `references/SCRIPT_DEV_GUIDE.md`，ToolPkg 清单、资源和 UI 注册看 `references/TOOLPKG_FORMAT_GUIDE.md`。
-4. 使用 TypeScript 编写源码并输出 CommonJS JavaScript，保留 `.ts`、`tsconfig.json` 和最终产物。项目按 `../types/v201` 引用声明；在 `src/` 内直接引用声明时使用 `../../types/v201/index.d.ts`。
+3. 使用当前类型定义，按上述 VFS 入口自行查阅已安装插件中实际存在的 manifest、入口与源码作为参考。脚本开发看 `references/SCRIPT_DEV_GUIDE.md`，首次创建 ToolPkg 可从格式指南第 4.1 节的问候工具开始。清单、资源和 UI 注册看 `references/TOOLPKG_FORMAT_GUIDE.md`。
+4. 使用 TypeScript 编写源码并输出 CommonJS JavaScript，保留 `.ts`、`tsconfig.json` 和最终产物。在 `tsconfig.json` 的 `include` 中加入 `../types/index.d.ts` 和 `../types/quickjs-runtime.d.ts`。
 5. 通过统一宿主接口实现插件功能。构建和打包前确认工具与路径可用。ToolPkg 归档根目录包含 manifest，成品放在源码目录之外，并包含二次开发源码。
 6. 调用 operit_editor 包的 `operit_editor` 工具，每次用 `args` 传一条命令字符串，例如 `{"args":"package list"}`。用 `{"args":""}` 读取命令帮助。用引号包裹含空格的路径，用单引号包裹 JSON 参数。按需执行 `package import/enable/list/show/exec` 与 `log package`，工具原样返回执行结果与错误。变更前取得用户确认，逐项核验导入结果、真实启用状态及工具或界面测试结果。
 7. 同 ID 的普通本地 `.toolpkg` 更新先构建并核验新归档，取得更新授权后直接 `package import`，不先卸载；安装位置、配置和既有成员启用状态保留，新增子包默认关闭。内置、市场及随应用包沿用各自既有流程，其他重名及跨 scope 更新仍拒绝。核验新版本和回滚结果，并重新测试；遇到错误停止，不改 id、不自动删除重装、不宣称成功。

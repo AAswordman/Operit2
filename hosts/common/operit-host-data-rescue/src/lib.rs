@@ -21,6 +21,8 @@ pub use operit_data_rescue::RescueProgress;
 
 pub mod bootstrap;
 mod identity;
+mod storage;
+pub use storage::cleanup_expired_copies;
 #[cfg(any(target_os = "ios", test))]
 mod ios_roots;
 use operit_data_rescue::secrets::{self, SECRET_KEYS, SYSTEM_SECRETS};
@@ -248,17 +250,27 @@ impl NativeRescueSession {
         description["recoverableIdentities"] = json!(recoverable);
         description["layout"] = json!(operit_data_rescue::snapshot::LAYOUT);
         description["commitPending"] = startup["commitPending"].clone();
+        description["rescueStorage"] = json!(true);
         description["pendingIdentityId"] = startup["pendingIdentityId"].clone();
         self.archives.cleanupAbandonedArchivesDuringMaintenance().map_err(text)?;
+        if !pending {
+            if let Err(error) = cleanup_expired_copies(&self.default_runtime) {
+                eprintln!("Rescue archive cleanup: {error}");
+            }
+        }
         self.identity_scope = Some(roots);
         Ok(description)
     }
 
     /// Validates the selection for every command, including archive transfers and plugin records.
     fn execute_identity(&self, roots: &RescueRoots, request: Value) -> Result<Value, String> {
-        let id = request["identityId"].as_str().ok_or("Missing identity selection")?;
         let operation = request["operation"].as_str().ok_or("Missing rescue operation")?;
         let commit_pending = self.application().join("data-rescue/commit.json").try_exists().map_err(text)?;
+        if matches!(operation, "createIdentity" | "switchIdentity" | "deleteIdentity") {
+            if commit_pending { return Err("Finish the interrupted import before changing identities".into()); }
+            return bootstrap::manage_identity(&self.default_runtime, &request);
+        }
+        let id = request["identityId"].as_str().ok_or("Missing identity selection")?;
         if operation == "recoverIdentity" {
             if commit_pending { return Err("Identity recovery requires an idle maintenance session".into()); }
             return bootstrap::recover(&self.default_runtime, roots.clone(), id, true);
@@ -286,6 +298,9 @@ impl NativeRescueSession {
         let save_roots = [&selection.runtime_base, &selection.workspace_base, &self.default_runtime]
             .map(|path| path.clone());
         let host = NativeRescueHost::for_identity(self, selection);
+        if operation == "rescueStorage" {
+            return host.storage_usage(roots, commit_pending);
+        }
         let service = DataRescue { host: Arc::new(host), archives: self.archives.clone() };
         self.execute_service(&service, request, Some(&save_roots))
     }
@@ -356,6 +371,48 @@ struct NativeRescueHost {
 /// Records a reversible filesystem move without automatically rolling back any operation.
 #[derive(Clone, Serialize, Deserialize)]
 struct Publication { target: PathBuf, staged: PathBuf, retained: PathBuf, had_original: bool, remove: bool, phase: String }
+
+impl Publication {
+    /// Keeps the move on the target volume and groups both trees under the import ID.
+    fn paths(application: &Path, id: &str, role: &str, target: &Path) -> Result<(PathBuf, PathBuf), String> {
+        uuid::Uuid::parse_str(id).map_err(text)?;
+        let base = if target.starts_with(application) { application }
+            else { target.parent().ok_or("Import target has no parent")? };
+        let root = base.join("data-rescue").join(id);
+        if root.starts_with(target) { return Err("Import target overlaps rescue storage".into()); }
+        Ok((root.join("staged").join(role), root.join("retained").join(role)))
+    }
+
+    /// Authenticates the entire pair, including sibling paths recorded by earlier imports.
+    fn checked_role(&self, application: &Path, id: &str) -> Result<&str, String> {
+        let parent = self.target.parent().ok_or("Import target has no parent")?;
+        let name = self.staged.file_name().and_then(|name| name.to_str()).ok_or("Invalid staging name")?;
+        if self.staged.parent() == Some(parent) {
+            let role = name.strip_prefix(&format!(".operit-rescue-{id}-")).ok_or("Invalid legacy staging path")?;
+            if self.retained != parent.join(format!(".operit-retained-{id}-{role}")) {
+                return Err("Invalid legacy retained path".into());
+            }
+            reject_symlink(&self.staged)?;
+            reject_symlink(&self.retained)?;
+            return Ok(role);
+        }
+        let (staged, retained) = Self::paths(application, id, name, &self.target)?;
+        if self.staged != staged || self.retained != retained { return Err("Invalid publication journal paths".into()); }
+        let base = if self.target.starts_with(application) { application } else { parent };
+        reject_linked_descendants(base, &staged)?;
+        reject_linked_descendants(base, &retained)?;
+        Ok(name)
+    }
+
+    /// Prunes only empty transaction containers after their owned files have been removed.
+    fn prune_empty(&self) {
+        if self.staged.parent() == self.target.parent() { return; }
+        for path in [&self.staged, &self.retained] {
+            if let Some(parent) = path.parent() { let _ = fs::remove_dir(parent); }
+        }
+        if let Some(dir) = self.staged.parent().and_then(Path::parent) { let _ = fs::remove_dir(dir); }
+    }
+}
 
 /// Blocks normal startup until every explicitly requested publication step has completed.
 #[derive(Serialize, Deserialize)]
@@ -656,11 +713,9 @@ impl NativeRescueHost {
 
     /// Creates deterministic same-volume publication paths for one declared namespace.
     fn publication(&self, id: &str, role: &str, target: PathBuf) -> Result<Publication, String> {
-        uuid::Uuid::parse_str(id).map_err(text)?;
-        let parent = target.parent().ok_or("Import target has no parent")?;
+        let (staged, retained) = Publication::paths(&self.application, id, role, &target)?;
         Ok(Publication {
-            staged: parent.join(format!(".operit-rescue-{id}-{role}")),
-            retained: parent.join(format!(".operit-retained-{id}-{role}")),
+            staged, retained,
             had_original: target.exists(), remove: false, target, phase: "prepared".into(),
         })
     }
@@ -776,6 +831,157 @@ impl NativeRescueHost {
         durable_rename(&self.application.join("data-rescue/commit.json"), &retained)?;
         progress.advance(self, 1);
         Ok(json!({"restored": true, "retainedData": journal.publications.iter().filter(|plan| plan.had_original && plan.phase == "published").map(|plan| &plan.retained).collect::<Vec<_>>(), "retainedCatalog": retained}))
+    }
+
+
+    /// Rejects journals recorded for a different storage layout or identity before any live directory moves.
+    fn ensure_journal_roots(&self, journal: &Journal) -> Result<(), String> {
+        if self.identity.as_ref().map(|identity| identity.id.as_str()) != journal.identity_id.as_deref()
+            || (self.identity.is_some() && !journal.managed_roots_only)
+            || self.roots["runtime"] != journal.runtime_root || *self.journal_workspace() != journal.workspace_root
+            || self.roots.get("cli-config") != journal.cli_config_root.as_ref() {
+            return Err("The selected roots do not match the pending import journal".into());
+        }
+        Ok(())
+    }
+
+    /// Abandons the pending import and returns every target to its retained pre-import state.
+    /// Mirrors publish() as a journal-driven reverse state machine: each phase is persisted
+    /// before its rename so an interrupted abort resumes from the same durable checkpoints.
+    fn abort(&self, mut journal: Journal) -> Result<Value, String> {
+        uuid::Uuid::parse_str(&journal.id).map_err(text)?;
+        if journal.secret_index > SECRET_KEYS.len() { return Err("Invalid publication secret progress".into()); }
+        let secrets = self.open_journal_secrets(&journal)?;
+        let publication_roots = Self::publication_targets(&self.application, &self.roots, !journal.managed_roots_only)?;
+        let mut targets = BTreeSet::new();
+        for plan in &journal.publications {
+            if !targets.insert(&plan.target)
+                || !["prepared", "originalRetained", "published", "skipped", "reverting", "reverted"].contains(&plan.phase.as_str()) {
+                return Err("Duplicate or invalid publication plan".into());
+            }
+            let role = plan.checked_role(&self.application, &journal.id)?;
+            if let Some(root) = publication_roots.get(role) {
+                absolute_root(&plan.target)?;
+                if plan.target != *root || plan.remove { return Err("Invalid declared-root publication".into()); }
+            } else {
+                if journal.managed_roots_only || plan.phase == "skipped" { return Err("Unexpected application publication".into()); }
+                reject_symlink(&plan.target)?;
+                let prefix = if plan.remove { "application-remove-" } else { "application-" };
+                let name = role.strip_prefix(prefix).ok_or("Unknown publication namespace")?;
+                validate_path(name)?;
+                if name.split('/').count() != 1 || self.excluded_application_entry(name) || plan.target != self.application.join(name) {
+                    return Err("Publication journal addresses a reserved destination".into());
+                }
+            }
+            reject_symlink(&plan.target)?;
+        }
+        // Fail before touching any live directory when pre-import secrets cannot be recovered.
+        if journal.secret_index > 0 && secrets.is_none() {
+            return Err("The pending import secret envelope key is unavailable".into());
+        }
+        let total = journal.publications.len() + if journal.secret_index > 0 { journal.secret_index } else { 0 } + 1;
+        let mut progress = RescueProgress::new("abort", Some(total as u64), "items");
+        self.report_progress(progress.clone());
+        let mut manual = Vec::new();
+        for index in (0..journal.publications.len()).rev() {
+            let plan = journal.publications[index].clone();
+            if plan.phase == "reverted" || plan.phase == "skipped" || plan.phase == "prepared" {
+                journal.publications[index].phase = "reverted".into();
+                self.save_journal(&journal)?;
+                progress.advance(self, 1);
+                continue;
+            }
+            if plan.phase == "published" {
+                if plan.retained.exists() || !plan.had_original {
+                    journal.publications[index].phase = "reverting".into();
+                    self.save_journal(&journal)?;
+                } else {
+                    // Keep the recorded phase so a retry reports the same manual-recovery item.
+                    manual.push(json!({"target": plan.target, "retained": plan.retained, "reason": "retained original is missing"}));
+                    progress.advance(self, 1);
+                    continue;
+                }
+            }
+            let plan = journal.publications[index].clone();
+            if plan.phase == "reverting" || plan.phase == "originalRetained" {
+                if plan.target.exists() {
+                    if plan.staged.exists() {
+                        return Err(format!("Abort cannot park imported data, staging path is occupied: {}", plan.staged.display()));
+                    }
+                    durable_rename(&plan.target, &plan.staged)?;
+                }
+                if plan.retained.exists() {
+                    durable_rename(&plan.retained, &plan.target)?;
+                    self.reclaim_host_storage(&plan)?;
+                    journal.publications[index].phase = "reverted".into();
+                    self.save_journal(&journal)?;
+                } else if plan.had_original {
+                    // Original cannot be restored automatically; keep the phase for an exact retry report.
+                    manual.push(json!({"target": plan.target, "retained": plan.retained, "reason": "retained original is missing"}));
+                } else {
+                    journal.publications[index].phase = "reverted".into();
+                    self.save_journal(&journal)?;
+                }
+            }
+            progress.advance(self, 1);
+        }
+        if journal.secret_index > 0 {
+            let secrets = secrets.as_ref().ok_or("The pending import secret envelope is unavailable")?;
+            secrets::validate_secrets(&secrets.previous)?;
+            let store = self.secrets.as_ref().ok_or("This Host cannot restore system secrets")?;
+            // journal.secret_index is the count of leading keys still holding imported values.
+            // Revert backwards so a crash mid-way leaves the persisted count exact for the next retry.
+            for index in (0..journal.secret_index).rev() {
+                secrets::restore_secret(store.as_ref(), &secrets.previous, SECRET_KEYS[index])?;
+                journal.secret_index = index;
+                self.save_journal(&journal)?;
+                progress.advance(self, 1);
+            }
+        }
+        if !manual.is_empty() {
+            // Keep the journal so the user gets an exact per-directory recovery list and can retry.
+            return Err(format!("Abort finished with unrecoverable originals, manual recovery required: {}", serde_json::to_string(&manual).map_err(text)?));
+        }
+        let aborted = self.application.join("data-rescue").join(&journal.id).join("aborted.json");
+        durable_rename(&self.application.join("data-rescue/commit.json"), &aborted)?;
+        if let Some(store) = &self.secrets {
+            let _ = store.deleteSecret(&format!("operit.data-rescue.{}.journal-key", journal.id));
+        }
+        self.restore_writers.lock().map_err(text)?.remove(&journal.id);
+        progress.advance(self, 1);
+        Ok(json!({
+            "aborted": true,
+            "abortedCatalog": aborted,
+            "importedData": journal.publications.iter().filter(|plan| plan.staged.exists()).map(|plan| &plan.staged).collect::<Vec<_>>(),
+        }))
+    }
+
+    /// Moves Host-private execution storage back from the parked import into the restored original.
+    /// publish() relocated these roots out of the retained tree; abort must return them so the
+    /// restored runtime keeps its terminals, profiles, node identity, and Space membership.
+    fn reclaim_host_storage(&self, plan: &Publication) -> Result<(), String> {
+        let Ok(relative) = self.roots["runtime"].strip_prefix(&plan.target) else { return Ok(()); };
+        if !plan.staged.exists() { return Ok(()); }
+        let staged_runtime = plan.staged.join(relative);
+        let target_runtime = plan.target.join(relative);
+        for source in self.preserved_paths(&staged_runtime)? {
+            let destination = target_runtime.join(source.strip_prefix(&staged_runtime).map_err(text)?);
+            reject_linked_descendants(&plan.staged, source.parent().ok_or("Host storage source has no parent")?)?;
+            reject_linked_descendants(&plan.target, &destination)?;
+            match fs::symlink_metadata(&destination) {
+                Ok(_) => return Err("Restored original already contains Host-private storage".into()),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {},
+                Err(error) => return Err(text(error)),
+            }
+            let parent = destination.parent().ok_or("Host storage destination has no parent")?;
+            fs::create_dir_all(parent).map_err(text)?;
+            for path in parent.ancestors() {
+                sync_directory(path)?;
+                if path == plan.target { break; }
+            }
+            durable_rename(&source, &destination)?;
+        }
+        Ok(())
     }
 
     /// Moves target-device execution storage into the replacement without reading guest contents.
@@ -1004,12 +1210,16 @@ impl RescueHost for NativeRescueHost {
         uuid::Uuid::parse_str(id).map_err(text)?;
         if self.application.join("data-rescue/commit.json").exists() { return Err("Complete the interrupted import before starting another import".into()); }
         let nodes = self.manifest_nodes(manifest)?;
-        fs::create_dir_all(self.application.join("data-rescue").join(id)).map_err(text)?;
+        let catalog = checked_descendant(&self.application, &format!("data-rescue/{id}"))?;
+        fs::create_dir_all(catalog).map_err(text)?;
         for file in &manifest.files { let _ = self.staged_path(id, &file.path)?; }
         for (role, root) in &self.publication_roots {
-            let staged = self.publication(id, role, root.clone())?.staged;
-            if staged.exists() { return Err("Import staging directory already exists".into()); }
-            fs::create_dir_all(staged).map_err(text)?;
+            let plan = self.publication(id, role, root.clone())?;
+            plan.checked_role(&self.application, id)?;
+            if plan.staged.exists() || plan.retained.exists() { return Err("Import staging directory already exists".into()); }
+            fs::create_dir_all(root.parent().ok_or("Import target has no parent")?).map_err(text)?;
+            fs::create_dir_all(&plan.staged).map_err(text)?;
+            fs::create_dir_all(plan.retained.parent().expect("retained directory")).map_err(text)?;
         }
         let mut progress = RescueProgress::new("prepareRestore", Some(nodes.iter().filter(|node| node.directory).count() as u64), "items");
         self.report_progress(progress.clone());
@@ -1146,19 +1356,13 @@ impl RescueHost for NativeRescueHost {
     fn resume_restore(&self) -> Result<Value, String> {
         let journal: Journal = serde_json::from_slice(&self.catalog().readBytes("runtime/commit.json").map_err(text)?).map_err(text)?;
         uuid::Uuid::parse_str(&journal.id).map_err(text)?;
-        if self.identity.as_ref().map(|identity| identity.id.as_str()) != journal.identity_id.as_deref()
-            || (self.identity.is_some() && !journal.managed_roots_only)
-            || self.roots["runtime"] != journal.runtime_root || *self.journal_workspace() != journal.workspace_root
-            || self.roots.get("cli-config") != journal.cli_config_root.as_ref() {
-            return Err("The selected roots do not match the pending import journal".into());
-        }
+        self.ensure_journal_roots(&journal)?;
         if journal.secret_index > SECRET_KEYS.len() { return Err("Invalid publication secret progress".into()); }
         let publication_roots = Self::publication_targets(&self.application, &self.roots, !journal.managed_roots_only)?;
         let mut targets = BTreeSet::new();
         for plan in &journal.publications {
             if !targets.insert(&plan.target) || !["prepared", "originalRetained", "published", "skipped"].contains(&plan.phase.as_str()) { return Err("Duplicate or invalid publication plan".into()); }
-            let role = plan.staged.file_name().and_then(|name| name.to_str()).ok_or("Invalid staging name")?
-                .strip_prefix(&format!(".operit-rescue-{}-", journal.id)).ok_or("Invalid journal staging path")?;
+            let role = plan.checked_role(&self.application, &journal.id)?;
             if let Some(root) = publication_roots.get(role) {
                 absolute_root(&plan.target)?;
                 if plan.phase == "skipped" || plan.target != *root || plan.remove { return Err("Invalid declared-root publication".into()); }
@@ -1172,10 +1376,6 @@ impl RescueHost for NativeRescueHost {
                     return Err("Publication journal addresses a reserved destination".into());
                 }
             }
-            let expected = self.publication(&journal.id, role, plan.target.clone())?;
-            if expected.staged != plan.staged || expected.retained != plan.retained { return Err("Invalid publication journal paths".into()); }
-            reject_symlink(&plan.staged)?;
-            reject_symlink(&plan.retained)?;
         }
         for root in publication_roots.values() {
             if !journal.publications.iter().any(|plan| !plan.remove && &plan.target == root) {
@@ -1194,32 +1394,30 @@ impl RescueHost for NativeRescueHost {
         self.publish(journal)
     }
 
+    /// Abandons the pending journal and restores the retained pre-import originals.
+    fn abort_restore(&self) -> Result<Value, String> {
+        let journal: Journal = serde_json::from_slice(&self.catalog().readBytes("runtime/commit.json").map_err(text)?).map_err(text)?;
+        self.ensure_journal_roots(&journal)?;
+        self.abort(journal)
+    }
+
     /// Deletes only uncommitted temporary directories derived from a validated UUID.
     fn discard_restore(&self, id: &str) -> Result<(), String> {
         uuid::Uuid::parse_str(id).map_err(text)?;
         if self.application.join("data-rescue/commit.json").exists() { return Err("Cannot discard a published import journal".into()); }
-        let mut parents = vec![self.application.clone()];
-        for root in self.publication_roots.values() {
-            if let Some(parent) = root.parent() { parents.push(parent.to_path_buf()); }
+        let catalog = checked_descendant(&self.application, &format!("data-rescue/{id}"))?;
+        if catalog.join("completed.json").exists() || catalog.join("aborted.json").exists() {
+            return Err("Cannot discard a finalized import".into());
         }
-        parents.sort();
-        parents.dedup();
-        let prefix = format!(".operit-rescue-{id}-");
-        for parent in parents {
-            if !parent.is_dir() { continue; }
-            for entry in fs::read_dir(&parent).map_err(text)? {
-                let entry = entry.map_err(text)?;
-                let name = entry.file_name().into_string().map_err(|_| "Staging filename is not UTF-8")?;
-                if name.starts_with(&prefix) {
-                    reject_symlink(&entry.path())?;
-                    let metadata = fs::symlink_metadata(entry.path()).map_err(text)?;
-                    if metadata.is_dir() { fs::remove_dir_all(entry.path()).map_err(text)?; }
-                    else { fs::remove_file(entry.path()).map_err(text)?; }
-                }
-            }
+        for (role, root) in &self.publication_roots {
+            let plan = self.publication(id, role, root.clone())?;
+            plan.checked_role(&self.application, id)?;
+            if plan.staged.try_exists().map_err(text)? { fs::remove_dir_all(&plan.staged).map_err(text)?; }
+            plan.prune_empty();
         }
-        let catalog = self.application.join("data-rescue").join(id);
-        if catalog.exists() { fs::remove_dir_all(catalog).map_err(text)?; }
+        let secrets = catalog.join("host-secrets.json");
+        if secrets.try_exists().map_err(text)? { fs::remove_file(secrets).map_err(text)?; }
+        if catalog.try_exists().map_err(text)? { fs::remove_dir(catalog).map_err(text)?; }
         if let Some(store) = &self.secrets { store.deleteSecret(&format!("operit.data-rescue.{id}.journal-key")).map_err(text)?; }
         self.restore_writers.lock().map_err(text)?.remove(id);
         Ok(())

@@ -38,6 +38,22 @@ impl WebRuntimeStorageHost {
 }
 
 impl RuntimeStorageHost for WebRuntimeStorageHost {
+    /// Queue the command on the browser worker owning the OPFS handles.
+    fn submitStorageTask(&self, name: &'static str, task: operit_host_api::HostRuntimePooledTask) -> operit_host_api::HostRuntimeTurnFuture {
+        use operit_host_api::HostRuntimeTaskSchedulerHost;
+        Box::pin(async move {
+            let scheduler = crate::WebHostRuntimeTaskSchedulerHost::new();
+            scheduler.waitForHostRuntimeDelay(0).await?;
+            scheduler.scheduleHostRuntimePooledTask(name, None, task)
+        })
+    }
+
+    /// Allow queued messages and timers to run before polling the next database page.
+    fn yieldStorageTurn(&self) -> operit_host_api::HostRuntimeTurnFuture {
+        use operit_host_api::HostRuntimeTaskSchedulerHost;
+        crate::WebHostRuntimeTaskSchedulerHost::new().waitForHostRuntimeDelay(0)
+    }
+
     /// Keeps device-local records and private workspaces on the destination.
     fn isSnapshotExcludedPath(&self, path: &str) -> bool {
         use operit_host_api::RuntimeStorageLayout::*;
@@ -52,6 +68,11 @@ impl RuntimeStorageHost for WebRuntimeStorageHost {
 
     fn openTransactionDatabase(&self, path: &str) -> operit_host_api::HostResult<Box<dyn operit_host_api::RuntimeSqliteConnection>> {
         RuntimeSqliteHost::openSqliteDatabase(self, path)
+    }
+
+    /// Opens an isolated reader that tracks published browser database images.
+    fn openTransactionReader(&self, path: &str) -> HostResult<Box<dyn RuntimeSqliteConnection>> {
+        WebRuntimeSqliteConnection::open(path, true)
     }
 
     fn runtimeRootDir(&self) -> Option<PathBuf> {
@@ -227,10 +248,7 @@ impl HostSecretStore for WebRuntimeStorageHost {
 impl RuntimeSqliteHost for WebRuntimeStorageHost {
     fn runtimeStorage(&self)->Option<std::sync::Arc<dyn RuntimeStorageHost>> { Some(std::sync::Arc::new(self.clone())) }
     fn openSqliteDatabase(&self, path: &str) -> HostResult<Box<dyn RuntimeSqliteConnection>> {
-        let id = call_sqlite("open", &[JsValue::from_str(path)])?;
-        Ok(Box::new(WebRuntimeSqliteConnection {
-            id: js_string(id, "sqlite.open")?,
-        }))
+        WebRuntimeSqliteConnection::open(path, false)
     }
 
     /// Each sql.js commit publishes a complete database image on this worker.
@@ -244,8 +262,6 @@ impl RuntimeSqliteHost for WebRuntimeStorageHost {
 struct WebRuntimeSqliteConnection {
     id: String,
 }
-
-unsafe impl Send for WebRuntimeSqliteConnection {}
 
 impl Drop for WebRuntimeSqliteConnection {
     /// Releases worker-owned SQLite memory when staged snapshot connections leave scope.
@@ -316,43 +332,63 @@ impl RuntimeSqliteConnection for WebRuntimeSqliteConnection {
     sqlite_access!("execute", "query", "lastInsertRowId");
 
     /// Read snapshots do not reserve a writer or export the browser database.
-    fn beginReadTransaction(&mut self) -> HostResult<Box<dyn RuntimeSqliteTransaction + '_>> {
-        self.begin(true)
+    fn beginReadTransaction(&mut self) -> HostResult<Box<dyn RuntimeSqliteTransaction + Send + '_>> {
+        Ok(Box::new(self.begin(true)?))
     }
 
     /// Reserve the writer for read-modify-write operations.
     fn beginTransaction(&mut self) -> HostResult<Box<dyn RuntimeSqliteTransaction + '_>> {
-        self.begin(false)
+        Ok(Box::new(self.begin(false)?))
     }
 }
 
 impl WebRuntimeSqliteConnection {
-    /// Use the same transaction handle for incremental reads and ordinary SQL.
-    fn begin(&mut self, read_only: bool) -> HostResult<Box<dyn RuntimeSqliteTransaction + '_>> {
+    /// Opens a writer or a committed-image reader in the SQLite bridge.
+    fn open(path: &str, read_only: bool) -> HostResult<Box<dyn RuntimeSqliteConnection>> {
+        let id = call_sqlite("open", &[JsValue::from_str(path), JsValue::from_bool(read_only)])?;
+        Ok(Box::new(Self { id: js_string(id, "sqlite.open")? }))
+    }
+
+    /// Uses the same transaction handle for incremental reads and ordinary SQL.
+    fn begin(&mut self, read_only: bool) -> HostResult<WebRuntimeSqliteTransaction> {
         let id = call_sqlite("beginTransaction", &[JsValue::from_str(&self.id), JsValue::from_bool(read_only)])?;
-        Ok(Box::new(WebRuntimeSqliteTransaction {
+        Ok(WebRuntimeSqliteTransaction {
             id: js_string(id, "sqlite.beginTransaction")?,
-        }))
+            rollback_on_drop: read_only,
+        })
     }
 }
 
 struct WebRuntimeSqliteTransaction {
     id: String,
+    rollback_on_drop: bool,
 }
 
-unsafe impl Send for WebRuntimeSqliteTransaction {}
+impl Drop for WebRuntimeSqliteTransaction {
+    /// Rolls back a read snapshot when its owner is cancelled.
+    fn drop(&mut self) {
+        if self.rollback_on_drop {
+            if let Err(error) = call_sqlite("rollbackTransaction", &[JsValue::from_str(&self.id)]) {
+                eprintln!("Failed to roll back browser SQLite read snapshot: {error}");
+            }
+        }
+    }
+}
 
 impl RuntimeSqliteTransaction for WebRuntimeSqliteTransaction {
     sqlite_access!("transactionExecute", "transactionQuery", "transactionLastInsertRowId");
 
-    fn commit(self: Box<Self>) -> HostResult<()> {
+    /// Lets the bridge finalize the handle, including rollback on a rejected commit.
+    fn commit(mut self: Box<Self>) -> HostResult<()> {
+        self.rollback_on_drop = false;
         call_sqlite("commitTransaction", &[JsValue::from_str(&self.id)])?;
         Ok(())
     }
 
     /// Aborts the exact browser transaction through the registered JavaScript SQLite host.
-    fn rollback(self: Box<Self>) -> HostResult<()> {
+    fn rollback(mut self: Box<Self>) -> HostResult<()> {
         call_sqlite("rollbackTransaction", &[JsValue::from_str(&self.id)])?;
+        self.rollback_on_drop = false;
         Ok(())
     }
 }

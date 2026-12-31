@@ -102,11 +102,11 @@ async fn stalled_confirmation_closes_the_carrier_without_committing_credentials(
         endpoint: "127.0.0.1:12345".into(), transport: PeerTransport::Tcp, info: service.state.info.clone(), root: vec![7;32],
         expires: currentTimeMillis() + PAIRING_LIFETIME_MS, attempts: 0, confirmationCode: None, qrJoinConsent: None, invitationId: None,
     };
-    service.state.store.putRecord(RUNTIME_LINK_ACCESS_PENDING_OUTBOUND_PAIRINGS_PATH, &pending.id, &pending).unwrap();
+    service.state.store.putRecord(RUNTIME_LINK_ACCESS_PENDING_OUTBOUND_PAIRINGS_PATH, &pending.id, &pending).await.unwrap();
     let result = tokio::time::timeout(std::time::Duration::from_millis(100), service.confirmOutboundPairing(&pending.id, "123456"))
         .await.expect("confirmation must not leave the UI waiting forever");
     assert!(result.is_err());
     assert!(closed.load(Ordering::SeqCst));
     assert!(service.state.store.records::<StoredOutbound>(RUNTIME_LINK_ACCESS_OUTBOUND_SESSIONS_PATH).unwrap().is_empty());
-    assert_eq!(service.pending(false, &pending.id).unwrap().attempts, 1);
+    assert_eq!(service.pending(false, &pending.id).await.unwrap().attempts, 1);
 }

@@ -749,9 +749,9 @@ fn buildOperit2TtsConfig(parsed: &ParsedOperit1Snapshot) -> Result<Option<TtsCon
 
 #[allow(non_snake_case)]
 /// Persists the migrated provider configuration and selects it for speech playback.
-fn importOperit1TtsConfig(manager: &TtsConfigManager, config: TtsConfig) -> Result<(), String> {
+async fn importOperit1TtsConfig(manager: &TtsConfigManager, config: TtsConfig) -> Result<(), String> {
     let existing = manager
-        .getAllTtsConfigs()
+        .getAllTtsConfigs().await
         .map_err(|error| format!("读取 Operit2 TTS 配置失败：{error}"))?
         .into_iter()
         .find(|existing| {
@@ -764,12 +764,12 @@ fn importOperit1TtsConfig(manager: &TtsConfigManager, config: TtsConfig) -> Resu
         Some(existing) => manager.updateTtsConfig(TtsConfig {
             id: existing.id,
             ..config
-        }),
-        None => manager.createTtsConfig(config),
+        }).await,
+        None => manager.createTtsConfig(config).await,
     }
     .map_err(|error| format!("导入 Operit1 TTS 配置失败：{error}"))?;
     manager
-        .setCurrentTtsConfigId(&imported.id)
+        .setCurrentTtsConfigId(&imported.id).await
         .map_err(|error| format!("设置 Operit1 TTS 配置失败：{error}"))?;
     Ok(())
 }

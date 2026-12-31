@@ -137,7 +137,7 @@ fn import(
             fresh.insert(id.as_str());
         }
     }
-    record.save_identities(&fresh, None)?;
+    record.save_identities(&fresh, |_| true)?;
     record.validate_selection(default_runtime)?;
     record.persist(default_runtime)?;
     select(dir, &profile.active_identity_id)?;

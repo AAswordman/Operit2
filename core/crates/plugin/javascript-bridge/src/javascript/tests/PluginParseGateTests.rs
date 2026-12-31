@@ -27,7 +27,7 @@ async fn validate_archive(bytes: &[u8], path: &str, builtin: bool) -> Result<(),
     let scope =
         ToolPkgArchiveParser::readInstallationScope(bytes)?.unwrap_or(ToolPkgConfigScope::Device);
     let errors = Mutex::new(Vec::new());
-    let engine = newTestJsEngine(Arc::new(TestPluginConfigExecutionHost::default()));
+    let engine = newTestJsEngine(Arc::new(TestPluginConfigExecutionHost::default())).await;
     let result = ToolPkgLoader::loadToolPkgFromArchiveBytes(
         bytes,
         if builtin {

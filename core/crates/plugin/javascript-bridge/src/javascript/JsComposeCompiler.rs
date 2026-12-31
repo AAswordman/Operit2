@@ -4,9 +4,9 @@ use std::sync::Arc;
 use arc_swap::ArcSwap;
 use super::AtomicState::{TakeOnce, update};
 
-use operit_host_api::HostManager::{
-    defaultHostJavaScriptRuntimeHost, defaultHostRuntimeTaskSchedulerHost,
-};
+use operit_host_api::HostManager::defaultHostJavaScriptRuntimeHost;
+#[cfg(test)]
+use operit_host_api::HostManager::defaultHostRuntimeTaskSchedulerHost;
 use operit_host_api::{
     HostError, HostJavaScriptRuntime, HostJavaScriptRuntimeHost, HostJavaScriptRuntimeStateHandle,
     HostJavaScriptRuntimeStateOutput, HostResult,
@@ -296,7 +296,7 @@ impl CompilerCache {
 
 impl ComposeCompiler {
     /// Creates isolated parser realms; partial initialization releases every created Host state.
-    fn new(host: Arc<dyn HostJavaScriptRuntimeHost>) -> HostResult<Arc<Self>> {
+    async fn new(host: Arc<dyn HostJavaScriptRuntimeHost>) -> HostResult<Arc<Self>> {
         let mut compiler = Self {
             host,
             states: Vec::with_capacity(COMPILER_COUNT),
@@ -323,7 +323,7 @@ impl ComposeCompiler {
                     ))?;
                     Ok(Box::new(CompilerState { runtime }))
                 }),
-            )?);
+            ).await?);
         }
         Ok(Arc::new(compiler))
     }
@@ -449,22 +449,11 @@ impl Drop for ComposeCompiler {
     }
 }
 
-/// Initializes compiler realms on Host blocking capacity, never on a page's JS worker.
+/// Shares initialization of compiler realms on their Host-owned executors.
 async fn sharedCompiler() -> HostResult<Arc<ComposeCompiler>> {
     static COMPILER: OnceCell<HostResult<Arc<ComposeCompiler>>> = OnceCell::const_new();
     COMPILER
-        .get_or_init(|| async {
-            let (sender, receiver) = oneshot::channel();
-            defaultHostRuntimeTaskSchedulerHost().scheduleHostRuntimeTask(
-                "ComposeCompilerPrepare",
-                Box::new(move || {
-                    let _ = sender.send(ComposeCompiler::new(defaultHostJavaScriptRuntimeHost()));
-                }),
-            )?;
-            receiver
-                .await
-                .map_err(|_| HostError::new("Compose compiler initialization disconnected"))?
-        })
+        .get_or_init(|| ComposeCompiler::new(defaultHostJavaScriptRuntimeHost()))
         .await
         .clone()
 }
@@ -549,11 +538,11 @@ mod tests {
     use operit_host_native_scheduler::NativeHostJavaScriptRuntimeHost;
 
     /// Creates a real Host compiler service with independent parser realms.
-    fn compiler() -> Arc<ComposeCompiler> {
+    async fn compiler() -> Arc<ComposeCompiler> {
         operit_host_api::HostManager::setDefaultHostRuntimeTaskSchedulerHost(Arc::new(
             operit_host_native_scheduler::NativeHostRuntimeTaskSchedulerHost::new(),
         ));
-        ComposeCompiler::new(Arc::new(NativeHostJavaScriptRuntimeHost::new())).unwrap()
+        ComposeCompiler::new(Arc::new(NativeHostJavaScriptRuntimeHost::new())).await.unwrap()
     }
 
     /// Constructs an exact revision key shared by production requests and cache paths.
@@ -575,7 +564,7 @@ mod tests {
     /// A held compiler cannot block another compiler, warm cache hits, or execution workers.
     #[tokio::test(flavor = "current_thread")]
     async fn blocked_compiler_leaves_other_compilers_cache_and_execution_available() {
-        let compiler = compiler();
+        let compiler = compiler().await;
         let warm = key("pkg:warm", "exports.value='warm';");
         compiler.request(warm.clone()).finish().await.unwrap();
         let (release, waiting) = oneshot::channel::<()>();
@@ -609,7 +598,7 @@ mod tests {
                 "ComposeParallelProbe",
                 operit_host_api::HostJavaScriptRuntimeStateKind::Execution,
                 Box::new(|| Ok(Box::new(()))),
-            )
+            ).await
             .unwrap();
         compiler
             .host
@@ -636,7 +625,7 @@ mod tests {
     /// Literal dependencies retain candidate ordering, case-insensitive paths, cycles and lazy errors.
     #[tokio::test(flavor = "current_thread")]
     async fn preparation_follows_dependencies_and_preserves_unused_errors() {
-        let compiler = compiler();
+        let compiler = compiler().await;
         let resources = Arc::new(BTreeMap::from([
             (
                 "dist/child.js".into(),
@@ -683,7 +672,7 @@ mod tests {
     /// Computed and escaped require functions explicitly prepare their complete resource scope.
     #[tokio::test(flavor = "current_thread")]
     async fn dynamic_loaders_prepare_modules_without_executing_unused_code() {
-        let compiler = compiler();
+        let compiler = compiler().await;
         let resources = Arc::new(BTreeMap::from([
             (
                 "dist/custom.ext".into(),
@@ -717,7 +706,7 @@ mod tests {
     /// Reuses exact revisions without evaluating plugin code or conflating module identities.
     #[tokio::test(flavor = "current_thread")]
     async fn exact_source_cache_keeps_module_identity_and_never_executes_plugin_code() {
-        let compiler = compiler();
+        let compiler = compiler().await;
         let source = "throw Error('plugin must not run'); exports.default = ctx => ctx.UI.Text({text:'one'});";
         let first = compiler
             .request(key("pkg:screen", source))
@@ -748,7 +737,7 @@ mod tests {
     /// Concurrent pages share one compilation and cancellation cannot strand the remaining page.
     #[tokio::test(flavor = "current_thread")]
     async fn concurrent_pages_share_one_compilation() {
-        let compiler = compiler();
+        let compiler = compiler().await;
         let key = key(
             "pkg:shared",
             "exports.default = ctx => ctx.UI.Text({text:'shared'});",
@@ -768,7 +757,7 @@ mod tests {
     /// Rejected Host admission completes once with the exact error and clears all reservations.
     #[tokio::test(flavor = "current_thread")]
     async fn rejected_compilation_keeps_exact_error_and_releases_waiters() {
-        let compiler = compiler();
+        let compiler = compiler().await;
         compiler
             .host
             .destroyHostJavaScriptRuntimeState(compiler.states[0])
@@ -794,7 +783,7 @@ mod tests {
     /// Retains exact parser failures without poisoning unrelated modules.
     #[tokio::test(flavor = "current_thread")]
     async fn failures_remain_exact_and_do_not_poison_other_modules() {
-        let compiler = compiler();
+        let compiler = compiler().await;
         for source in [
             "function {",
             "// @operit-compose-artifact 999\nexports.value=1;",
@@ -827,7 +816,7 @@ mod tests {
     /// Eviction never invalidates a result retained by a mounted page.
     #[tokio::test(flavor = "current_thread")]
     async fn compilation_cache_is_bounded_and_keeps_recent_entries() {
-        let compiler = compiler();
+        let compiler = compiler().await;
         let artifact = "// @operit-compose-artifact 4\nexports.value=1;";
         let retained = compiler
             .request(key("pkg:0", artifact))

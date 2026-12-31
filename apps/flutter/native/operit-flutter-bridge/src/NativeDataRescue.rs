@@ -37,6 +37,14 @@ fn prepare_runtime(default_runtime: &Path, check_bootstrap: bool) -> Result<Valu
             }
         }
         *lease = Some(acquired);
+        let root = default_runtime.to_owned();
+        if let Err(error) = operit_host_native_common::scheduleNativeBlockingTask("rescue-archive-cleanup", move || {
+            if let Err(error) = operit_host_data_rescue::cleanup_expired_copies(&root) {
+                eprintln!("Rescue archive cleanup: {error}");
+            }
+        }) {
+            eprintln!("Cannot schedule rescue archive cleanup: {error}");
+        }
     }
     Ok(Value::Null)
 }
@@ -54,7 +62,8 @@ fn start_job(default_runtime: PathBuf, request: Value) -> Result<Value, String> 
     let operation = request["request"].clone();
     match operation["operation"].as_str() {
         Some(
-            "export" | "inspect" | "restore" | "resumeRestore" | "saveArchive"
+            "export" | "inspect" | "restore" | "resumeRestore" | "abortRestore" | "saveArchive"
+            | "rescueStorage" | "createIdentity" | "switchIdentity" | "deleteIdentity"
             | "diagnosticLogs" | "configureAutomatic" | "recoverIdentity" | "listRescuePlugins" | "setRescuePlugin",
         ) => (),
         _ => return Err("Unsupported background maintenance operation".into()),

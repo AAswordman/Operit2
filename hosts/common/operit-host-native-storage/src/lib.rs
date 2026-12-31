@@ -25,6 +25,9 @@ pub struct NativeRuntimeStorageHost {
     localWorkspaceRoot: fn(&Path) -> HostResult<PathBuf>,
 }
 
+// Keep ownership through close and rename, including sessions with a caller-supplied timestamp.
+static ACTIVE_WRITES: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+
 /// Writes one runtime storage file through a private sibling staging path.
 struct NativeRuntimeStorageWriteSession {
     targetPath: PathBuf,
@@ -63,6 +66,7 @@ impl Drop for NativeRuntimeStorageWriteSession {
         if self.temporaryPath.exists() {
             let _ = fs::remove_file(&self.temporaryPath);
         }
+        ACTIVE_WRITES.lock().unwrap().remove(&self.temporaryPath);
     }
 }
 
@@ -109,8 +113,8 @@ impl RuntimeStorageWriteSession for NativeRuntimeStorageWriteSession {
 /// Names the Host-owned temporary archive namespace excluded from portable data.
 pub const ARCHIVE_STAGING_DIRECTORY_NAME: &str = "archive_staging";
 
-/// Bounds retention of legacy archives that predate cross-process ownership leases.
-const LEGACY_ARCHIVE_RETENTION: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+/// Retention for unleased legacy archives and finalized rescue copies.
+pub const ARCHIVE_RETENTION: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 /// Stages streamed archive uploads in the runtime-private temporary directory.
 #[derive(Clone, Debug)]
@@ -303,7 +307,7 @@ impl NativeArchiveStagingHost {
             if !metadata.is_file() || metadata.file_type().is_symlink() {
                 return Err(HostError::new("Archive staging entry is not a regular file"));
             }
-            if now.duration_since(metadata.modified()?).unwrap_or_default() < LEGACY_ARCHIVE_RETENTION {
+            if now.duration_since(metadata.modified()?).unwrap_or_default() < ARCHIVE_RETENTION {
                 return Ok(false);
             }
         }
@@ -633,6 +637,7 @@ impl NativeRuntimeStorageHost {
             }
         }
         let file = options.open(storageFsPath(&temporaryPath)?)?;
+        ACTIVE_WRITES.lock().unwrap().insert(temporaryPath.clone());
         Ok(Box::new(NativeRuntimeStorageWriteSession {
             targetPath,
             temporaryPath,
@@ -661,21 +666,9 @@ impl RuntimeStorageWriteHost for NativeRuntimeStorageHost {
 }
 
 impl RuntimeStorageHost for NativeRuntimeStorageHost {
-    /// Overlaps independent file flushes with bounded concurrency and no detached writers.
-    fn runFileBatch(&self, files: &mut [Box<dyn FnMut() + Send + '_>]) -> HostResult<()> {
-        if files.is_empty() { return Ok(()); }
-        let width = files.len().div_ceil(8);
-        std::thread::scope(|scope| {
-            let mut groups = files.chunks_mut(width);
-            let local = groups.next().expect("nonempty file batch");
-            for group in groups {
-                std::thread::Builder::new().spawn_scoped(scope, move || {
-                    for file in group { file(); }
-                })?;
-            }
-            for file in local { file(); }
-            Ok(())
-        })
+    /// Let the Host scheduler preserve foreground and replication admission independently.
+    fn submitStorageTask(&self, name: &'static str, task: operit_host_contract::HostRuntimePooledTask) -> operit_host_contract::HostRuntimeTurnFuture {
+        operit_host_native_scheduler::NativeHostRuntimeTaskSchedulerHost::new().scheduleStorageTask(name, task)
     }
 
     /// Native identities share the application secret store across sibling runtimes.
@@ -838,12 +831,17 @@ impl RuntimeStorageHost for NativeRuntimeStorageHost {
 
     /// Lists children in the requested namespace, including overlapping physical roots.
     fn list(&self, prefix: &str) -> HostResult<Vec<RuntimeStorageEntry>> {
-        self.listEntries(prefix, |entry, _| entry)
+        self.listEntries(prefix, None, |entry, _| entry)
+    }
+
+    /// Reclaim private writes during the same directory pass as the committed listing.
+    fn listAndPruneWrites(&self, prefix: &str, beforeMicros: i64) -> HostResult<Vec<RuntimeStorageEntry>> {
+        self.listEntries(prefix, Some(beforeMicros), |entry, _| entry)
     }
 
     /// Reuse the timestamp already returned by directory enumeration on Windows.
     fn listForScan(&self, prefix: &str) -> HostResult<Vec<(RuntimeStorageEntry, HostResult<i64>)>> {
-        self.listEntries(prefix, |entry, metadata| {
+        self.listEntries(prefix, None, |entry, metadata| {
             let stamp = if entry.isDirectory { Ok(0) } else { modificationMicros(Path::new(&entry.path), Ok(metadata)) };
             (entry, stamp)
         })
@@ -862,7 +860,7 @@ fn modificationMicros(path: &Path, metadata: std::io::Result<fs::Metadata>) -> H
 #[allow(non_snake_case)]
 impl NativeRuntimeStorageHost {
     /// Map each safe entry before dropping its enumeration metadata.
-    fn listEntries<T>(&self, prefix: &str, map: impl Fn(RuntimeStorageEntry, fs::Metadata) -> T) -> HostResult<Vec<T>> {
+    fn listEntries<T>(&self, prefix: &str, pruneBefore: Option<i64>, map: impl Fn(RuntimeStorageEntry, fs::Metadata) -> T) -> HostResult<Vec<T>> {
         let storagePrefix = normalizeStoragePath(prefix)?.join("/");
         let directory = self.resolve(prefix)?;
         let mut entries = Vec::new();
@@ -894,6 +892,9 @@ impl NativeRuntimeStorageHost {
             // process leaves it behind and no listing may ever publish it.
             let name = entry.file_name();
             if isPartialStagingFile(&name.to_string_lossy()) {
+                if let Some(before) = pruneBefore {
+                    pruneStagedWrite(&entry, before)?;
+                }
                 continue;
             }
             // Reserved names can fail metadata access on Windows before the scanner
@@ -991,6 +992,26 @@ fn isPartialStagingFile(name: &str) -> bool {
             .strip_suffix(".partial")
             .and_then(|stem| stem.rsplit_once('.'))
             .is_some_and(|(_, id)| uuid::Uuid::parse_str(id).is_ok())
+}
+
+/// Skip sessions still in use and files published concurrently with enumeration.
+#[allow(non_snake_case)]
+fn pruneStagedWrite(entry: &fs::DirEntry, before: i64) -> HostResult<()> {
+    let path = entry.path();
+    if ACTIVE_WRITES.lock().unwrap().contains(&path) { return Ok(()); }
+    let metadata = match entry.metadata() {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(storageIoError("Inspect staged write", &path, error)),
+    };
+    if metadata.is_file() && !isStorageLink(&metadata) && modificationMicros(&path, Ok(metadata))? < before {
+        if let Err(error) = fs::remove_file(&path) {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                return Err(storageIoError("Remove staged write", &path, error));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Detects symbolic links and Windows junctions without resolving their targets.
@@ -1232,6 +1253,13 @@ macro_rules! sqlite_access {
         queryRowsConnection(&self.$field, sql, params)
     }
 
+    sqlite_read_access!($field, rusqlite::Connection::prepare_cached);
+    };
+}
+
+macro_rules! sqlite_read_access {
+    ($field:ident, $prepare:path) => {
+    /// Returns the byte length of a column in the current snapshot.
     fn columnSize(&mut self,table:&str,column:&str,row:i64)->HostResult<usize> {
         self.$field.blob_open(rusqlite::DatabaseName::Main,table,column,row,true).map(|blob|blob.len()).map_err(|e|HostError::new(e.to_string()))
     }
@@ -1248,7 +1276,7 @@ macro_rules! sqlite_access {
         let previous=self.$field.set_limit(limit,9*1024*1024);
         let result=(|| {
             let params=params.into_iter().map(toRusqliteValue).collect::<Vec<_>>();
-            let mut statement=self.$field.prepare_cached(sql).map_err(|e|HostError::new(e.to_string()))?;
+            let mut statement=$prepare(&self.$field, sql).map_err(|e|HostError::new(e.to_string()))?;
             visitRows(&mut statement,params,visitor)
         })();
         self.$field.set_limit(limit,previous);
@@ -1272,10 +1300,11 @@ impl RuntimeSqliteConnection for RusqliteRuntimeConnection {
     sqlite_access!(connection);
 
     /// Let the first query pin a WAL snapshot without competing with writers.
-    fn beginReadTransaction(&mut self) -> HostResult<Box<dyn RuntimeSqliteTransaction + '_>> {
-        let transaction = self.connection.transaction_with_behavior(rusqlite::TransactionBehavior::Deferred)
+    fn beginReadTransaction(&mut self) -> HostResult<Box<dyn RuntimeSqliteTransaction + Send + '_>> {
+        self.connection
+            .execute_batch("BEGIN DEFERRED")
             .map_err(|error| HostError::new(error.to_string()))?;
-        Ok(Box::new(RusqliteRuntimeTransaction { transaction }))
+        Ok(Box::new(RusqliteReadSnapshot { connection: &mut self.connection }))
     }
 
     fn beginTransaction(&mut self) -> HostResult<Box<dyn RuntimeSqliteTransaction + '_>> {
@@ -1319,18 +1348,85 @@ impl RuntimeSqliteTransaction for RusqliteRuntimeTransaction<'_> {
     }
 }
 
+struct RusqliteReadSnapshot<'a> {
+    connection: &'a mut rusqlite::Connection,
+}
+
+impl RusqliteReadSnapshot<'_> {
+    /// Prepares a read query while reserving transaction control for the snapshot guard.
+    fn prepare<'a>(connection: &'a rusqlite::Connection, sql: &str) -> HostResult<rusqlite::CachedStatement<'a>> {
+        let statement = connection.prepare_cached(sql)
+            .map_err(|error| HostError::new(error.to_string()))?;
+        if !statement.readonly() || statement.column_count() == 0 {
+            return Err(HostError::new("SQLite read snapshot requires a read query"));
+        }
+        Ok(statement)
+    }
+}
+
+impl Drop for RusqliteReadSnapshot<'_> {
+    /// Releases the snapshot on cancellation while leaving completed transactions alone.
+    fn drop(&mut self) {
+        if !self.connection.is_autocommit() {
+            if let Err(error) = self.connection.execute_batch("ROLLBACK") {
+                eprintln!("Failed to roll back native SQLite read snapshot: {error}");
+            }
+        }
+    }
+}
+
+impl RuntimeSqliteTransaction for RusqliteReadSnapshot<'_> {
+    sqlite_read_access!(connection, Self::prepare);
+
+    /// Rejects writes without acquiring SQLite's writer slot.
+    fn execute(&mut self, _sql: &str, _params: Vec<SqliteValue>) -> HostResult<usize> {
+        Err(HostError::new("SQLite transaction is read-only"))
+    }
+
+    /// Collects rows from the same snapshot across queries.
+    fn query(&mut self, sql: &str, params: Vec<SqliteValue>) -> HostResult<Vec<SqliteRow>> {
+        let mut statement = Self::prepare(self.connection, sql)?;
+        queryRowsStatement(&mut statement, params)
+    }
+
+    /// Streams a column through SQLite's incremental BLOB cursor.
+    fn openColumnReader<'a>(&'a mut self, table: &'a str, column: &'a str, row: i64)
+        -> HostResult<Box<dyn std::io::Read + 'a>> {
+        let blob = self.connection.blob_open(rusqlite::DatabaseName::Main, table, column, row, true)
+            .map_err(|error| HostError::new(error.to_string()))?;
+        Ok(Box::new(blob))
+    }
+
+    /// Commits the read snapshot and propagates SQLite errors.
+    fn commit(self: Box<Self>) -> HostResult<()> {
+        self.connection.execute_batch("COMMIT")
+            .map_err(|error| HostError::new(error.to_string()))
+    }
+
+    /// Rolls back the read snapshot and propagates SQLite errors.
+    fn rollback(self: Box<Self>) -> HostResult<()> {
+        self.connection.execute_batch("ROLLBACK")
+            .map_err(|error| HostError::new(error.to_string()))
+    }
+}
+
 /// Reuses a connection-owned prepared query while keeping each row result owned.
 fn queryRowsConnection(
     connection: &rusqlite::Connection,
     sql: &str,
     params: Vec<SqliteValue>,
 ) -> HostResult<Vec<SqliteRow>> {
-    let params = params.into_iter().map(toRusqliteValue).collect::<Vec<_>>();
     let mut statement = connection
         .prepare_cached(sql)
         .map_err(|error| HostError::new(error.to_string()))?;
+    queryRowsStatement(&mut statement, params)
+}
+
+/// Collects owned rows using the same decoding as streamed queries.
+fn queryRowsStatement(statement: &mut rusqlite::Statement<'_>, params: Vec<SqliteValue>) -> HostResult<Vec<SqliteRow>> {
+    let params = params.into_iter().map(toRusqliteValue).collect::<Vec<_>>();
     let mut rows = Vec::new();
-    visitRows(&mut statement, params, &mut |row| { rows.push(row); Ok(()) })?;
+    visitRows(statement, params, &mut |row| { rows.push(row); Ok(()) })?;
     Ok(rows)
 }
 

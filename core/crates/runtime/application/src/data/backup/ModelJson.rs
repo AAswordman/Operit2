@@ -301,14 +301,14 @@ fn writeArchive(
 }
 
 /// Exports one configured model and its provider's portable connection information.
-pub(crate) fn exportModel(
+pub(crate) async fn exportModel(
     manager: &ModelConfigManager,
     providerId: &str,
     modelId: &str,
     writer: impl Write,
 ) -> Result<(), String> {
     let provider = manager
-        .getProviderProfile(providerId)
+        .getProviderProfile(providerId).await
         .map_err(|error| error.to_string())?;
     writeModel(&provider, modelId, writer)
 }
@@ -368,7 +368,7 @@ pub(crate) fn inspectModel(reader: impl Read) -> Result<String, String> {
 }
 
 /// Atomically inserts a provider with exactly one model and returns the new provider ID.
-pub(crate) fn importModel(
+pub(crate) async fn importModel(
     manager: &ModelConfigManager,
     transaction: &mut crate::services::ToolPkgProviderAuthService::ProviderProfileEdit,
     reader: impl Read,
@@ -382,7 +382,7 @@ pub(crate) fn importModel(
         source.endpoint,
     );
     provider.models.push(model);
-    manager.importProviderProfilesIn(transaction, vec![provider])?;
+    manager.importProviderProfilesIn(transaction, vec![provider]).await?;
     Ok(id)
 }
 
@@ -444,8 +444,8 @@ mod tests {
     }
 
     /// Exercises the selection boundary and verifies that two portable models share one file.
-    #[test]
-    fn model_json_batch_selection() {
+    #[tokio::test]
+    async fn model_json_batch_selection() {
         use crate::data::backup::JsonBatch;
         use std::io::Cursor;
 
@@ -459,15 +459,18 @@ mod tests {
         provider.models = vec![ModelProfile::new("a".into()), ModelProfile::new("b".into())];
         assert!(canExportProvider(&provider));
         let mut bytes = Vec::new();
-        JsonBatch::write(&mut bytes, vec!["b", "a"], |out, id| {
-            writeModel(&provider, id, out)
+        JsonBatch::write(&mut bytes, vec!["b", "a"], &mut provider, |out, provider, id| {
+            Box::pin(async move { writeModel(provider, id, out) })
         })
+        .await
         .unwrap();
         assert!(!std::str::from_utf8(&bytes).unwrap().contains("private-key"));
         let mut file = Cursor::new(bytes);
         let summary = JsonBatch::inspect(&mut file).unwrap();
         assert_eq!((summary.kind.as_str(), summary.itemCount), ("models", 2));
-        let models = JsonBatch::import(&mut file, |_, input| inspectModel(input)).unwrap();
+        let models = JsonBatch::import(&mut file, async |_, input| inspectModel(input))
+            .await
+            .unwrap();
         assert_eq!(models, ["b", "a"]);
         provider.providerType = ApiProviderType::LOCAL_GATEWAY;
         provider.providerTypeId = provider.providerType.name().into();
@@ -518,20 +521,20 @@ mod tests {
             .unwrap();
 
         let mut archive = Vec::new();
-        exportModel(&manager, "original", "example-chat", &mut archive).unwrap();
+        exportModel(&manager, "original", "example-chat", &mut archive).await.unwrap();
         assert_eq!(inspectModel(archive.as_slice()).unwrap(), "example-chat");
         assert!(!std::str::from_utf8(&archive).unwrap().contains("private-"));
         let mut transaction = crate::services::ToolPkgProviderAuthService::ToolPkgProviderAuthService::beginProfileEdit(&storage).await;
-        let first = importModel(&manager, &mut transaction, archive.as_slice()).unwrap();
-        let second = importModel(&manager, &mut transaction, archive.as_slice()).unwrap();
+        let first = importModel(&manager, &mut transaction, archive.as_slice()).await.unwrap();
+        let second = importModel(&manager, &mut transaction, archive.as_slice()).await.unwrap();
         assert_ne!(first, "original");
         assert_ne!(first, second);
-        let imported = manager.getProviderProfile(&first).unwrap();
+        let imported = manager.getProviderProfile(&first).await.unwrap();
         assert_eq!(imported.endpoint, endpoint);
         assert_eq!(imported.providerType, ApiProviderType::OPENAI_GENERIC);
         assert_eq!(imported.name, "Example1");
         assert_eq!(
-            manager.getProviderProfile(&second).unwrap().name,
+            manager.getProviderProfile(&second).await.unwrap().name,
             "Example2"
         );
         assert!(imported.apiKey.is_empty());
@@ -557,7 +560,7 @@ mod tests {
             .inferenceBindingKey
             .is_empty());
         assert_eq!(
-            manager.getProviderProfile("original").unwrap().apiKey,
+            manager.getProviderProfile("original").await.unwrap().apiKey,
             "private-key"
         );
         drop(manager);

@@ -5,10 +5,13 @@ use std::{
     collections::{HashMap, VecDeque},
     future::Future,
     pin::Pin,
-    sync::{Arc, Mutex, Weak},
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc, Mutex, Weak,
+    },
     task::{Context, Poll, Wake, Waker},
 };
-use tokio::sync::{watch, Notify};
+use tokio::sync::{mpsc, watch, Notify};
 
 pub(crate) const MAX_HOST_WORKERS: usize = 36;
 pub(crate) const MAX_BLOCKING_HELPERS: usize = 2;
@@ -20,6 +23,7 @@ const IDLE_WORKER_MS: u64 = 30_000;
 pub(crate) enum ExecutionClass {
     Cooperative,
     Blocking,
+    Synchronization,
     Affine,
     Dependency,
     Service,
@@ -31,7 +35,8 @@ impl ExecutionClass {
     fn limit(self) -> usize {
         match self {
             Self::Cooperative => 3,
-            Self::Blocking => 8,
+            Self::Blocking => 6,
+            Self::Synchronization => 2,
             Self::Affine | Self::Dependency => 4,
             Self::Service => 16,
             Self::Platform => 1,
@@ -42,6 +47,7 @@ impl ExecutionClass {
 /// Holds admission ownership; releasing the last queue cancels its workers and driver.
 struct ExecutorOwner {
     shared: Arc<Executor>,
+    storage: [mpsc::Sender<HostRuntimeAsyncTask>; 2],
     _stop: watch::Sender<()>,
 }
 
@@ -53,6 +59,7 @@ pub(crate) struct RuntimeTaskQueue {
 }
 
 struct Admission {
+    storage: bool,
     class: ExecutionClass,
     factory: HostRuntimeAsyncTask,
 }
@@ -69,12 +76,37 @@ enum ReadyTask {
     Pooled(u64, HostRuntimePooledTask, Arc<PooledWake>),
 }
 
+// One word keeps capacity and poll ownership consistent when an affine task finishes.
+const WORKER_POLLING: usize = 1;
+const WORKER_ASSIGNED: usize = 2;
+const WORKER_AFFINE_TASK: usize = 4;
+
+struct WorkerActivity {
+    state: AtomicUsize,
+    updates: Notify,
+}
+
+impl WorkerActivity {
+    /// Counts affine tasks that still own this worker, including suspended tasks.
+    fn active(&self) -> usize {
+        self.state.load(Ordering::Acquire) / WORKER_AFFINE_TASK
+    }
+
+    /// Checks whether the worker can release its current execution class.
+    fn idle(&self) -> bool {
+        self.state.load(Ordering::Acquire) == 0
+    }
+
+    /// Checks whether this worker already owns a dispatch or is polling application code.
+    fn busy(&self) -> bool {
+        self.state.load(Ordering::Acquire) & (WORKER_POLLING | WORKER_ASSIGNED) != 0
+    }
+}
+
 struct Worker {
     thread: Option<std::thread::JoinHandle<()>>,
-    updates: watch::Sender<()>,
+    activity: Arc<WorkerActivity>,
     class: Option<ExecutionClass>,
-    active: usize,
-    polling: bool,
     draining: bool,
     retiring: bool,
     inbox: Option<ReadyTask>,
@@ -101,7 +133,7 @@ impl ExecutorState {
             + self
                 .workers
                 .iter()
-                .map(|worker| worker.active)
+                .map(|worker| worker.activity.active())
                 .sum::<usize>()
     }
 
@@ -118,14 +150,14 @@ impl ExecutorState {
             .filter(|(_, worker)| {
                 !worker.retiring
                     && !worker.draining
-                    && !worker.polling
+                    && !worker.activity.busy()
                     && worker.inbox.is_none()
                     && worker.stackSize == stackSize
             })
             .filter(|(_, worker)| {
                 worker.class == Some(class) || (worker.class.is_none() && assigned < limit)
             })
-            .min_by_key(|(_, worker)| worker.active)
+            .min_by_key(|(_, worker)| worker.activity.active())
             .map(|(index, _)| index)
     }
 }
@@ -162,6 +194,7 @@ impl RuntimeTaskQueue {
         builder
             .enable_time()
             .max_blocking_threads(MAX_BLOCKING_HELPERS)
+            .thread_stack_size(blockingStackSize)
             .thread_name("operit-io-b");
         if enableIo {
             builder.enable_io();
@@ -183,6 +216,8 @@ impl RuntimeTaskQueue {
             idleMs,
             classLimit,
         });
+        let (background, syncTasks) = mpsc::channel(TASK_CAPACITY);
+        let (foreground, requests) = mpsc::channel(TASK_CAPACITY);
         let driver = shared.clone();
         std::thread::Builder::new()
             .name("operit-io".into())
@@ -191,11 +226,12 @@ impl RuntimeTaskQueue {
             } else {
                 2 * 1024 * 1024
             })
-            .spawn(move || runtime.block_on(driver.supervise()))
+            .spawn(move || runtime.block_on(driver.supervise([syncTasks, requests])))
             .map_err(|error| HostError::new(error.to_string()))?;
         Ok(Self {
             owner: Arc::new(ExecutorOwner {
                 shared,
+                storage: [background, foreground],
                 _stop: stop,
             }),
             class: ExecutionClass::Cooperative,
@@ -222,6 +258,15 @@ impl RuntimeTaskQueue {
         }
     }
 
+    /// Wait for space on the owning lane without entering executor state on the submitting task.
+    pub(crate) async fn sendStorage(&self, factory: HostRuntimeAsyncTask) -> HostResult<()> {
+        let lane = usize::from(self.class == ExecutionClass::Dependency);
+        self.owner.storage[lane]
+            .send(factory)
+            .await
+            .map_err(|_| HostError::new("Host storage scheduler stopped"))
+    }
+
     /// Admits one affine factory without waiting for a worker or its result.
     pub(crate) fn send(&self, factory: HostRuntimeAsyncTask) -> Result<(), ()> {
         self.sendMany(vec![factory])
@@ -244,7 +289,7 @@ impl RuntimeTaskQueue {
                     .workers
                     .iter()
                     .filter(|worker| worker.class == Some(self.class))
-                    .map(|worker| worker.active)
+                    .map(|worker| worker.activity.active())
                     .sum::<usize>();
             if factories.len() > shared.limit(self.class).saturating_sub(admitted) {
                 return Err(());
@@ -253,6 +298,7 @@ impl RuntimeTaskQueue {
         state
             .pending
             .extend(factories.into_iter().map(|factory| Admission {
+                storage: false,
                 class: self.class,
                 factory,
             }));
@@ -270,7 +316,7 @@ impl RuntimeTaskQueue {
     ) -> HostResult<()> {
         let shared = &self.owner.shared;
         let mut state = shared.state.lock().expect("Host executor state");
-        if state.occupied() == TASK_CAPACITY {
+        if state.occupied() >= TASK_CAPACITY {
             return Err(HostError::new(format!(
                 "Host timer admission capacity exhausted: {name}"
             )));
@@ -282,6 +328,7 @@ impl RuntimeTaskQueue {
         state.delayed.insert(
             id,
             Admission {
+                storage: false,
                 class: self.class,
                 factory,
             },
@@ -343,6 +390,7 @@ impl RuntimeTaskQueue {
         state.ready.push_back(id);
         if let Some(factory) = opening {
             state.pending.push_back(Admission {
+                storage: false,
                 class: self.class,
                 factory,
             });
@@ -368,7 +416,7 @@ impl Executor {
 
     /// Honors the exact device stack budget while native tasks share the same reservation.
     fn stackFor(&self, class: ExecutionClass) -> usize {
-        if class == ExecutionClass::Blocking {
+        if matches!(class, ExecutionClass::Blocking | ExecutionClass::Synchronization) {
             self.blockingStackSize
         } else {
             self.stackSize
@@ -376,10 +424,12 @@ impl Executor {
     }
 
     /// Creates workers only for runnable demand and reaps them before reusing their slots.
-    async fn supervise(self: Arc<Self>) {
+    async fn supervise(self: Arc<Self>, mut storage: [mpsc::Receiver<HostRuntimeAsyncTask>; 2]) {
         let mut stopping = self.stopping.clone();
+        let storageWake = Waker::from(Arc::new(StorageWake(Arc::downgrade(&self))));
         loop {
-            let retiring = self.dispatch();
+            self.reapWorkers();
+            let retiring = self.dispatch(&mut storage, &storageWake);
             // Sustained runnable demand must leave the shared I/O and timer driver a turn.
             tokio::task::yield_now().await;
             tokio::select! {
@@ -392,21 +442,49 @@ impl Executor {
         }
     }
 
-    /// Selects eligible work fairly and transfers it without polling application code under a lock.
-    fn dispatch(self: &Arc<Self>) -> bool {
-        let mut state = self.state.lock().expect("Host executor state");
-        let mut errors = Vec::new();
-        for worker in &mut state.workers {
-            if worker.retiring
-                && worker
-                    .thread
-                    .as_ref()
-                    .is_some_and(|thread| thread.is_finished())
-            {
-                let _ = worker.thread.take().expect("retired worker").join();
+    /// Reaps exited workers outside the executor lock before dispatch can reuse their slots.
+    fn reapWorkers(&self) {
+        let mut exited = Vec::new();
+        {
+            let mut state = self.state.lock().expect("Host executor state");
+            for worker in &mut state.workers {
+                if worker.retiring && worker.thread.as_ref().is_some_and(|thread| thread.is_finished()) {
+                    exited.push(worker.thread.take().expect("retired worker"));
+                }
             }
         }
+        for thread in exited {
+            let _ = thread.join();
+        }
+    }
+
+    /// Selects eligible work fairly and transfers it without polling application code under a lock.
+    fn dispatch(
+        self: &Arc<Self>,
+        storage: &mut [mpsc::Receiver<HostRuntimeAsyncTask>; 2],
+        storageWake: &Waker,
+    ) -> bool {
+        let mut state = self.state.lock().expect("Host executor state");
+        let mut errors = Vec::new();
+        let mut context = Context::from_waker(storageWake);
         loop {
+            // Keep one runnable head per storage lane. A suspended parent retains no poll lease,
+            // so its continuation can enter even when all ordinary admissions are in use.
+            for (inbox, class) in storage
+                .iter_mut()
+                .zip([ExecutionClass::Synchronization, ExecutionClass::Dependency])
+            {
+                if !state.pending.iter().any(|task| task.storage && task.class == class) {
+                    if let Poll::Ready(Some(factory)) = inbox.poll_recv(&mut context) {
+                        state.pending.push_back(Admission { class, factory, storage: true });
+                    }
+                }
+            }
+            for worker in &mut state.workers {
+                if worker.activity.idle() && worker.class != Some(ExecutionClass::Platform) {
+                    worker.class = None;
+                }
+            }
             let pooled = state.preferPooled;
             let candidates = if pooled {
                 state
@@ -463,7 +541,25 @@ impl Executor {
                 .iter()
                 .position(|id| state.pooled[id].class == class);
             let pending = state.pending.iter().position(|task| task.class == class);
-            let task = if ready.is_some() && (state.preferPooled || pending.is_none()) {
+            let movable = ready.is_some() && (state.preferPooled || pending.is_none());
+            let activity = &state.workers[worker].activity;
+            let flags = activity.state.load(Ordering::Acquire);
+            let reservation = WORKER_ASSIGNED + if movable { 0 } else { WORKER_AFFINE_TASK };
+            if flags & (WORKER_ASSIGNED | WORKER_POLLING) != 0
+                || activity
+                    .state
+                    .compare_exchange(
+                        flags,
+                        flags + reservation,
+                        Ordering::AcqRel,
+                        Ordering::Acquire,
+                    )
+                    .is_err()
+            {
+                // The worker's poll or completion will notify the supervisor.
+                break;
+            }
+            let task = if movable {
                 let id = state
                     .ready
                     .remove(ready.expect("ready task"))
@@ -482,15 +578,13 @@ impl Executor {
                     .pending
                     .remove(pending.expect("pending task"))
                     .expect("pending task");
-                state.workers[worker].active += 1;
                 state.preferPooled = true;
                 ReadyTask::Affine(task.factory)
             };
             let slot = &mut state.workers[worker];
             slot.class = Some(class);
-            slot.polling = true;
             slot.inbox = Some(task);
-            let _ = slot.updates.send(());
+            slot.activity.updates.notify_one();
         }
         let retiring = state
             .workers
@@ -520,7 +614,11 @@ impl Executor {
             return Ok(None);
         }
         let index = slot.unwrap_or(state.workers.len());
-        let (updates, receiver) = watch::channel(());
+        let activity = Arc::new(WorkerActivity {
+            state: AtomicUsize::new(0),
+            updates: Notify::new(),
+        });
+        let workerActivity = activity.clone();
         let shared = self.clone();
         let stackSize = self.stackFor(class);
         let thread = std::thread::Builder::new()
@@ -530,13 +628,11 @@ impl Executor {
             } else {
                 stackSize
             })
-            .spawn(move || shared.runWorker(index, receiver))?;
+            .spawn(move || shared.runWorker(index, stackSize, workerActivity))?;
         let worker = Worker {
             thread: Some(thread),
-            updates,
+            activity,
             class: None,
-            active: 0,
-            polling: false,
             draining: false,
             retiring: false,
             inbox: None,
@@ -551,16 +647,17 @@ impl Executor {
     }
 
     /// Runs a LocalSet against the central driver without creating a per-worker runtime.
-    fn runWorker(self: Arc<Self>, index: usize, updates: watch::Receiver<()>) {
-        let stack = {
-            let state = self.state.lock().expect("Host executor state");
-            state.workers[index].stackSize
-        };
+    fn runWorker(
+        self: Arc<Self>,
+        index: usize,
+        stack: usize,
+        activity: Arc<WorkerActivity>,
+    ) {
         let execute = || {
             super::runtime_task_scheduler::setManagedWorkerStack(stack >= 16 * 1024 * 1024);
             let mut local = tokio::task::LocalSet::new();
             self.runtime
-                .block_on(local.run_until(self.workerLoop(index, updates, &local)));
+                .block_on(local.run_until(self.workerLoop(index, &activity, &local)));
             // Detached local children retain their owner until they finish or the executor closes.
             let mut stopping = self.stopping.clone();
             if stopping.has_changed().is_ok() {
@@ -585,41 +682,40 @@ impl Executor {
     async fn workerLoop(
         self: &Arc<Self>,
         index: usize,
-        mut updates: watch::Receiver<()>,
+        activity: &Arc<WorkerActivity>,
         local: &tokio::task::LocalSet,
     ) {
         let mut stopping = self.stopping.clone();
         loop {
-            let task = self.state.lock().expect("Host executor state").workers[index]
-                .inbox
-                .take();
+            let (task, idle) = {
+                let mut state = self.state.lock().expect("Host executor state");
+                let worker = &mut state.workers[index];
+                let idle = activity.idle() && worker.class != Some(ExecutionClass::Platform);
+                (worker.inbox.take(), idle)
+            };
             if let Some(task) = task {
                 match task {
                     ReadyTask::Affine(factory) => {
                         local.spawn_local(TrackedTask {
                             future: Some(Box::pin(async move { factory().await })),
                             executor: self.clone(),
-                            worker: index,
+                            activity: activity.clone(),
+                            firstPoll: true,
                         });
                     }
-                    ReadyTask::Pooled(id, future, wake) => self.pollPooled(index, id, future, wake),
+                    ReadyTask::Pooled(id, future, wake) => self.pollPooled(activity, id, future, wake),
                 }
                 tokio::task::yield_now().await;
                 continue;
             }
-            let idle = {
-                let state = self.state.lock().expect("Host executor state");
-                let worker = &state.workers[index];
-                worker.active == 0 && worker.class != Some(ExecutionClass::Platform)
-            };
             tokio::select! {
                 biased;
                 _ = stopping.changed() => break,
-                result = updates.changed() => { if result.is_err() { break; } },
+                _ = activity.updates.notified() => {},
                 _ = tokio::time::sleep(std::time::Duration::from_millis(self.idleMs)), if idle => {
                     let mut state = self.state.lock().expect("Host executor state");
                     let worker = &mut state.workers[index];
-                    if worker.active == 0 && worker.inbox.is_none() && worker.class != Some(ExecutionClass::Platform) {
+                    if activity.idle() && worker.inbox.is_none() && worker.class != Some(ExecutionClass::Platform) {
                         worker.draining = true;
                         drop(state);
                         self.changed.notify_one();
@@ -630,24 +726,18 @@ impl Executor {
         }
     }
 
-    /// Releases a poll lease without making a suspended affine future movable.
-    fn finishPoll(&self, worker: usize) {
-        let mut state = self.state.lock().expect("Host executor state");
-        let slot = &mut state.workers[worker];
-        slot.polling = false;
-        if slot.active == 0 && slot.class != Some(ExecutionClass::Platform) {
-            slot.class = None;
-            // A dispatcher waiting beside suspended tasks must re-arm retirement after their last completion.
-            let _ = slot.updates.send(());
+    /// Releases a worker lease and re-arms retirement after its last task.
+    fn releaseWorker(&self, activity: &WorkerActivity, reservation: usize) {
+        if activity.state.fetch_sub(reservation, Ordering::AcqRel) == reservation {
+            activity.updates.notify_one();
         }
-        drop(state);
         self.changed.notify_one();
     }
 
     /// Polls a movable continuation once and coalesces wakes racing its execution.
     fn pollPooled(
         self: &Arc<Self>,
-        worker: usize,
+        activity: &WorkerActivity,
         id: u64,
         mut future: HostRuntimePooledTask,
         wake: Arc<PooledWake>,
@@ -655,7 +745,8 @@ impl Executor {
         self.changed.notify_one();
         let lease = PollLease {
             executor: self,
-            worker,
+            activity,
+            reservation: WORKER_ASSIGNED,
         };
         let waker = Waker::from(wake);
         let mut cx = Context::from_waker(&waker);
@@ -686,20 +777,35 @@ impl Executor {
 
 struct PollLease<'a> {
     executor: &'a Executor,
-    worker: usize,
+    activity: &'a WorkerActivity,
+    reservation: usize,
 }
 
 impl Drop for PollLease<'_> {
     /// Releases execution accounting after success, suspension or unwinding.
     fn drop(&mut self) {
-        self.executor.finishPoll(self.worker);
+        self.executor.releaseWorker(self.activity, self.reservation);
     }
 }
 
 struct TrackedTask {
     future: Option<Pin<Box<dyn Future<Output = ()>>>>,
     executor: Arc<Executor>,
-    worker: usize,
+    activity: Arc<WorkerActivity>,
+    firstPoll: bool,
+}
+
+impl TrackedTask {
+    /// Transfers the initial dispatch lease to the affine task's first poll or destructor.
+    fn beginPoll(&mut self) {
+        if std::mem::take(&mut self.firstPoll) {
+            self.activity
+                .state
+                .fetch_xor(WORKER_ASSIGNED | WORKER_POLLING, Ordering::AcqRel);
+        } else {
+            self.activity.state.fetch_or(WORKER_POLLING, Ordering::AcqRel);
+        }
+    }
 }
 
 impl Future for TrackedTask {
@@ -708,16 +814,12 @@ impl Future for TrackedTask {
     /// Announces synchronous execution before entering application code.
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
         let this = self.get_mut();
-        this.executor
-            .state
-            .lock()
-            .expect("Host executor state")
-            .workers[this.worker]
-            .polling = true;
+        this.beginPoll();
         this.executor.changed.notify_one();
         let _lease = PollLease {
             executor: &this.executor,
-            worker: this.worker,
+            activity: &this.activity,
+            reservation: WORKER_POLLING,
         };
         this.future
             .as_mut()
@@ -730,23 +832,28 @@ impl Future for TrackedTask {
 impl Drop for TrackedTask {
     /// Destroys user state outside scheduler locks before releasing its worker lease.
     fn drop(&mut self) {
-        self.executor
-            .state
-            .lock()
-            .expect("Host executor state")
-            .workers[self.worker]
-            .polling = true;
+        self.beginPoll();
         let dropped =
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(self.future.take())));
-        self.executor
-            .state
-            .lock()
-            .expect("Host executor state")
-            .workers[self.worker]
-            .active -= 1;
-        self.executor.finishPoll(self.worker);
+        self.executor.releaseWorker(&self.activity, WORKER_AFFINE_TASK | WORKER_POLLING);
         if dropped.is_err() {
             operit_host_api::logHostError("HostRuntimePool", "Host task destructor panicked");
+        }
+    }
+}
+
+struct StorageWake(Weak<Executor>);
+
+impl Wake for StorageWake {
+    /// Wakes the supervisor when a storage lane can be polled again.
+    fn wake(self: Arc<Self>) {
+        self.wake_by_ref();
+    }
+
+    /// Shares the supervisor's wake event with the bounded storage lanes.
+    fn wake_by_ref(self: &Arc<Self>) {
+        if let Some(executor) = self.0.upgrade() {
+            executor.changed.notify_one();
         }
     }
 }
@@ -824,6 +931,7 @@ mod tests {
         for class in [
             ExecutionClass::Cooperative,
             ExecutionClass::Blocking,
+            ExecutionClass::Synchronization,
             ExecutionClass::Affine,
             ExecutionClass::Dependency,
             ExecutionClass::Service,
@@ -973,6 +1081,7 @@ mod tests {
         for class in [
             ExecutionClass::Service,
             ExecutionClass::Blocking,
+            ExecutionClass::Synchronization,
             ExecutionClass::Affine,
         ] {
             for _ in 0..class.limit() {

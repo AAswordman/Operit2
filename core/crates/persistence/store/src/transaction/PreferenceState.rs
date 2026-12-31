@@ -1,7 +1,7 @@
 //! Relational preference state. Complete Data snapshots are boundary representations only.
-use super::{kernel::OwnerState, Data, Path, Revision, Snapshot};
+use super::{kernel::OwnerState, Addition, Data, Path, Revision, Snapshot};
 use crate::SyncOperationStore::SyncOperationStoreError as Error;
-use operit_host_api::{RuntimeSqliteTransaction, SqliteRow, SqliteValue};
+use operit_host_api::{HostResult, RuntimeSqliteTransaction, SqliteRow, SqliteValue};
 use std::collections::{BTreeMap, BTreeSet};
 use super::journal::text;
 
@@ -72,7 +72,7 @@ fn normalized(tx: &mut dyn RuntimeSqliteTransaction, path: &str) -> Result<bool,
 }
 
 /// Reads one revision from primitive SQL columns.
-fn revision(row: &SqliteRow, offset: usize) -> Result<Revision, Error> {
+fn revision(row: &SqliteRow, offset: usize) -> HostResult<Revision> {
     Ok(Revision {
         createdAt: row.valueAt(offset)?.asI64()?,
         originDeviceId: row.valueAt(offset + 1)?.asString()?,
@@ -115,18 +115,25 @@ fn read_additions(tx: &mut dyn RuntimeSqliteTransaction, path: &str, data: &mut 
         UNION ALL SELECT scope,e.value->>0,e.value->>1,origin,e.value->>2,e.value->>3
         FROM preference_addition_baselines b CROSS JOIN json_each(b.entries) e WHERE b.path=?1{filter}
     ) ORDER BY scope,position"), params, &mut |row| {
-        data.additions.entry(row.valueAt(0)?.asString()?).or_default().push(super::Addition {
-            revision: revision(&row, 1).map_err(|error| operit_host_api::HostError::new(error.to_string()))?,
-            delta: row.valueAt(4)?.asI64()?,
-        });
+        data.additions.entry(row.valueAt(0)?.asString()?).or_default().push(addition(&row, 1)?);
         Ok(())
     })?;
     for scope in strings(tx, "SELECT scope FROM preference_addition_ordered WHERE path=?1", path)? {
-        if let Some(additions) = data.additions.get_mut(&scope) {
-            additions.sort_by(|left, right| left.revision.cmp(&right.revision));
-        }
+        order_additions(data, &scope);
     }
     Ok(())
+}
+
+/// Reads one contribution from primitive SQL columns.
+fn addition(row: &SqliteRow, offset: usize) -> HostResult<Addition> {
+    Ok(Addition { revision: revision(row, offset)?, delta: row.valueAt(offset + 3)?.asI64()? })
+}
+
+/// Orders flagged scopes by revision, retaining position order among equal revisions.
+fn order_additions(data: &mut Data, scope: &str) {
+    if let Some(additions) = data.additions.get_mut(scope) {
+        additions.sort_by(|left, right| left.revision.cmp(&right.revision));
+    }
 }
 
 /// Seek once per distinct scope, not once per contribution. Decode the stored scope so
@@ -151,32 +158,227 @@ pub(super) fn load_assigned(tx: &mut dyn RuntimeSqliteTransaction, data: &mut Da
     Ok(scopes)
 }
 
-/// Materializes a complete owner only for the existing merge, migration and snapshot interfaces.
+/// Materializes a complete owner for the synchronous write-transaction callers.
 pub(super) fn load(tx: &mut dyn RuntimeSqliteTransaction, path: &str, additions: bool) -> Result<Option<OwnerState>, Error> {
-    let rows = tx.query("SELECT state, EXISTS(SELECT 1 FROM preference_state_layout WHERE path=?1)
+    let Some((mut owner, normalized)) = load_header(tx, path)? else { return Ok(None); };
+    if normalized {
+        let data = &mut owner.current.data;
+        read_fields(tx, path, data)?;
+        if additions {
+            read_additions(tx, path, data, None)?;
+            owner.current.covered = strings(tx, "SELECT id FROM preference_coverage WHERE path=?1", path)?;
+        }
+    }
+    Ok(Some(owner))
+}
+
+/// Loads one read-only snapshot without holding a storage turn across the full history.
+pub(super) async fn load_snapshot(
+    tx: &mut (dyn RuntimeSqliteTransaction + Send), path: &str, additions: bool,
+    host: &dyn operit_host_api::RuntimeStorageHost,
+) -> Result<Option<OwnerState>, Error> {
+    let Some((body, normalized)) = read_header(tx, path)? else { return Ok(None); };
+    let mut owner: OwnerState = if normalized {
+        serde_json::from_str(&body)?
+    } else {
+        crate::RuntimeStorageHost::storageOperation(host, "decode legacy preference owner", move || {
+            serde_json::from_str(&body)
+        }).await??
+    };
+    if normalized {
+        let data = &mut owner.current.data;
+        data.values.extend(read_snapshot_values(tx, path, host).await?);
+        read_metadata(tx, path, data)?;
+        if additions {
+            host.yieldStorageTurn().await?;
+            read_snapshot_additions(tx, path, data, host).await?;
+            owner.current.covered = read_snapshot_coverage(tx, path, host).await?;
+        }
+    }
+    Ok(Some(owner))
+}
+
+/// Reads the owner header or the complete legacy owner before relational migration.
+fn load_header(tx: &mut dyn RuntimeSqliteTransaction, path: &str) -> Result<Option<(OwnerState, bool)>, Error> {
+    read_header(tx, path)?.map(|(body, normalized)| Ok((serde_json::from_str(&body)?, normalized))).transpose()
+}
+
+/// Reads the owner header bytes without copying the SQL body.
+fn read_header(tx: &mut dyn RuntimeSqliteTransaction, path: &str) -> Result<Option<(String, bool)>, Error> {
+    let rows = tx.query("SELECT EXISTS(SELECT 1 FROM preference_state_layout WHERE path=?1), state
         FROM transaction_owners WHERE path=?1", vec![text(path)])?;
-    let Some(row) = rows.first() else { return Ok(None); };
-    let mut owner: OwnerState = serde_json::from_str(&row.valueAt(0)?.asString()?)?;
-    if row.valueAt(1)?.asI64()? == 0 { return Ok(Some(owner)); }
-    let data = &mut owner.current.data;
+    let Some(mut row) = rows.into_iter().next() else { return Ok(None); };
+    let Some(SqliteValue::Text(body)) = row.values.pop() else {
+        return Err(operit_host_api::HostError::new("Invalid preference owner state column").into());
+    };
+    Ok(Some((body, row.valueAt(0)?.asI64()? != 0)))
+}
+
+/// Loads the relational fields shared by partial and complete owner reads.
+fn read_fields(tx: &mut dyn RuntimeSqliteTransaction, path: &str, data: &mut Data) -> Result<(), Error> {
     tx.visitRows("SELECT key,value FROM preference_values WHERE path=?1 ORDER BY key", vec![text(path)], &mut |row| {
-        let value = match row.valueAt(1)? {
-            SqliteValue::Text(value) => serde_json::from_str(value).map_err(|error| operit_host_api::HostError::new(error.to_string()))?,
-            _ => return Err(operit_host_api::HostError::new("Invalid preference value column")),
-        };
+        let value = decode_value(row.valueAt(1)?)?;
         data.values.insert(row.valueAt(0)?.asString()?, value);
         Ok(())
     })?;
+    read_metadata(tx, path, data)
+}
+
+/// Decodes a persisted value with the SQL read path's original error type.
+fn decode_value(value: &SqliteValue) -> HostResult<serde_json::Value> {
+    match value {
+        SqliteValue::Text(value) => serde_json::from_str(value).map_err(|error| operit_host_api::HostError::new(error.to_string())),
+        _ => Err(operit_host_api::HostError::new("Invalid preference value column")),
+    }
+}
+
+/// Reads business values in key order from the same pinned snapshot.
+async fn read_snapshot_values(tx: &mut (dyn RuntimeSqliteTransaction + Send), path: &str,
+    host: &dyn operit_host_api::RuntimeStorageHost) -> Result<BTreeMap<String, serde_json::Value>, Error> {
+    let mut values = BTreeMap::<String, serde_json::Value>::new();
+    loop {
+        let mut params = vec![text(path)];
+        let after = if let Some((key, _)) = values.last_key_value() {
+            params.push(text(key));
+            " AND key>?2"
+        } else { "" };
+        let rows = tx.query(&format!("SELECT key,value FROM preference_values WHERE path=?1{after}
+            ORDER BY key LIMIT {SNAPSHOT_PAGE}"), params)?;
+        if rows.is_empty() { break; }
+        let count = rows.len();
+        values = crate::RuntimeStorageHost::storageOperation(host, "decode preference values", move || {
+            for row in rows {
+                let value = decode_value(row.valueAt(1)?)?;
+                values.insert(row.valueAt(0)?.asString()?, value);
+            }
+            Ok::<_, operit_host_api::HostError>(values)
+        }).await??;
+        if count < SNAPSHOT_PAGE { break; }
+    }
+    Ok(values)
+}
+
+/// Reads normalized replay metadata shared by partial and complete owner reads.
+fn read_metadata(tx: &mut dyn RuntimeSqliteTransaction, path: &str, data: &mut Data) -> Result<(), Error> {
     for row in tx.query("SELECT scope,time,origin,sequence FROM preference_versions WHERE path=?1", vec![text(path)])? {
         data.versions.insert(row.valueAt(0)?.asString()?, revision(&row, 1)?);
     }
-    if additions { read_additions(tx, path, data, None)?; }
     for row in tx.query("SELECT source,target FROM preference_aliases WHERE path=?1", vec![text(path)])? {
         data.aliases.insert(row.valueAt(0)?.asString()?, row.valueAt(1)?.asString()?);
     }
     data.deleted = strings(tx, "SELECT key FROM preference_deleted WHERE path=?1", path)?;
-    if additions { owner.current.covered = strings(tx, "SELECT id FROM preference_coverage WHERE path=?1", path)?; }
-    Ok(Some(owner))
+    Ok(())
+}
+
+const SNAPSHOT_PAGE: usize = 512;
+
+/// Reads one baseline block per seek and inserts each entry in absolute position order.
+async fn read_snapshot_baselines(
+    tx: &mut (dyn RuntimeSqliteTransaction + Send), path: &str,
+    host: &dyn operit_host_api::RuntimeStorageHost,
+) -> Result<BTreeMap<String, BTreeMap<(i64, usize), Addition>>, Error> {
+    let mut packed = BTreeMap::<String, BTreeMap<(i64, usize), Addition>>::new();
+    let mut cursor: Option<(String, String)> = None;
+    loop {
+        let mut params = vec![text(path)];
+        let after = if let Some((scope, origin)) = &cursor {
+            params.extend([text(scope), text(origin)]);
+            " AND (scope,origin)>(?2,?3)"
+        } else { "" };
+        let rows = tx.query(&format!("SELECT scope,origin,entries FROM preference_addition_baselines
+            WHERE path=?1{after} ORDER BY scope,origin LIMIT 1"), params)?;
+        let Some(mut row) = rows.into_iter().next() else { break; };
+        let scope = row.valueAt(0)?.asString()?;
+        let origin = row.valueAt(1)?.asString()?;
+        let Some(SqliteValue::Text(entries)) = row.values.pop() else {
+            return Err(operit_host_api::HostError::new("Invalid preference baseline entries column").into());
+        };
+        let mut additions = packed.remove(&scope).unwrap_or_default();
+        let next_origin = origin.clone();
+        let additions = crate::RuntimeStorageHost::storageOperation(host, "decode preference baseline", move || {
+            let entries: Vec<[i64; 4]> = serde_json::from_str(&entries)?;
+            for [position, created_at, sequence, delta] in entries {
+                // Live rows use zero. Packed rows retain origin and JSON order at equal positions.
+                additions.insert((position, additions.len() + 1), Addition {
+                    revision: Revision { createdAt: created_at, originDeviceId: origin.clone(), sequence },
+                    delta,
+                });
+            }
+            Ok::<_, serde_json::Error>(additions)
+        }).await??;
+        if !additions.is_empty() { packed.insert(scope.clone(), additions); }
+        cursor = Some((scope, next_origin));
+        host.yieldStorageTurn().await?;
+    }
+    Ok(packed)
+}
+
+/// Seeks live additions in key order, merging packed and live positions before revision ordering.
+async fn read_snapshot_additions(
+    tx: &mut (dyn RuntimeSqliteTransaction + Send), path: &str, data: &mut Data,
+    host: &dyn operit_host_api::RuntimeStorageHost,
+) -> Result<(), Error> {
+    let mut packed = read_snapshot_baselines(tx, path, host).await?;
+    let mut cursor: Option<(String, i64)> = None;
+    loop {
+        let mut params = vec![text(path)];
+        let after = if let Some((scope, position)) = &cursor {
+            params.extend([text(scope), SqliteValue::Integer(*position)]);
+            " AND (scope,position)>(?2,?3)"
+        } else { "" };
+        let rows = tx.query(&format!("SELECT scope,position,time,origin,sequence,delta FROM preference_additions
+            WHERE path=?1{after} ORDER BY scope,position LIMIT {SNAPSHOT_PAGE}"), params)?;
+        let count = rows.len();
+        for row in rows {
+            let scope = row.valueAt(0)?.asString()?;
+            let position = row.valueAt(1)?.asI64()?;
+            let contribution = addition(&row, 2)?;
+            if let Some(additions) = packed.get_mut(&scope) {
+                additions.insert((position, 0), contribution);
+            } else {
+                data.additions.entry(scope.clone()).or_default().push(contribution);
+            }
+            cursor = Some((scope, position));
+        }
+        if count < SNAPSHOT_PAGE { break; }
+        host.yieldStorageTurn().await?;
+    }
+    let ordered = strings(tx, "SELECT scope FROM preference_addition_ordered WHERE path=?1", path)?;
+    let mut additions = std::mem::take(&mut data.additions);
+    data.additions = crate::RuntimeStorageHost::storageOperation(host, "assemble preference additions", move || {
+        for (scope, positioned) in packed {
+            additions.entry(scope).or_default().extend(positioned.into_values());
+        }
+        for scope in ordered {
+            if let Some(entries) = additions.get_mut(&scope) {
+                entries.sort_by(|left, right| left.revision.cmp(&right.revision));
+            }
+        }
+        additions
+    }).await?;
+    Ok(())
+}
+
+/// Seeks coverage IDs through the path's primary-key range in bounded pages.
+async fn read_snapshot_coverage(
+    tx: &mut (dyn RuntimeSqliteTransaction + Send), path: &str,
+    host: &dyn operit_host_api::RuntimeStorageHost,
+) -> Result<BTreeSet<String>, Error> {
+    let mut covered = BTreeSet::<String>::new();
+    loop {
+        let mut params = vec![text(path)];
+        let after = if let Some(id) = covered.last() {
+            params.push(text(id));
+            " AND id>?2"
+        } else { "" };
+        let rows = tx.query(&format!("SELECT id FROM preference_coverage WHERE path=?1{after}
+            ORDER BY id LIMIT {SNAPSHOT_PAGE}"), params)?;
+        let count = rows.len();
+        for row in rows { covered.insert(row.valueAt(0)?.asString()?); }
+        if count < SNAPSHOT_PAGE { break; }
+        host.yieldStorageTurn().await?;
+    }
+    Ok(covered)
 }
 
 /// Reads an indexed set without materializing any business values or increment history.
@@ -194,12 +396,12 @@ pub(super) fn migrate(tx: &mut dyn RuntimeSqliteTransaction, path: &str) -> Resu
 }
 
 /// Returns committed coverage directly, including owners awaiting one-time legacy export.
-pub(super) fn coverage(tx: &mut dyn RuntimeSqliteTransaction, path: &str) -> Result<BTreeSet<String>, Error> {
-    migrate(tx, path)?;
+pub(super) async fn coverage(tx: &mut (dyn RuntimeSqliteTransaction + Send), path: &str,
+    host: &dyn operit_host_api::RuntimeStorageHost) -> Result<BTreeSet<String>, Error> {
     if !normalized(tx, path)? {
-        return Ok(load(tx, path, true)?.map_or_else(BTreeSet::new, |owner| owner.current.covered));
+        return Ok(load_snapshot(tx, path, true, host).await?.map_or_else(BTreeSet::new, |owner| owner.current.covered));
     }
-    strings(tx, "SELECT id FROM preference_coverage WHERE path=?1", path)
+    read_snapshot_coverage(tx, path, host).await
 }
 
 /// Deletes removed map members and persists only changed entries.
@@ -326,12 +528,7 @@ pub(super) fn save_delta(
             }
             tx.execute("DELETE FROM preference_additions WHERE path=?1 AND scope=?2 AND position>=?3",
                 vec![text(path), text(scope), SqliteValue::Integer(additions.len() as i64)])?;
-            for (position, addition) in additions.iter().enumerate() {
-                if !ordered && before.get(position) == Some(addition) { continue; }
-                tx.execute("INSERT INTO preference_additions VALUES(?1,?2,?3,?4,?5,?6,?7,?8) ON CONFLICT(path,scope,position) DO UPDATE SET root=excluded.root,time=excluded.time,origin=excluded.origin,sequence=excluded.sequence,delta=excluded.delta",
-                    vec![text(path), text(scope), text(&root), SqliteValue::Integer(position as i64), SqliteValue::Integer(addition.revision.createdAt),
-                        text(&addition.revision.originDeviceId), SqliteValue::Integer(addition.revision.sequence), SqliteValue::Integer(addition.delta)])?;
-            }
+            write_additions(tx, path, scope, &root, 0, additions, if ordered { &[] } else { before })?;
             Ok(())
         })?;
         if repack { pack_covered(tx, path)?; }
@@ -354,6 +551,31 @@ pub(super) fn save_delta(
     Ok(())
 }
 
+/// Share bounded writes between checkpoint replacement and ordinary appended increments.
+fn write_additions(tx: &mut dyn RuntimeSqliteTransaction, path: &str, scope: &str, root: &str,
+    position: i64, additions: &[super::Addition], before: &[super::Addition]) -> Result<(), Error> {
+    for (batch, entries) in additions.chunks(128).enumerate() {
+        let mut params = vec![text(path), text(scope), text(root)];
+        let mut values = Vec::new();
+        for (offset, addition) in entries.iter().enumerate() {
+            let index = batch * 128 + offset;
+            if before.get(index) == Some(addition) { continue; }
+            values.push("(?1,?2,?3,?,?,?,?,?)");
+            params.extend([SqliteValue::Integer(position + index as i64),
+                SqliteValue::Integer(addition.revision.createdAt), text(&addition.revision.originDeviceId),
+                SqliteValue::Integer(addition.revision.sequence), SqliteValue::Integer(addition.delta)]);
+        }
+        if values.is_empty() { continue; }
+        let mut sql = format!("INSERT INTO preference_additions VALUES {}", values.join(","));
+        if !before.is_empty() {
+            sql.push_str(" ON CONFLICT(path,scope,position) DO UPDATE SET root=excluded.root,time=excluded.time,
+                origin=excluded.origin,sequence=excluded.sequence,delta=excluded.delta");
+        }
+        tx.execute(&sql, params)?;
+    }
+    Ok(())
+}
+
 /// Appends a new increment batch once, without loading or rewriting older contributions.
 fn append_additions(tx: &mut dyn RuntimeSqliteTransaction, owner: &OwnerState, generation: i64) -> Result<(), Error> {
     let path = &owner.current.data.owner.path;
@@ -366,17 +588,7 @@ fn append_additions(tx: &mut dyn RuntimeSqliteTransaction, owner: &OwnerState, g
         let last_offset = i64::try_from(additions.len().saturating_sub(1))
             .map_err(|_| Error::Message("Preference increment count exceeds SQL range".into()))?;
         position.checked_add(last_offset).ok_or_else(|| Error::Message("Preference increment position overflow".into()))?;
-        // Bind each increment directly and share the owner columns across the statement.
-        for (batch, entries) in additions.chunks(128).enumerate() {
-            let mut params = vec![text(path), text(scope), text(&root)];
-            let values = vec!["(?1,?2,?3,?,?,?,?,?)"; entries.len()].join(",");
-            for (index, addition) in entries.iter().enumerate() {
-                params.extend([SqliteValue::Integer(position + (batch * 128 + index) as i64),
-                    SqliteValue::Integer(addition.revision.createdAt), text(&addition.revision.originDeviceId),
-                    SqliteValue::Integer(addition.revision.sequence), SqliteValue::Integer(addition.delta)]);
-            }
-            tx.execute(&format!("INSERT INTO preference_additions VALUES {values}"), params)?;
-        }
+        write_additions(tx, path, scope, &root, position, additions, &[])?;
         tx.execute("INSERT OR IGNORE INTO preference_addition_ordered VALUES(?1,?2)", vec![text(path), text(scope)])?;
     }
     tx.execute("INSERT INTO preference_addition_batches VALUES(?1,?2) ON CONFLICT(path) DO UPDATE SET generation=excluded.generation",

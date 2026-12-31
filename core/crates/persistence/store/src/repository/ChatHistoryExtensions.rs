@@ -4,15 +4,15 @@ use serde_json::Value;
 
 impl ChatHistoryManager {
     /// Reserves one execution generation without freezing persisted conversation configuration.
-    pub fn beginChatExecution(
+    pub async fn beginChatExecution(
         &self,
         chatId: &str,
     ) -> ChatHistoryManagerResult<crate::ChatExecutionLease::ChatExecutionLease> {
-        Ok(self.database.store().beginChatExecution(chatId)?)
+        Ok(self.database.store().beginChatExecution(chatId).await?)
     }
 
     /// Reads one authenticated owner's object from an exact persisted record.
-    pub fn readPluginExtension(
+    pub async fn readPluginExtension(
         &self,
         owner: &str,
         target: &PluginExtensionTarget,
@@ -22,40 +22,40 @@ impl ChatHistoryManager {
                 "Plugin extension owner must be nonempty".to_string(),
             ));
         }
-        Ok(self.readPluginExtensions(target)?.get(owner).cloned())
+        Ok(self.readPluginExtensions(target).await?.get(owner).cloned())
     }
 
     /// Updates only one owner namespace with transactionally recorded sync state.
-    pub fn writePluginExtension(
+    pub async fn writePluginExtension(
         &self,
         owner: &str,
         target: &PluginExtensionTarget,
         value: Value,
     ) -> ChatHistoryManagerResult<()> {
         self.syncStore
-            .mutatePluginExtension(owner, target, Some(value))?;
+            .mutatePluginExtension(owner, target, Some(value)).await?;
         Ok(())
     }
 
     /// Removes only the requesting owner's namespace and returns whether it existed.
-    pub fn deletePluginExtension(
+    pub async fn deletePluginExtension(
         &self,
         owner: &str,
         target: &PluginExtensionTarget,
     ) -> ChatHistoryManagerResult<bool> {
-        Ok(self.syncStore.mutatePluginExtension(owner, target, None)?)
+        Ok(self.syncStore.mutatePluginExtension(owner, target, None).await?)
     }
 
     /// Loads the complete generic map for internal lifecycle drafts without interpreting plugin data.
-    pub fn readPluginExtensions(
+    pub async fn readPluginExtensions(
         &self,
         target: &PluginExtensionTarget,
     ) -> ChatHistoryManagerResult<BTreeMap<String, Value>> {
-        Ok(self.syncStore.readPluginExtensions(target)?)
+        Ok(self.syncStore.readPluginExtensions(target).await?)
     }
 
     /// Loads one exact revision's persisted fields and parts without consulting the selected revision or role name.
-    pub fn loadChatMessageVariant(
+    pub async fn loadChatMessageVariant(
         &self,
         chatId: &str,
         messageTimestamp: i64,
@@ -74,7 +74,7 @@ impl ChatHistoryManager {
             "SELECT * FROM messages WHERE chatId = ?1 AND timestamp = ?2",
             sqliteParams![chatId, messageTimestamp],
             SnapshotParts::All,
-        )?;
+        ).await?;
         let base = snapshot.messages.into_iter().next().ok_or_else(|| {
             ChatHistoryManagerError::IllegalArgument(format!(
                 "Message does not exist: {chatId}:{messageTimestamp}"

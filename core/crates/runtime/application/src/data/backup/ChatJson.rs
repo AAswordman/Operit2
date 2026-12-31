@@ -12,6 +12,7 @@ use serde::Deserializer;
 
 const RECORD_BYTES: usize = 8 * 1024 * 1024;
 const TITLE_BYTES: usize = 16 * 1024;
+type SendSink<'a> = dyn FnMut(OperitArchivedMessage) -> Result<(), String> + Send + 'a;
 type Sink<'a> = dyn FnMut(OperitArchivedMessage) -> Result<(), String> + 'a;
 
 #[derive(Debug, PartialEq)]
@@ -21,25 +22,25 @@ pub(crate) enum Document {
 }
 
 /// Writes the persisted conversation without exporting local chat or workspace identities.
-pub(crate) fn exportChat(
+pub(crate) async fn exportChat(
     manager: &ChatHistoryManager,
     chatId: String,
-    writer: impl Write,
+    writer: impl Write + Send,
 ) -> Result<(), String> {
     let title = manager
-        .getChatTitle(chatId.clone())
+        .getChatTitle(chatId.clone()).await
         .map_err(|e| e.to_string())?
         .ok_or("Chat does not exist")?;
-    writeChat(writer, |emit| {
-        manager.exportChatMessages(&chatId, emit)?;
+    writeChat(writer, async |emit| {
+        manager.exportChatMessages(&chatId, emit).await?;
         Ok(title)
-    })
+    }).await
 }
 
 /// Writes messages in order without retaining the entire conversation.
-fn writeChat(
-    mut writer: impl Write,
-    produce: impl FnOnce(&mut Sink<'_>) -> Result<String, String>,
+async fn writeChat(
+    mut writer: impl Write + Send,
+    produce: impl AsyncFnOnce(&mut SendSink<'_>) -> Result<String, String>,
 ) -> Result<(), String> {
     writer
         .write_all(br#"{"archiveType":"operit.chat","formatVersion":1,"messages":["#)
@@ -52,7 +53,7 @@ fn writeChat(
         first = false;
         serde_json::to_writer(LimitedWriter::new(&mut writer, RECORD_BYTES - 2), &message)
             .map_err(|e| e.to_string())
-    })?;
+    }).await?;
     if title.len() > TITLE_BYTES {
         return Err("Chat title exceeds 16 KiB".into());
     }
@@ -280,10 +281,10 @@ mod tests {
     use super::*;
 
     /// Verifies text fidelity and incremental consumption of an Operit conversation.
-    #[test]
-    fn chat_json_round_trip() {
+    #[tokio::test]
+    async fn chat_json_round_trip() {
         let mut output = Vec::new();
-        writeChat(&mut output, |emit| {
+        writeChat(&mut output, async |emit| {
             for (sender, text) in [("user", "你\n好"), ("ai", "yes")] {
                 emit(OperitArchivedMessage {
                     baseMessage: ChatMessage::new_with_markdown(sender.into(), text.into()),
@@ -291,7 +292,7 @@ mod tests {
                 })?;
             }
             Ok("往来".into())
-        })
+        }).await
         .unwrap();
         assert_eq!(
             readOne(output.as_slice(), false).unwrap(),

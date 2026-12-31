@@ -138,6 +138,8 @@ async fn pending_xml_plugin_releases_chat_holder() {
         root.join("runtime"),
         root.join("workspaces"),
     ));
+    operit_store::CoreNodeIdentityStore::CoreNodeIdentityStore::new(storage.clone())
+        .initialize().await.expect("test identity must be initialized");
     let mut hosts = HostManager::withFileSystemHost(Arc::new(PosixFileSystemHost::new()));
     hosts.runtimeStorageHost = Some(storage.clone());
     hosts.runtimeSqliteHost = Some(storage);
@@ -145,7 +147,7 @@ async fn pending_xml_plugin_releases_chat_holder() {
     hosts.systemOperationHost = Some(Arc::new(TestSystemHost));
     hosts.httpHost = Some(Arc::new(NoNetworkHttpHost));
     hosts.hostRuntimeTaskSchedulerHost = Some(Arc::new(NativeHostRuntimeTaskSchedulerHost::new()));
-    let application = OperitApplication::newWithContext(hosts.clone());
+    let application = OperitApplication::newWithContext(hosts.clone()).await;
     let promptHookLists =
         operit_runtime::plugins::toolpkg::ToolPkgPromptHookBridge::ToolPkgPromptHookBridge::register(
             &application.providerRuntimeContext.prompt_hooks(),
@@ -263,23 +265,23 @@ async fn pending_xml_plugin_releases_chat_holder() {
 
     // Cold top-bar accounting must not hold navigation, model reads or body projection.
     let models = operit_runtime::data::preferences::ModelConfigManager::ModelConfigManager::withStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost());
-    let provider = models.createProvider("Estimate fixture".into(), "OPENAI".into(), "https://example.invalid/v1".into()).unwrap();
-    models.createProviderModel(&provider, "estimate-model".into()).unwrap();
+    let provider = models.createProvider("Estimate fixture".into(), "OPENAI".into(), "https://example.invalid/v1".into()).await.unwrap();
+    models.createProviderModel(&provider, "estimate-model".into()).await.unwrap();
     operit_runtime::data::preferences::FunctionalConfigManager::FunctionalConfigManager::withStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost())
-        .setModelForFunction(operit_model::FunctionType::FunctionType::CHAT, provider, "estimate-model".into()).unwrap();
+        .setModelForFunction(operit_model::FunctionType::FunctionType::CHAT, provider, "estimate-model".into()).await.unwrap();
     {
         let holder = proxy.chatRuntimeHolder();
         let mut holder = holder.lock().await;
         let core = holder.getCore(operit_runtime::core::chat::ChatRuntimeSlot::ChatRuntimeSlot::MAIN);
-        operit_store::db::AppDatabase::AppDatabase::getDatabaseWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost(), operit_store::RuntimeStorePaths::RuntimeStorePaths::default())
+        operit_store::db::AppDatabase::AppDatabase::getDatabaseWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost(), operit_store::RuntimeStorePaths::RuntimeStorePaths::default()).await
             .unwrap().chatDao().insertChat(operit_model::ChatEntity::ChatEntity::new(
                 "estimate-chat".into(), "Estimate fixture".into(), 1,
-            )).unwrap();
+            )).await.unwrap();
         core.initializeChatConfiguration().await.unwrap();
         core.chatHistoryDelegate.addMessageToChat(
             operit_model::ChatMessage::ChatMessage::new_with_markdown_timestamp("user".into(), "Two-message fixture".into(), 1),
             Some("estimate-chat".into()),
-        );
+        ).await;
     }
     let mut estimate = Box::pin(CoreLinkSharedClient::call(&proxy, CoreCallRequest::new(
         "estimate", target, "chatInputMenuSummary", toCoreValue(json!({"chatId":"estimate-chat"})).unwrap(),

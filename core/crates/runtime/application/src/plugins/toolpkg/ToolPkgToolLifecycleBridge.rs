@@ -121,7 +121,7 @@ impl AIToolHook for ToolLifecycleBridge {
                 &manager,
                 executionContext.as_ref(),
             )?;
-            let budget = ToolPkgPreHookTimeout::fromPreferences(&manager)?;
+            let budget = ToolPkgPreHookTimeout::fromPreferences(&manager).await?;
             for container in manager.getEnabledToolPkgContainerRuntimes() {
                 let ownerContext = ToolPkgToolLifecycleBridge::executionContextForOwner(
                     &manager, executionContext.as_ref(), &container.packageName,

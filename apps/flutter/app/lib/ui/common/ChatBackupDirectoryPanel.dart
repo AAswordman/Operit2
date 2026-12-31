@@ -370,7 +370,9 @@ class _ChatBackupHostState extends State<ChatBackupHost>
   Widget build(BuildContext context) => Stack(
     children: [
       widget.child,
-      if (_service.needsDirectory && !_service.promptDeferred)
+      if (_service.automaticBackupEnabled &&
+          _service.needsDirectory &&
+          !_service.promptDeferred)
         Positioned.fill(
           child: BlockSemantics(
             child: Stack(

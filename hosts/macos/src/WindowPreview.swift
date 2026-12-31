@@ -109,7 +109,7 @@ private func windowStill(_ number: CGWindowID, owner: pid_t) throws -> CGImage {
                row[kCGWindowNumber as String] as? CGWindowID == number &&
                row[kCGWindowSharingState as String] as? Int != 0
     }
-    let unavailable = NSError(domain: "DeviceSurface", code: 8, userInfo: [NSLocalizedDescriptionKey: "Selected window capture unavailable"])
+    let unavailable = NSError(domain: "DeviceSurface", code: 8, userInfo: [NSLocalizedDescriptionKey: "UI_NOT_READY: Selected window capture unavailable"])
     guard valid(),
           let image = CGWindowListCreateImage(.null, .optionIncludingWindow, number,
                                                [.boundsIgnoreFraming, .nominalResolution]),
@@ -215,7 +215,7 @@ final class WindowPreview: NSObject, NSWindowDelegate {
     func start(_ identity: String) async throws {
         guard CGPreflightScreenCaptureAccess(), AXIsProcessTrusted() else {
             throw NSError(domain: "OperitWindowPreview", code: 1,
-                userInfo: [NSLocalizedDescriptionKey: "Grant Accessibility and Screen Recording permission to Operit before opening a window preview"])
+                userInfo: [NSLocalizedDescriptionKey: "UI_PERMISSION_DENIED: Grant Accessibility and Screen Recording permission to Operit before opening a window preview"])
         }
         let (pid, window) = try DeviceSurfaceInput.window(identity)
         let frame = try DeviceSurfaceInput.frame(window)
@@ -797,7 +797,7 @@ private final class DeviceHardwareVideo {
     /// Binds continuous video to the same exact native sources used by explicit UI capture.
     private func openVideo(_ parameters: [String: Any]) async throws -> [String: Any] {
         guard video == nil, CGPreflightScreenCaptureAccess(), let config = parameters["config"] as? [String: Any] else {
-            throw NSError(domain: "DeviceVideo", code: 5, userInfo: [NSLocalizedDescriptionKey: "Grant Screen Recording permission and close any existing video session"])
+            throw NSError(domain: "DeviceVideo", code: 5, userInfo: [NSLocalizedDescriptionKey: "UI_PERMISSION_DENIED: Grant Screen Recording permission and close any existing video session"])
         }
         guard let rate = config["fps"] as? Int, let budget = config["bitrateKbps"] as? Int,
               let maxWidth = config["maxWidth"] as? Int, (320...3840).contains(maxWidth) else {
@@ -849,7 +849,7 @@ private final class DeviceHardwareVideo {
         guard let display = content.displays.first(where: { $0.displayID == id }) else {
             let message = identity == nil && content.displays.isEmpty
                 ? "macOS has no active capturable display; wake this Mac or reconnect a display and retry"
-                : "The selected display is unavailable; refresh the screen list"
+                : "UI_WINDOW_UNAVAILABLE: The selected display is unavailable; refresh the screen list"
             throw NSError(domain: "DeviceSurface", code: 10, userInfo: [NSLocalizedDescriptionKey: message])
         }
         return display
@@ -950,7 +950,7 @@ private final class DeviceHardwareVideo {
         }
         guard let (buffer,crop) = try output.latest(),
               let image = context.createCGImage(CIImage(cvPixelBuffer:buffer),from:crop)
-        else { throw NSError(domain:"DeviceSurface",code:8,userInfo:[NSLocalizedDescriptionKey:"No initial stream frame"]) }
+        else { throw NSError(domain:"DeviceSurface",code:8,userInfo:[NSLocalizedDescriptionKey:"UI_NOT_READY: No initial stream frame"]) }
         return image
     }
 
@@ -960,7 +960,7 @@ private final class DeviceHardwareVideo {
            session["CGSSessionScreenIsLocked"] as? Bool == true {
             throw NSError(domain: "DeviceSurface", code: 6, userInfo: [NSLocalizedDescriptionKey: "The desktop session is locked"])
         }
-        guard CGPreflightScreenCaptureAccess() else { throw NSError(domain: "DeviceSurface", code: 6, userInfo: [NSLocalizedDescriptionKey: "Grant Screen Recording permission to Operit"]) }
+        guard CGPreflightScreenCaptureAccess() else { throw NSError(domain: "DeviceSurface", code: 6, userInfo: [NSLocalizedDescriptionKey: "UI_PERMISSION_DENIED: Grant Screen Recording permission to Operit"]) }
         let identity = parameters["target_window_id"] as? String
         let frame: CGRect
         let pixels: CIImage
@@ -972,7 +972,7 @@ private final class DeviceHardwareVideo {
             guard abs(CGFloat(image.width) - frame.width) < 1,
                   abs(CGFloat(image.height) - frame.height) < 1,
                   try DeviceSurfaceInput.frame(target) == frame else {
-                throw NSError(domain: "DeviceSurface", code: 8, userInfo: [NSLocalizedDescriptionKey: "Selected window capture unavailable"])
+                throw NSError(domain: "DeviceSurface", code: 8, userInfo: [NSLocalizedDescriptionKey: "UI_NOT_READY: Selected window capture unavailable"])
             }
             pixels = CIImage(cgImage: image)
         } else {

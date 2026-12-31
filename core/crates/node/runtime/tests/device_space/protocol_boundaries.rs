@@ -5,7 +5,7 @@ use super::*;
 async fn malformed_submission_matrix_preserves_receiver_records_and_files() {
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
-    let pair = IndependentPair::new("forged-submission");
+    let pair = IndependentPair::new("forged-submission").await;
     let request = pair.request().await;
     let original: serde_json::Value =
         operit_link::fromCoreValue(submissionArgs(&pair.a, &request.requestId)).unwrap();
@@ -43,9 +43,9 @@ async fn malformed_submission_matrix_preserves_receiver_records_and_files() {
 async fn paired_third_party_cannot_withdraw_another_devices_request() {
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
-    let pair = IndependentPair::new("foreign-cancel");
+    let pair = IndependentPair::new("foreign-cancel").await;
     let request = pair.request().await;
-    let (third, _) = approvalService("foreign-cancel-third");
+    let (third, _) = approvalService("foreign-cancel-third").await;
     let thirdPeer = ApprovalMeshPeer::new(third.localNodeId());
     thirdPeer.link(&pair.b);
     pair.bPeer.link(&third);
@@ -83,7 +83,7 @@ async fn paired_third_party_cannot_withdraw_another_devices_request() {
 async fn source_administrator_cannot_self_approve_target_membership() {
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
-    let pair = IndependentPair::new("no-self-approval");
+    let pair = IndependentPair::new("no-self-approval").await;
     let request = pair.request().await;
     assert!(pair
         .a
@@ -126,7 +126,7 @@ async fn source_administrator_cannot_self_approve_target_membership() {
 async fn expired_pending_request_cannot_be_approved_or_mutate_either_space() {
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
-    let pair = IndependentPair::new("request-expiry");
+    let pair = IndependentPair::new("request-expiry").await;
     let request = pair.request().await;
     pair.receiver.incomingDeviceSpaceJoins().await.unwrap();
     let beforeA = durableFiles(&pair.a);
@@ -136,7 +136,7 @@ async fn expired_pending_request_cannot_be_approved_or_mutate_either_space() {
         .unwrap();
     record["request"]["expiresAt"] = serde_json::json!(1);
     crate::PeerStateStore::PeerStateStore::new(pair.b.localCore.runtimeStorageHost())
-        .putRecord(INBOUND_RECORDS, &request.requestId, &record)
+        .putRecord(INBOUND_RECORDS, &request.requestId, &record).await
         .unwrap();
     assert_eq!(
         pair.applicant
@@ -172,10 +172,10 @@ async fn expired_pending_request_cannot_be_approved_or_mutate_either_space() {
 async fn target_space_change_does_not_block_withdrawal_of_an_old_request() {
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
-    let pair = IndependentPair::new("cancel-old-space");
+    let pair = IndependentPair::new("cancel-old-space").await;
     let request = pair.request().await;
     let oldSpace = pair.receiver.deviceSpace().unwrap();
-    pair.receiver.leaveDeviceSpace().unwrap();
+    pair.receiver.leaveDeviceSpace().await.unwrap();
     let newSpace = pair.receiver.deviceSpace().unwrap();
     assert_ne!(newSpace.spaceId, oldSpace.spaceId);
     let before = durableFiles(&pair.b);
@@ -202,7 +202,7 @@ async fn target_space_change_does_not_block_withdrawal_of_an_old_request() {
 async fn conflicting_reviewer_decisions_cannot_change_a_claimed_outcome() {
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
-    let pair = IndependentPair::new("decision-collision");
+    let pair = IndependentPair::new("decision-collision").await;
     let request = pair.request().await;
     pair.receiver.incomingDeviceSpaceJoins().await.unwrap();
     let args = serde_json::json!({"requestId": request.requestId, "assignmentVersion": request.assignmentVersion, "approve": true});

@@ -162,10 +162,9 @@ impl PreparedChatDeliveryService {
             &request,
             currentTimeMillis(),
         )?;
-        let duplicate = holder
-            .lock()
-            .await
-            .commitPreparedAssistantMessage(&request.chatId, Self::textMessage(&request.text, request.timestamp))?;
+        let pending = holder.lock().await
+            .commitPreparedAssistantMessage(&request.chatId, Self::textMessage(&request.text, request.timestamp));
+        let duplicate = pending.await?;
         let error = if request.notify && !duplicate {
             send(host, &request.chatId, "Operit", &request.text).await.err()
         } else {
@@ -212,7 +211,7 @@ impl PreparedChatDeliveryService {
             currentTimeMillis(),
         )?;
         if !manager
-            .chatExists(request.chatId.clone())
+            .chatExists(request.chatId.clone()).await
             .map_err(|e| e.to_string())?
         {
             return Err("Scheduled message target chat does not exist".into());
@@ -389,13 +388,8 @@ impl PreparedChatDeliveryService {
                 Self::save(storage.as_ref(), &entries)?;
                 continue;
             }
-            let exists = holder
-                .lock()
-                .await
-                .getCore(ChatRuntimeSlot::MAIN)
-                .chatHistoryDelegate
-                .chatHistoryManager
-                .chatExists(entries[index].request.chatId.clone())
+            let manager = holder.lock().await.chatHistoryManager()?.clone();
+            let exists = manager.chatExists(entries[index].request.chatId.clone()).await
                 .map_err(|error| error.to_string())?;
             if !exists {
                 Self::cancelNative(&entries[index]).await?;
@@ -407,9 +401,9 @@ impl PreparedChatDeliveryService {
             }
             // Recover a commit whose receipt write was interrupted before considering context invalidation.
             if let Some(prepared) = &entries[index].prepared {
-                let mut runtime = operit_host_api::tracked_lock!("chatRuntimeHolder", holder);
-                if runtime.getCore(ChatRuntimeSlot::MAIN).chatHistoryDelegate.chatHistoryManager.loadChatMessageIndexPosition(&entries[index].request.chatId, prepared.message.timestamp).map_err(|e| e.to_string())?.is_some() {
-                    runtime.commitPreparedAssistantMessage(&entries[index].request.chatId, prepared.message.clone())?;
+                if manager.loadChatMessageIndexPosition(&entries[index].request.chatId, prepared.message.timestamp).await.map_err(|e| e.to_string())?.is_some() {
+                    let pending = holder.lock().await.commitPreparedAssistantMessage(&entries[index].request.chatId, prepared.message.clone());
+                    pending.await?;
                     entries[index].status = "delivered".into();
                     entries[index].error = None;
                     Self::save(storage.as_ref(), &entries)?;
@@ -496,14 +490,22 @@ impl PreparedChatDeliveryService {
                 }) {
                     continue;
                 }
+                let history = runtime.getCore(ChatRuntimeSlot::MAIN).chatHistoryDelegate.clone_for_core();
+                drop(runtime);
                 if let Some(prepared) = &entries[index].prepared {
-                    if fingerprint(&runtime.getCore(ChatRuntimeSlot::MAIN).chatHistoryDelegate.getRuntimeChatHistory(request.chatId.clone()))? != prepared.historyFingerprint { continue; }
+                    if fingerprint(&history.getRuntimeChatHistory(request.chatId.clone()).await)? != prepared.historyFingerprint { continue; }
+                }
+                let mut runtime = holder.lock().await;
+                if runtime.cores.values().any(|core| core.messageProcessingDelegate.isChatProcessing(&request.chatId)) {
+                    continue;
                 }
                 let message = match &entries[index].prepared {
                     Some(prepared) => prepared.message.clone(),
                     None => Self::textMessage(&request.text, request.timestamp),
                 };
-                runtime.commitPreparedAssistantMessage(&request.chatId, message)
+                let pending = runtime.commitPreparedAssistantMessage(&request.chatId, message);
+                drop(runtime);
+                pending.await
             };
             match result {
                 Ok(duplicate) => {
@@ -576,19 +578,21 @@ async fn context(
         return Err("Target conversation is processing".into());
     }
     let core = runtime.getCore(ChatRuntimeSlot::MAIN);
-    let history = &core.chatHistoryDelegate;
-    let chat = history.chatHistoryManager.loadChatHistory(chatId.into()).map_err(|e| e.to_string())?
+    let history = core.chatHistoryDelegate.clone_for_core();
+    let errors = core.messageProcessingDelegate.toastEventFlow.clone();
+    drop(runtime);
+    let chat = history.chatHistoryManager.loadChatHistory(chatId.into()).await.map_err(|e| e.to_string())?
         .ok_or("Scheduled reply target conversation does not exist")?;
     let options = SendMessageOptions {
-        chatId: Some(chatId.into()), workspacePath: history.primaryWorkspacePathForChat(&chat),
-        workspaceFolders: history.workspaceFolderPathsForChat(&chat),
+        chatId: Some(chatId.into()), workspacePath: history.primaryWorkspacePathForChat(&chat).await,
+        workspaceFolders: history.workspaceFolderPathsForChat(&chat).await,
         callbacks: Some(Arc::new(PreparedReplyCallbacks {
             chatId: chatId.into(),
-            errors: core.messageProcessingDelegate.toastEventFlow.clone(),
+            errors,
         })),
         ..SendMessageOptions::new()
     };
-    Ok((history.getRuntimeChatHistory(chatId.into()), options))
+    Ok((history.getRuntimeChatHistory(chatId.into()).await, options))
 }
 
 /// Sends a prepared reply notification through the asynchronous system host.

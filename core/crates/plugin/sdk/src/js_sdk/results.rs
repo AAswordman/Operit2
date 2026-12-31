@@ -539,6 +539,9 @@ impl UIPageResultData {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 /// Describes an executed UI action and its optional target coordinates or element identifier.
 pub struct UIActionResultData {
+    /// Input acknowledgement does not establish the application effect.
+    #[serde(default, rename = "effectVerified")]
+    pub effect_verified: bool,
     #[serde(rename = "actionType")]
     pub action_type: String,
     #[serde(rename = "actionDescription")]

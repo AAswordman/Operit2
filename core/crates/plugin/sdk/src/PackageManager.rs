@@ -582,8 +582,11 @@ mod tests {
     impl ToolPkgExecutionEngineFactory for TestExecutionEngineFactory {
         /// Creates one generic test JavaScript engine.
         #[allow(non_snake_case)]
-        fn createExecutionEngine(&self) -> Result<Arc<dyn JsExecutionEngine>, String> {
-            Ok(Arc::new(TestExecutionEngine))
+        fn createExecutionEngine(&self) -> crate::javascript::JsExecutionCompletion<Result<Arc<dyn JsExecutionEngine>, String>> {
+            let result = (|| -> Result<Arc<dyn JsExecutionEngine>, String> {
+                Ok(Arc::new(TestExecutionEngine))
+            })();
+            Box::pin(std::future::ready(result))
         }
 
         /// Creates one ToolPkg test JavaScript engine.
@@ -591,8 +594,11 @@ mod tests {
         fn createToolPkgExecutionEngine(
             &self,
             _context: ToolPkgExecutionContext,
-        ) -> Result<Arc<dyn JsExecutionEngine>, String> {
-            Ok(Arc::new(TestExecutionEngine))
+        ) -> crate::javascript::JsExecutionCompletion<Result<Arc<dyn JsExecutionEngine>, String>> {
+            let result = (|| -> Result<Arc<dyn JsExecutionEngine>, String> {
+                Ok(Arc::new(TestExecutionEngine))
+            })();
+            Box::pin(std::future::ready(result))
         }
 
         /// Completes the asynchronous factory contract with this consumer's explicit engine implementation.
@@ -600,8 +606,7 @@ mod tests {
         fn acquireToolPkgExecutionEngine(
             &self, context: ToolPkgExecutionContext,
         ) -> crate::javascript::JsExecutionFuture<Result<Arc<dyn JsExecutionEngine>, String>> {
-            let result = self.createToolPkgExecutionEngine(context);
-            Box::pin(async move { result })
+            self.createToolPkgExecutionEngine(context)
         }
     }
 

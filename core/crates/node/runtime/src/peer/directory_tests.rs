@@ -22,7 +22,7 @@ impl ServiceDiscoveryHost for NoMulticast {
         Err(operit_host_api::HostError::new("Multicast unavailable"))
     }
 }
-fn service(node: &str) -> HostRuntimePeerService {
+async fn service(node: &str) -> HostRuntimePeerService {
     let mut service =
         super::super::single_channel_tests::serviceWithScheduler(Arc::new(NativeHostRuntimeTaskSchedulerHost::new()));
     let state = Arc::get_mut(&mut service.state).unwrap();
@@ -42,7 +42,7 @@ fn service(node: &str) -> HostRuntimePeerService {
             portMode: PeerHostPortMode::Automatic,
             updatedAt: 1,
         })
-        .unwrap();
+        .await.unwrap();
     service
 }
 fn announcement(node: &str) -> Announcement {
@@ -55,7 +55,7 @@ fn announcement(node: &str) -> Announcement {
     }
 }
 async fn directory() -> (HostRuntimePeerService, String, u16) {
-    let service = service("directory");
+    let service = service("directory").await;
     // Reserve an available test port; production uses its configured stable port.
     let reservation = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = reservation.local_addr().unwrap().port();
@@ -66,18 +66,18 @@ async fn directory() -> (HostRuntimePeerService, String, u16) {
             listenPort: port,
             ..Default::default()
         },
-    );
+    ).await;
     drop(reservation);
     service.startListening(&[PeerTransport::Tcp]).await.unwrap();
     assert!(service.state.discovery.directory.worker.lock().await.is_some());
     (service, format!("http://127.0.0.1:{port}"), port)
 }
-fn saveConfig(service: &HostRuntimePeerService, discovery: PeerDiscoveryConfig) {
+async fn saveConfig(service: &HostRuntimePeerService, discovery: PeerDiscoveryConfig) {
     let mut config = service.state.store.hostConfig().unwrap().unwrap();
     config.discovery = Some(discovery);
-    service.state.store.saveHostConfig(&config).unwrap();
+    service.state.store.saveHostConfig(&config).await.unwrap();
 }
-fn configure(client: &HostRuntimePeerService, url: &str, key: &str) {
+async fn configure(client: &HostRuntimePeerService, url: &str, key: &str) {
     saveConfig(
         client,
         PeerDiscoveryConfig {
@@ -85,7 +85,7 @@ fn configure(client: &HostRuntimePeerService, url: &str, key: &str) {
             groupKey: key.into(),
             ..Default::default()
         },
-    );
+    ).await;
 }
 
 #[test]
@@ -126,12 +126,12 @@ fn discovery_rejects_invalid_announcements_and_bounds_the_directory() {
     assert!(leases.put(LEASE_MS + 1, announcement("new")).is_ok());
 }
 
-#[test]
-fn discovery_settings_are_saved_atomically_with_listener_settings() {
-    let client = service("client");
+#[tokio::test]
+async fn discovery_settings_are_saved_atomically_with_listener_settings() {
+    let client = service("client").await;
     let store = &client.state.store;
     assert!(store.hostConfig().unwrap().unwrap().discovery.is_none());
-    configure(&client, "https://discovery.example", GROUP);
+    configure(&client, "https://discovery.example", GROUP).await;
     let original = store.hostConfig().unwrap().unwrap();
     for url in [
         "http://user:secret@example.com",
@@ -142,22 +142,22 @@ fn discovery_settings_are_saved_atomically_with_listener_settings() {
         let mut invalid = original.clone();
         invalid.bindAddress = "127.0.0.1:9999".into();
         invalid.discovery.as_mut().unwrap().directoryUrl = url.into();
-        assert!(store.saveHostConfig(&invalid).is_err());
+        assert!(store.saveHostConfig(&invalid).await.is_err());
         let saved = store.hostConfig().unwrap().unwrap();
         assert_eq!(saved.bindAddress, original.bindAddress);
         assert_eq!(saved.discovery, original.discovery);
     }
     let mut disabled = original.clone();
     disabled.discovery = None;
-    store.saveHostConfig(&disabled).unwrap();
+    store.saveHostConfig(&disabled).await.unwrap();
     assert!(store.hostConfig().unwrap().unwrap().discovery.is_none());
 }
 
 #[tokio::test]
 async fn directory_discovery_works_without_multicast_and_hides_paired_peers() {
     let (directory, url, _) = directory().await;
-    let publisher = service("publisher");
-    let client = service("client");
+    let publisher = service("publisher").await;
+    let client = service("client").await;
     let records = publisher
         .directoryHttp(
             format!("{url}{PATH}"),
@@ -173,7 +173,7 @@ async fn directory_discovery_works_without_multicast_and_hides_paired_peers() {
         .unwrap()
         .iter()
         .any(|peer| peer.nodeId == "publisher"));
-    configure(&client, &url, GROUP);
+    configure(&client, &url, GROUP).await;
     let peers = client.discoverPeers(2000).await.unwrap();
     assert!(peers.iter().any(|peer| peer.nodeId == "publisher"));
     assert!(peers.iter().any(|peer| peer.nodeId == "directory"));
@@ -191,7 +191,7 @@ async fn directory_discovery_works_without_multicast_and_hides_paired_peers() {
     client
         .state
         .store
-        .putRecord(RUNTIME_LINK_ACCESS_OUTBOUND_SESSIONS_PATH, "session", &record)
+        .putRecord(RUNTIME_LINK_ACCESS_OUTBOUND_SESSIONS_PATH, "session", &record).await
         .unwrap();
     assert!(client
         .discoverPeers(2000)
@@ -210,7 +210,7 @@ async fn directory_discovery_works_without_multicast_and_hides_paired_peers() {
 #[tokio::test]
 async fn directory_authentication_limits_registration_and_does_not_publish_client_cache() {
     let (directory, url, _) = directory().await;
-    let client = service("client");
+    let client = service("client").await;
     for secret in ["", "another-discovery-key"] {
         let result = client
             .directoryHttp(format!("{url}{PATH}"), secret, b"null".to_vec())
@@ -240,30 +240,30 @@ async fn directory_authentication_limits_registration_and_does_not_publish_clien
 #[tokio::test]
 async fn directory_group_changes_drop_old_hints_and_listener_restarts() {
     let (directory, url, port) = directory().await;
-    let client = service("client");
-    configure(&client, &url, GROUP);
+    let client = service("client").await;
+    configure(&client, &url, GROUP).await;
     client.refreshDirectory(2000).await.unwrap();
     assert!(!client.discoveryRecords().is_empty());
-    configure(&client, &url, "replacement-group-key");
+    configure(&client, &url, "replacement-group-key").await;
     assert!(client.refreshDirectory(2000).await.is_err());
     assert!(client.discoveryRecords().is_empty());
     directory.stop().await.unwrap();
     let reservation = std::net::TcpListener::bind(("0.0.0.0", port)).expect("stop releases discovery port");
     drop(reservation);
     directory.startListening(&[PeerTransport::Tcp]).await.unwrap();
-    configure(&client, &url, GROUP);
+    configure(&client, &url, GROUP).await;
     assert!(client.refreshDirectory(2000).await.is_ok());
     directory.stop().await.unwrap();
 }
 
 #[tokio::test]
 async fn only_the_directory_host_opens_an_extra_listener_and_reports_port_conflicts() {
-    let client = service("client");
-    configure(&client, "https://discovery.example", GROUP);
+    let client = service("client").await;
+    configure(&client, "https://discovery.example", GROUP).await;
     client.startListening(&[PeerTransport::Tcp]).await.unwrap();
     assert!(client.state.discovery.directory.worker.lock().await.is_none());
     client.stop().await.unwrap();
-    let server = service("server");
+    let server = service("server").await;
     let busy = std::net::TcpListener::bind("0.0.0.0:0").unwrap();
     saveConfig(
         &server,
@@ -272,7 +272,7 @@ async fn only_the_directory_host_opens_an_extra_listener_and_reports_port_confli
             listenPort: busy.local_addr().unwrap().port(),
             ..Default::default()
         },
-    );
+    ).await;
     assert!(server.startListening(&[PeerTransport::Tcp]).await.is_err());
     assert!(server.state.listeners.lock().await.is_empty());
     server.stop().await.unwrap();
@@ -282,8 +282,8 @@ async fn only_the_directory_host_opens_an_extra_listener_and_reports_port_confli
 #[tokio::test]
 async fn directory_registration_runs_in_the_existing_background_worker() {
     let (directory, url, _) = directory().await;
-    let publisher = service("publisher");
-    configure(&publisher, &url, GROUP);
+    let publisher = service("publisher").await;
+    configure(&publisher, &url, GROUP).await;
     publisher.startListening(&[PeerTransport::Tcp]).await.unwrap();
     tokio::time::timeout(Duration::from_secs(2), async {
         loop {
@@ -321,8 +321,8 @@ impl operit_host_api::TcpHost for RoutedTcp {
 #[tokio::test]
 async fn directory_hint_recovers_the_business_port_only_after_session_authentication() {
     let (directory, url, _) = directory().await;
-    let publisher = service("publisher");
-    let mut client = service("client");
+    let publisher = service("publisher").await;
+    let mut client = service("client").await;
     Arc::get_mut(&mut Arc::get_mut(&mut client.state).unwrap().host)
         .unwrap()
         .tcpHost = Some(Arc::new(RoutedTcp));
@@ -339,7 +339,7 @@ async fn directory_hint_recovers_the_business_port_only_after_session_authentica
     client
         .state
         .store
-        .putRecord(RUNTIME_LINK_ACCESS_OUTBOUND_SESSIONS_PATH, "saved-session", &original)
+        .putRecord(RUNTIME_LINK_ACCESS_OUTBOUND_SESSIONS_PATH, "saved-session", &original).await
         .unwrap();
     publisher
         .state
@@ -354,12 +354,12 @@ async fn directory_hint_recovers_the_business_port_only_after_session_authentica
                 pairingServiceVersion: PAIRING_SERVICE_VERSION,
                 sessionSecret: original.sessionSecret.clone(),
             },
-        )
+        ).await
         .unwrap();
-    configure(&publisher, &url, GROUP);
+    configure(&publisher, &url, GROUP).await;
     publisher.startListening(&[PeerTransport::Tcp]).await.unwrap();
     publisher.refreshDirectory(2000).await.unwrap();
-    configure(&client, &url, GROUP);
+    configure(&client, &url, GROUP).await;
     client.refreshDirectory(2000).await.unwrap();
     // Merely learning the hint cannot overwrite the stored pairing address.
     assert_eq!(client.outbound("publisher").unwrap().endpoint, original.endpoint);
@@ -376,7 +376,7 @@ async fn directory_hint_recovers_the_business_port_only_after_session_authentica
 
 #[tokio::test]
 async fn discovery_http_rejects_oversized_and_malformed_responses() {
-    let client = service("client");
+    let client = service("client").await;
     for (body, message) in [
         (vec![b'x'; MAX_RESPONSE + 1], "size limit"),
         (b"not json".to_vec(), "expected"),
@@ -410,9 +410,9 @@ async fn discovery_http_rejects_oversized_and_malformed_responses() {
 
 #[tokio::test]
 async fn first_pairing_falls_back_from_an_unreachable_discovered_address() {
-    let server = service("server");
+    let server = service("server").await;
     server.startListening(&[PeerTransport::Tcp]).await.unwrap();
-    let mut client = service("client");
+    let mut client = service("client").await;
     Arc::get_mut(&mut Arc::get_mut(&mut client.state).unwrap().host)
         .unwrap()
         .tcpHost = Some(Arc::new(RoutedTcp));
@@ -432,7 +432,7 @@ async fn first_pairing_falls_back_from_an_unreachable_discovered_address() {
         .unwrap();
     assert_eq!(pending.peerNodeId, "server");
     assert_eq!(
-        client.pending(false, &pending.pairingId).unwrap().endpoint,
+        client.pending(false, &pending.pairingId).await.unwrap().endpoint,
         format!("192.0.2.10:{port}")
     );
     client.stop().await.unwrap();
@@ -441,7 +441,7 @@ async fn first_pairing_falls_back_from_an_unreachable_discovered_address() {
 
 #[tokio::test]
 async fn default_discovery_does_not_hide_multicast_errors_or_open_a_directory() {
-    let server = service("server");
+    let server = service("server").await;
     server.startListening(&[PeerTransport::Tcp]).await.unwrap();
     assert!(server.state.discovery.directory.worker.lock().await.is_none());
     assert!(server.discoverPeers(100).await.is_err());
@@ -451,8 +451,8 @@ async fn default_discovery_does_not_hide_multicast_errors_or_open_a_directory() 
 #[tokio::test]
 async fn directory_cache_expires_and_retains_hints_during_a_temporary_outage() {
     let (directory, url, _) = directory().await;
-    let client = service("client");
-    configure(&client, &url, GROUP);
+    let client = service("client").await;
+    configure(&client, &url, GROUP).await;
     assert!(!client.discoverPeers(2000).await.unwrap().is_empty());
     directory.stop().await.unwrap();
     assert!(!client.discoverPeers(100).await.unwrap().is_empty());
@@ -468,13 +468,13 @@ async fn directory_cache_expires_and_retains_hints_during_a_temporary_outage() {
 #[tokio::test]
 async fn endpoint_directory_mode_rejects_hosting_and_keeps_client_discovery() {
     let (directory, url, _) = directory().await;
-    let mut client = service("endpoint-client");
+    let mut client = service("endpoint-client").await;
     Arc::get_mut(&mut client.state).unwrap().directoryStart = startEndpoint;
     client.startDirectory().await.unwrap();
-    saveConfig(&client, PeerDiscoveryConfig { groupKey: GROUP.into(), ..Default::default() });
+    saveConfig(&client, PeerDiscoveryConfig { groupKey: GROUP.into(), ..Default::default() }).await;
     assert!(client.startDirectory().await.unwrap_err().message.contains("HTTP server Host"));
     assert!(client.state.discovery.directory.worker.lock().await.is_none());
-    configure(&client, &url, GROUP);
+    configure(&client, &url, GROUP).await;
     Arc::get_mut(&mut Arc::get_mut(&mut client.state).unwrap().host).unwrap().httpServerHost = None;
     client.startListening(&[PeerTransport::Tcp]).await.unwrap();
     assert!(!client.discoverPeers(2000).await.unwrap().is_empty());

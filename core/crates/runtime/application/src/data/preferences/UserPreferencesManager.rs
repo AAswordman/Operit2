@@ -127,28 +127,28 @@ impl UserPreferencesManager {
     }
 
     /// Read the mode and template from one current snapshot for every summary trigger.
-    pub(crate) fn summaryPrompt(&self) -> Result<SummaryPromptConfig, PreferencesDataStoreError> {
-        let values = self.userStore.data()?;
+    pub(crate) async fn summaryPrompt(&self) -> Result<SummaryPromptConfig, PreferencesDataStoreError> {
+        let values = self.userStore.data().await?;
         let draft = Self::summaryDraft(&values)?;
         Ok(Self::applyCompressionMode(draft, &values))
     }
 
     /// Only expose user-editable fields so saving a draft never persists the selected mode's guidance.
-    pub fn getSummaryPromptSettings(&self) -> Result<SummaryPromptSettings, PreferencesDataStoreError> {
+    pub async fn getSummaryPromptSettings(&self) -> Result<SummaryPromptSettings, PreferencesDataStoreError> {
         Ok(SummaryPromptSettings {
             defaults: SummaryPromptConfig::current_defaults(),
-            current: Self::summaryDraft(&self.userStore.data()?)?,
+            current: Self::summaryDraft(&self.userStore.data().await?)?,
         })
     }
 
     /// Renders an unsaved draft with the same composer as the final summary turn.
-    pub fn previewSummaryPrompt(&self, config: SummaryPromptConfig) -> Result<String, PreferencesDataStoreError> {
+    pub async fn previewSummaryPrompt(&self, config: SummaryPromptConfig) -> Result<String, PreferencesDataStoreError> {
         validateSummary(&config)?;
-        Ok(Self::applyCompressionMode(config, &self.userStore.data()?).instruction(false))
+        Ok(Self::applyCompressionMode(config, &self.userStore.data().await?).instruction(false))
     }
 
     /// Commits all edits together or removes the preference on reset.
-    pub fn saveSummaryPrompt(&self, config: SummaryPromptConfig) -> Result<(), PreferencesDataStoreError> {
+    pub async fn saveSummaryPrompt(&self, config: SummaryPromptConfig) -> Result<(), PreferencesDataStoreError> {
         validateSummary(&config)?;
         let mut changes = SummaryOverrides {
             globalRules: config.globalRules.trim().into(),
@@ -167,10 +167,10 @@ impl UserPreferencesManager {
         }
         let key = stringPreferencesKey(SUMMARY_PROMPT_KEY);
         if changes.sections.is_empty() && changes.globalRules.is_empty() {
-            self.userStore.edit(|preferences| { preferences.remove(&key); })
+            self.userStore.edit(|preferences| { preferences.remove(&key); }).await
         } else {
             let value = serde_json::to_value(changes)?;
-            self.userStore.edit(|preferences| preferences.set(&key, value))
+            self.userStore.edit(|preferences| preferences.set(&key, value)).await
         }
     }
 
@@ -308,10 +308,10 @@ impl UserPreferencesManager {
 
     #[allow(non_snake_case)]
     /// Saves the selected application language code.
-    pub fn saveAppLanguage(&self, languageCode: String) -> Result<(), PreferencesDataStoreError> {
+    pub async fn saveAppLanguage(&self, languageCode: String) -> Result<(), PreferencesDataStoreError> {
         self.dataStore.edit(|preferences| {
             preferences.set(&stringPreferencesKey("app_language"), languageCode.clone());
-        })
+        }).await
     }
 
     #[allow(non_snake_case)]
@@ -337,8 +337,8 @@ impl PreferencesManager {
 
     #[allow(non_snake_case)]
     /// Saves the selected application language code.
-    pub fn saveAppLanguage(&self, languageCode: String) -> Result<(), PreferencesDataStoreError> {
-        self.inner.saveAppLanguage(languageCode)
+    pub async fn saveAppLanguage(&self, languageCode: String) -> Result<(), PreferencesDataStoreError> {
+        self.inner.saveAppLanguage(languageCode).await
     }
 
     #[allow(non_snake_case)]

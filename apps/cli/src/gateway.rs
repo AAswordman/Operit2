@@ -2056,7 +2056,7 @@ async fn start_listeners(
             .ok_or("Node listener preferences are not initialized")?;
         config.transports = options.listen.clone();
         config.updatedAt = operit_host_api::TimeUtils::currentTimeMillis();
-        services.saveLocalHostConfig(config)?;
+        services.saveLocalHostConfig(config).await?;
         options.listen.clone()
     } else {
         let Some(config) = services.localHostConfig()? else {

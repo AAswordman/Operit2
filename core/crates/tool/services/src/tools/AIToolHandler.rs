@@ -684,7 +684,7 @@ impl AIToolHandler {
     }
 
     /// Reads presentation only from the exact built-in or effective package declaration.
-    pub fn toolDisplayDeclaration(
+    pub async fn toolDisplayDeclaration(
         &self,
         name: &str,
     ) -> Option<operit_plugin_sdk::js_sdk::tool_display::ToolDisplayDeclaration> {
@@ -694,13 +694,13 @@ impl AIToolHandler {
         let (package, method) = name.split_once(':')?;
         self.getOrCreatePackageManager()
             .load_full()
-            .selectPackageTool(package, method)
+            .selectPackageTool(package, method).await
             .ok()?
             .display
     }
 
     /// Adds authoritative declaration metadata to a chat-owned Markdown projection.
-    pub fn decorateToolDisplayEvent(
+    pub async fn decorateToolDisplayEvent(
         &self,
         event: &mut operit_util::MarkdownRenderStream::MarkdownStreamEvent,
     ) {
@@ -734,7 +734,10 @@ impl AIToolHandler {
         } else {
             name
         };
-        let declaration = target.and_then(|name| self.toolDisplayDeclaration(name));
+        let declaration = match target {
+            Some(name) => self.toolDisplayDeclaration(name).await,
+            None => None,
+        };
         attributes.remove("display");
         if let Some(declaration) = declaration {
             attributes.insert(
@@ -811,10 +814,13 @@ impl AIToolHandler {
 
         let Some((packageName, _)) = toolName.split_once(':') else { return Ok(false); };
         let packageManager = self.getOrCreatePackageManager();
-        let selectedPackage = RuntimePackageManager::edit(&packageManager, |guard| {
-            let _ = guard.usePackage(packageName.trim());
-            guard.getEffectivePackageTools(packageName.trim())
-                .filter(|package| !guard.isToolPkgContainer(&package.name))
+        let selectedPackage = RuntimePackageManager::editAsync(&packageManager, |guard| {
+            let packageName = packageName.trim().to_owned();
+            Box::pin(async move {
+                guard.usePackageInternal(&packageName).await;
+                guard.getEffectivePackageTools(&packageName).await
+                    .filter(|package| !guard.isToolPkgContainer(&package.name))
+            })
         }).await;
         if let Some(selectedPackage) = selectedPackage {
             self.registerPackageTools(packageManager, selectedPackage);
@@ -872,7 +878,7 @@ impl AIToolHandler {
         let chatId = ToolExecutionManager::currentToolRuntimeContext()
             .and_then(|context| context.callerChatId);
         let mode = permissionSystem
-            .getAiPermissionMode()
+            .getAiPermissionMode().await
             .map_err(|error| ToolResult {
                 toolName: tool.name.clone(),
                 success: false,
@@ -1169,7 +1175,7 @@ impl AIToolHandler {
         let span = operit_host_api::profile::Span::new("tool", &request.name, package);
         let execution = span.track(async {
             if isAiInvocation
-                && self.getToolPermissionSystem().getAiPermissionMode().map_err(|error| error.to_string())?
+                && self.getToolPermissionSystem().getAiPermissionMode().await.map_err(|error| error.to_string())?
                     == AiPermissionMode::Disabled
             {
                 return Ok(vec![Self::failedInvocation(
@@ -1385,6 +1391,24 @@ fn jsHttpResponseValue(head: &HttpResponseHead, body: Vec<u8>) -> Result<Value, 
 
 
 
+impl AIToolHandler {
+    /// Resolves synchronous JS directory getters against the published package registry.
+    fn resolveJsDirectoryOwner(&self, name: &str) -> Result<(String, ToolPkgConfigScope), String> {
+        let name = name.trim();
+        let manager = self.getOrCreatePackageManager();
+        let registry = manager.load_full();
+        let owner = match registry.resolveToolPkgSubpackageRuntimeInternal(name) {
+            Some(package) => package.containerPackageName,
+            None => name.to_owned(),
+        };
+        let scope = match registry.scopeState.is_space(&owner)? {
+            true => ToolPkgConfigScope::Space,
+            false => ToolPkgConfigScope::Device,
+        };
+        Ok((owner, scope))
+    }
+}
+
 impl JsExecutionHost for AIToolHandler {
     /// Delegates the v1 migrator request to this runtime's chat import service.
     fn import_v1_migrator_archive(&self, path: String)
@@ -1462,81 +1486,83 @@ impl JsExecutionHost for AIToolHandler {
     }
 
     /// Returns executable built-in and package tools with their declared parameters.
-    fn get_tool_catalog(&self) -> Result<Value, String> {
+    fn get_tool_catalog(&self) -> operit_plugin_sdk::javascript::JsExecutionFuture<Result<Value, String>> {
         let mut handler = self.clone();
-        handler.registerDefaultTools();
-        let language = self.package_language()?;
-        let useEnglish = language.to_ascii_lowercase().starts_with("en");
-        let hostEnvironment = self.getHostEnvironmentDescriptor();
-        let categories = self
-            .runtimeSupport()
-            .buildBuiltinAndInternalCategories(useEnglish, &hostEnvironment);
-        let mut tools = Vec::new();
-        for category in categories {
-            for tool in category.tools {
-                let parameters = tool
-                    .parametersStructured
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(|parameter| {
-                        json!({
-                            "name": parameter.name,
-                            "type": parameter.r#type,
-                            "description": parameter.description,
-                            "required": parameter.required,
-                            "default": parameter.default,
+        Box::pin(async move {
+            handler.registerDefaultTools();
+            let language = handler.package_language()?;
+            let useEnglish = language.to_ascii_lowercase().starts_with("en");
+            let hostEnvironment = handler.getHostEnvironmentDescriptor();
+            let categories = handler
+                .runtimeSupport()
+                .buildBuiltinAndInternalCategories(useEnglish, &hostEnvironment);
+            let mut tools = Vec::new();
+            for category in categories {
+                for tool in category.tools {
+                    let parameters = tool
+                        .parametersStructured
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|parameter| {
+                            json!({
+                                "name": parameter.name,
+                                "type": parameter.r#type,
+                                "description": parameter.description,
+                                "required": parameter.required,
+                                "default": parameter.default,
+                            })
                         })
-                    })
-                    .collect::<Vec<_>>();
-                tools.push(json!({
-                    "name": tool.name,
-                    "description": tool.description,
-                    "parameters": parameters,
-                    "category": category.categoryName,
-                    "source": "builtin",
-                }));
+                        .collect::<Vec<_>>();
+                    tools.push(json!({
+                        "name": tool.name,
+                        "description": tool.description,
+                        "parameters": parameters,
+                        "category": category.categoryName,
+                        "source": "builtin",
+                    }));
+                }
             }
-        }
 
-        let packageManager = self.getOrCreatePackageManager();
-        let packageNames = packageManager
-            .load_full()
-            .getAvailablePackages()
-            .keys()
-            .cloned()
-            .collect::<Vec<_>>();
-        for packageName in packageNames {
-            let package = packageManager
+            let packageManager = handler.getOrCreatePackageManager();
+            let packageNames = packageManager
                 .load_full()
-                .getEffectivePackageTools(&packageName);
-            let Some(package) = package else {
-                continue;
-            };
-            for tool in package.tools.into_iter().filter(|tool| !tool.advice) {
-                let parameters = tool
-                    .parameters
-                    .into_iter()
-                    .map(|parameter| {
-                        json!({
-                            "name": parameter.name,
-                            "type": parameter.parameter_type,
-                            "description": parameter.description.resolve(useEnglish),
-                            "required": parameter.required,
-                            "default": Value::Null,
+                .getAvailablePackages()
+                .keys()
+                .cloned()
+                .collect::<Vec<_>>();
+            for packageName in packageNames {
+                let package = packageManager
+                    .load_full()
+                    .getEffectivePackageTools(&packageName).await;
+                let Some(package) = package else {
+                    continue;
+                };
+                for tool in package.tools.into_iter().filter(|tool| !tool.advice) {
+                    let parameters = tool
+                        .parameters
+                        .into_iter()
+                        .map(|parameter| {
+                            json!({
+                                "name": parameter.name,
+                                "type": parameter.parameter_type,
+                                "description": parameter.description.resolve(useEnglish),
+                                "required": parameter.required,
+                                "default": Value::Null,
+                            })
                         })
-                    })
-                    .collect::<Vec<_>>();
-                tools.push(json!({
-                    "name": format!("{}:{}", packageName, tool.name),
-                    "description": tool.description.resolve(useEnglish),
-                    "parameters": parameters,
-                    "category": package.category,
-                    "source": "package",
-                    "packageName": packageName,
-                }));
+                        .collect::<Vec<_>>();
+                    tools.push(json!({
+                        "name": format!("{}:{}", packageName, tool.name),
+                        "description": tool.description.resolve(useEnglish),
+                        "parameters": parameters,
+                        "category": package.category,
+                        "source": "package",
+                        "packageName": packageName,
+                    }));
+                }
             }
-        }
-        Ok(json!({ "tools": tools }))
+            Ok(json!({ "tools": tools }))
+        })
     }
 
     /// Executes a direct SDK request without AI interception, permissions or lifecycle hooks.
@@ -1722,16 +1748,20 @@ impl JsExecutionHost for AIToolHandler {
         &self,
         owner: &JsEnvironmentOwner,
         declared_names: &[String],
-    ) -> Result<(), String> {
+    ) -> operit_plugin_sdk::javascript::JsExecutionFuture<Result<(), String>> {
         let store = self.extensionStore();
-        match owner {
-            JsEnvironmentOwner::Package(id) => {
-                store.initializePackageEnvironment(id, declared_names)
+        let owner = owner.clone();
+        let declared_names = declared_names.to_vec();
+        Box::pin(async move {
+            match owner {
+                JsEnvironmentOwner::Package(id) => {
+                    store.initializePackageEnvironment(&id, &declared_names).await
+                }
+                JsEnvironmentOwner::Registration { id, scope } => {
+                    store.initializePackageEnvironmentForScope(&id, scope.as_str(), &declared_names).await
+                }
             }
-            JsEnvironmentOwner::Registration { id, scope } => {
-                store.initializePackageEnvironmentForScope(id, scope.as_str(), declared_names)
-            }
-        }
+        })
     }
 
     /// Reads the environment owned by the native package execution context.
@@ -1743,10 +1773,8 @@ impl JsExecutionHost for AIToolHandler {
         let store = self.extensionStore();
         let variables = match owner {
             JsEnvironmentOwner::Package(id) => {
-                return self
-                    .runtimeDependencies()
-                    .runtime_support()
-                    .readEnvironmentVariable(id, key)
+                let (owner, scope) = self.resolveJsDirectoryOwner(id)?;
+                store.packageEnvironmentForScope(&owner, scope.as_str())?
             }
             JsEnvironmentOwner::Registration { id, scope } => {
                 store.packageEnvironmentForScope(id, scope.as_str())?
@@ -1761,21 +1789,21 @@ impl JsExecutionHost for AIToolHandler {
         owner: &JsEnvironmentOwner,
         key: &str,
         value: &str,
-    ) -> Result<(), String> {
-        let changes = BTreeMap::from([(
-            key.to_string(),
-            (!value.is_empty()).then(|| value.to_string()),
-        )]);
-        let store = self.extensionStore();
-        match owner {
-            JsEnvironmentOwner::Package(id) => self
-                .runtimeDependencies()
-                .runtime_support()
-                .writeEnvironmentVariable(id, key, value),
-            JsEnvironmentOwner::Registration { id, scope } => {
-                store.editPackageEnvironmentForScope(id, scope.as_str(), changes)
+    ) -> operit_plugin_sdk::javascript::JsExecutionFuture<Result<(), String>> {
+        let handler = self.clone();
+        let owner = owner.clone();
+        let key = key.to_owned();
+        let value = value.to_owned();
+        Box::pin(async move {
+            match owner {
+                JsEnvironmentOwner::Package(id) => handler.runtimeSupport()
+                    .writeEnvironmentVariable(&id, &key, &value).await,
+                JsEnvironmentOwner::Registration { id, scope } => {
+                    let changes = BTreeMap::from([(key, (!value.is_empty()).then_some(value))]);
+                    handler.extensionStore().editPackageEnvironmentForScope(&id, scope.as_str(), changes).await
+                }
             }
-        }
+        })
     }
 
     /// Registers media for the synchronous v1 image globals and returns the link JSON.
@@ -1793,10 +1821,8 @@ impl JsExecutionHost for AIToolHandler {
 
     /// Resolves the executing package owner while keeping arbitrary configuration aliases supported.
     fn scoped_plugin_config_dir(&self, owner_id: &str, plugin_id: &str) -> Result<String, String> {
-        // Host callbacks must not acquire the package manager lock held by script callers.
-        let store = self.extensionStore();
-        let owner = store.packageOwner(owner_id)?;
-        self.createPackageConfigDirectory(&owner.id, plugin_id, &owner.scope)
+        let (owner, scope) = self.resolveJsDirectoryOwner(owner_id)?;
+        self.createPackageConfigDirectory(&owner, plugin_id, scope.as_str())
     }
 
     /// Creates registration configuration from its selected scope without querying runtime state.
@@ -1811,8 +1837,8 @@ impl JsExecutionHost for AIToolHandler {
 
     /// Resolves the current package container for its persistent device-local data directory.
     fn plugin_local_data_dir(&self, owner_id: &str) -> Result<String, String> {
-        let owner = self.extensionStore().packageOwner(owner_id)?;
-        self.createPackageDataDirectory(&owner.id, "device")
+        let (owner, _) = self.resolveJsDirectoryOwner(owner_id)?;
+        self.createPackageDataDirectory(&owner, "device")
     }
 
     /// Creates registration-local data using the owner validated by the engine without package manager locks.
@@ -1822,8 +1848,8 @@ impl JsExecutionHost for AIToolHandler {
 
     /// Resolves the current package's shared data without changing its installation scope.
     fn plugin_space_data_dir(&self, owner_id: &str) -> Result<String, String> {
-        let owner = self.extensionStore().packageOwner(owner_id)?;
-        self.createPackageDataDirectory(&owner.id, "space")
+        let (owner, _) = self.resolveJsDirectoryOwner(owner_id)?;
+        self.createPackageDataDirectory(&owner, "space")
     }
 
     /// Creates shared data for registration without accessing installed package state.
@@ -1958,11 +1984,10 @@ impl JsExecutionHost for AIToolHandler {
     }
 
     /// Returns whether one package is imported.
-    fn is_package_imported(&self, package_name: &str) -> Result<bool, String> {
-        Ok(self
-            .getOrCreatePackageManager()
-            .load_full()
-            .isPackageEnabled(package_name))
+    fn is_package_imported(&self, package_name: &str) -> operit_plugin_sdk::javascript::JsExecutionFuture<Result<bool, String>> {
+        let manager = self.getOrCreatePackageManager().load_full();
+        let package_name = package_name.to_owned();
+        Box::pin(async move { Ok(manager.isPackageEnabled(&package_name).await) })
     }
 
     /// Imports one package.
@@ -1979,26 +2004,20 @@ impl JsExecutionHost for AIToolHandler {
     fn remove_package(&self, package_name: &str) -> operit_plugin_sdk::javascript::JsExecutionFuture<Result<String, String>> {
         let manager = self.getOrCreatePackageManager();
         let package_name = package_name.to_owned();
-        Box::pin(async move {
-            Ok(RuntimePackageManager::edit(&manager, |owner| owner.disablePackage(&package_name)).await)
-        })
+        Box::pin(async move { Ok(manager.load_full().disablePackage(&package_name).await) })
     }
 
     /// Activates one package.
     fn use_package(&self, package_name: &str) -> operit_plugin_sdk::javascript::JsExecutionFuture<Result<String, String>> {
         let manager = self.getOrCreatePackageManager();
         let package_name = package_name.to_owned();
-        Box::pin(async move {
-            Ok(RuntimePackageManager::edit(&manager, |owner| owner.usePackage(&package_name)).await)
-        })
+        Box::pin(async move { Ok(manager.load_full().usePackage(&package_name).await) })
     }
 
     /// Lists imported packages.
-    fn list_imported_packages(&self) -> Result<Vec<String>, String> {
-        Ok(self
-            .getOrCreatePackageManager()
-            .load_full()
-            .getEnabledPackageNames())
+    fn list_imported_packages(&self) -> operit_plugin_sdk::javascript::JsExecutionFuture<Result<Vec<String>, String>> {
+        let manager = self.getOrCreatePackageManager().load_full();
+        Box::pin(async move { Ok(manager.getEnabledPackageNames().await) })
     }
 
     /// Resolves one package-aware tool name.
@@ -2302,7 +2321,7 @@ mod tests {
         /// Rejects unexpected application service access in execution pipeline tests.
     fn listModelSummaries(
         &self,
-    ) -> Result<Vec<operit_plugin_sdk::js_sdk::models::ModelsSummary>, String> { panic!("Unexpected runtime service: listModelSummaries") }
+    ) -> futures_util::future::BoxFuture<'_, Result<Vec<operit_plugin_sdk::js_sdk::models::ModelsSummary>, String>> { panic!("Unexpected runtime service: listModelSummaries") }
         /// Rejects unexpected application service access in execution pipeline tests.
     fn speakSpeech(&self, _request: operit_plugin_sdk::js_sdk::tts::TtsSpeakRequest, _owner: Option<String>)
         -> futures_util::future::BoxFuture<'_, Result<operit_plugin_sdk::js_sdk::results::TtsSpeakResultData, String>> {
@@ -2311,15 +2330,15 @@ mod tests {
         /// Rejects unexpected application service access in execution pipeline tests.
     fn listTtsConfigs(
         &self,
-    ) -> Result<Vec<operit_plugin_sdk::js_sdk::tts::TtsConfig>, String> { panic!("Unexpected runtime service: listTtsConfigs") }
+    ) -> futures_util::future::BoxFuture<'_, Result<Vec<operit_plugin_sdk::js_sdk::tts::TtsConfig>, String>> { panic!("Unexpected runtime service: listTtsConfigs") }
         /// Rejects unexpected application service access in execution pipeline tests.
-    fn listThemeConfigs(&self) -> Result<Vec<operit_plugin_sdk::js_sdk::theme::ThemeConfig>, String> { panic!("Unexpected runtime service: listThemeConfigs") }
+    fn listThemeConfigs(&self) -> futures_util::future::BoxFuture<'_, Result<Vec<operit_plugin_sdk::js_sdk::theme::ThemeConfig>, String>> { panic!("Unexpected runtime service: listThemeConfigs") }
         /// Rejects unexpected application service access in execution pipeline tests.
-    fn applyThemeConfig(&self, id: String) -> Result<operit_plugin_sdk::js_sdk::theme::ThemeConfig, String> { panic!("Unexpected runtime service: applyThemeConfig") }
+    fn applyThemeConfig(&self, id: String) -> futures_util::future::BoxFuture<'_, Result<operit_plugin_sdk::js_sdk::theme::ThemeConfig, String>> { panic!("Unexpected runtime service: applyThemeConfig") }
         /// Rejects unexpected application service access in execution pipeline tests.
     fn getCurrentTtsConfigId(&self) -> Result<String, String> { panic!("Unexpected runtime service: getCurrentTtsConfigId") }
         /// Rejects unexpected application service access in execution pipeline tests.
-    fn setCurrentTtsConfigId(&self, id: String) -> Result<String, String> { panic!("Unexpected runtime service: setCurrentTtsConfigId") }
+    fn setCurrentTtsConfigId(&self, id: String) -> futures_util::future::BoxFuture<'_, Result<String, String>> { panic!("Unexpected runtime service: setCurrentTtsConfigId") }
         /// Rejects unexpected application service access in execution pipeline tests.
     fn readToolSourceCatalog<'a>(
         &'a self,
@@ -2335,11 +2354,11 @@ mod tests {
         >,
     > { panic!("Unexpected runtime service: readToolSourceCatalog") }
         /// Rejects unexpected application service access in execution pipeline tests.
-    fn readEnvironmentVariable(&self, packageName: &str, key: &str) -> Result<Option<String>, String> { panic!("Unexpected runtime service: readEnvironmentVariable") }
+    fn readEnvironmentVariable<'a>(&'a self, packageName: &'a str, key: &'a str) -> futures_util::future::BoxFuture<'a, Result<Option<String>, String>> { panic!("Unexpected runtime service: readEnvironmentVariable") }
         /// Rejects unexpected application service access in execution pipeline tests.
-    fn writeEnvironmentVariable(&self, packageName: &str, key: &str, value: &str) -> Result<(), String> { panic!("Unexpected runtime service: writeEnvironmentVariable") }
+    fn writeEnvironmentVariable<'a>(&'a self, packageName: &'a str, key: &'a str, value: &'a str) -> futures_util::future::BoxFuture<'a, Result<(), String>> { panic!("Unexpected runtime service: writeEnvironmentVariable") }
         /// Rejects unexpected application service access in execution pipeline tests.
-    fn removeEnvironmentVariable(&self, packageName: &str, key: &str) -> Result<(), String> { panic!("Unexpected runtime service: removeEnvironmentVariable") }
+    fn removeEnvironmentVariable<'a>(&'a self, packageName: &'a str, key: &'a str) -> futures_util::future::BoxFuture<'a, Result<(), String>> { panic!("Unexpected runtime service: removeEnvironmentVariable") }
         /// Rejects unexpected application service access in execution pipeline tests.
     fn buildBuiltinAndInternalCategories(
         &self,
@@ -2361,9 +2380,9 @@ mod tests {
     fn bundledExternalSkillAssets(&self) -> &'static [RuntimeBundledExternalSkillAsset] { panic!("Unexpected runtime service: bundledExternalSkillAssets") }
 
         /// Rejects unexpected application service access in execution pipeline tests.
-    fn isSkillVisibleToAi(&self, skillName: &str) -> bool { panic!("Unexpected runtime service: isSkillVisibleToAi") }
+    fn isSkillVisibleToAi<'a>(&'a self, skillName: &'a str) -> futures_util::future::BoxFuture<'a, bool> { panic!("Unexpected runtime service: isSkillVisibleToAi") }
         /// Rejects unexpected application service access in execution pipeline tests.
-    fn setSkillVisibleToAi(&self, skillName: &str, visible: bool) -> Result<(), String> { panic!("Unexpected runtime service: setSkillVisibleToAi") }
+    fn setSkillVisibleToAi<'a>(&'a self, skillName: &'a str, visible: bool) -> futures_util::future::BoxFuture<'a, Result<(), String>> { panic!("Unexpected runtime service: setSkillVisibleToAi") }
         /// Rejects unexpected application service access in execution pipeline tests.
     fn generateMcpPluginDescription<'a>(
         &'a self,
@@ -2371,9 +2390,9 @@ mod tests {
         toolDescriptions: &'a [String],
     ) -> ToolRuntimeSupportFuture<'a, Result<String, String>> { panic!("Unexpected runtime service: generateMcpPluginDescription") }
         /// Rejects unexpected application service access in execution pipeline tests.
-    fn startChatServices(&self) -> Result<(), String> { panic!("Unexpected runtime service: startChatServices") }
+    fn startChatServices(&self) -> futures_util::future::BoxFuture<'_, Result<(), String>> { panic!("Unexpected runtime service: startChatServices") }
         /// Rejects unexpected application service access in execution pipeline tests.
-    fn stopChatServices(&self) -> Result<(), String> { panic!("Unexpected runtime service: stopChatServices") }
+    fn stopChatServices(&self) -> futures_util::future::BoxFuture<'_, Result<(), String>> { panic!("Unexpected runtime service: stopChatServices") }
         /// Rejects unexpected application service access in execution pipeline tests.
     fn chatAgentStatus(&self, chatId: &str) -> Result<operit_plugin_sdk::js_sdk::results::AgentStatusResultData, String> { panic!("Unexpected runtime service: chatAgentStatus") }
         /// Rejects unexpected application service access in execution pipeline tests.
@@ -2400,28 +2419,28 @@ mod tests {
     fn cancelScheduledChatMessage<'a>(&'a self, owner: &'a str, id: String)
         -> futures_util::future::BoxFuture<'a, Result<operit_plugin_sdk::js_sdk::results::ChatCancelScheduledMessageResultData, String>> { panic!("Unexpected prepared chat runtime access") }
 
-    fn readChatExtension(
-        &self,
-        owner: &str,
-        target: &operit_plugin_sdk::js_sdk::chat::ChatExtensionTarget,
-    ) -> Result<Option<operit_plugin_sdk::js_sdk::core::JsonObject>, String> { panic!("Unexpected runtime service: readChatExtension") }
+    fn readChatExtension<'a>(
+        &'a self,
+        owner: &'a str,
+        target: &'a operit_plugin_sdk::js_sdk::chat::ChatExtensionTarget,
+    ) -> futures_util::future::BoxFuture<'a, Result<Option<operit_plugin_sdk::js_sdk::core::JsonObject>, String>> { panic!("Unexpected runtime service: readChatExtension") }
         /// Rejects unexpected application service access in execution pipeline tests.
-    fn writeChatExtension(
-        &self,
-        owner: &str,
-        target: &operit_plugin_sdk::js_sdk::chat::ChatExtensionTarget,
+    fn writeChatExtension<'a>(
+        &'a self,
+        owner: &'a str,
+        target: &'a operit_plugin_sdk::js_sdk::chat::ChatExtensionTarget,
         value: operit_plugin_sdk::js_sdk::core::JsonObject,
-    ) -> Result<operit_plugin_sdk::js_sdk::core::JsonObject, String> { panic!("Unexpected runtime service: writeChatExtension") }
+    ) -> futures_util::future::BoxFuture<'a, Result<operit_plugin_sdk::js_sdk::core::JsonObject, String>> { panic!("Unexpected runtime service: writeChatExtension") }
         /// Rejects unexpected application service access in execution pipeline tests.
-    fn deleteChatExtension(
-        &self,
-        owner: &str,
-        target: &operit_plugin_sdk::js_sdk::chat::ChatExtensionTarget,
-    ) -> Result<bool, String> { panic!("Unexpected runtime service: deleteChatExtension") }
+    fn deleteChatExtension<'a>(
+        &'a self,
+        owner: &'a str,
+        target: &'a operit_plugin_sdk::js_sdk::chat::ChatExtensionTarget,
+    ) -> futures_util::future::BoxFuture<'a, Result<bool, String>> { panic!("Unexpected runtime service: deleteChatExtension") }
         /// Rejects unexpected application service access in execution pipeline tests.
-    fn openPluginChatMessage(
-        &self, owner: &str, request: operit_plugin_sdk::js_sdk::chat::ChatSendRequest, observeParts: bool,
-    ) -> Result<operit_plugin_sdk::js_sdk::JsAsyncIterable<operit_plugin_sdk::js_sdk::chat::ChatSendEvent>, String> { panic!("Unexpected runtime service: openPluginChatMessage") }
+    fn openPluginChatMessage<'a>(
+        &'a self, owner: &'a str, request: operit_plugin_sdk::js_sdk::chat::ChatSendRequest, observeParts: bool,
+    ) -> futures_util::future::BoxFuture<'a, Result<operit_plugin_sdk::js_sdk::JsAsyncIterable<operit_plugin_sdk::js_sdk::chat::ChatSendEvent>, String>> { panic!("Unexpected runtime service: openPluginChatMessage") }
         /// Rejects unexpected application service access in execution pipeline tests.
     fn requestPluginChatCancellation(
         &self, owner: &str, chatId: &str,
@@ -2471,25 +2490,25 @@ mod tests {
     }
     impl PipelineFixture {
         /// Builds only real registry, permission and storage components with rejecting business services.
-        fn new() -> Self {
-            Self::with_package_assets(None)
+        async fn new() -> Self {
+            Self::with_package_assets(None).await
         }
 
         /// Supplies optional real package sources for registry isolation tests.
-        fn with_package_assets(package_assets: Option<&'static [RuntimePluginAsset]>) -> Self {
+        async fn with_package_assets(package_assets: Option<&'static [RuntimePluginAsset]>) -> Self {
             Self::configure_package_scheduler();
             Self::with_package_provider(package_assets, Arc::new(
                 operit_js_bridge::javascript::JsExecutionProvider::HostJsExecutionProvider::new(),
-            ))
+            )).await
         }
 
         /// Injects an observable JavaScript provider for package activation tests.
-        fn with_package_provider(
+        async fn with_package_provider(
             package_assets: Option<&'static [RuntimePluginAsset]>,
             provider: Arc<dyn operit_plugin_sdk::javascript::JsExecutionProvider>,
         ) -> Self {
             Self::configure_package_scheduler();
-            Self::build_package_fixture(package_assets, provider)
+            Self::build_package_fixture(package_assets, provider).await
         }
 
         /// Installs the real scheduler and JavaScript runtime before constructing providers that prepare engines eagerly.
@@ -2506,7 +2525,7 @@ mod tests {
         }
 
         /// Constructs isolated storage and registry state around the selected provider.
-        fn build_package_fixture(
+        async fn build_package_fixture(
             package_assets: Option<&'static [RuntimePluginAsset]>,
             provider: Arc<dyn operit_plugin_sdk::javascript::JsExecutionProvider>,
         ) -> Self {
@@ -2516,7 +2535,7 @@ mod tests {
                 root.join("runtime"), root.join("workspaces"),
             ));
             let permissions = ToolPermissionSystem::withStorage(storage.clone());
-            permissions.saveAiPermissionMode(AiPermissionMode::ReadOnly).unwrap();
+            permissions.saveAiPermissionMode(AiPermissionMode::ReadOnly).await.unwrap();
             let handler = AIToolHandler {
                 inner: Arc::new(ArcSwap::from_pointee(AIToolHandlerState {
                     packageExecutions: Default::default(),
@@ -2577,7 +2596,7 @@ mod tests {
     impl operit_plugin_sdk::javascript::JsExecutionProvider for CountingPackageProvider {
         /// Records each creation of a temporary registration engine.
         fn create_execution_engine(&self, host: Arc<dyn operit_plugin_sdk::javascript::JsExecutionHost>)
-            -> Result<Arc<dyn operit_plugin_sdk::javascript::JsExecutionEngine>, String> {
+            -> operit_plugin_sdk::javascript::JsExecutionCompletion<Result<Arc<dyn operit_plugin_sdk::javascript::JsExecutionEngine>, String>> {
             self.registrations.fetch_add(1, Ordering::SeqCst);
             if let Some(owner) = self.scanningOwner.lock().unwrap().as_ref().and_then(|owner| owner.upgrade()) {
                 assert!(futures_util::FutureExt::now_or_never(RuntimePackageManager::edit(&owner, |_| ())).is_some(),
@@ -2590,7 +2609,7 @@ mod tests {
         fn create_toolpkg_execution_engine(&self,
             host: Arc<dyn operit_plugin_sdk::javascript::JsExecutionHost>,
             context: operit_plugin_sdk::javascript::ToolPkgExecutionContext,
-        ) -> Result<Arc<dyn operit_plugin_sdk::javascript::JsExecutionEngine>, String> {
+        ) -> operit_plugin_sdk::javascript::JsExecutionCompletion<Result<Arc<dyn operit_plugin_sdk::javascript::JsExecutionEngine>, String>> {
             self.inner.create_toolpkg_execution_engine(host, context)
         }
 
@@ -2639,7 +2658,7 @@ mod tests {
             registrations: AtomicUsize::new(0),
             scanningOwner: Mutex::new(None),
         });
-        let fixture = PipelineFixture::with_package_provider(Some(assets), provider.clone());
+        let fixture = PipelineFixture::with_package_provider(Some(assets), provider.clone()).await;
         fixture.handler.editState(|state| state.context.systemOperationHost = Some(Arc::new(LanguageHost)));
         let context = fixture.handler.getContext();
         operit_store::RuntimeStorageHost::setDefaultRuntimeStorageHost(context.runtimeStorageHost.unwrap());
@@ -2650,15 +2669,15 @@ mod tests {
         *provider.scanningOwner.lock().unwrap() = None;
         {
             let manager = packages.load_full();
-            assert!(manager.isPackageEnabled("scan.probe"), "issues={:?}", manager.getToolPkgLoadIssues());
+            assert!(manager.isPackageEnabled("scan.probe").await, "issues={:?}", manager.getToolPkgLoadIssues());
         }
         RuntimePackageManager::reloadRegistry(Arc::clone(&packages)).await.unwrap();
         assert_eq!(provider.registrations.load(Ordering::SeqCst), 1, "unchanged scans must reuse registrations");
-        RuntimePackageManager::edit(&packages, |owner| owner.disablePackage("scan.probe")).await;
+        packages.load_full().disablePackage("scan.probe").await;
         RuntimePackageManager::reloadRegistry(Arc::clone(&packages)).await.unwrap();
         {
             let manager = packages.load_full();
-            assert!(!manager.isPackageEnabled("scan.probe"));
+            assert!(!manager.isPackageEnabled("scan.probe").await);
             assert!(manager.getToolPkgContainerRuntime("scan.probe").unwrap().publicApis.is_empty());
         }
         assert_eq!(provider.registrations.load(Ordering::SeqCst), 1);
@@ -2668,7 +2687,7 @@ mod tests {
         RuntimePackageManager::reloadRegistry(Arc::clone(&packages)).await.unwrap();
         {
             let cold = packages.load_full();
-            assert!(!cold.isPackageEnabled("scan.probe"));
+            assert!(!cold.isPackageEnabled("scan.probe").await);
             assert!(cold.getToolPkgContainerRuntime("scan.probe").is_some(), "disabled packages remain manageable");
         }
         assert!(observePluginLoadingProgress().value().plugins.is_empty(), "disabled packages must not report loading success");
@@ -2680,12 +2699,12 @@ mod tests {
         assert_eq!(provider.registrations.load(Ordering::SeqCst), 2);
         RuntimePackageManager::reloadRegistry(Arc::clone(&packages)).await.unwrap();
         assert_eq!(provider.registrations.load(Ordering::SeqCst), 2);
-        RuntimePackageManager::edit(&packages, |owner| owner.disablePackage("scan.probe")).await;
+        packages.load_full().disablePackage("scan.probe").await;
         RuntimePackageManager::reloadRegistry(Arc::clone(&packages)).await.unwrap();
         let enabled = RuntimePackageManager::edit(&packages, |owner| owner.enablePackage("scan.probe")).await;
         enabled.await;
         assert_eq!(provider.registrations.load(Ordering::SeqCst), 3);
-        RuntimePackageManager::edit(&packages, |owner| owner.disablePackage("scan.probe")).await;
+        packages.load_full().disablePackage("scan.probe").await;
         RuntimePackageManager::reloadRegistry(Arc::clone(&packages)).await.unwrap();
 
         let mut external = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
@@ -2704,21 +2723,21 @@ mod tests {
         imported.await.unwrap();
         let afterImport = provider.registrations.load(Ordering::SeqCst);
         RuntimePackageManager::reloadRegistry(Arc::clone(&packages)).await.unwrap();
-        assert!(!packages.load_full().isPackageEnabled("scan.external"), "external defaults never override installation activation");
+        assert!(!packages.load_full().isPackageEnabled("scan.external").await, "external defaults never override installation activation");
         assert_eq!(provider.registrations.load(Ordering::SeqCst), afterImport);
         let enabled = RuntimePackageManager::edit(&packages, |owner| owner.enablePackage("scan.external")).await;
         assert!(enabled.await.starts_with("Successfully enabled"));
         assert_eq!(provider.registrations.load(Ordering::SeqCst), afterImport + 1);
         RuntimePackageManager::reloadRegistry(Arc::clone(&packages)).await.unwrap();
         assert_eq!(provider.registrations.load(Ordering::SeqCst), afterImport + 1);
-        RuntimePackageManager::edit(&packages, |owner| owner.disablePackage("scan.external")).await;
+        packages.load_full().disablePackage("scan.external").await;
         RuntimePackageManager::reloadRegistry(Arc::clone(&packages)).await.unwrap();
         packages.load_full().executionEngineShutdown()();
         packages.store(Arc::new(RuntimePackageManager::new(RuntimeStorePaths::default(), fixture.handler.clone())));
         RuntimePackageManager::reloadRegistry(Arc::clone(&packages)).await.unwrap();
         let restarted = packages.load_full();
         assert!(restarted.getToolPkgContainerRuntime("scan.external").is_some());
-        assert!(!restarted.isPackageEnabled("scan.external"));
+        assert!(!restarted.isPackageEnabled("scan.external").await);
         assert_eq!(provider.registrations.load(Ordering::SeqCst), afterImport + 1);
         restarted.executionEngineShutdown()();
     }
@@ -2748,7 +2767,7 @@ mod tests {
             name: "update_probe.toolpkg", sha256: "",
             source: BundledAssetSource::Embedded(Box::leak(archive("2.0.0", "bundled copy").into_boxed_slice())),
         }].into_boxed_slice());
-        let fixture = PipelineFixture::with_package_assets(Some(assets));
+        let fixture = PipelineFixture::with_package_assets(Some(assets)).await;
         fixture.handler.editState(|state| state.context.systemOperationHost = Some(Arc::new(LanguageHost)));
         let context = fixture.handler.getContext();
         let target = context.runtimeStorageHost.unwrap();
@@ -2761,30 +2780,30 @@ mod tests {
             "members": [ID], "enabledNames": [], "disabledNames": [ID],
             "subpackageStates": {}, "order": 0, "builtin": false,
             "installationId": "00000000000000000000000000000000"
-        }), "space").unwrap();
+        }), "space").await.unwrap();
         let manager = fixture.handler.getOrCreatePackageManager();
         let mut received = SyncClock::empty();
         for (version, available) in [("1.0.0", true), ("2.0.0", false), ("3.0.0", false), ("unknown", false)] {
             source.writeBytes(ARCHIVE, &archive(version, "synced copy")).unwrap();
             let modified = source.modifiedAt(ARCHIVE).unwrap();
-            store.installBundledPackageSource(ID, "update_probe.toolpkg", vec![ID.into()], "space").unwrap();
+            store.installBundledPackageSource(ID, "update_probe.toolpkg", vec![ID.into()], "space").await.unwrap();
             assert_eq!(source.modifiedAt(ARCHIVE).unwrap(), modified, "publishing must not rewrite the source");
             let log = SyncOperationStore::new(source.clone(), SYNC);
-            let operations = log.operationsSince(&received, &["runtime_file".into()], 100).unwrap();
+            let operations = log.operationsSince(&received, &["runtime_file".into()], 100).await.unwrap();
             let target_log = SyncOperationStore::new(target.clone(), SYNC);
             for operation in &operations {
                 if let Some(reference) = RuntimeFileSyncStore::requiredBlob(operation).unwrap() {
-                    let bytes = RuntimeFileSyncStore::new(source.clone(), SYNC).readBlob(&reference).unwrap();
-                    RuntimeFileSyncStore::new(target.clone(), SYNC).writeBlob(&reference, &bytes).unwrap();
+                    let bytes = RuntimeFileSyncStore::new(source.clone(), SYNC).readBlob(&reference).await.unwrap();
+                    RuntimeFileSyncStore::new(target.clone(), SYNC).writeBlob(&reference, bytes.clone()).await.unwrap();
                 }
-                if target_log.shouldApplyOperation(operation).unwrap() {
+                if target_log.shouldApplyOperation(operation).await.unwrap() {
                     RuntimeFileSyncStore::applySyncedOperation(target.clone(), SYNC,
                         &operation.entityId, &operation.operation, operation.payload.clone()).await.unwrap();
-                    target_log.recordAppliedOperation(operation).unwrap();
+                    target_log.recordAppliedOperation(operation).await.unwrap();
                 }
-                target_log.appendOperation(operation).unwrap();
+                target_log.appendOperation(operation).await.unwrap();
             }
-            received = log.localClock().unwrap();
+            received = log.localClock().await.unwrap();
             assert_eq!(target.modifiedAt(ARCHIVE).unwrap(), modified);
             RuntimePackageManager::reloadRegistry(Arc::clone(&manager)).await.unwrap();
             RuntimePackageManager::edit(&manager, |manager| {
@@ -3097,7 +3116,7 @@ mod tests {
             fixture.root.join("runtime"), fixture.root.join("workspaces"),
         ));
         let directory = operit_store::ChatOutputStore::ChatOutputStore::new(storage)
-            .bind("transfer-chat", 1_700_000_000_000, None).unwrap();
+            .bind("transfer-chat", 1_700_000_000_000, None).await.unwrap();
         let context = ToolRuntimeContext {
             callerName: None,
             callerChatId: Some("transfer-chat".into()), callerParticipantId: None,
@@ -3117,17 +3136,17 @@ mod tests {
     }
 
     /// Native projections replace model attributes and resolve only exact declarations.
-    #[test]
-    fn display_events_use_authoritative_declarations_and_explicit_proxy_targets() {
+    #[tokio::test]
+    async fn display_events_use_authoritative_declarations_and_explicit_proxy_targets() {
         use operit_util::MarkdownRenderStream::MarkdownRenderEventStream;
-        let fixture = PipelineFixture::new();
+        let fixture = PipelineFixture::new().await;
         for (markup, expected) in [
             (r#"<tool name="read_file" display="forged"><param name="path">/remote/a</param></tool>"#, BuiltinToolName::ReadFile.display()),
 
             (r#"<tool name="custom_read_file" display="forged"></tool>"#, None),
         ] {
             let mut events = MarkdownRenderEventStream::fromContent(markup.to_string());
-            for event in &mut events { fixture.handler.decorateToolDisplayEvent(event); }
+            for event in &mut events { fixture.handler.decorateToolDisplayEvent(event).await; }
             let xml = events.iter().filter_map(|event| event.xml.as_ref())
                 .find(|xml| xml.tagName.as_deref() == Some("tool") && xml.isClosed == Some(true)).unwrap();
             let display = xml.attributes.as_ref().unwrap().get("display")
@@ -3140,29 +3159,32 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn mcp_tools_register_without_ordinary_package_enablement() {
         use crate::tools::mcp_runtime::{MCPLocalServer::MCPLocalServer, plugins::MCPBridge::MCPBridge};
-        let mut fixture = PipelineFixture::new();
+        let mut fixture = PipelineFixture::new().await;
         let context = fixture.handler.getContext();
         operit_store::RuntimeStorageHost::setDefaultRuntimeStorageHost(context.runtimeStorageHost.clone().unwrap());
         operit_store::RuntimeStorageHost::setDefaultRuntimeSqliteHost(context.runtimeSqliteHost.clone().unwrap());
         let manager = fixture.handler.getOrCreatePackageManager();
         let id = format!("mcp-registration-{}", uuid::Uuid::new_v4());
-        let local = MCPLocalServer::getInstance(&context);
-        local.addOrUpdateMCPServer(id.clone(), "unused".into(), vec![], BTreeMap::new(), false, vec![]).unwrap();
+        let local = MCPLocalServer::getInstance(&context).await;
+        local.addOrUpdateMCPServer(id.clone(), "unused".into(), vec![], BTreeMap::new(), false, vec![]).await.unwrap();
         let mcp = MCPManager::getInstance(context.clone());
         mcp.registerServerFromEndpoint(id.clone(), "mcp://registration-test".into(), String::new());
         let bridge = MCPBridge::getInstance(&context);
         bridge.cacheTools(id.clone(), vec![serde_json::json!({"name":"list_apks","description":"List APKs"})]);
-        let package = RuntimePackageManager::edit(&manager, |guard| {
-            guard.setAvailablePackage("disabled_script".into(), operit_plugin_sdk::package::ToolPackage::default());
-            assert!(guard.getEffectivePackageTools("disabled_script").is_none());
-            assert!(!guard.isPackageEnabled(&id));
-            assert!(guard.usePackage(&id).contains("list_apks"));
-            guard.getEffectivePackageTools(&id).expect("enabled MCP must expose executable tools")
+        let package = RuntimePackageManager::editAsync(&manager, |guard| {
+            let id = id.clone();
+            Box::pin(async move {
+                guard.setAvailablePackage("disabled_script".into(), operit_plugin_sdk::package::ToolPackage::default());
+                assert!(guard.getEffectivePackageTools("disabled_script").await.is_none());
+                assert!(!guard.isPackageEnabled(&id).await);
+                assert!(guard.usePackageInternal(&id).await.contains("list_apks"));
+                guard.getEffectivePackageTools(&id).await.expect("enabled MCP must expose executable tools")
+            })
         }).await;
         fixture.handler.registerPackageTools(manager.clone(), package);
         assert!(fixture.handler.hasToolExecutor(&format!("{id}:list_apks")));
-        local.setServerEnabled(&id, false).unwrap();
-        assert!(manager.load_full().getEffectivePackageTools(&id).is_none());
+        local.setServerEnabled(&id, false).await.unwrap();
+        assert!(manager.load_full().getEffectivePackageTools(&id).await.is_none());
         assert!(RuntimePackageManager::prepareMcpPackage(&manager, &id).await.unwrap_err().starts_with("MCP server is disabled:"));
         mcp.unregisterServer(&id);
         bridge.unregisterMcpService(&id);
@@ -3172,23 +3194,23 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn mcp_failed_start_remains_configured_and_invalid_edits_are_atomic() {
         use crate::tools::mcp_runtime::{MCPLocalServer::{MCPLocalServer, CachedToolInfo}, plugins::MCPBridge::MCPBridge};
-        let mut fixture = PipelineFixture::new();
+        let mut fixture = PipelineFixture::new().await;
         let context = fixture.handler.getContext();
         operit_store::RuntimeStorageHost::setDefaultRuntimeStorageHost(context.runtimeStorageHost.clone().unwrap());
         operit_store::RuntimeStorageHost::setDefaultRuntimeSqliteHost(context.runtimeSqliteHost.clone().unwrap());
-        let local = MCPLocalServer::getInstance(&context);
+        let local = MCPLocalServer::getInstance(&context).await;
         let id = format!("mcp-config-{}", uuid::Uuid::new_v4());
         let config = serde_json::json!({"mcpServers": { (id.clone()): {"url":"https://test.invalid/mcp", "type":"streamable_http"}}});
-        local.mergeConfigFromJsonWithScope(&config.to_string(), "device").unwrap();
-        let saved = local.getMCPServer(&id).unwrap();
+        local.mergeConfigFromJsonWithScope(&config.to_string(), "device").await.unwrap();
+        let saved = local.getMCPServer(&id).await.unwrap();
         assert_eq!(saved.r#type.as_deref(), Some("streamable-http"));
         let invalid = serde_json::json!({"url":"https://test.invalid/mcp", "type":"invalid-transport"});
-        assert!(local.savePluginConfig(&id, &invalid.to_string()).unwrap_err().contains("Unsupported MCP connection type"));
-        assert_eq!(local.getMCPServer(&id).unwrap(), saved);
+        assert!(local.savePluginConfig(&id, &invalid.to_string()).await.unwrap_err().contains("Unsupported MCP connection type"));
+        assert_eq!(local.getMCPServer(&id).await.unwrap(), saved);
         let invalidImport = serde_json::json!({"mcpServers": {"invalid-new-mcp":invalid}}).to_string();
-        assert!(local.mergeConfigFromJson(&invalidImport).is_err());
-        assert!(local.mergeConfigFromJsonWithScope(&invalidImport, "device").is_err());
-        assert!(local.getMCPServer("invalid-new-mcp").is_none());
+        assert!(local.mergeConfigFromJson(&invalidImport).await.is_err());
+        assert!(local.mergeConfigFromJsonWithScope(&invalidImport, "device").await.is_err());
+        assert!(local.getMCPServer("invalid-new-mcp").await.is_none());
 
         local.recordStartSuccess(id.clone(), vec![CachedToolInfo { name:"old-tool".into(), ..Default::default() }]).unwrap();
         let history = local.getServerStatus(&id).unwrap();
@@ -3211,7 +3233,7 @@ mod tests {
         let recovered = local.getServerStatus(&id).unwrap();
         assert!(recovered.errorMessage.is_none());
         assert_eq!(recovered.cachedTools, Some(vec![]));
-        local.setServerEnabled(&id, false).unwrap();
+        local.setServerEnabled(&id, false).await.unwrap();
         assert!(RuntimePackageManager::prepareMcpPackage(&manager, &id).await.unwrap_err().starts_with("MCP server is disabled:"));
     }
 
@@ -3228,7 +3250,7 @@ mod tests {
             operit_host_native_scheduler::NativeHostJavaScriptRuntimeHost::new(),
         ));
         for mode in [AiPermissionMode::ReadOnly, AiPermissionMode::WorkspaceWrite] {
-            let mut fixture = PipelineFixture::with_package_assets(Some(ASSETS));
+            let mut fixture = PipelineFixture::with_package_assets(Some(ASSETS)).await;
             let context = fixture.handler.getContext();
             operit_store::RuntimeStorageHost::setDefaultRuntimeStorageHost(context.runtimeStorageHost.unwrap());
             operit_store::RuntimeStorageHost::setDefaultRuntimeSqliteHost(context.runtimeSqliteHost.unwrap());
@@ -3236,7 +3258,7 @@ mod tests {
             let manager = fixture.handler.getOrCreatePackageManager();
             load_registry(&manager).await;
             let permissions = fixture.handler.getToolPermissionSystem();
-            permissions.saveAiPermissionMode(mode).unwrap();
+            permissions.saveAiPermissionMode(mode).await.unwrap();
             let approvals = Arc::new(AtomicUsize::new(0));
             let requested = approvals.clone();
             permissions.setAsyncPermissionRequester(move |_, _, _| {
@@ -3245,7 +3267,7 @@ mod tests {
             });
             crate::tools::ToolRegistration::registerPackageActivationTool(&mut fixture.handler);
             let manager = fixture.handler.getOrCreatePackageManager();
-            let enabled = manager.load_full().getEnabledPackageNames();
+            let enabled = manager.load_full().getEnabledPackageNames().await;
             assert!(!manager.load_full().isPackageActivated("clock_probe"));
             let result = fixture.handler.executeToolInvocation(
                 &ToolCall { name: "use_package".into(), parameters: BTreeMap::from_iter([
@@ -3256,9 +3278,9 @@ mod tests {
             assert!(result[0].success, "{:?}", result[0].error);
             assert_eq!(approvals.load(Ordering::SeqCst), 0);
             assert!(manager.load_full().isPackageActivated("clock_probe"));
-            assert_eq!(manager.load_full().getEnabledPackageNames(), enabled);
+            assert_eq!(manager.load_full().getEnabledPackageNames().await, enabled);
             assert!(fixture.handler.hasToolExecutor("clock_probe:get_current_date"));
-            assert_eq!(fixture.handler.toolDisplayDeclaration("clock_probe:get_current_date").unwrap().label["fr"], "Horloge");
+            assert_eq!(fixture.handler.toolDisplayDeclaration("clock_probe:get_current_date").await.unwrap().label["fr"], "Horloge");
             assert_eq!(fixture.handler.getToolVisibility("clock_probe:get_current_date"), Some(ToolRegistrationVisibility::PUBLIC));
 
             let mut requests = vec![ToolCall {
@@ -3328,7 +3350,7 @@ mod tests {
         operit_host_api::HostManager::setDefaultHostJavaScriptRuntimeHost(Arc::new(
             operit_host_native_scheduler::NativeHostJavaScriptRuntimeHost::new(),
         ));
-        let mut fixture = PipelineFixture::with_package_assets(Some(assets));
+        let mut fixture = PipelineFixture::with_package_assets(Some(assets)).await;
         fixture.handler.authenticatedExtensionOwner = None;
         fixture.handler.editState(|state| state.context.systemOperationHost = Some(Arc::new(LanguageHost)));
 
@@ -3416,7 +3438,7 @@ mod tests {
         operit_host_api::HostManager::setDefaultHostJavaScriptRuntimeHost(Arc::new(
             operit_host_native_scheduler::NativeHostJavaScriptRuntimeHost::new(),
         ));
-        let fixture = PipelineFixture::with_package_assets(Some(assets));
+        let fixture = PipelineFixture::with_package_assets(Some(assets)).await;
         let context = fixture.handler.getContext();
         setDefaultRuntimeStorageHost(context.runtimeStorageHost.clone().unwrap());
         setDefaultRuntimeSqliteHost(context.runtimeSqliteHost.clone().unwrap());
@@ -3524,7 +3546,7 @@ mod tests {
         operit_host_api::HostManager::setDefaultHostJavaScriptRuntimeHost(Arc::new(
             operit_host_native_scheduler::NativeHostJavaScriptRuntimeHost::new(),
         ));
-        let mut fixture = PipelineFixture::new();
+        let mut fixture = PipelineFixture::new().await;
         let native = ToolResultData::FileOperationData(FileOperationData {
             operation: "write".into(), path: "/a".into(), successful: true, details: "written".into(),
         });
@@ -3562,7 +3584,7 @@ mod tests {
         operit_host_api::HostManager::setDefaultHostJavaScriptRuntimeHost(Arc::new(
             operit_host_native_scheduler::NativeHostJavaScriptRuntimeHost::new(),
         ));
-        let mut fixture = PipelineFixture::new();
+        let mut fixture = PipelineFixture::new().await;
         fixture.handler.registerBuiltinTool(BuiltinToolName::GetTerminalSessionScreen, Box::new(FnToolExecutor {
             validate: Arc::new(|_| ToolValidationResult { valid: true, errorMessage: String::new() }),
             effect: ToolEffect::READ,
@@ -3577,7 +3599,7 @@ mod tests {
                 }
             }),
         }), ToolRegistrationVisibility::PUBLIC);
-        let engine = operit_js_bridge::javascript::JsEngine::JsEngine::new(Arc::new(fixture.handler.clone())).unwrap();
+        let engine = operit_js_bridge::javascript::JsEngine::JsEngine::new(Arc::new(fixture.handler.clone())).await.unwrap();
         let script = r#"
             exports.sweep = async function(params) {
                 for (let index = 0; index < 128; index++) {
@@ -3608,7 +3630,7 @@ mod tests {
     /// Proves AI admission remains active while the same executor is direct and hook-free for JS.
     #[tokio::test]
     async fn ai_and_js_share_executors_but_not_lifecycle_or_permissions() {
-        let mut fixture = PipelineFixture::new();
+        let mut fixture = PipelineFixture::new().await;
         let probe = Arc::new(SharedProbe::default());
         let hooks = Arc::new(LifecycleProbe::default());
         fixture.handler.registerSharedTool("pipeline_probe".into(), probe.clone(), ToolRegistrationVisibility::PUBLIC);
@@ -3636,7 +3658,7 @@ mod tests {
         assert_eq!(probe.calls.load(Ordering::SeqCst), 1);
         assert_eq!(approvals.load(Ordering::SeqCst), 1);
         assert!(hooks.take().is_empty());
-        fixture.handler.getToolPermissionSystem().saveAiPermissionMode(AiPermissionMode::Full).unwrap();
+        fixture.handler.getToolPermissionSystem().saveAiPermissionMode(AiPermissionMode::Full).await.unwrap();
         let request = probeRequest(payload);
         let allowed = fixture.handler.executeToolInvocation(
             &ToolCall { name: request.qualified_tool_name(), parameters: request.parameters },
@@ -3652,7 +3674,7 @@ mod tests {
     /// Neutral SDK identity survives native scheduling without exposing provider execution data.
     #[tokio::test]
     async fn sdk_caller_identity_uses_captured_native_turn() {
-        let fixture = PipelineFixture::new();
+        let fixture = PipelineFixture::new().await;
         let turn = ToolRuntimeContext {
             callerName: None,
             callerChatId: Some("summary-chat".into()), callerParticipantId: Some("opaque-participant".into()),
@@ -3674,7 +3696,7 @@ mod tests {
     /// A captured AI turn must not promote direct JS requests into AI admission.
     #[tokio::test]
     async fn js_tools_in_ai_turn_skip_all_lifecycle_and_permissions() {
-        let mut fixture = PipelineFixture::new();
+        let mut fixture = PipelineFixture::new().await;
         let hooks = Arc::new(LifecycleProbe::default());
         let probe = Arc::new(SharedProbe::default());
         fixture.handler.addToolHook(hooks.clone());
@@ -3706,7 +3728,7 @@ mod tests {
     /// Proves a pending shared pull cannot occupy the registry and prevent the same executor's close call.
     #[tokio::test]
     async fn shared_pull_does_not_block_close_through_the_same_registry() {
-        let mut fixture = PipelineFixture::new();
+        let mut fixture = PipelineFixture::new().await;
         fixture.handler.registerSharedTool("pipeline_probe".into(), Arc::new(SharedProbe::default()), ToolRegistrationVisibility::INTERNAL);
         let mut next = fixture.handler.execute_tool_call(probeRequest(json!({"op":"next"})));
         assert!(futures_util::poll!(&mut next).is_pending());
@@ -3718,7 +3740,7 @@ mod tests {
     /// Cancelling one direct invocation leaves other calls and the registration intact.
     #[tokio::test]
     async fn direct_cancellation_preserves_concurrent_calls_without_hooks() {
-        let mut fixture = PipelineFixture::new();
+        let mut fixture = PipelineFixture::new().await;
         let hooks = Arc::new(LifecycleProbe::default());
         fixture.handler.addToolHook(hooks.clone());
         fixture.handler.registerAsyncTool("pipeline_probe".into(), Box::new(AsyncFnToolExecutor {
@@ -3742,7 +3764,7 @@ mod tests {
     /// Proves re-registration during execution neither panics nor overwrites the replacement on release.
     #[tokio::test]
     async fn replacing_an_active_registration_preserves_each_instance() {
-        let mut fixture = PipelineFixture::new();
+        let mut fixture = PipelineFixture::new().await;
         fixture.handler.registerAsyncTool("pipeline_probe".into(), Box::new(AsyncFnToolExecutor {
             validate: Arc::new(|_| ToolValidationResult { valid: true, errorMessage: String::new() }),
             invoke: Arc::new(|_, _| Box::pin(std::future::pending())), effect: ToolEffect::WRITE,
@@ -3771,7 +3793,7 @@ mod tests {
     /// Removing a registration never republishes it when retained invocations are dropped.
     #[tokio::test]
     async fn unregistering_an_active_executor_does_not_resurrect_it() {
-        let mut fixture = PipelineFixture::new();
+        let mut fixture = PipelineFixture::new().await;
         fixture.handler.registerAsyncTool("pipeline_probe".into(), Box::new(AsyncFnToolExecutor {
             validate: Arc::new(|_| ToolValidationResult { valid: true, errorMessage: String::new() }),
             invoke: Arc::new(|_, _| Box::pin(std::future::pending())), effect: ToolEffect::WRITE,
@@ -3790,7 +3812,7 @@ mod tests {
     /// Requires repeated and distinct tool calls to overlap while preserving every caller's context.
     #[tokio::test]
     async fn direct_tools_support_many_concurrent_same_and_different_names() {
-        let mut fixture = PipelineFixture::new();
+        let mut fixture = PipelineFixture::new().await;
         let barrier = Arc::new(tokio::sync::Barrier::new(24));
         for name in ["pipeline_probe", "pipeline_other"] {
             let barrier = barrier.clone();
@@ -3834,7 +3856,7 @@ mod tests {
     /// Blocking Host work may overlap on independent scheduler workers without a tool-wide mutex.
     #[tokio::test]
     async fn synchronous_tools_support_repeated_concurrent_calls() {
-        let mut fixture = PipelineFixture::new();
+        let mut fixture = PipelineFixture::new().await;
         let entered = Arc::new((Mutex::new(0), std::sync::Condvar::new()));
         let concurrent = entered.clone();
         fixture.handler.registerTool("pipeline_probe".into(), Box::new(FnToolExecutor {
@@ -3851,13 +3873,16 @@ mod tests {
                     result: stringResultData(tool.parameters[0].value.clone()), error: None }
             }),
         }));
-        let runtime = tokio::runtime::Handle::current();
+        /// Runs each invocation on its own thread and current-thread runtime.
+        #[tokio::main(flavor = "current_thread")]
+        async fn execute(handler: AIToolHandler, index: usize) -> JsToolCallResult {
+            handler.execute_tool_call(probeRequest(json!({"index": index}))).await
+        }
         std::thread::scope(|scope| {
             let threads = (0..8).map(|index| {
                 let handler = fixture.handler.clone();
-                let runtime = runtime.clone();
                 scope.spawn(move || {
-                    let result = runtime.block_on(handler.execute_tool_call(probeRequest(json!({"index": index}))));
+                    let result = execute(handler, index);
                     assert!(result.success, "{:?}", result.error);
                     let JsToolCallResultData::Value(value) = result.data else { panic!("Expected value") };
                     assert_eq!(value, index.to_string());
@@ -3868,12 +3893,12 @@ mod tests {
     }
 
     /// Concurrent first callers must observe one fully initialized catalog, including after reset.
-    #[test]
-    fn concurrent_default_tool_registration_publishes_one_complete_catalog() {
+    #[tokio::test]
+    async fn concurrent_default_tool_registration_publishes_one_complete_catalog() {
         operit_host_api::HostManager::setDefaultHostJavaScriptRuntimeHost(Arc::new(
             operit_host_native_scheduler::NativeHostJavaScriptRuntimeHost::new(),
         ));
-        let mut fixture = PipelineFixture::with_package_assets(Some(&[]));
+        let mut fixture = PipelineFixture::with_package_assets(Some(&[])).await;
         fixture.handler.editState(|state| state.context.httpHost = Some(Arc::new(TransferTestHttp)));
         fixture.handler.reset();
         let catalogs = std::thread::scope(|scope| {
@@ -3895,7 +3920,7 @@ mod tests {
     /// Reproduces an editor waiting on a chat that recursively invokes the exact same tool.
     #[tokio::test]
     async fn direct_tool_can_await_nested_invocations_of_itself() {
-        let mut fixture = PipelineFixture::new();
+        let mut fixture = PipelineFixture::new().await;
         fixture.handler.registerAsyncTool("pipeline_probe".into(), Box::new(AsyncFnToolExecutor {
             validate: Arc::new(|_| ToolValidationResult { valid: true, errorMessage: String::new() }),
             effect: ToolEffect::READ,
@@ -3921,11 +3946,11 @@ mod tests {
     /// Starts repeated calls together and returns their results in call order.
     #[tokio::test]
     async fn ai_tool_batch_runs_repeated_calls_concurrently_and_returns_ordered_results() {
-        let mut fixture = PipelineFixture::new();
+        let mut fixture = PipelineFixture::new().await;
         let context = fixture.handler.getContext();
         operit_store::RuntimeStorageHost::setDefaultRuntimeStorageHost(context.runtimeStorageHost.unwrap());
         operit_store::RuntimeStorageHost::setDefaultRuntimeSqliteHost(context.runtimeSqliteHost.unwrap());
-        fixture.handler.getToolPermissionSystem().saveAiPermissionMode(AiPermissionMode::Full).unwrap();
+        fixture.handler.getToolPermissionSystem().saveAiPermissionMode(AiPermissionMode::Full).await.unwrap();
         let entered = Arc::new(Mutex::new(Vec::new()));
         let release = Arc::new(tokio::sync::Notify::new());
         let calls = entered.clone();
@@ -3966,11 +3991,11 @@ mod tests {
         operit_host_api::HostManager::setDefaultHostJavaScriptRuntimeHost(Arc::new(
             operit_host_native_scheduler::NativeHostJavaScriptRuntimeHost::new(),
         ));
-        let mut fixture = PipelineFixture::with_package_assets(Some(&[]));
+        let mut fixture = PipelineFixture::with_package_assets(Some(&[])).await;
         let context = fixture.handler.getContext();
         operit_store::RuntimeStorageHost::setDefaultRuntimeStorageHost(context.runtimeStorageHost.unwrap());
         operit_store::RuntimeStorageHost::setDefaultRuntimeSqliteHost(context.runtimeSqliteHost.unwrap());
-        fixture.handler.getToolPermissionSystem().saveAiPermissionMode(AiPermissionMode::Full).unwrap();
+        fixture.handler.getToolPermissionSystem().saveAiPermissionMode(AiPermissionMode::Full).await.unwrap();
         let packages = fixture.handler.getOrCreatePackageManager();
         load_registry(&packages).await;
         fixture.handler.registerBuiltinTool(BuiltinToolName::PackageWait,
@@ -4040,7 +4065,7 @@ mod tests {
         operit_host_api::HostManager::setDefaultHostJavaScriptRuntimeHost(Arc::new(
             operit_host_native_scheduler::NativeHostJavaScriptRuntimeHost::new(),
         ));
-        let mut fixture = PipelineFixture::new();
+        let mut fixture = PipelineFixture::new().await;
         fixture.handler.editState(|state| state.context.systemOperationHost = Some(Arc::new(LanguageHost)));
         let barrier = Arc::new(tokio::sync::Barrier::new(40));
         fixture.handler.registerAsyncTool("pipeline_probe".into(), Box::new(AsyncFnToolExecutor {
@@ -4056,7 +4081,7 @@ mod tests {
             }),
         }));
         let engine = fixture.handler.runtimeDependencies().js_execution_provider()
-            .create_execution_engine(fixture.handler.capture_tool_invocation_host()).unwrap();
+            .create_execution_engine(fixture.handler.capture_tool_invocation_host()).await.unwrap();
         let params = BTreeMap::from([("__operit_toolpkg_api_version".into(), json!("2.0.0"))]);
         let result = hostTimeout(10_000,
             engine.execute_script_function_owned(r#"
@@ -4103,18 +4128,18 @@ mod tests {
         operit_host_api::HostManager::setDefaultHostJavaScriptRuntimeHost(Arc::new(
             operit_host_native_scheduler::NativeHostJavaScriptRuntimeHost::new(),
         ));
-        let mut fixture = PipelineFixture::with_package_assets(Some(assets));
+        let mut fixture = PipelineFixture::with_package_assets(Some(assets)).await;
         fixture.handler.authenticatedExtensionOwner = None;
         fixture.handler.editState(|state| state.context.systemOperationHost = Some(Arc::new(LanguageHost)));
         let context = fixture.handler.getContext();
         operit_store::RuntimeStorageHost::setDefaultRuntimeStorageHost(context.runtimeStorageHost.unwrap());
         operit_store::RuntimeStorageHost::setDefaultRuntimeSqliteHost(context.runtimeSqliteHost.unwrap());
-        fixture.handler.getToolPermissionSystem().saveAiPermissionMode(AiPermissionMode::Full).unwrap();
+        fixture.handler.getToolPermissionSystem().saveAiPermissionMode(AiPermissionMode::Full).await.unwrap();
         let packages = fixture.handler.getOrCreatePackageManager();
         load_registry(&packages).await;
         {
             let registry = packages.load_full();
-            assert!(registry.isPackageEnabled("parallel_probe"), "{:?}", registry.getToolPkgLoadIssues());
+            assert!(registry.isPackageEnabled("parallel_probe").await, "{:?}", registry.getToolPkgLoadIssues());
         }
         fixture.handler.registerAsyncTool("parallel_probe:run".into(), Box::new(
             crate::tools::PackageToolExecutor::PackageToolExecutor::new("parallel_probe".into(), packages)));
@@ -4168,7 +4193,7 @@ mod tests {
     /// Proves captured hosts retain turn and hook state independently across a scheduler boundary.
     #[tokio::test]
     async fn captured_callers_share_executors_without_sharing_identity_or_snapshot() {
-        let mut fixture = PipelineFixture::new();
+        let mut fixture = PipelineFixture::new().await;
         let hooks = Arc::new(LifecycleProbe::default());
         fixture.handler.addToolHook(hooks.clone());
         fixture.handler.registerSharedTool("pipeline_probe".into(), Arc::new(SharedProbe::default()), ToolRegistrationVisibility::INTERNAL);
@@ -4207,7 +4232,7 @@ mod tests {
     async fn typed_registration_prepares_once_and_never_executes_before_permission() {
         static DECODED: AtomicUsize = AtomicUsize::new(0);
         static EXECUTED: AtomicUsize = AtomicUsize::new(0);
-        let mut fixture = PipelineFixture::new();
+        let mut fixture = PipelineFixture::new().await;
         let hooks = Arc::new(LifecycleProbe::default());
         fixture.handler.addToolHook(hooks.clone());
         fixture.handler.getToolPermissionSystem().setAsyncPermissionRequester(|_, _, _| async {
@@ -4235,7 +4260,7 @@ mod tests {
         let permissions = fixture.handler.getToolPermissionSystem();
         let mut decoded = 1;
         for mode in [AiPermissionMode::ReadOnly, AiPermissionMode::WorkspaceWrite] {
-            permissions.saveAiPermissionMode(mode).unwrap();
+            permissions.saveAiPermissionMode(mode).await.unwrap();
             permissions.clearAsyncPermissionRequester();
             let unavailable = fixture.handler.executeToolInvocation(&request,
                 ToolExecutionPolicy::Ai).await.unwrap();
@@ -4281,7 +4306,7 @@ mod tests {
     /// A Direct SDK call reaches the common executor validation without dispatching AI hooks.
     #[tokio::test]
     async fn sdk_builtin_tools_use_common_validation_without_ai_hooks() {
-        let mut fixture = PipelineFixture::new();
+        let mut fixture = PipelineFixture::new().await;
         let hooks = Arc::new(LifecycleProbe::default());
         fixture.handler.addToolHook(hooks.clone());
         fixture.handler.registerBuiltinTool(BuiltinToolName::TtsSetCurrentConfigId,
@@ -4304,13 +4329,13 @@ mod tests {
         operit_host_api::HostManager::setDefaultHostJavaScriptRuntimeHost(Arc::new(
             operit_host_native_scheduler::NativeHostJavaScriptRuntimeHost::new(),
         ));
-        let mut fixture = PipelineFixture::with_package_assets(Some(&[]));
+        let mut fixture = PipelineFixture::with_package_assets(Some(&[])).await;
         let context = fixture.handler.getContext();
         operit_store::RuntimeStorageHost::setDefaultRuntimeStorageHost(context.runtimeStorageHost.unwrap());
         operit_store::RuntimeStorageHost::setDefaultRuntimeSqliteHost(context.runtimeSqliteHost.unwrap());
         let packages = fixture.handler.getOrCreatePackageManager();
         load_registry(&packages).await;
-        fixture.handler.getToolPermissionSystem().saveAiPermissionMode(AiPermissionMode::Full).unwrap();
+        fixture.handler.getToolPermissionSystem().saveAiPermissionMode(AiPermissionMode::Full).await.unwrap();
         fixture.handler.registerBuiltinTool(BuiltinToolName::PackageWait,
             RegisteredToolExecutor::Shared(Arc::new(crate::PackageExecution::PackageWaitExecutor)),
             ToolRegistrationVisibility::PUBLIC);
@@ -4444,17 +4469,17 @@ mod tests {
         operit_host_api::HostManager::setDefaultHostJavaScriptRuntimeHost(Arc::new(
             operit_host_native_scheduler::NativeHostJavaScriptRuntimeHost::new(),
         ));
-        let mut fixture = PipelineFixture::with_package_assets(Some(ASSETS));
+        let mut fixture = PipelineFixture::with_package_assets(Some(ASSETS)).await;
         fixture.handler.editState(|state| state.context.systemOperationHost = Some(Arc::new(LanguageHost)));
         let context = fixture.handler.getContext();
         operit_store::RuntimeStorageHost::setDefaultRuntimeStorageHost(context.runtimeStorageHost.unwrap());
         operit_store::RuntimeStorageHost::setDefaultRuntimeSqliteHost(context.runtimeSqliteHost.unwrap());
-        fixture.handler.getToolPermissionSystem().saveAiPermissionMode(AiPermissionMode::Full).unwrap();
+        fixture.handler.getToolPermissionSystem().saveAiPermissionMode(AiPermissionMode::Full).await.unwrap();
         let packages = fixture.handler.getOrCreatePackageManager();
         load_registry(&packages).await;
         {
             let registry = packages.load_full();
-            assert!(registry.isPackageEnabled("execution_probe"));
+            assert!(registry.isPackageEnabled("execution_probe").await);
         }
         fixture.handler.registerAsyncTool("execution_probe:run".into(), Box::new(
             crate::tools::PackageToolExecutor::PackageToolExecutor::new("execution_probe".into(), packages)));
@@ -4525,7 +4550,7 @@ mod tests {
     /// Package proxy calls preserve typed JSON objects and legacy JSON text.
     #[tokio::test]
     async fn proxy_json_objects_and_legacy_text_resolve_to_identical_parameters() {
-        let fixture = PipelineFixture::new();
+        let fixture = PipelineFixture::new().await;
         let expected = json!({"content": "print(\"\\d+\")\n\n", "enabled": true, "nested": {"items": [1, null]}});
         for name in ["package_proxy"] {
             let turn = ToolRuntimeContext {
@@ -4554,7 +4579,7 @@ mod tests {
         operit_host_api::HostManager::setDefaultHostJavaScriptRuntimeHost(Arc::new(
             operit_host_native_scheduler::NativeHostJavaScriptRuntimeHost::new(),
         ));
-        let mut fixture = PipelineFixture::with_package_assets(Some(&[]));
+        let mut fixture = PipelineFixture::with_package_assets(Some(&[])).await;
         let context = fixture.handler.getContext();
         operit_store::RuntimeStorageHost::setDefaultRuntimeStorageHost(context.runtimeStorageHost.unwrap());
         operit_store::RuntimeStorageHost::setDefaultRuntimeSqliteHost(context.runtimeSqliteHost.unwrap());
@@ -4564,7 +4589,7 @@ mod tests {
         let probe = Arc::new(SharedProbe::default());
         fixture.handler.addToolHook(hooks.clone());
         fixture.handler.registerSharedTool("fixture:probe".into(), probe.clone(), ToolRegistrationVisibility::PUBLIC);
-        fixture.handler.getToolPermissionSystem().saveAiPermissionMode(AiPermissionMode::Full).unwrap();
+        fixture.handler.getToolPermissionSystem().saveAiPermissionMode(AiPermissionMode::Full).await.unwrap();
         let invalid = [
             (json!({"tool_name": "fixture:probe", "params": "command: git status", "timeoutMs": "120000"}), "Unexpected proxy parameter: timeoutMs"),
             (json!({"params": "{}"}), "Proxy tool_name must be text"),
@@ -4642,7 +4667,7 @@ mod tests {
         let malformed = format!("command: |-\n  {}", command);
         let corrected = json!({"command": command}).to_string();
         for name in ["package_proxy"] {
-            let mut fixture = PipelineFixture::new();
+            let mut fixture = PipelineFixture::new().await;
             let probe = Arc::new(SharedProbe::default());
             fixture.handler.registerSharedTool(
                 "pipeline:probe".into(), probe.clone(), ToolRegistrationVisibility::PUBLIC,

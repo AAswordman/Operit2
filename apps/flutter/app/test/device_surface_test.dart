@@ -459,7 +459,6 @@ void main() {
           );
           final b = await tester.startGesture(
             before.center + const Offset(0, 50),
-            pointer: 2,
           );
           await a.moveBy(const Offset(0, 14));
           await b.moveBy(const Offset(0, 14));
@@ -480,7 +479,6 @@ void main() {
         );
         final second = await tester.startGesture(
           before.center + const Offset(0, 50),
-          pointer: 2,
         );
         final step = vertical ? const Offset(0, 24) : const Offset(24, 0);
         for (var sample = 0; sample < 4; sample++) {
@@ -527,6 +525,35 @@ void main() {
         }
         expect(tester.getSize(video), layout);
         expect(presenter.builds, builds);
+        if (fixed) {
+          bridge.sink.items.clear();
+          for (var tap = 0; tap < 2; tap++) {
+            final left = await tester.startGesture(
+              before.center - const Offset(30, 0),
+            );
+            final right = await tester.startGesture(
+              before.center + const Offset(30, 0),
+            );
+            await left.up();
+            await right.up();
+            await tester.pump(const Duration(milliseconds: 80));
+            if (tap == 0) expect(_pointerEvents(bridge), isEmpty);
+          }
+          expect(_pointerEvents(bridge).map((e) => (e['phase'], e['button'])), [
+            ('down', 1),
+            ('up', 1),
+          ]);
+          bridge.sink.items.clear();
+          final hold = await tester.startGesture(before.center);
+          await tester.pump(const Duration(milliseconds: 600));
+          await hold.moveBy(const Offset(2, 1));
+          await hold.up();
+          await tester.pumpAndSettle();
+          expect(_pointerEvents(bridge).map((e) => (e['phase'], e['button'])), [
+            ('down', 1),
+            ('up', 1),
+          ]);
+        }
         if (fixed && !trackpad) {
           bridge.sink.items.clear();
           await tester.tapAt(before.center);

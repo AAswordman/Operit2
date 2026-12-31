@@ -148,7 +148,7 @@ async fn a2a_is_a_managed_package_with_resumable_tasks_and_market_ownership() {
             runtimeStorageHost:Some(storage.clone()),runtimeSqliteHost:Some(storage),httpHost:Some(http.clone()),
             hostJavaScriptRuntimeHost:Some(Arc::new(NativeHostJavaScriptRuntimeHost::new())),
             hostRuntimeTaskSchedulerHost:Some(Arc::new(NativeHostRuntimeTaskSchedulerHost::new())),..HostManager::default()
-        });
+        }).await;
         let proxy = LocalCoreProxy::new(application);
         let manifest = json!({"a2aAgents":{"research":{"url":"https://agent.test","headers":{"Authorization":"Bearer test"}}}});
         assert_eq!(app(&proxy,"importA2AConfig",json!({"configJson":manifest.to_string()})).await,json!(["research"]));

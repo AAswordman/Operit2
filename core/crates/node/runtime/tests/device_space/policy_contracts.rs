@@ -6,25 +6,25 @@ use operit_store::NetworkControlStore::NetworkControlIdentityAssignment;
 async fn policy_replay_converges_with_duplicate_reversed_and_rotated_delivery() {
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
-    let (owner, _) = approvalService("policy-owner");
+    let (owner, _) = approvalService("policy-owner").await;
     owner
         .networkControlStore
-        .admitMember("policy-member".into())
+        .admitMember("policy-member".into()).await
         .unwrap();
     owner
         .networkControlStore
         .setIdentity(NetworkControlIdentityAssignment {
             nodeId: "policy-member".into(),
             roleId: "admin".into(),
-        })
+        }).await
         .unwrap();
     owner
         .networkControlStore
-        .clearIdentity("policy-member".into())
+        .clearIdentity("policy-member".into()).await
         .unwrap();
     owner
         .networkControlStore
-        .removeMember("policy-member".into())
+        .removeMember("policy-member".into()).await
         .unwrap();
     let space = owner.spaceStore.space().unwrap();
     let expected = owner.networkControlStore.currentState().unwrap();
@@ -36,11 +36,11 @@ async fn policy_replay_converges_with_duplicate_reversed_and_rotated_delivery() 
             if reverse {
                 delivered.reverse();
             }
-            let (replica, _) = approvalService(&format!("policy-replica-{reverse}-{rotation}"));
+            let (replica, _) = approvalService(&format!("policy-replica-{reverse}-{rotation}")).await;
             for operation in delivered.iter().chain(delivered.iter()) {
                 replica
                     .networkControlStore
-                    .applySyncedOperation(operation)
+                    .applySyncedOperation(operation).await
                     .unwrap();
             }
             // Replay the received source policy, not the replica's unrelated
@@ -66,10 +66,10 @@ async fn policy_replay_converges_with_duplicate_reversed_and_rotated_delivery() 
 async fn forged_policy_issuer_never_grants_capability() {
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
-    let (owner, _) = approvalService("policy-provenance");
+    let (owner, _) = approvalService("policy-provenance").await;
     owner
         .networkControlStore
-        .admitMember("ordinary-member".into())
+        .admitMember("ordinary-member".into()).await
         .unwrap();
     let before = owner.networkControlStore.currentState().unwrap();
     let granted = owner
@@ -77,7 +77,7 @@ async fn forged_policy_issuer_never_grants_capability() {
         .setIdentity(NetworkControlIdentityAssignment {
             nodeId: "ordinary-member".into(),
             roleId: "admin".into(),
-        })
+        }).await
         .unwrap();
     let mut operations = owner.networkControlStore.currentSpaceOperations().unwrap();
     let forged = operations
@@ -97,11 +97,11 @@ async fn forged_policy_issuer_never_grants_capability() {
 async fn clearing_the_last_administrator_is_rejected_without_a_policy_write() {
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
-    let (owner, _) = approvalService("last-admin");
+    let (owner, _) = approvalService("last-admin").await;
     let before = owner.networkControlStore.currentSpaceOperations().unwrap();
     assert!(owner
         .networkControlStore
-        .clearIdentity(owner.localNodeId())
+        .clearIdentity(owner.localNodeId()).await
         .is_err());
     assert_eq!(
         owner.networkControlStore.currentSpaceOperations().unwrap(),
@@ -118,9 +118,9 @@ async fn clearing_the_last_administrator_is_rejected_without_a_policy_write() {
 async fn permission_revocation_invalidates_a_stale_reviewer_action() {
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
-    let pair = IndependentPair::new("reviewer-revoked");
-    let (other, _) = approvalService("reviewer-new-admin");
-    mergedChainFixture(&[&pair.b, &other]);
+    let pair = IndependentPair::new("reviewer-revoked").await;
+    let (other, _) = approvalService("reviewer-new-admin").await;
+    mergedChainFixture(&[&pair.b, &other]).await;
     pair.bPeer.link(&other);
     let otherPeer = ApprovalMeshPeer::new(other.localNodeId());
     otherPeer.link(&pair.b);
@@ -132,13 +132,13 @@ async fn permission_revocation_invalidates_a_stale_reviewer_action() {
         .setIdentity(NetworkControlIdentityAssignment {
             nodeId: other.localNodeId(),
             roleId: "admin".into(),
-        })
+        }).await
         .unwrap();
     let request = pair.request().await;
     pair.receiver.incomingDeviceSpaceJoins().await.unwrap();
     pair.b
         .networkControlStore
-        .clearIdentity(pair.b.localNodeId())
+        .clearIdentity(pair.b.localNodeId()).await
         .unwrap();
     let before = pair.b.networkControlStore.currentSpaceOperations().unwrap();
     assert!(pair
@@ -173,7 +173,7 @@ async fn permission_revocation_invalidates_a_stale_reviewer_action() {
 async fn review_admission_rejects_a_self_referential_space_before_the_log_append() {
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
-    let (owner, _) = approvalService("review-self");
+    let (owner, _) = approvalService("review-self").await;
     let spaceId = owner.spaceStore.space().unwrap().spaceId;
     let before = owner
         .networkControlStore
@@ -186,7 +186,7 @@ async fn review_admission_rejects_a_self_referential_space_before_the_log_append
             spaceId.clone(),
             std::collections::BTreeMap::from([("review-self-member".into(), "user".into())]),
             "self-review",
-        )
+        ).await
         .unwrap_err();
     assert!(error.contains("distinct source"), "unexpected error: {error}");
     // The malformed admission must never enter the synchronization log: one

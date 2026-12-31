@@ -34,17 +34,17 @@ pub async fn createAndGetDefaultWorkspace(
     projectType: Option<String>,
 ) -> Result<String, String> {
     let inventory = workspaceSyncStore(storage.clone()).inventory().await;
-    createTrackedWorkspace(&inventory, storage, chatId, projectType)
+    createTrackedWorkspace(&inventory, storage, chatId, projectType).await
 }
 
 /// Keep checking and creating a named area in the same inventory change.
-pub(crate) fn createTrackedWorkspace(
+pub(crate) async fn createTrackedWorkspace(
     inventory: &operit_store::WorkspaceFileSyncStore::WorkspaceInventory,
     storage: Arc<dyn RuntimeStorageHost>, chatId: String, projectType: Option<String>,
 ) -> Result<String, String> {
     inventory.trackPaths(&[getWorkspaceRelativePath(&chatId)], || {
         createDefaultWorkspace(storage, chatId, projectType)
-    })
+    }).await
 }
 
 /// Locate this runtime's managed inventory.
@@ -81,14 +81,14 @@ pub async fn createAndResetWorkspaceDirectory(
     let workspaceRelativePath = getWorkspaceRelativePath(&chatId);
     workspaceSyncStore(storage.clone()).inventory().await.trackPaths(&[&workspaceRelativePath], || storage
         .delete(&workspaceRelativePath, true)
-        .map_err(|error| error.to_string()))?;
+        .map_err(|error| error.to_string())).await?;
     VfsPath::workspacePath(&chatId)
 }
 
 /// Deletes app-owned folders and releases mounts unused by surviving workspaces.
 /// Mounted host directories are never passed to the filesystem delete operation.
 #[allow(non_snake_case)]
-pub(crate) fn deleteWorkspaceFiles(
+pub(crate) async fn deleteWorkspaceFiles(
     inventory: &operit_store::WorkspaceFileSyncStore::WorkspaceInventory,
     storage: Arc<dyn RuntimeStorageHost>,
     filesystem: &operit_vfs::VisualFileSystem::VisualFileSystem,
@@ -138,7 +138,7 @@ pub(crate) fn deleteWorkspaceFiles(
                 storage
                     .delete(&path, true)
                     .map_err(|error| error.to_string())
-            })?;
+            }).await?;
         }
     }
     for mount in mounts {

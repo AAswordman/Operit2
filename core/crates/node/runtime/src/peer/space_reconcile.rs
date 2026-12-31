@@ -177,9 +177,9 @@ fn peerProtocol(service: &dyn NodeSpaceContext, peer: &str) -> Option<u32> {
         .and_then(|records| records.get(peer).copied())
 }
 
-fn rememberPeerProtocol(service: &dyn NodeSpaceContext, peer: &str, version: u32) {
+async fn rememberPeerProtocol(service: &dyn NodeSpaceContext, peer: &str, version: u32) {
     let store = PeerStateStore::new(service.storage());
-    if store.putRecord(RECONCILE_CAPS_PATH, peer, &version).is_err() {
+    if store.putRecord(RECONCILE_CAPS_PATH, peer, &version).await.is_err() {
         operit_util::AppLogger::AppLogger::w("SpaceReconcile", &format!(
             "failed to remember protocol version {version} for {peer}"
         ));
@@ -193,11 +193,11 @@ fn rememberPeerProtocol(service: &dyn NodeSpaceContext, peer: &str, version: u32
 /// Operations outside the shared Space identity are refused outright, and a
 /// page that exceeds the receive ceilings is refused whole instead of being
 /// applied halfway: the merge must stay an idempotent prefix advance.
-fn mergePeerOperations(service: &dyn NodeSpaceContext, peer: &str, spaceId: &str,
+async fn mergePeerOperations(service: &dyn NodeSpaceContext, peer: &str, spaceId: &str,
     operations: &[SyncOperation]) -> Result<usize, String> {
     if operations.len() > MAX_RECONCILE_PAGE_OPS {
         if cfg!(feature = "full") && !service.isSpaceEndpoint() {
-            space_doctor::updateCounters(service, |counters| counters.oversizeOffersRefused += 1).ok();
+            space_doctor::updateCounters(service, |counters| counters.oversizeOffersRefused += 1).await.ok();
         }
         return Err(format!(
             "Reconciliation page of {} operations exceeds the {} operation ceiling",
@@ -215,7 +215,7 @@ fn mergePeerOperations(service: &dyn NodeSpaceContext, peer: &str, spaceId: &str
         if record.spaceId != spaceId {
             return Err("Reconciliation offered a command from another Space".into());
         }
-        service.networkControlStore().applySyncedOperation(operation)?;
+        service.networkControlStore().applySyncedOperation(operation).await?;
         applied += 1;
     }
     Ok(applied)
@@ -227,17 +227,17 @@ fn mergePeerOperations(service: &dyn NodeSpaceContext, peer: &str, spaceId: &str
 /// for v1 callers. The host never rewires its own membership because a network
 /// message said so: the converged policy is reported, and the local operator
 /// leaves explicitly when excluded.
-pub(crate) fn receive(service: &dyn NodeSpaceContext, peer: &str, request: CoreCallRequest) -> Result<CoreValue, String> {
+pub(crate) async fn receive(service: &dyn NodeSpaceContext, peer: &str, request: CoreCallRequest) -> Result<CoreValue, String> {
     let input: ReconciliationOffer = fromCoreValue(request.args).map_err(|e| e.to_string())?;
-    let current = service.spaceStore().initialize()?;
+    let current = service.spaceStore().initialize().await?;
     if input.spaceId != current.spaceId {
         return Err("Reconciliation requires the peer to advertise the same shared Space".into());
     }
-    let applied = mergePeerOperations(service, peer, &input.spaceId, &input.operations)?;
-    service.spaceStore().importDeviceProfiles(input.deviceProfiles)?;
+    let applied = mergePeerOperations(service, peer, &input.spaceId, &input.operations).await?;
+    service.spaceStore().importDeviceProfiles(input.deviceProfiles).await?;
     let merged = service.networkControlStore().currentSpaceOperations()?;
     let state = service.networkControlStore().currentState()?;
-    service.spaceStore().alignRemoteMemberRecord(peer.to_string(), state.memberNodeIds.contains(peer))?;
+    service.spaceStore().alignRemoteMemberRecord(peer.to_string(), state.memberNodeIds.contains(peer)).await?;
     operit_util::AppLogger::AppLogger::trace("SpaceReconcile", &format!(
         "shared Space reconciliation with {peer}: merged {applied} operations, members {}",
         state.memberNodeIds.len()
@@ -297,7 +297,7 @@ pub(crate) fn receive(service: &dyn NodeSpaceContext, peer: &str, request: CoreC
 /// idempotent prefix advance, so a round-budget abort is safe to resume.
 pub(crate) async fn reconcile(service: &dyn NodeSpaceContext, peer: &str) -> Result<SharedSpaceReconciliation, String> {
     paired(service, peer)?;
-    let current = service.spaceStore().initialize()?;
+    let current = service.spaceStore().initialize().await?;
     let knownV2 = peerProtocol(service, peer) == Some(RECONCILE_PROTOCOL_VERSION);
     let mut peerBudget = DEFAULT_RECONCILE_PAGE_BYTES;
     let mut havePeerIds: Option<Vec<String>> = None;
@@ -331,9 +331,9 @@ pub(crate) async fn reconcile(service: &dyn NodeSpaceContext, peer: &str) -> Res
             return Err("Reconciliation response belongs to another Space".into());
         }
         let peerV2 = outcome.protocolVersion == Some(RECONCILE_PROTOCOL_VERSION);
-        rememberPeerProtocol(service, peer, if peerV2 { RECONCILE_PROTOCOL_VERSION } else { 1 });
-        mergePeerOperations(service, peer, &current.spaceId, &outcome.operations)?;
-        service.spaceStore().importDeviceProfiles(outcome.deviceProfiles.clone())?;
+        rememberPeerProtocol(service, peer, if peerV2 { RECONCILE_PROTOCOL_VERSION } else { 1 }).await;
+        mergePeerOperations(service, peer, &current.spaceId, &outcome.operations).await?;
+        service.spaceStore().importDeviceProfiles(outcome.deviceProfiles.clone()).await?;
         if let Some(gap) = outcome.historyGap.filter(|gap| !gap.is_empty()) {
             operit_util::AppLogger::AppLogger::w("SpaceReconcile", &format!(
                 "peer {peer} cannot backfill origins below its export floors: {gap:?}"
@@ -365,9 +365,9 @@ pub(crate) async fn reconcile(service: &dyn NodeSpaceContext, peer: &str) -> Res
     let state = service.networkControlStore().currentState()?;
     let localIsMember = state.memberNodeIds.contains(&service.localNodeId());
     if localIsMember {
-        service.spaceStore().alignRemoteMemberRecord(peer.to_string(), state.memberNodeIds.contains(peer))?;
+        service.spaceStore().alignRemoteMemberRecord(peer.to_string(), state.memberNodeIds.contains(peer)).await?;
     } else {
-        space_join::leave(service)?;
+        space_join::leave(service).await?;
     }
     operit_util::AppLogger::AppLogger::trace("SpaceReconcile", &format!(
         "shared Space reconciliation with {peer}: members {}, localIsMember={localIsMember}, converged={converged} in {rounds} round(s)",
@@ -381,7 +381,7 @@ pub(crate) async fn reconcile(service: &dyn NodeSpaceContext, peer: &str) -> Res
             if !converged {
                 counters.reconcileIncomplete += 1;
             }
-        }).ok();
+        }).await.ok();
     }
     Ok(SharedSpaceReconciliation {
         spaceId: current.spaceId,

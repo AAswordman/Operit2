@@ -7,7 +7,7 @@ pub(super) struct ChatAttachmentTask {
     attachments: MutableStateFlow<Vec<AttachmentInfo>>,
     selectedChatId: StateFlow<Option<String>>,
     originChatId: Option<String>,
-    chatId: Result<String, String>,
+    history: ChatHistoryDelegate,
     toastEventFlow: MutableStateFlow<Option<ChatToastEvent>>,
 }
 
@@ -16,19 +16,13 @@ impl ChatAttachmentTask {
     pub(super) fn new(core: &mut ChatServiceCore) -> Self {
         let selectedChatId = core.chatHistoryDelegate.currentChatIdFlow();
         let originChatId = selectedChatId.value();
-        let chatId = originChatId.clone()
-            .ok_or_else(|| "File attachments require a selected chat".to_string())
-            .and_then(|chatId| {
-                core.chatHistoryDelegate.requireChatExists(&chatId)?;
-                Ok(chatId)
-            });
         Self {
             filesystem: core.filesystem.clone(),
             toolHandler: core.enhancedAiService.as_ref().map(|service| service.tool_handler.clone()),
             attachments: core.attachmentFlow(originChatId.clone()),
             selectedChatId,
             originChatId,
-            chatId,
+            history: core.chatHistoryDelegate.clone_for_core(),
             toastEventFlow: core.messageProcessingDelegate.toastEventFlow.clone(),
         }
     }
@@ -45,9 +39,11 @@ impl ChatAttachmentTask {
         self.toastEventFlow.set_value(Some(ChatToastEvent { chatId: self.originChatId.clone(), message }));
     }
 
-    /// Returns the real chat validated before any asynchronous attachment work started.
-    fn attachmentChatId(&self) -> Result<String, String> {
-        self.chatId.clone()
+    /// Resolves the captured chat before persistent attachment work starts.
+    async fn attachmentChatId(&self) -> Result<String, String> {
+        let chatId = self.originChatId.as_ref().ok_or("File attachments require a selected chat")?;
+        self.history.requireChatExists(chatId).await?;
+        Ok(chatId.clone())
     }
 
     /// Applies one completion to the live list, never to a pre-await attachment snapshot.
@@ -124,7 +120,7 @@ impl ChatAttachmentTask {
             return;
         }
 
-        match self.createAttachmentInfo(filePath) {
+        match self.createAttachmentInfo(filePath).await {
             Ok(attachmentInfo) => {
                 let fileName = attachmentInfo.fileName.clone();
                 self.completeAttachment(attachmentInfo, false, format!("已添加附件: {fileName}"));
@@ -186,7 +182,7 @@ impl ChatAttachmentTask {
             self.showToast("添加粘贴图片失败: 图片大小不一致".to_string());
             return;
         }
-        let chatId = match self.attachmentChatId() {
+        let chatId = match self.attachmentChatId().await {
             Ok(value) => value,
             Err(message) => {
                 self.showToast(message);
@@ -386,6 +382,7 @@ impl ChatAttachmentTask {
         isSkillPackage =
             SkillRepository::getInstance(&toolHandler.getContext(), toolHandler.runtimeSupport())
                 .getAiVisibleSkillPackages()
+                .await
                 .contains_key(packageName);
 
         if !isStandardPackage && !isSkillPackage && !isMcpPackage {
@@ -397,9 +394,7 @@ impl ChatAttachmentTask {
             let enabled = operit_tools::tools::packTool::RuntimePackageManager::RuntimePackageManager::edit(&packageManager, |owner| owner.enablePackage(packageName)).await;
             enabled.await;
         }
-        let packageContent = {
-            operit_tools::tools::packTool::RuntimePackageManager::RuntimePackageManager::edit(&packageManager, |owner| owner.usePackage(packageName)).await
-        };
+        let packageContent = packageManager.load_full().usePackage(packageName).await;
         if isPackageAttachmentError(packageName, &packageContent) {
             self.showToast(format!("添加包失败: {packageName}"));
             return;
@@ -424,9 +419,9 @@ impl ChatAttachmentTask {
         if normalizedRelativePath.is_empty() {
             return Err("无法添加工作区引用: 路径为空".to_string());
         }
-        let chatId = self.attachmentChatId()?;
+        let chatId = self.attachmentChatId().await?;
         let handler = self.runtimeToolHandler();
-        let service = crate::services::WorkspaceService::WorkspaceService::new(&handler.getContext(), handler.clone());
+        let service = crate::services::WorkspaceService::WorkspaceService::new(&handler.getContext(), handler.clone()).await;
         let (mimeType, content) = service.workspaceMentionContent(&chatId, &normalizedRelativePath).await?;
         let attachmentInfo = AttachmentInfo {
             vfsPath: None,
@@ -443,10 +438,10 @@ impl ChatAttachmentTask {
 
     /// Copies a selected file into its chat-owned attachment directory.
     #[allow(non_snake_case)]
-    fn createAttachmentInfo(&self, filePath: &str) -> Result<AttachmentInfo, String> {
-        let chatId = self.attachmentChatId()?;
+    async fn createAttachmentInfo(&self, filePath: &str) -> Result<AttachmentInfo, String> {
+        let chatId = self.attachmentChatId().await?;
         let source = resolveAttachmentPath(filePath)?.to_string_lossy().into_owned();
         let context = self.toolHandler.as_ref().ok_or("Chat runtime is not ready for file attachments")?.getContext();
-        crate::services::AttachmentTransferManager::AttachmentTransferManager::getInstance(&context)?.importNativeAttachment(chatId, source)
+        crate::services::AttachmentTransferManager::AttachmentTransferManager::getInstance(&context)?.importNativeAttachment(chatId, source).await
     }
 }

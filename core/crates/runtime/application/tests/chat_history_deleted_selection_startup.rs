@@ -47,8 +47,8 @@ impl HostRuntimeTaskSchedulerHost for StartupScheduler {
 }
 
 /// Clears stale local selections at startup and restores existing conversations.
-#[test]
-fn missing_selected_chat_is_cleared_at_startup() {
+#[tokio::test]
+async fn missing_selected_chat_is_cleared_at_startup() {
     let root = std::env::temp_dir().join(format!("operit-deleted-selection-{}", uuid::Uuid::new_v4()));
     let runtimeRoot = root.join("runtime");
     let workspaceRoot = root.join("workspaces");
@@ -61,19 +61,19 @@ fn missing_selected_chat_is_cleared_at_startup() {
     let paths = RuntimeStorePaths::default();
     let preferenceKey = paths.runtime_storage_key(&paths.current_chat_id_preferences_path()).unwrap();
     let preferencePath = runtimeRoot.join(preferenceKey.strip_prefix("runtime/").unwrap());
-    let database = AppDatabase::getDatabaseWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost(), paths.clone()).unwrap();
-    database.chatDao().insertChat(ChatEntity::new("deleted-chat".into(), "Old selection".into(), 1)).unwrap();
-    database.chatDao().insertChat(ChatEntity::new("live-chat".into(), "Keep this".into(), 2)).unwrap();
-    let sync = SqlChatSyncStore::newWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(), paths.clone(), &database).unwrap();
-    assert!(sync.deleteChat("deleted-chat").unwrap());
+    let database = AppDatabase::getDatabaseWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost(), paths.clone()).await.unwrap();
+    database.chatDao().insertChat(ChatEntity::new("deleted-chat".into(), "Old selection".into(), 1)).await.unwrap();
+    database.chatDao().insertChat(ChatEntity::new("live-chat".into(), "Keep this".into(), 2)).await.unwrap();
+    let sync = SqlChatSyncStore::newWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(), paths.clone(), &database).await.unwrap();
+    assert!(sync.deleteChat("deleted-chat").await.unwrap());
     // The fresh database already has the part columns introduced after v28.
     for table in ["message_parts", "sync_sql_message_part_rows"] {
         for column in ["argumentsJson", "providerDataJson", "incomplete"] {
-            database.store().executeBatch(&format!("ALTER TABLE {table} DROP COLUMN {column}")).unwrap();
+            database.store().executeBatch(&format!("ALTER TABLE {table} DROP COLUMN {column}")).await.unwrap();
         }
     }
     // Recreate the exact pre-fix inconsistency: a retained deletion plus its resurrected business row.
-    database.store().executeBatch("INSERT INTO chats(id,title,createdAt,updatedAt) VALUES('deleted-chat','Legacy resurrection',1,1); DROP INDEX index_sync_sql_deletions_chat_lifecycle; PRAGMA user_version=28;").unwrap();
+    database.store().executeBatch("INSERT INTO chats(id,title,createdAt,updatedAt) VALUES('deleted-chat','Legacy resurrection',1,1); DROP INDEX index_sync_sql_deletions_chat_lifecycle; PRAGMA user_version=28;").await.unwrap();
     drop(sync);
     drop(database);
     AppDatabase::closeDatabase();
@@ -84,47 +84,47 @@ fn missing_selected_chat_is_cleared_at_startup() {
     preferences.edit(|values| {
         values.set(&currentKey, "deleted-chat".to_string());
         values.set(&untouchedKey, "keep-setting".to_string());
-    }).unwrap();
+    }).await.unwrap();
 
     let journal = operit_store::SyncOperationStore::SyncOperationStore::new(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(), operit_store::RuntimeStorageHost::runtimeStoragePath(&paths.clone().sync_dir()));
-    let selectionHistory = || journal.preferenceHistory().unwrap().into_iter()
+    let selectionHistory = async || journal.preferenceHistory().await.unwrap().into_iter()
         .filter(|operation| operation.payload["storagePath"] == operit_util::RuntimeStorageLayout::CURRENT_CHAT_ID_PREFERENCES_PATH)
         .collect::<Vec<_>>();
-    let originalSelectionHistory = selectionHistory();
+    let originalSelectionHistory = selectionHistory().await;
 
-    let mut delegate = ChatHistoryDelegate::withManager(ChatSelectionMode::FOLLOW_GLOBAL, operit_store::repository::ChatHistoryManager::ChatHistoryManager::getInstanceWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(), operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost(), operit_store::RuntimeStorePaths::RuntimeStorePaths::default()).unwrap());
-    delegate.initialize().unwrap();
+    let mut delegate = ChatHistoryDelegate::withManager(ChatSelectionMode::FOLLOW_GLOBAL, operit_store::repository::ChatHistoryManager::ChatHistoryManager::getInstanceWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(), operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost(), operit_store::RuntimeStorePaths::RuntimeStorePaths::default()).await.unwrap());
+    delegate.initialize().await.unwrap();
     assert!(delegate.isInitialized);
     assert!(delegate.currentChatIdFlow.value().is_none());
-    assert!(delegate.currentChatMessagesSnapshot().is_empty());
+    assert!(delegate.currentChatMessagesSnapshot().await.is_empty());
     assert!(delegate.chatHistoryManager.currentChatIdFlow().unwrap().is_none());
-    assert!(delegate.chatHistoryManager.chatIsDeleted("deleted-chat").unwrap());
-    assert!(!delegate.chatHistoryManager.chatExists("deleted-chat".into()).unwrap());
-    assert!(delegate.chatHistoryManager.chatExists("live-chat".into()).unwrap());
-    assert_eq!(AppDatabase::getDatabaseWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost(), paths.clone()).unwrap().store().getUserVersion().unwrap(), DATABASE_VERSION);
+    assert!(delegate.chatHistoryManager.chatIsDeleted("deleted-chat").await.unwrap());
+    assert!(!delegate.chatHistoryManager.chatExists("deleted-chat".into()).await.unwrap());
+    assert!(delegate.chatHistoryManager.chatExists("live-chat".into()).await.unwrap());
+    assert_eq!(AppDatabase::getDatabaseWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost(), paths.clone()).await.unwrap().store().getUserVersion().await.unwrap(), DATABASE_VERSION);
     assert_eq!(preferences.dataFlow().first().unwrap().get(&untouchedKey), Some(&serde_json::json!("keep-setting")));
-    assert_eq!(selectionHistory(), originalSelectionHistory);
+    assert_eq!(selectionHistory().await, originalSelectionHistory);
     let clearedBytes = fs::read(&preferencePath).unwrap();
-    let mut restarted = ChatHistoryDelegate::withManager(ChatSelectionMode::FOLLOW_GLOBAL, operit_store::repository::ChatHistoryManager::ChatHistoryManager::getInstanceWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(), operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost(), operit_store::RuntimeStorePaths::RuntimeStorePaths::default()).unwrap());
-    restarted.initialize().unwrap();
+    let mut restarted = ChatHistoryDelegate::withManager(ChatSelectionMode::FOLLOW_GLOBAL, operit_store::repository::ChatHistoryManager::ChatHistoryManager::getInstanceWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(), operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost(), operit_store::RuntimeStorePaths::RuntimeStorePaths::default()).await.unwrap());
+    restarted.initialize().await.unwrap();
     assert_eq!(fs::read(&preferencePath).unwrap(), clearedBytes);
 
-    delegate.chatHistoryManager.setCurrentChatId("unknown-chat".into()).unwrap();
-    let mut invalid = ChatHistoryDelegate::withManager(ChatSelectionMode::FOLLOW_GLOBAL, operit_store::repository::ChatHistoryManager::ChatHistoryManager::getInstanceWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(), operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost(), operit_store::RuntimeStorePaths::RuntimeStorePaths::default()).unwrap());
-    invalid.initialize().unwrap();
+    delegate.chatHistoryManager.setCurrentChatId("unknown-chat".into()).await.unwrap();
+    let mut invalid = ChatHistoryDelegate::withManager(ChatSelectionMode::FOLLOW_GLOBAL, operit_store::repository::ChatHistoryManager::ChatHistoryManager::getInstanceWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(), operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost(), operit_store::RuntimeStorePaths::RuntimeStorePaths::default()).await.unwrap());
+    invalid.initialize().await.unwrap();
     assert!(invalid.isInitialized);
     assert!(invalid.chatHistoryManager.currentChatIdFlow().unwrap().is_none());
 
-    delegate.chatHistoryManager.setCurrentChatId("live-chat".into()).unwrap();
+    delegate.chatHistoryManager.setCurrentChatId("live-chat".into()).await.unwrap();
     let validBytes = fs::read(&preferencePath).unwrap();
-    let mut valid = ChatHistoryDelegate::withManager(ChatSelectionMode::FOLLOW_GLOBAL, operit_store::repository::ChatHistoryManager::ChatHistoryManager::getInstanceWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(), operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost(), operit_store::RuntimeStorePaths::RuntimeStorePaths::default()).unwrap());
-    valid.initialize().unwrap();
+    let mut valid = ChatHistoryDelegate::withManager(ChatSelectionMode::FOLLOW_GLOBAL, operit_store::repository::ChatHistoryManager::ChatHistoryManager::getInstanceWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(), operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost(), operit_store::RuntimeStorePaths::RuntimeStorePaths::default()).await.unwrap());
+    valid.initialize().await.unwrap();
     assert_eq!(valid.currentChatIdFlow.value().as_deref(), Some("live-chat"));
-    let database = AppDatabase::getDatabaseWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost(), paths).unwrap();
-    database.chatDao().insertChat(ChatEntity::new("unreadable-chat".into(), "Unreadable history".into(), 3)).unwrap();
-    valid.chatHistoryManager.addMessage("unreadable-chat".into(), ChatMessage::new_with_markdown("ai".into(), "reply".into())).unwrap();
-    database.store().executeBatch("UPDATE message_parts SET kind = 'unrecognized' WHERE chatId = 'unreadable-chat'").unwrap();
-    assert!(valid.openChatHistory("unreadable-chat".into(), true).is_err());
+    let database = AppDatabase::getDatabaseWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost(), paths).await.unwrap();
+    database.chatDao().insertChat(ChatEntity::new("unreadable-chat".into(), "Unreadable history".into(), 3)).await.unwrap();
+    valid.chatHistoryManager.addMessage("unreadable-chat".into(), ChatMessage::new_with_markdown("ai".into(), "reply".into())).await.unwrap();
+    database.store().executeBatch("UPDATE message_parts SET kind = 'unrecognized' WHERE chatId = 'unreadable-chat'").await.unwrap();
+    assert!(valid.openChatHistory("unreadable-chat".into(), true).await.is_err());
     assert_eq!(valid.currentChatIdFlow.value().as_deref(), Some("live-chat"));
     assert_eq!(fs::read(&preferencePath).unwrap(), validBytes);
 }

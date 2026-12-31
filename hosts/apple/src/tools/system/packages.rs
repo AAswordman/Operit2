@@ -85,7 +85,7 @@ fn resolve(name: &str) -> HostResult<PathBuf> {
     if matches.len() == 1 {
         return Ok(matches[0].clone());
     }
-    Err(HostError::new("Application missing or name is ambiguous. Pass a bundle ID returned by list_installed_apps."))
+    Err(HostError::new("UI_APP_NOT_FOUND: Application missing or name is ambiguous. Pass a bundle ID returned by list_installed_apps."))
 }
 pub(super) fn start(name: &str) -> HostResult<AppOperationData> {
     let path = resolve(name)?;

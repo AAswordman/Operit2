@@ -11,6 +11,7 @@ use operit_model::ModelConfigData::{
 use operit_providers::chat::llmprovider::AIService::{AIService, AiServiceError};
 use operit_providers::chat::llmprovider::ApiKeyProvider::ApiKeyOutcome;
 use operit_providers::chat::llmprovider::ToolPkgJsAiProviderService::ToolPkgJsAiProviderService;
+use operit_providers::runtime_support::ProviderRuntimeSupportFuture;
 use operit_providers::runtime_support::{
     ChatConfigurationRequest, ChatConfigurationResult, ProviderFunctionModelBinding,
     ProviderMessageTiming, ProviderPackageInfo, ProviderRuntimeContext, ProviderRuntimeSupport,
@@ -67,14 +68,16 @@ impl HookSupport {
 }
 
 impl ProviderRuntimeSupport for HookSupport {
-    fn updateTokensForProviderModel(
-        &self,
-        _providerModel: &str,
+    fn updateTokensForProviderModel<'a>(
+        &'a self,
+        _providerModel: &'a str,
         _inputTokens: i64,
         _outputTokens: i64,
         _cachedInputTokens: i64,
-    ) -> Result<(), String> {
-        Ok(())
+    ) -> ProviderRuntimeSupportFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            Ok(())
+        })
     }
 
     fn disableUserPreferenceDescription(&self) -> Result<bool, String> {
@@ -94,57 +97,71 @@ impl ProviderRuntimeSupport for HookSupport {
         Box::pin(async { Err("cancel fixture does not invoke chat plugins".to_string()) })
     }
 
-    fn aiVisibleSkillPackages(&self) -> Result<Vec<ProviderPackageInfo>, String> {
-        Ok(Vec::new())
+    fn aiVisibleSkillPackages(&self) -> ProviderRuntimeSupportFuture<'_, Result<Vec<ProviderPackageInfo>, String>> {
+        Box::pin(async { Ok(Vec::new()) })
     }
 
     fn modelBindingForFunction(
         &self,
         _functionType: FunctionType,
-    ) -> Result<ProviderFunctionModelBinding, String> {
-        Err("cancel fixture does not expose model bindings".to_string())
+    ) -> ProviderRuntimeSupportFuture<'_, Result<ProviderFunctionModelBinding, String>> {
+        Box::pin(async move {
+            Err("cancel fixture does not expose model bindings".to_string())
+        })
     }
 
     /// Rejects model lookup because this fixture invokes a provider directly.
-    fn modelBindingForChat(
-        &self,
-        _chatId: Option<&str>,
+    fn modelBindingForChat<'a>(
+        &'a self,
+        _chatId: Option<&'a str>,
         _functionType: FunctionType,
-    ) -> Result<ProviderFunctionModelBinding, String> {
-        Err("cancel fixture does not expose chat model bindings".to_string())
+    ) -> ProviderRuntimeSupportFuture<'a, Result<ProviderFunctionModelBinding, String>> {
+        Box::pin(async move {
+            Err("cancel fixture does not expose chat model bindings".to_string())
+        })
     }
 
-    fn resolvedModelConfig(
-        &self,
-        _providerId: &str,
-        _modelId: &str,
-    ) -> Result<ResolvedModelConfig, String> {
-        Err("cancel fixture does not expose model configuration".to_string())
+    fn resolvedModelConfig<'a>(
+        &'a self,
+        _providerId: &'a str,
+        _modelId: &'a str,
+    ) -> ProviderRuntimeSupportFuture<'a, Result<ResolvedModelConfig, String>> {
+        Box::pin(async move {
+            Err("cancel fixture does not expose model configuration".to_string())
+        })
     }
 
     fn modelCapabilitiesForFunction(
         &self,
         _functionType: FunctionType,
-    ) -> Result<Option<ModelCapabilities>, String> {
-        Ok(None)
+    ) -> ProviderRuntimeSupportFuture<'_, Result<Option<ModelCapabilities>, String>> {
+        Box::pin(async move {
+            Ok(None)
+        })
     }
 
-    fn providerProfile(&self, _providerId: &str) -> Result<ProviderProfile, String> {
-        Err("cancel fixture does not expose provider profiles".to_string())
+    fn providerProfile<'a>(&'a self, _providerId: &'a str) -> ProviderRuntimeSupportFuture<'a, Result<ProviderProfile, String>> {
+        Box::pin(async move {
+            Err("cancel fixture does not expose provider profiles".to_string())
+        })
     }
 
-    fn reserveProviderApiKey(&self, _providerId: &str) -> Result<String, String> {
-        Err("cancel fixture does not expose API key pools".to_string())
+    fn reserveProviderApiKey<'a>(&'a self, _providerId: &'a str) -> ProviderRuntimeSupportFuture<'a, Result<String, String>> {
+        Box::pin(async move {
+            Err("cancel fixture does not expose API key pools".to_string())
+        })
     }
 
-    fn reportProviderApiKey(
-        &self,
-        _: &str,
-        _: &str,
+    fn reportProviderApiKey<'a>(
+        &'a self,
+        _: &'a str,
+        _: &'a str,
         _: i64,
         _: ApiKeyOutcome,
-    ) -> Result<(), String> {
-        Err("cancel fixture does not expose API key pools".to_string())
+    ) -> ProviderRuntimeSupportFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            Err("cancel fixture does not expose API key pools".to_string())
+        })
     }
 
     fn toolPkgProviderCredential(

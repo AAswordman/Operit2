@@ -246,6 +246,8 @@ test('standalone rendering initializes platform libraries and uses public displa
 });
 
 test('ordinary launch and window selection share the existing public abstraction', () => {
+  const packages = source(android + 'AndroidPackageOperations.kt');
+  assert.match(packages, /NameNotFoundException[\s\S]*installed but disabled[\s\S]*no available launcher activity/);
   assert.match(source(android + 'AndroidPackageOperations.kt'), /uiAutomation\.launch\(component\.flattenToString\(\)\)/);
   const host = source(android + 'AndroidUiAutomation.kt');
   assert.match(host, /uiServer\.launch\(component\)/);
@@ -273,6 +275,9 @@ test('ordinary launch and window selection share the existing public abstraction
 test('Android automation targets the display without restoring or gating its minimized preview', () => {
   const host = source(android + 'AndroidUiAutomation.kt');
   const route = host.slice(host.indexOf('val virtual = hosted.values.singleOrNull'), host.indexOf('val result = readProviderResponse(JSONObject().put("operation", operation)'));
+  assert.match(route, /if \(virtual != null\) \{\s*(?:\/\/[^\n]+\s*)?if \(operation == "focus_window"\) \{\s*selectedWindowId = checkNotNull\(targetId\)\s*return@synchronized JSONObject\(\)/);
+  assert.match(host, /maxByOrNull \{ it.getInt\("applicationLayer"\) \}[\s\S]*overlay\.put\("packageName", pkg\)\.put\("title"/);
+  assert.match(host, /window.remove\("applicationLayer"\)/);
   assert.match(route, /parameters\.put\("display_id", displayId\)/);
   assert.doesNotMatch(route, /isMinimized|uiServer\.control\("focus"/);
   const main = source(payload + 'src/main/java/app/operit/uiserver/UiServerMain.java');
@@ -305,13 +310,15 @@ test('one page read waits only for a live virtual display to publish its next ro
   assert.match(read, /hosted = id == null && display != Display\.DEFAULT_DISPLAY/);
   assert.match(read, /hosted && screen == null/);
   assert.match(read, /root\.getBoundsInScreen\(bounds\)/);
-  assert.match(read, /metrics\.widthPixels, metrics\.heightPixels\)\.contains\(bounds\)/);
+  assert.match(read, /!viewport\.contains\(bounds\) && !bounds\.contains\(viewport\)/);
+  assert.match(read, /if \(timedOut\).*did not settle/);
+  assert.match(read, /has no UI tree/);
   assert.match(read, /Build\.VERSION\.SDK_INT >= 34\) semantic\(\)\.clearCache\(\)/);
   assert.ok(read.indexOf('contains(bounds)') < read.indexOf('node(root, target.origin)'));
   assert.match(read, /selectWindow\(windows, id, display\)/);
   assert.match(read, /window\.getRoot\(\)/);
   assert.equal(read.match(/windows\(\)/g)?.length, 1);
-  assert.equal(read.match(/if \(hosted\) return null/g)?.length, 2);
+  assert.equal(read.match(/if \(hosted && !timedOut\) return null/g)?.length, 2);
   assert.match(main, /"get_page_info"\.equals\(request\.optString\("operation"\)\)/);
   const pending = main.slice(main.indexOf('private void schedulePage('), main.indexOf('private void automationResponse('));
   assert.match(pending, /SystemClock\.uptimeMillis\(\) >= deadline/);
@@ -412,4 +419,16 @@ test('authorized physical display video reaches the GPU through shell without pr
   assert.match(shell, /current\.display != source\.target\.display \|\| !current\.bounds\.equals\(source\.target\.bounds\)/);
   const main = source(payload + 'src/main/java/app/operit/uiserver/UiServerMain.java');
   assert.match(main, /automation\.closeVideoSurfaces\(\)/);
+});
+
+
+test('selection validates identity without focusing arbitrary controls and guards display input', () => {
+  const shell = source(payload + 'src/main/java/app/operit/uiserver/ShellUiAutomation.java');
+  const service = source('tools/apps/builtin/android-accessibility/src/main/kotlin/app/operit/accessibility/UiAccessibilityService.kt');
+  assert.match(shell, /Target target = target\(parameters\);[\s\S]*case "focus_window": break;/);
+  assert.doesNotMatch(shell, /focusNode\(/);
+  assert.match(shell, /target.id != null && !target.focused/);
+  assert.match(service, /"focus_window" -> withWindow\(windowId, displayId\)/);
+  for (const src of [shell,service]) assert.match(src, /visible.contains/);
+  assert.match(shell, /failure != null && !stopping\) capture\(request, worker, null, complete\)/);
 });

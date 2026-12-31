@@ -218,14 +218,18 @@ async fn public_speech_uses_selected_provider_overrides_and_all_generated_segmen
     context.runtimeStorageHost = Some(storage);
     context.hostRuntimeTaskSchedulerHost = Some(scheduler.clone());
     context.ttsPlaybackHost = Some(playback_host.clone());
-    let holder = Arc::new(tokio::sync::Mutex::new(ChatRuntimeHolder::new(Arc::new(
-        context.vfs().unwrap(),
-    ), operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(), operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost())));
+    let holder = ChatRuntimeHolder::new(
+        Arc::new(context.vfs().unwrap()),
+        operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(),
+        operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost(),
+    )
+    .await;
+    let holder = Arc::new(tokio::sync::Mutex::new(holder));
     let support = ToolRuntimeSupportService::create(context.clone(), holder);
     let controls = TtsPlaybackService::getInstance(&context).unwrap();
     let manager = TtsConfigManager::newWithStorage(operit_store::RuntimeStorePaths::RuntimeStorePaths::default(), operit_store::RuntimeStorageHost::defaultRuntimeStorageHost());
-    let http_config = manager.createTtsConfig(config("HTTP_TTS")).unwrap();
-    manager.setCurrentTtsConfigId(&http_config.id).unwrap();
+    let http_config = manager.createTtsConfig(config("HTTP_TTS")).await.unwrap();
+    manager.setCurrentTtsConfigId(&http_config.id).await.unwrap();
 
     let mut utterance = request("Hello from a plugin");
     utterance.speed = Some(1.25);
@@ -244,7 +248,7 @@ async fn public_speech_uses_selected_provider_overrides_and_all_generated_segmen
     controls.stopSpeech().await.unwrap();
 
     // Explicit system voices share the public entry point without changing the current selection.
-    let system_config = manager.createTtsConfig(config("SYSTEM_TTS")).unwrap();
+    let system_config = manager.createTtsConfig(config("SYSTEM_TTS")).await.unwrap();
     let mut utterance = request("System voice");
     utterance.configId = Some(system_config.id);
     utterance.speed = Some(1.1);

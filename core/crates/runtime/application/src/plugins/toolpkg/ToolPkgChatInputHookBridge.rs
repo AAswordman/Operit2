@@ -85,12 +85,12 @@ impl ToolPkgChatInputHookBridge {
         let (budget, toolsEnabled) = match context.eventName.as_str() {
             CHAT_INPUT_EVENT_SUBMIT_REQUESTED => {
                 let seconds = ApiPreferences::withStorage(manager.storageHost())
-                    .getToolPkgPreHookTimeoutSeconds()
+                    .getToolPkgPreHookTimeoutSeconds().await
                     .map_err(|error| {
                         format!("Chat input timeout preference read failed: {error}")
                     })?;
                 let mode = runtime.tool_handler().getToolPermissionSystem()
-                    .getAiPermissionMode().map_err(|error| error.to_string())?;
+                    .getAiPermissionMode().await.map_err(|error| error.to_string())?;
                 (Some(ToolPkgPreHookTimeout::fromSeconds(seconds)), Some(mode != AiPermissionMode::Disabled))
             }
             _ => (None, None),

@@ -75,6 +75,7 @@ class LocalRuntimeStorageConfig {
     required this.activeIdentityId,
     required this.updatedAt,
     this.chatBackupDirectories = const {},
+    this.chatBackupRetentionCounts = const {},
     this.legacyChatBackupDirectory,
   });
 
@@ -107,6 +108,9 @@ class LocalRuntimeStorageConfig {
       chatBackupDirectories: Map<String, String>.unmodifiable(
         json['chatBackupDirectories'] as Map? ?? const {},
       ),
+      chatBackupRetentionCounts: Map<String, int>.unmodifiable(
+        json['chatBackupRetentionCounts'] as Map? ?? const {},
+      ),
       legacyChatBackupDirectory: json['chatBackupDirectory'] as String?,
     );
     config.validate();
@@ -120,12 +124,17 @@ class LocalRuntimeStorageConfig {
   final String activeIdentityId;
   final int updatedAt;
   final Map<String, String> chatBackupDirectories;
+  final Map<String, int> chatBackupRetentionCounts;
 
   /// Older records carry no owner. Only the identity with the mount may claim one.
   final String? legacyChatBackupDirectory;
 
   /// Resolves a directory in the same identity scope as its VFS mount.
   String? get chatBackupDirectory => chatBackupDirectories[activeIdentityId];
+
+  /// Returns the daily backup limit for the active identity. Zero disables it.
+  int get chatBackupRetentionCount =>
+      chatBackupRetentionCounts[activeIdentityId] ?? 10;
 
   /// Returns the identity selected for the next runtime process.
   RuntimeIdentity get activeIdentity {
@@ -149,6 +158,9 @@ class LocalRuntimeStorageConfig {
     if (!ids.contains(activeIdentityId)) {
       throw FormatException('active runtime identity does not exist');
     }
+    if (chatBackupRetentionCounts.values.any((count) => count < 0)) {
+      throw const FormatException('backup retention count must be nonnegative');
+    }
     if (confirmed &&
         (runtimeRoot.trim().isEmpty || workspaceRoot.trim().isEmpty)) {
       throw const FormatException(
@@ -166,6 +178,7 @@ class LocalRuntimeStorageConfig {
     String? activeIdentityId,
     int? updatedAt,
     Map<String, String>? chatBackupDirectories,
+    Map<String, int>? chatBackupRetentionCounts,
     bool clearLegacyChatBackupDirectory = false,
   }) {
     return LocalRuntimeStorageConfig(
@@ -177,6 +190,8 @@ class LocalRuntimeStorageConfig {
       updatedAt: updatedAt ?? this.updatedAt,
       chatBackupDirectories:
           chatBackupDirectories ?? this.chatBackupDirectories,
+      chatBackupRetentionCounts:
+          chatBackupRetentionCounts ?? this.chatBackupRetentionCounts,
       legacyChatBackupDirectory: clearLegacyChatBackupDirectory
           ? null
           : legacyChatBackupDirectory,
@@ -194,6 +209,8 @@ class LocalRuntimeStorageConfig {
       'updatedAt': updatedAt,
       if (chatBackupDirectories.isNotEmpty)
         'chatBackupDirectories': chatBackupDirectories,
+      if (chatBackupRetentionCounts.isNotEmpty)
+        'chatBackupRetentionCounts': chatBackupRetentionCounts,
       if (legacyChatBackupDirectory != null)
         'chatBackupDirectory': legacyChatBackupDirectory,
     };

@@ -5,7 +5,7 @@ use operit_host_api::HttpRequestData;
 use operit_host_api::TimeUtils::currentTimeMillis;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use tokio::sync::Mutex;
 use url::Url;
 
 use crate::data::preferences::PreferenceStorageManager::PreferenceStorageManager;
@@ -16,8 +16,8 @@ const ACKNOWLEDGED_VERSION: &str = "acknowledged_version";
 const STAGED_VERSION: &str = "staged_version";
 const STAGED_READY: &str = "staged_ready";
 
-/// The first fetch in a process may promote an announcement staged by an earlier launch.
-static ANNOUNCEMENT_LAUNCH_PROMOTED: AtomicBool = AtomicBool::new(false);
+/// Serializes announcement preference updates and tracks whether this launch has staged a version.
+static ANNOUNCEMENT_PREFERENCES: Mutex<bool> = Mutex::const_new(false);
 
 /// Fetches public announcements through the runtime HTTP and storage hosts.
 pub struct RemoteAnnouncementService {
@@ -113,9 +113,11 @@ impl RemoteAnnouncementService {
         let Some(display) = prepareAnnouncement(payload)? else {
             return Ok(None);
         };
-        let acknowledged = self
-            .preferenceStorage()
+        let mut launchStaged = ANNOUNCEMENT_PREFERENCES.lock().await;
+        let preferences = self.preferenceStorage();
+        let acknowledged = preferences
             .getPreference(PREFERENCES, ACKNOWLEDGED_VERSION)
+            .await
             .map_err(|error| error.to_string())?;
         if let Some(value) = acknowledged {
             let version = serde_json::from_value::<i32>(value)
@@ -124,23 +126,22 @@ impl RemoteAnnouncementService {
                 return Ok(None);
             }
         }
-        if !stageAnnouncementForLaterLaunch(
-            &self.preferenceStorage(),
-            display.version,
-        )? {
-            return Ok(None);
-        }
-        Ok(Some(display))
+        let show = stageAnnouncementForLaterLaunch(&preferences, display.version, !*launchStaged)
+            .await?;
+        *launchStaged = true;
+        Ok(show.then_some(display))
     }
 
     /// Persists explicit confirmation without decreasing the acknowledged version.
-    pub fn acknowledgeAnnouncement(&self, version: i32) -> Result<(), String> {
+    pub async fn acknowledgeAnnouncement(&self, version: i32) -> Result<(), String> {
         if version <= 0 {
             return Err("Announcement version must be positive".to_string());
         }
+        let _guard = ANNOUNCEMENT_PREFERENCES.lock().await;
         let preferences = self.preferenceStorage();
         let current = preferences
             .getPreference(PREFERENCES, ACKNOWLEDGED_VERSION)
+            .await
             .map_err(|error| error.to_string())?;
         if let Some(value) = current {
             let acknowledged = serde_json::from_value::<i32>(value).map_err(|error| error.to_string())?;
@@ -150,6 +151,7 @@ impl RemoteAnnouncementService {
         }
         preferences
             .setPreference(PREFERENCES, ACKNOWLEDGED_VERSION, serde_json::json!(version))
+            .await
             .map_err(|error| error.to_string())
     }
 
@@ -218,13 +220,13 @@ fn gateAnnouncement(
 }
 
 /// Persists the first sight of a version and reports whether this launch may show it.
-fn stageAnnouncementForLaterLaunch(
+async fn stageAnnouncementForLaterLaunch(
     preferences: &PreferenceStorageManager,
     version: i32,
+    promotePreviousFetch: bool,
 ) -> Result<bool, String> {
-    let current = readAnnouncementDisplayGate(&preferences)?;
-    let promote = !ANNOUNCEMENT_LAUNCH_PROMOTED.swap(true, Ordering::SeqCst);
-    let (next, show) = gateAnnouncement(current.clone(), version, promote);
+    let current = readAnnouncementDisplayGate(preferences).await?;
+    let (next, show) = gateAnnouncement(current.clone(), version, promotePreviousFetch);
     if next != current {
         let mut values = BTreeMap::new();
         values.insert(
@@ -234,29 +236,28 @@ fn stageAnnouncementForLaterLaunch(
         values.insert(STAGED_READY.to_string(), serde_json::json!(next.ready));
         preferences
             .setPreferences(PREFERENCES, values)
+            .await
             .map_err(|error| error.to_string())?;
     }
     Ok(show)
 }
 
 /// Reads the announcement version waiting for a later launch.
-fn readAnnouncementDisplayGate(
+async fn readAnnouncementDisplayGate(
     preferences: &PreferenceStorageManager,
 ) -> Result<AnnouncementDisplayGate, String> {
-    let version = match preferences
-        .getPreference(PREFERENCES, STAGED_VERSION)
-        .map_err(|error| error.to_string())?
-    {
+    let mut values = preferences
+        .getPreferences(PREFERENCES, vec![STAGED_VERSION.into(), STAGED_READY.into()])
+        .await
+        .map_err(|error| error.to_string())?;
+    let version = match values.remove(STAGED_VERSION) {
         None => None,
         Some(value) => Some(
             serde_json::from_value::<i32>(value)
                 .map_err(|error| format!("Invalid staged announcement version: {error}"))?,
         ),
     };
-    let ready = match preferences
-        .getPreference(PREFERENCES, STAGED_READY)
-        .map_err(|error| error.to_string())?
-    {
+    let ready = match values.remove(STAGED_READY) {
         None => false,
         Some(value) => serde_json::from_value::<bool>(value)
             .map_err(|error| format!("Invalid staged announcement readiness: {error}"))?,

@@ -1,3 +1,5 @@
+use super::StandardUiTools::{host_failure, ui_failure};
+use operit_plugin_sdk::js_sdk::ui::UICapabilities;
 use std::sync::Arc;
 
 use operit_host_api::{
@@ -10,7 +12,7 @@ use operit_host_api::{
 
 use operit_tools::tools::ToolResultDataClasses::{
     stringResultData, AppListData, AppOperationData, AppUsageTimeEntry, AppUsageTimeResultData,
-    DeviceInfoResultData, LocationData, Notification, NotificationData, SystemSettingData,
+    DeviceInfoResultData, JsonResultData, LocationData, Notification, NotificationData, SystemSettingData,
     ToolResultData,
 };
 use operit_tools::ConversationMarkupManager::ToolResult;
@@ -49,6 +51,7 @@ pub enum SystemOperationToolOperation {
     GetAppUsageTime,
     GetDeviceLocation,
     GetDeviceInfo,
+    UiCapabilities,
     CaptureScreenshot,
 }
 
@@ -259,18 +262,41 @@ impl StandardSystemOperationTools {
         }
     }
 
+    async fn ui_capabilities(&self, tool: &AITool) -> ToolResult {
+        if !tool.parameters.is_empty() { return ui_failure(&tool.name, "ui_capabilities accepts no arguments".into()); }
+        let host = self.uiAutomationHost.as_deref();
+        let system = self.systemOperationHost.as_deref();
+        let apps = system.is_some_and(|h| h.supports_app_management());
+        let keys = match host {
+            Some(h) => h.surface_capabilities().await.map(|c| c.system_keys).unwrap_or_default(),
+            None => Vec::new(),
+        };
+        let capabilities = UICapabilities {
+            windows: host.is_some(),
+            input: host.is_some(),
+            window_targeting: host.is_some_and(|h| h.supports_window_targeting()),
+            list_apps: apps,
+            launch_app: apps,
+            supported_keys: keys,
+            screenshot: if host.is_some() { "display" } else { system.map_or("none", |h| h.screenshot_scope()) }.into(),
+        };
+        toolSuccessData(tool, ToolResultData::JsonResultData(JsonResultData {
+            value: serde_json::json!(capabilities),
+        }))
+    }
+
     #[allow(non_snake_case)]
     /// Lists applications installed on the host.
     pub async fn listInstalledApps(&self, tool: &AITool) -> ToolResult {
+        if self.systemOperationHost.as_ref().is_none_or(|host| !host.supports_app_management()) {
+            return ui_failure(&tool.name, "UI_UNSUPPORTED: Application discovery unavailable".into());
+        }
         let includeSystemApps =
             parseBoolean(optionalParameterValue(tool, "include_system_apps").as_deref());
         match async { self.host()?.listInstalledApps(includeSystemApps).await }.await
         {
             Ok(data) => toolSuccessData(tool, ToolResultData::AppListData(appListData(data))),
-            Err(error) => toolError(
-                tool,
-                format!("Error listing installed apps: {}", error.message),
-            ),
+            Err(error) => ui_failure(&tool.name, host_failure(&tool.name, error)),
         }
     }
 
@@ -280,6 +306,9 @@ impl StandardSystemOperationTools {
         let packageName = parameterValue(tool, "package_name");
         if packageName.is_empty() {
             return toolError(tool, "Must provide package_name parameter".to_string());
+        }
+        if self.systemOperationHost.as_ref().is_none_or(|host| !host.supports_app_management()) {
+            return ui_failure(&tool.name, "UI_UNSUPPORTED: Application launch unavailable".into());
         }
         let activity = optionalParameterValue(tool, "activity");
         match async {
@@ -292,7 +321,7 @@ impl StandardSystemOperationTools {
                 tool,
                 ToolResultData::AppOperationData(appOperationData(data)),
             ),
-            Err(error) => toolError(tool, format!("Error starting app: {}", error.message)),
+            Err(error) => ui_failure(&tool.name, host_failure(&tool.name, error)),
         }
     }
 
@@ -401,23 +430,27 @@ impl StandardSystemOperationTools {
     #[allow(non_snake_case)]
     /// Captures a screenshot through the host bridge.
     pub async fn captureScreenshot(&self, tool: &AITool) -> ToolResult {
+        let window = optionalParameterValue(tool, "window_id");
+        if tool.parameters.len() > 1 || window.as_deref() == Some("") || tool.parameters.iter().any(|p| p.name != "window_id") {
+            return ui_failure(&tool.name, "Expected only an optional nonempty window_id".into());
+        }
+        if self.uiAutomationHost.is_none() && (window.is_some() || self.systemOperationHost.as_ref().is_none_or(|h| h.screenshot_scope() == "none")) {
+            return ui_failure(&tool.name, "UI_UNSUPPORTED: Screenshot target unavailable on this host".into());
+        }
         let capture: operit_host_api::HostResult<String> = async {
             let parent = "/operitapp/data/temp/clean_on_exit/screenshots";
             self.vfs.makeDirectory(parent, true).map_err(operit_host_api::HostError::new)?;
             let path = format!("{parent}/{}.png", uuid::Uuid::new_v4());
             let target = self.vfs.file(&path).map_err(operit_host_api::HostError::new)?;
             match self.uiAutomationHost.as_deref() {
-                Some(host) => target.writeBytes(&host.capture_screenshot().await?)?,
+                Some(host) => target.writeBytes(&host.capture_screenshot_on(window.as_deref()).await?)?,
                 None => self.host()?.captureScreenshotTo(&target).await?,
             }
             Ok(path)
         }.await;
         match capture {
             Ok(path) => toolSuccess(tool, path),
-            Err(error) => toolError(
-                tool,
-                format!("Error capturing screenshot: {}", error.message),
-            ),
+            Err(error) => ui_failure(&tool.name, host_failure(&tool.name, error)),
         }
     }
 
@@ -516,6 +549,7 @@ impl AsyncToolExecutor for SystemOperationToolExecutor {
             | SystemOperationToolOperation::GetNotifications
             | SystemOperationToolOperation::GetAppUsageTime
             | SystemOperationToolOperation::GetDeviceLocation
+            | SystemOperationToolOperation::UiCapabilities
             | SystemOperationToolOperation::GetDeviceInfo => ToolEffect::READ,
             SystemOperationToolOperation::Toast
             | SystemOperationToolOperation::SetClipboardText
@@ -551,6 +585,7 @@ impl AsyncToolExecutor for SystemOperationToolExecutor {
                 SystemOperationToolOperation::GetAppUsageTime => self.tools.getAppUsageTime(tool).await,
                 SystemOperationToolOperation::GetDeviceLocation => self.tools.getDeviceLocation(tool).await,
                 SystemOperationToolOperation::GetDeviceInfo => self.tools.getDeviceInfo(tool).await,
+                SystemOperationToolOperation::UiCapabilities => self.tools.ui_capabilities(tool).await,
                 SystemOperationToolOperation::CaptureScreenshot => self.tools.captureScreenshot(tool).await,
             };
             vec![result]
@@ -596,7 +631,6 @@ fn validateSystemOperationTool(
             }
         }
         SystemOperationToolOperation::UninstallApp
-        | SystemOperationToolOperation::StartApp
         | SystemOperationToolOperation::StopApp => {
             if parameterValue(tool, "package_name").is_empty() {
                 return invalid("package_name is required.");
@@ -634,6 +668,8 @@ fn validateSystemOperationTool(
         }
         SystemOperationToolOperation::ListInstalledApps
         | SystemOperationToolOperation::GetDeviceInfo
+        | SystemOperationToolOperation::UiCapabilities
+        | SystemOperationToolOperation::StartApp
         | SystemOperationToolOperation::CaptureScreenshot => {}
     }
     ToolValidationResult {
@@ -688,6 +724,9 @@ fn toolSuccessData(tool: &AITool, data: ToolResultData) -> ToolResult {
 
 #[allow(non_snake_case)]
 fn toolError(tool: &AITool, error: String) -> ToolResult {
+    if matches!(tool.name.as_str(), "capture_screenshot" | "start_app" | "list_installed_apps") {
+        return super::StandardUiTools::ui_failure(&tool.name, error);
+    }
     ToolResult {
         toolName: tool.name.clone(),
         success: false,

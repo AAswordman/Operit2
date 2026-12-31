@@ -75,7 +75,7 @@ impl ToolPkgChatLifecycleHookBridge {
             return Ok(BTreeMap::new());
         }
         let seconds = ApiPreferences::withStorage(context.manager.storageHost())
-            .getToolPkgPreHookTimeoutSeconds()
+            .getToolPkgPreHookTimeoutSeconds().await
             .map_err(|error| format!("Chat lifecycle timeout preference read failed: {error}"))?;
         let budget = ToolPkgPreHookTimeout::fromSeconds(seconds);
         let mut extensions = BTreeMap::new();
@@ -121,7 +121,7 @@ impl ToolPkgChatLifecycleHookBridge {
             return Err("History truncation requires a chat and positive message timestamp".to_string());
         }
         let context = Self::snapshot(toolHandler).await?;
-        let budget = ToolPkgPreHookTimeout::fromPreferences(&context.manager)?;
+        let budget = ToolPkgPreHookTimeout::fromPreferences(&context.manager).await?;
         for hook in &context.hooks {
             let raw = ToolPkgPreHookTimeout::runHook(
                 Some(&budget), &context.manager, &hook.containerPackageName, &hook.functionName,

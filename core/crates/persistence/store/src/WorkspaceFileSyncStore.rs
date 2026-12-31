@@ -17,6 +17,8 @@ use serde::{Deserialize, Serialize};
 use crate::RuntimeFileSyncStore::{
     RuntimeFileSnapshot, RuntimeFileSyncStore, RUNTIME_FILE_SYNC_DOMAIN,
 };
+use crate::RuntimeStorageHost::storageOperation;
+use crate::PreferencesDataStore::StateFlow;
 use crate::SyncOperationStore::{SyncOperation, SyncOperationStore};
 
 type Inventory = BTreeMap<String, FileStamp>;
@@ -35,13 +37,29 @@ struct FileStamp {
 }
 #[derive(Default)]
 struct WorkspaceSyncLocks {
-    scan: Arc<tokio::sync::Mutex<ScanSchedule>>,
+    scan: Arc<tokio::sync::Mutex<()>>,
+    activity: std::sync::OnceLock<StateFlow<Option<WorkspaceFileActivity>>>,
+    schedule: tokio::sync::Mutex<ScanSchedule>,
     inventoryVersion: AtomicU64,
     opened: arc_swap::ArcSwap<BTreeSet<String>>,
     revision: AtomicU64,
     recovered: AtomicBool,
     materializedRevision: arc_swap::ArcSwapOption<crate::PreferencesDataStore::MutableStateFlow<i64>>,
 }
+/// Local file work is serialized by workspace admission, independently of peer transfers.
+#[derive(Clone, PartialEq)]
+pub enum WorkspaceFileActivity {
+    Scanning(String),
+    Applying(String),
+}
+
+struct ActiveFile<'a>(&'a StateFlow<Option<WorkspaceFileActivity>>);
+
+impl Drop for ActiveFile<'_> {
+    /// Clear the visible path even on failed or cancelled file operations.
+    fn drop(&mut self) { self.0.set_value(None); }
+}
+
 #[derive(Default)]
 struct ScanSchedule {
     subscribedCursor: String,
@@ -108,6 +126,12 @@ struct ScanState {
     pending: Option<(String, Option<RuntimeFileSnapshot>)>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pendingBatch: Vec<SyncOperation>,
+}
+
+/// Tracks the durable page intent and errors that must abort the entire page.
+struct BatchCheckpoint {
+    durable: bool,
+    failure: Option<String>,
 }
 
 /// Storage observations shared only by one scan, download plan or incoming page.
@@ -265,14 +289,44 @@ pub struct WorkspaceDownloadSummary {
 /// An admitted batch may move to a Host worker before starting its file operations.
 pub struct WorkspaceReservation {
     store: WorkspaceFileSyncStore,
-    schedule: tokio::sync::OwnedMutexGuard<ScanSchedule>,
+    guard: tokio::sync::OwnedMutexGuard<()>,
 }
 
-/// Release the inventory before dispatching thread-local commit notifications.
+/// Holds workspace admission until its file operations finish and commit notifications can run.
 pub struct WorkspaceInventory {
     store: WorkspaceFileSyncStore,
-    schedule: tokio::sync::OwnedMutexGuard<ScanSchedule>,
-    _notices: crate::SyncOperationStore::CommitNotices,
+    admission: Arc<WorkspaceAdmission>,
+}
+
+struct WorkspaceAdmission {
+    // Release admission before dispatching committed callbacks.
+    _guard: tokio::sync::OwnedMutexGuard<()>,
+    notices: crate::SyncOperationStore::CommitNotices,
+}
+
+impl WorkspaceInventory {
+    /// Keeps nested file notifications on the outer inventory until its reservation ends.
+    pub(crate) async fn withCommitNotices<T>(&self, work: impl std::future::Future<Output = T>) -> T {
+        self.admission.notices.scope(work).await
+    }
+
+    /// Runs a read-only workspace observation on the Host queue.
+    async fn storageRead<T: Send + 'static>(&self, name: &'static str,
+        operation: impl FnOnce(&WorkspaceFileSyncStore) -> T + Send + 'static) -> Result<T, String> {
+        let store = self.store.clone();
+        storageOperation(self.host.as_ref(), name, move || operation(&store)).await.map_err(|e| e.to_string())
+    }
+
+    /// Keeps admission and its notices alive until a started Host mutation returns.
+    async fn storageMutation<T: Send + 'static>(&self, name: &'static str,
+        operation: impl FnOnce(&WorkspaceFileSyncStore) -> T + Send + 'static) -> Result<T, String> {
+        let store = self.store.clone();
+        let admission = self.admission.clone();
+        storageOperation(self.host.as_ref(), name, move || {
+            let _admission = admission;
+            operation(&store)
+        }).await.map_err(|e| e.to_string())
+    }
 }
 
 impl std::ops::Deref for WorkspaceInventory {
@@ -283,10 +337,17 @@ impl std::ops::Deref for WorkspaceInventory {
 }
 
 impl WorkspaceReservation {
-    /// Start notification collection on the thread performing this batch.
+    /// Retire suspended discovery batches before replacing their on-disk inventory.
+    pub(crate) fn invalidateScans(&self) {
+        self.store.lock.inventoryVersion.fetch_add(1, Ordering::Release);
+        self.store.lock.recovered.store(false, Ordering::Release);
+    }
+
+    /// Attach the notification queue to the lifetime of this reservation.
     pub fn begin(self) -> WorkspaceInventory {
-        WorkspaceInventory { store: self.store, schedule: self.schedule,
-            _notices: crate::SyncOperationStore::CommitNotices::begin() }
+        WorkspaceInventory { store: self.store, admission: Arc::new(WorkspaceAdmission {
+            _guard: self.guard, notices: crate::SyncOperationStore::CommitNotices::new(),
+        }) }
     }
 }
 
@@ -322,12 +383,24 @@ impl WorkspaceFileSyncStore {
 impl WorkspaceFileSyncStore {
     /// Wait for inventory ownership without occupying a Host worker.
     pub async fn reserveInventory(&self) -> WorkspaceReservation {
-        WorkspaceReservation { store: self.clone(), schedule: self.lock.scan.clone().lock_owned().await }
+        WorkspaceReservation { store: self.clone(), guard: self.lock.scan.clone().lock_owned().await }
     }
 
     /// Begin a synchronous inventory change on the current executor thread.
     pub async fn inventory(&self) -> WorkspaceInventory {
         self.reserveInventory().await.begin()
+    }
+
+    /// Observe only the local workspace, never include paths in peer progress messages.
+    pub fn fileActivityFlow(&self) -> StateFlow<Option<WorkspaceFileActivity>> {
+        self.lock.activity.get_or_init(|| StateFlow::new(None)).clone()
+    }
+
+    /// Publish a managed path for the lifetime of the corresponding operation.
+    fn activeFile(&self, activity: impl FnOnce() -> WorkspaceFileActivity) -> Option<ActiveFile<'_>> {
+        let flow = self.lock.activity.get()?;
+        flow.set_value(Some(activity()));
+        Some(ActiveFile(flow))
     }
 
     /// Runtime-local notification after received bytes are flushed and committed.
@@ -410,13 +483,32 @@ impl WorkspaceFileSyncStore {
             .map_err(|e| format!("Invalid workspace subscriptions: {e}"))
     }
 
+    /// Persists new subscriptions and reports whether the set changed.
+    fn persistSubscriptions(&self, roots: &[String]) -> Result<bool, String> {
+        for root in roots {
+            validateFilePath(&format!("{root}/file"))?;
+            if managedDirectory(&format!("{root}/file"))? != *root {
+                return Err(format!("Invalid workspace subscription root: {root}"));
+            }
+        }
+        let mut enabled = self.subscribedRoots()?;
+        let previous = enabled.len();
+        enabled.extend(roots.iter().cloned());
+        if enabled.len() != previous {
+            self.host.writeBytesAtomically(&self.subscriptionsPath(),
+                &serde_json::to_vec(&enabled).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
     /// Metadata can arrive before the live file; callers need not inspect sync internals.
     pub fn downloadPending(&self, path: &str) -> Result<bool, String> {
         Ok(self.load()?.deferred.get(path).is_some_and(Option::is_some))
     }
 
     /// Estimates missing eligible blobs using the latest deferred states only.
-    pub fn downloadSummary(&self, roots: &[String]) -> Result<WorkspaceDownloadSummary, String> {
+    pub async fn downloadSummary(&self, roots: &[String]) -> Result<WorkspaceDownloadSummary, String> {
         let enabled = self.subscribedRoots()?;
         let state = self.load()?;
         let mut result = WorkspaceDownloadSummary {
@@ -425,7 +517,7 @@ impl WorkspaceFileSyncStore {
             ..WorkspaceDownloadSummary::default()
         };
         let mut blobs = BTreeSet::new();
-        for (_, snapshot) in self.plannedDownloads(state, &enabled, Some(roots), false)? {
+        for (_, snapshot) in self.plannedDownloads(state, &enabled, Some(roots), false).await? {
             result.fileCount += 1;
             if blobs.insert(snapshot.reference.contentHash.clone()) {
                 result.downloadBytes = result.downloadBytes.saturating_add(snapshot.reference.size.max(0) as u64);
@@ -447,13 +539,13 @@ impl WorkspaceFileSyncStore {
 impl WorkspaceInventory {
     /// Opening a chat opts small downloads into the existing durable sync path.
     /// Larger downloads remain inactive until the caller confirms explicitly.
-    pub fn prepareDownload(&self, roots: &[String]) -> Result<WorkspaceDownloadSummary, String> {
-        let mut summary = self.downloadSummary(roots)?;
+    pub async fn prepareDownload(&self, roots: &[String]) -> Result<WorkspaceDownloadSummary, String> {
+        let mut summary = self.downloadSummary(roots).await?;
         // Opening a chat prioritizes its local files without granting download consent.
         self.lock.opened.store(Arc::new(roots.iter().cloned().collect()));
         if summary.requiresActivation
             && summary.downloadBytes < operit_util::RuntimeStorageLayout::CHAT_FILE_SYNC_AUTO_ACTIVATION_BYTES {
-            self.subscribe(roots)?;
+            self.subscribeOnHost(roots.to_vec()).await?;
             summary.requiresActivation = false;
         }
         Ok(summary)
@@ -461,31 +553,31 @@ impl WorkspaceInventory {
 
     /// Enables subsequent automatic transfers for exactly these managed directories.
     pub fn subscribe(&self, roots: &[String]) -> Result<(), String> {
-        for root in roots {
-            validateFilePath(&format!("{root}/file"))?;
-            if managedDirectory(&format!("{root}/file"))? != *root {
-                return Err(format!("Invalid workspace subscription root: {root}"));
-            }
-        }
-        let mut enabled = self.subscribedRoots()?;
-        let previous = enabled.len();
-        enabled.extend(roots.iter().cloned());
-        if enabled.len() != previous {
-            self.host.writeBytesAtomically(&self.subscriptionsPath(),
-                &serde_json::to_vec(&enabled).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-            crate::SyncOperationStore::publishSyncMutation();
+        if self.persistSubscriptions(roots)? {
+            self.admission.notices.push(crate::SyncOperationStore::publishSyncMutation);
         }
         Ok(())
     }
 
+    /// Updates automatic consent on the Host while retaining its commit notification.
+    async fn subscribeOnHost(&self, roots: Vec<String>) -> Result<(), String> {
+        let notices = self.admission.notices.clone();
+        self.storageMutation("save workspace subscriptions", move |store| -> Result<(), String> {
+            if store.persistSubscriptions(&roots)? {
+                notices.push(crate::SyncOperationStore::publishSyncMutation);
+            }
+            Ok(())
+        }).await?
+    }
+
     /// Captures only this chat's managed-file boundary. A global receipt also
     /// contains device-owned records that a target must never replicate.
-    pub fn fileReceipt(&self, roots: &[String]) -> Result<crate::SyncOperationStore::SyncReceipt, String> {
-        self.scanScope(ScanScope::Requested(&roots.iter().cloned().collect()))?;
+    pub async fn fileReceipt(&self, roots: &[String]) -> Result<crate::SyncOperationStore::SyncReceipt, String> {
+        self.scanScope(ScanScope::Requested(&roots.iter().cloned().collect())).await?;
         let operations = self.operations().operationsSinceWithBudget(
             &crate::SyncOperationStore::SyncReceipt::default(), &[RUNTIME_FILE_SYNC_DOMAIN.into()],
             usize::MAX, usize::MAX, |operation| WorkspaceFileSyncStore::owns(operation)
-                && managedDirectory(&operation.entityId).is_ok_and(|root| roots.contains(&root)))
+                && managedDirectory(&operation.entityId).is_ok_and(|root| roots.contains(&root))).await
             .map_err(|e|e.to_string())?;
         let mut receipt = crate::SyncOperationStore::SyncReceipt::default();
         for operation in operations { receipt.observe(&operation.originDeviceId, operation.sequence); }
@@ -493,83 +585,109 @@ impl WorkspaceInventory {
     }
 
     /// Scans only the managed root; mounted VFS directories are not consulted.
-    pub fn scan(&self) -> Result<usize, String> {
-        self.scanScope(ScanScope::All)
+    pub async fn scan(&self) -> Result<usize, String> {
+        self.scanScope(ScanScope::All).await
     }
 
     /// Finish discovery for just the roots used by a handoff or incoming operation.
-    fn scanScope(&self, scope: ScanScope<'_>) -> Result<usize, String> {
-        let Some(mut scan) = self.prepareScan(scope)? else { return Ok(0); };
-        while !self.discoverBatch(&mut scan)? {}
-        self.commitScan(scan)
+    async fn scanScope(&self, scope: ScanScope<'_>) -> Result<usize, String> {
+        self.withCommitNotices(async {
+            let Some(mut scan) = self.prepareScan(scope).await? else { return Ok(0); };
+            loop {
+                let (discovered, complete) = self.discoverOnHost(scan).await?;
+                scan = discovered;
+                if complete? { break; }
+            }
+            Box::pin(self.commitScan(scan)).await
+        }).await
     }
 
     /// Advance one background discovery turn. A concurrent write invalidates
     /// the snapshot before it can publish stale operations or deletions.
-    pub fn scanBatch(&mut self, pending: &mut Option<WorkspaceScan>) -> Result<Option<usize>, String> {
-        self.advanceScan(pending, false)
+    pub async fn scanBatch(&mut self, pending: &mut Option<WorkspaceScan>) -> Result<Option<usize>, String> {
+        self.advanceScan(pending, false).await
     }
 
     /// A periodic pass only visits roots with local demand or a scheduled check.
-    pub fn scanDueBatch(&mut self, pending: &mut Option<WorkspaceScan>) -> Result<Option<usize>, String> {
-        self.advanceScan(pending, true)
+    pub async fn scanDueBatch(&mut self, pending: &mut Option<WorkspaceScan>) -> Result<Option<usize>, String> {
+        self.advanceScan(pending, true).await
     }
 
     /// Freeze the selection until this inventory commits or is invalidated.
-    fn advanceScan(&mut self, pending: &mut Option<WorkspaceScan>, background: bool) -> Result<Option<usize>, String> {
+    async fn advanceScan(&mut self, pending: &mut Option<WorkspaceScan>, background: bool) -> Result<Option<usize>, String> {
         if pending.is_none() {
-            let scope = if background { ScanScope::Background(&mut self.schedule) } else { ScanScope::All };
-            *pending = self.store.prepareScan(scope)?;
+            *pending = if background {
+                let mut schedule = self.lock.schedule.lock().await;
+                self.prepareScan(ScanScope::Background(&mut schedule)).await?
+            } else {
+                self.prepareScan(ScanScope::All).await?
+            };
         }
-        if let Some(scan) = pending.as_mut() {
-            if !self.discoverBatch(scan)? { return Ok(None); }
-        }
-        let external = self.files().reconcileExternalEdits()?;
-        let Some(scan) = pending.take() else { return Ok(Some(external)); };
-        if self.lock.inventoryVersion.load(Ordering::Acquire) != scan.version
-            || self.lock.revision.load(Ordering::Acquire) != scan.revision {
-            return Ok(Some(external));
-        }
-        self.commitScan(scan).map(|changes| Some(changes + external))
+        self.withCommitNotices(async {
+            if let Some(scan) = pending.take() {
+                let (scan, complete) = self.discoverOnHost(scan).await?;
+                *pending = Some(scan);
+                if !complete? { return Ok(None); }
+            }
+            let external = self.files().reconcileExternalEdits().await?;
+            let Some(scan) = pending.take() else { return Ok(Some(external)); };
+            if self.lock.inventoryVersion.load(Ordering::Acquire) != scan.version
+                || self.lock.revision.load(Ordering::Acquire) != scan.revision {
+                return Ok(Some(external));
+            }
+            Box::pin(self.commitScan(scan)).await.map(|changes| Some(changes + external))
+        }).await
     }
 
     /// Publishes received bodies during receipt refresh without traversing local directories.
-    pub fn materializeDeferred(&self) -> Result<(), String> {
-        let revision = self.lock.revision.load(Ordering::Acquire);
-        let mut state = self.load()?;
-        let dirty = {
-            if self.lock.revision.load(Ordering::Acquire) != revision { return Ok(()); }
-            self.recoverPending(&mut state)?;
-            self.dirtyScopes()?
-        };
-        self.materializeDeferredUnlocked(&mut state, &dirty, revision, &mut ScanSkips::default(), &mut WorkspacePolicyBatch::default())
+    pub async fn materializeDeferred(&self) -> Result<(), String> {
+        self.withCommitNotices(async {
+            let revision = self.lock.revision.load(Ordering::Acquire);
+            let mut state = self.loadOnHost().await?;
+            let dirty = {
+                if self.lock.revision.load(Ordering::Acquire) != revision { return Ok(()); }
+                self.recoverPending(&mut state).await?;
+                self.storageRead("read workspace rescan intent", |store| store.dirtyScopes()).await??
+            };
+            self.materializeDeferredUnlocked(&mut state, &dirty, revision, &mut ScanSkips::default(), &mut WorkspacePolicyBatch::default()).await
+        }).await
     }
 
     /// Joining a Space makes old local operation logs unexportable. Retain local
     /// files, but inventory them again so files unique to this device are not stranded.
-    pub fn prepareSpaceJoin(&self) -> Result<(), String> {
-        let mut state = self.load()?;
-        let pendingPath = state.pending.as_ref().map(|(path, _)| path.clone());
-        self.recoverPending(&mut state)?;
-        if let Some(path) = pendingPath.filter(|path| state.deferred.contains_key(path)) {
-            return Err(format!("Cannot reset workspace inventory while a pending file is inaccessible: {path}"));
-        }
-        self.save(&ScanState::default())?;
-        self.markDirty::<&str>(&[])
+    pub async fn prepareSpaceJoin(&self) -> Result<(), String> {
+        self.withCommitNotices(async {
+            let mut state = self.loadOnHost().await?;
+            let pendingPath = state.pending.as_ref().map(|(path, _)| path.clone());
+            self.recoverPending(&mut state).await?;
+            if let Some(path) = pendingPath.filter(|path| state.deferred.contains_key(path)) {
+                return Err(format!("Cannot reset workspace inventory while a pending file is inaccessible: {path}"));
+            }
+            self.saveStateOnHost(&mut ScanState::default()).await?;
+            self.storageMutation("mark workspace inventory dirty", |store| store.markDirty::<&str>(&[])).await?
+        }).await
     }
 
     /// Rebuild managed file history under the same admission as incoming pages.
-    pub fn resetTransactions(&self) -> Result<usize, String> {
-        self.files().resetTransactions(self)
+    pub async fn resetTransactions(&self) -> Result<usize, String> {
+        self.withCommitNotices(self.files().resetTransactions(self)).await
     }
 
     /// Durably requests discovery without putting a global scan on the write path.
-    pub fn track<T>(&self, change: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
-        self.trackPaths::<T, &str>(&[], change)
+    pub async fn track<T>(&self, change: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+        self.trackPaths::<T, &str>(&[], change).await
     }
 
     /// Commits a rescan intent before writing; only unfinished remote writes require recovery.
-    pub fn trackPaths<T, P: AsRef<str>>(&self, paths: &[P], change: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    pub async fn trackPaths<T, P: AsRef<str>>(&self, paths: &[P], change: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+        self.withCommitNotices(async {
+            self.prepareTrackedPaths(paths).await?;
+            change()
+        }).await
+    }
+
+    /// Recovers pending incoming writes and persists the rescan intent before mutation.
+    pub(crate) async fn prepareTrackedPaths<P: AsRef<str>>(&self, paths: &[P]) -> Result<(), String> {
         for path in paths {
             let path = path.as_ref();
             if !WorkspaceFileSyncStore::affectedBy(path) || path.split('/').any(|part| part.is_empty() || part == "." || part == ".." || part.contains(['\\', '\0'])) {
@@ -577,10 +695,10 @@ impl WorkspaceInventory {
             }
         }
         if !self.lock.recovered.load(Ordering::Acquire) {
-            self.recoverPending(&mut self.load()?)?;
+            self.recoverPending(&mut self.loadOnHost().await?).await?;
         }
-        self.markDirty(paths)?;
-        change()
+        let paths = paths.iter().map(|path| path.as_ref().to_owned()).collect::<Vec<_>>();
+        self.storageMutation("mark workspace paths dirty", move |store| store.markDirty(&paths)).await?
     }
 
 }
@@ -638,6 +756,13 @@ impl WorkspaceFileSyncStore {
             .map_err(|e| format!("Invalid workspace inventory: {e}"))
     }
 
+    /// Reads and parses the inventory on the Host queue.
+    async fn loadOnHost(&self) -> Result<ScanState, String> {
+        let store = self.clone();
+        storageOperation(self.host.as_ref(), "load workspace inventory", move || store.load())
+            .await.map_err(|e| e.to_string())?
+    }
+
     /// Publishes an inventory or recovery intent atomically.
     fn save(&self, state: &ScanState) -> Result<(), String> {
         self.host.writeBytesAtomically(&self.statePath(), &serde_json::to_vec(state).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
@@ -645,19 +770,33 @@ impl WorkspaceFileSyncStore {
         Ok(())
     }
 
+}
+
+impl WorkspaceInventory {
+    /// Checkpoints owned inventory state without duplicating its maps.
+    async fn saveStateOnHost(&self, state: &mut ScanState) -> Result<(), String> {
+        let owned = std::mem::take(state);
+        let (saved, result) = self.storageMutation("save workspace inventory", move |store| {
+            let result = store.save(&owned);
+            (owned, result)
+        }).await?;
+        *state = saved;
+        result
+    }
+
     /// Checkpoints single-file recovery while batching page-wide inventory writes.
-    fn saveProgress(&self, state: &ScanState, checkpoint: bool) -> Result<(), String> {
-        if checkpoint { self.save(state) } else { Ok(()) }
+    async fn saveProgress(&self, state: &mut ScanState, checkpoint: bool) -> Result<(), String> {
+        if checkpoint { self.saveStateOnHost(state).await } else { Ok(()) }
     }
 
     /// Recover unfinished writes before taking the inventory snapshot.
-    fn prepareScan(&self, scope: ScanScope<'_>) -> Result<Option<WorkspaceScan>, String> {
+    async fn prepareScan(&self, scope: ScanScope<'_>) -> Result<Option<WorkspaceScan>, String> {
         let revision = self.lock.revision.load(Ordering::Acquire);
-        let mut state = self.load()?;
+        let mut state = self.loadOnHost().await?;
         let dirty = {
             if self.lock.revision.load(Ordering::Acquire) != revision { return Ok(None); }
-            self.recoverPending(&mut state)?;
-            self.dirtyScopes()?
+            self.recoverPending(&mut state).await?;
+            self.storageRead("read workspace rescan intent", |store| store.dirtyScopes()).await??
         };
         let opened = self.lock.opened.load_full();
         // Incompatible names are outside sync scope, including old recovery state.
@@ -665,27 +804,36 @@ impl WorkspaceFileSyncStore {
         state.files.retain(|path, _| FileUtils::isPortableFilePath(path));
         state.references.retain(|path, _| FileUtils::isPortableFilePath(path));
         state.deferred.retain(|path, _| FileUtils::isPortableFilePath(path));
-        if previousCounts != (state.files.len(), state.references.len(), state.deferred.len()) { self.save(&state)?; }
+        if previousCounts != (state.files.len(), state.references.len(), state.deferred.len()) {
+            self.saveStateOnHost(&mut state).await?;
+        }
         let mut skipped = ScanSkips::default();
         let mut batch = WorkspacePolicyBatch::default();
-        self.materializeDeferredUnlocked(&mut state, &dirty, revision, &mut skipped, &mut batch)?;
-        let subscribed = batch.subscriptions(self)?;
-        let mut roots = Vec::new();
-        for (_, root) in MANAGED_FILE_ROOTS {
-            if let ScanScope::Requested(requested) = &scope {
-                if !requested.iter().any(|path| path.starts_with(&format!("{root}/"))) { continue; }
-            }
-            let Some(exists) = self.scanRead(self.host.exists(root), root, &mut skipped)? else { continue; };
-            if !exists {
-                if state.files.keys().any(|path| path.starts_with(&format!("{root}/"))) {
-                    return Err(format!("Managed root {root} is unavailable; refusing mass deletions"));
+        self.materializeDeferredUnlocked(&mut state, &dirty, revision, &mut skipped, &mut batch).await?;
+        let requested = match &scope {
+            ScanScope::Requested(roots) => Some((**roots).clone()),
+            _ => None,
+        };
+        let (state, mut skipped, mut roots, batch) = self.storageRead("list workspace scan roots", move |store| -> Result<_, String> {
+            batch.subscriptions(store)?;
+            let mut roots = Vec::new();
+            for (_, root) in MANAGED_FILE_ROOTS {
+                if let Some(requested) = &requested {
+                    if !requested.iter().any(|path| path.starts_with(&format!("{root}/"))) { continue; }
                 }
-                continue;
+                let Some(exists) = store.scanRead(store.host.exists(root), root, &mut skipped)? else { continue; };
+                if !exists {
+                    if state.files.keys().any(|path| path.starts_with(&format!("{root}/"))) {
+                        return Err(format!("Managed root {root} is unavailable; refusing mass deletions"));
+                    }
+                    continue;
+                }
+                let Some(entries) = store.scanRead(store.host.list(root), root, &mut skipped)? else { continue; };
+                roots.extend(entries.into_iter().filter(|entry| entry.isDirectory && FileUtils::isPortableFilePath(&entry.path))
+                    .map(|entry| entry.path));
             }
-            let Some(entries) = self.scanRead(self.host.list(root), root, &mut skipped)? else { continue; };
-            roots.extend(entries.into_iter().filter(|entry| entry.isDirectory && FileUtils::isPortableFilePath(&entry.path))
-                .map(|entry| entry.path));
-        }
+            Ok((state, skipped, roots, batch))
+        }).await??;
         if !matches!(scope, ScanScope::All) {
             // Previously observed roots may have disappeared. Keep them eligible for
             // discovery, but never interpret an unselected root as a deletion.
@@ -697,6 +845,7 @@ impl WorkspaceFileSyncStore {
                 ScanScope::Background(schedule) => {
                     let mut local = known.clone();
                     local.extend(roots.iter().cloned());
+                    let subscribed = batch.subscriptions.as_ref().expect("subscriptions were loaded with scan roots");
                     schedule.select(local, subscribed, &opened, &dirty)
                 }
                 ScanScope::Requested(requested) => {
@@ -728,6 +877,17 @@ impl WorkspaceFileSyncStore {
         }))
     }
 
+    /// Transfers the in-progress scan as owned state for one Host turn.
+    async fn discoverOnHost(&self, mut scan: WorkspaceScan) -> Result<(WorkspaceScan, Result<bool, String>), String> {
+        let store = self.store.clone();
+        storageOperation(self.host.as_ref(), "discover workspace batch", move || {
+            let complete = store.discoverBatch(&mut scan);
+            (scan, complete)
+        }).await.map_err(|e| e.to_string())
+    }
+}
+
+impl WorkspaceFileSyncStore {
     /// Walk depth first, retaining inherited ignore rules across scheduler turns.
     fn discoverBatch(&self, scan: &mut WorkspaceScan) -> Result<bool, String> {
         let WorkspaceScan { roots, directories, batch, skipped, state, candidates, rules,
@@ -781,20 +941,28 @@ impl WorkspaceFileSyncStore {
 
 impl WorkspaceInventory {
     /// Publish only a complete inventory while serialized with remote materialization.
-    fn commitScan(&self, scan: WorkspaceScan) -> Result<usize, String> {
+    async fn commitScan(&self, scan: WorkspaceScan) -> Result<usize, String> {
         let WorkspaceScan { revision, mut state, dirty, mut skipped, mut batch,
             mut current, mut large, newSubscriptions, .. } = scan;
         let mut changes = 0;
-        if !newSubscriptions.is_empty() { self.subscribe(&newSubscriptions)?; }
+        if !newSubscriptions.is_empty() { self.subscribeOnHost(newSubscriptions).await?; }
         // Sidecars are small synchronized files. The large original stays on its source node.
         for (path, stamp) in &large {
             if self.lock.revision.load(Ordering::Acquire) != revision { return Ok(changes); }
             if isSkipped(path, &skipped.paths) { continue; }
+            let _activity = self.activeFile(|| WorkspaceFileActivity::Scanning(path.clone()));
             let sidecar = format!("{path}{REFERENCE_SUFFIX}");
             if !FileUtils::isPortableFilePath(&sidecar) { skipped.paths.insert(path.clone()); continue; }
             // A formerly small file exceeding the limit is no longer uploaded,
             // but changing a limit must not erase the peer's existing copy.
-            let Some(referenceStamp) = self.scanRead(self.captureReference(path, stamp, state.references.get(path), current.get(&sidecar)), path, &mut skipped)? else {
+            let source = path.clone();
+            let stamp = stamp.clone();
+            let previous = state.references.get(path).cloned();
+            let observed = current.get(&sidecar).cloned();
+            let captured = self.storageMutation("save workspace file reference", move |store| {
+                store.captureReference(&source, &stamp, previous.as_ref(), observed.as_ref())
+            }).await?;
+            let Some(referenceStamp) = self.scanRead(captured, path, &mut skipped)? else {
                 skipped.paths.insert(sidecar);
                 continue;
             };
@@ -803,8 +971,13 @@ impl WorkspaceInventory {
         for path in state.references.keys().filter(|path| !large.contains_key(*path)) {
             if self.lock.revision.load(Ordering::Acquire) != revision { return Ok(changes); }
             if isSkipped(path, &skipped.paths) { continue; }
+            let _activity = self.activeFile(|| WorkspaceFileActivity::Scanning(path.clone()));
             let sidecar = format!("{path}{REFERENCE_SUFFIX}");
-            let Some(removed) = self.scanRead(self.removeLocalReference(path), path, &mut skipped)? else {
+            let source = path.clone();
+            let removed = self.storageMutation("remove workspace file reference", move |store| {
+                store.removeLocalReference(&source)
+            }).await?;
+            let Some(removed) = self.scanRead(removed, path, &mut skipped)? else {
                 skipped.paths.insert(sidecar);
                 continue;
             };
@@ -814,6 +987,7 @@ impl WorkspaceInventory {
         for (path, stamp) in &current {
             if self.lock.revision.load(Ordering::Acquire) != revision { return Ok(changes); }
             if isSkipped(path, &skipped.paths) { continue; }
+            let _activity = self.activeFile(|| WorkspaceFileActivity::Scanning(path.clone()));
             // Opening an old chat may seed a default policy before its remote
             // policy body arrives. That placeholder must not replace the source
             // policy or become an authored sync operation.
@@ -822,14 +996,27 @@ impl WorkspaceInventory {
             let localDeferred = state.deferred.contains_key(path) && isSkipped(path, &dirty);
             if state.files.get(path) != Some(stamp) || localDeferred {
                 let root = managedDirectory(path)?;
-                let Some(policy) = batch.policy(self, &root) else {
+                let source = path.clone();
+                let policyRoot = root.clone();
+                let (policies, observed) = self.storageRead("read workspace snapshot bytes", move |store| {
+                    let observed = batch.policy(store, &policyRoot).map(|policy| -> HostResult<_> {
+                        let limit = if source.ends_with(REFERENCE_SUFFIX) || isControl(&policyRoot, &source) {
+                            MAX_POLICY_BYTES
+                        } else {
+                            usize::try_from(policy.policy.maxFileBytes).unwrap_or(usize::MAX)
+                        };
+                        let bytes = readLimitedForScan(store.host.as_ref(), &source, limit)?;
+                        Ok((bytes, store.host.modifiedAt(&source)?))
+                    });
+                    (batch, observed)
+                }).await?;
+                batch = policies;
+                let Some(observed) = observed else {
                     skipped.unresolved.insert(root.clone());
                     skipped.paths.insert(root);
                     continue;
                 };
-                let limit = if path.ends_with(REFERENCE_SUFFIX) || isControl(&root, path) { MAX_POLICY_BYTES } else { usize::try_from(policy.policy.maxFileBytes).unwrap_or(usize::MAX) };
-                let Some(bytes) = self.scanRead(readLimitedForScan(self.host.as_ref(), path, limit), path, &mut skipped)? else { continue; };
-                let Some(modifiedAt) = self.scanRead(self.host.modifiedAt(path), path, &mut skipped)? else { continue; };
+                let Some((bytes, modifiedAt)) = self.scanRead(observed, path, &mut skipped)? else { continue; };
                 if bytes.len() as i64 != stamp.size || Some(modifiedAt) != stamp.modifiedAt {
                     skipped.unresolved.insert(path.clone());
                     skipped.paths.insert(path.clone());
@@ -845,11 +1032,11 @@ impl WorkspaceInventory {
                 }
                 replaced.extend(state.files.range(format!("{path}/")..format!("{path}0")).map(|(child, _)| child.clone()));
                 for previous in replaced {
-                    files.recordDeletion(&previous)?;
+                    files.recordDeletion(&previous).await?;
                     state.files.remove(&previous);
                     changes += 1;
                 }
-                files.recordSnapshot(path, Some(&bytes), false)?;
+                files.recordSnapshot(path, Some(&bytes), false).await?;
                 state.deferred.remove(path);
                 changes += 1;
             }
@@ -864,7 +1051,10 @@ impl WorkspaceInventory {
         for path in deleted {
             if self.lock.revision.load(Ordering::Acquire) != revision { return Ok(changes); }
             if isSkipped(&path, &skipped.paths) { continue; }
-            let Some(exists) = self.scanRead(self.host.exists(&path), &path, &mut skipped)? else {
+            let _activity = self.activeFile(|| WorkspaceFileActivity::Scanning(path.clone()));
+            let target = path.clone();
+            let exists = self.storageRead("check workspace deletion", move |store| store.host.exists(&target)).await?;
+            let Some(exists) = self.scanRead(exists, &path, &mut skipped)? else {
                 if let Some(stamp) = state.files.get(&path) { current.insert(path.clone(), stamp.clone()); }
                 continue;
             };
@@ -873,8 +1063,11 @@ impl WorkspaceInventory {
                 skipped.unresolved.insert(path);
                 continue;
             }
-            if state.deferred.contains_key(&path) && !self.accepts(&path, None)? { continue; }
-            files.recordDeletion(&path)?;
+            if state.deferred.contains_key(&path) {
+                let target = path.clone();
+                if !self.storageRead("check workspace deletion policy", move |store| store.accepts(&target, None)).await?? { continue; }
+            }
+            files.recordDeletion(&path).await?;
             state.deferred.remove(&path);
             changes += 1;
         }
@@ -882,43 +1075,47 @@ impl WorkspaceInventory {
         state.files = current;
         let referencesChanged = state.references != large;
         state.references = large;
-        if inventoryChanged || referencesChanged { self.save(&state)?; }
-        if self.lock.revision.load(Ordering::Acquire) == revision && !dirty.is_empty() {
-            // Errors retain only overlapping intent. Ignored and oversized files are settled.
-            let mut remaining = BTreeSet::new();
-            for path in &skipped.unresolved {
-                if isSkipped(path, &dirty) { remaining.insert(path.clone()); }
-                else { remaining.extend(dirty.range(format!("{path}/")..format!("{path}0")).cloned()); }
-            }
-            if remaining.is_empty() { self.host.delete(&self.dirtyPath(), false).map_err(|e| e.to_string())?; }
-            else { self.host.writeBytesAtomically(&self.dirtyPath(), &serde_json::to_vec(&remaining).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?; }
+        if inventoryChanged || referencesChanged {
+            self.storageMutation("commit workspace inventory", move |store| -> Result<(), String> {
+                store.save(&state)?;
+                if store.lock.revision.load(Ordering::Acquire) == revision && !dirty.is_empty() {
+                    // Errors retain only overlapping intent. Ignored and oversized files are settled.
+                    let mut remaining = BTreeSet::new();
+                    for path in &skipped.unresolved {
+                        if isSkipped(path, &dirty) { remaining.insert(path.clone()); }
+                        else { remaining.extend(dirty.range(format!("{path}/")..format!("{path}0")).cloned()); }
+                    }
+                    if remaining.is_empty() { store.host.delete(&store.dirtyPath(), false).map_err(|e| e.to_string())?; }
+                    else { store.host.writeBytesAtomically(&store.dirtyPath(), &serde_json::to_vec(&remaining).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?; }
+                }
+                Ok(())
+            }).await??;
         }
         Ok(changes)
     }
 
 }
 
-impl WorkspaceFileSyncStore {
+impl WorkspaceInventory {
     /// Reuses received-file recovery and policy checks in scanning and receipt refresh.
-    fn materializeDeferredUnlocked(&self, state: &mut ScanState, dirty: &BTreeSet<String>, revision: u64, skipped: &mut ScanSkips,
+    async fn materializeDeferredUnlocked(&self, state: &mut ScanState, dirty: &BTreeSet<String>, revision: u64, skipped: &mut ScanSkips,
         batch: &mut WorkspacePolicyBatch) -> Result<(), String> {
         let files = self.files();
         let mut settled = Vec::new();
         for (path, next) in state.deferred.clone() {
             if !FileUtils::isPortableFilePath(&path) || isSkipped(&path, dirty) { continue; }
             if self.lock.revision.load(Ordering::Acquire) != revision { return Ok(()); }
-            let accepted = self.acceptsForScan(&path, next.as_ref(), Some(state), batch);
-            if self.scanRead(accepted, &path, skipped)?.unwrap_or(false) {
-                let Some(destination) = self.scanRead(self.checkDestination(&path), &path, skipped)? else { continue; };
+            let _activity = self.activeFile(|| WorkspaceFileActivity::Applying(path.clone()));
+            if let Some(destination) = self.inspectPendingDestination(state, &path, next.as_ref(), batch, skipped).await?? {
                 let content = match &next {
                     Some(snapshot) => {
-                        let Some(content) = files.readAvailableBlob(&snapshot.reference)? else { continue; };
+                        let Some(content) = files.readAvailableBlob(&snapshot.reference).await? else { continue; };
                         Some(content)
                     }
                     None if !destination && !state.files.contains_key(&path) => {
                         // The deferred tombstone has no body or observed file to recover.
                         batch.invalidateRules(&path);
-                        self.removeEmptyParents(&path)?;
+                        self.removeEmptyParentsOnHost(&path).await?;
                         settled.push(path);
                         continue;
                     }
@@ -927,21 +1124,24 @@ impl WorkspaceFileSyncStore {
                 state.deferred.remove(&path);
                 state.pending = Some((path.clone(), next));
                 self.lock.recovered.store(false, Ordering::Release);
-                self.save(state)?;
-                self.finishPending(state, content.as_deref(), destination, true, batch)?;
+                self.saveStateOnHost(state).await?;
+                self.finishPending(state, content, destination, true, batch).await?;
                 self.lock.recovered.store(true, Ordering::Release);
                 if state.deferred.contains_key(&path) { skipped.paths.insert(path); }
             }
         }
         if !settled.is_empty() {
             if self.lock.revision.load(Ordering::Acquire) != revision { return Ok(()); }
-            files.indexMaterializedFiles(&settled.iter().map(|path| (path.as_str(), None)).collect::<Vec<_>>())?;
+            files.indexMaterializedFiles(&settled.iter().map(|path| (path.as_str(), None)).collect::<Vec<_>>()).await?;
             for path in settled { state.deferred.remove(&path); }
-            self.save(state)?;
+            self.saveStateOnHost(state).await?;
         }
         Ok(())
     }
 
+}
+
+impl WorkspaceFileSyncStore {
     /// A bad policy is local to its tree. Never interpret uncertainty as deletion.
     fn scanPolicy<T>(&self, result: HostResult<T>, path: &str) -> Option<T> {
         match result {
@@ -953,6 +1153,7 @@ impl WorkspaceFileSyncStore {
             }
         }
     }
+
 
     /// Retains prior inventory when access is denied or a file disappears during scanning.
     fn scanRead<T>(&self, result: HostResult<T>, path: &str, skipped: &mut ScanSkips) -> Result<Option<T>, String> {
@@ -1023,27 +1224,30 @@ impl WorkspaceFileSyncStore {
 impl WorkspaceInventory {
     /// Serializes conflict decisions with scans and app writes. Incoming changes update
     /// the inventory so the scanner never republishes them as fresh local edits.
-    pub fn applyOperation(&self, operation: &SyncOperation, bootstrap: bool) -> Result<bool, String> {
-        let applied = self.materializeOperation(operation, bootstrap)?;
-        self.operations().appendOperation(operation).map_err(|e| e.to_string())?;
-        if !FileUtils::isPortableFilePath(&operation.entityId) {
-            self.operations().ignoreFileOperations(&operation.domain, &operation.entityId).map_err(|e| e.to_string())?;
-        }
-        Ok(applied)
+    pub async fn applyOperation(&self, operation: &SyncOperation, bootstrap: bool) -> Result<bool, String> {
+        self.withCommitNotices(async {
+            let applied = self.materializeOperation(operation, bootstrap).await?;
+            self.operations().commitOperations(std::slice::from_ref(operation)).await.map_err(|e| e.to_string())?;
+            crate::SyncOperationStore::afterCommit(crate::SyncOperationStore::publishSyncMutation);
+            if !FileUtils::isPortableFilePath(&operation.entityId) {
+                self.operations().ignoreFileOperations(&operation.domain, &operation.entityId).await.map_err(|e| e.to_string())?;
+            }
+            Ok(applied)
+        }).await
     }
 
     /// Materialize without advancing the vector clock ahead of the application's batch.
-    pub fn materializeOperation(&self, operation: &SyncOperation, bootstrap: bool) -> Result<bool, String> {
-        Ok(self.materializeOperations(&[operation], bootstrap)?[0])
+    pub async fn materializeOperation(&self, operation: &SyncOperation, bootstrap: bool) -> Result<bool, String> {
+        Ok(self.materializeOperations(&[operation], bootstrap).await?[0])
     }
 
     /// Excludes non-portable paths before validation and records only materialized versions.
-    pub fn materializeOperations(&self, batch: &[&SyncOperation], bootstrap: bool) -> Result<Vec<bool>, String> {
-        self.materializeOutcomes(batch, bootstrap)?.into_iter().collect()
+    pub async fn materializeOperations(&self, batch: &[&SyncOperation], bootstrap: bool) -> Result<Vec<bool>, String> {
+        self.materializeOutcomes(batch, bootstrap).await?.into_iter().collect()
     }
 
     /// Scans and commits one page, retaining an independent result for every file.
-    pub fn materializeOutcomes(&self, batch: &[&SyncOperation], bootstrap: bool) -> Result<Vec<Result<bool, String>>, String> {
+    pub async fn materializeOutcomes(&self, batch: &[&SyncOperation], bootstrap: bool) -> Result<Vec<Result<bool, String>>, String> {
         if batch.is_empty() { return Ok(Vec::new()); }
         for operation in batch {
             if !WorkspaceFileSyncStore::owns(operation) || operation.entityType != "file" { return Err("Invalid workspace operation".into()); }
@@ -1052,59 +1256,63 @@ impl WorkspaceInventory {
         // Repeated paths preserve their original ordered conflict and policy decisions.
         let mut paths = BTreeSet::new();
         if batch.iter().any(|op| !paths.insert(&op.entityId)) {
-            return Ok(batch.iter().map(|op| self.materializeOperation(op, bootstrap)).collect());
-        }
-        let roots = batch.iter().map(|op| managedDirectory(&op.entityId)).collect::<Result<BTreeSet<_>, _>>()?;
-        self.scanScope(ScanScope::Requested(&roots))?;
-        self.requireDiscoveredWrites(batch.iter().map(|operation| operation.entityId.as_str()))?;
-        let mut state = self.load()?;
-        let mut decisions = if bootstrap { vec![true; batch.len()] } else {
-            self.operations().shouldApplyOperations(batch).map_err(|e| e.to_string())?
-        };
-        for (operation, apply) in batch.iter().zip(&mut decisions) {
-            *apply &= FileUtils::isPortableFilePath(&operation.entityId);
-            if *apply {
-                // Validate payloads before publishing any multi-file recovery intent.
-                if operation.operation == "upsert" {
-                    serde_json::from_value::<RuntimeFileSnapshot>(operation.payload.clone()).map_err(|e|e.to_string())?;
-                } else if operation.operation != "delete" { return Err("Unsupported managed file operation".into()); }
-                state.pendingBatch.push((*operation).clone());
+            let mut outcomes = Vec::with_capacity(batch.len());
+            for operation in batch {
+                let outcome = Box::pin(self.materializeDistinctPaths(&[operation], bootstrap)).await;
+                outcomes.push(outcome.and_then(|mut results| results.remove(0)));
             }
+            return Ok(outcomes);
         }
-        let mut outcomes = BTreeMap::new();
-        if !state.pendingBatch.is_empty() {
-            self.lock.recovered.store(false, Ordering::Release);
-            outcomes = self.finishBatch(&mut state, bootstrap, false)?;
-            self.lock.recovered.store(state.pendingBatch.is_empty(), Ordering::Release);
-        }
-        Ok(batch.iter().zip(decisions).map(|(operation, apply)| {
-            if apply { outcomes.remove(&operation.opId).ok_or("Workspace batch lost its operation")?.map(|()| true) }
-            else { Ok(false) }
-        }).collect())
+        Box::pin(self.materializeDistinctPaths(batch, bootstrap)).await
+    }
+
+    /// Applies one page whose file paths are unique.
+    async fn materializeDistinctPaths(&self, batch: &[&SyncOperation], bootstrap: bool) -> Result<Vec<Result<bool, String>>, String> {
+        self.withCommitNotices(async {
+            let roots = batch.iter().map(|op| managedDirectory(&op.entityId)).collect::<Result<BTreeSet<_>, _>>()?;
+            self.scanScope(ScanScope::Requested(&roots)).await?;
+            self.requireDiscoveredWrites(batch.iter().map(|operation| operation.entityId.clone()).collect()).await?;
+            let mut state = self.loadOnHost().await?;
+            let mut decisions = if bootstrap { vec![true; batch.len()] } else {
+                self.operations().shouldApplyOperations(batch).await.map_err(|e| e.to_string())?
+            };
+            for (operation, apply) in batch.iter().zip(&mut decisions) {
+                *apply &= FileUtils::isPortableFilePath(&operation.entityId);
+                if *apply {
+                    // Validate payloads before publishing any multi-file recovery intent.
+                    if operation.operation == "upsert" {
+                        RuntimeFileSnapshot::deserialize(&operation.payload).map_err(|e|e.to_string())?;
+                    } else if operation.operation != "delete" { return Err("Unsupported managed file operation".into()); }
+                    state.pendingBatch.push((*operation).clone());
+                }
+            }
+            let mut outcomes = BTreeMap::new();
+            if !state.pendingBatch.is_empty() {
+                self.lock.recovered.store(false, Ordering::Release);
+                outcomes = Box::pin(self.finishBatch(&mut state, bootstrap, false)).await?;
+                self.lock.recovered.store(state.pendingBatch.is_empty(), Ordering::Release);
+            }
+            Ok(batch.iter().zip(decisions).map(|(operation, apply)| {
+                if apply { outcomes.remove(&operation.opId).ok_or("Workspace batch lost its operation")?.map(|()| true) }
+                else { Ok(false) }
+            }).collect())
+        }).await
     }
 }
 
-impl WorkspaceFileSyncStore {
+impl WorkspaceInventory {
 
     /// One durable intent covers the page; recovery replays it before any local scan.
-    fn finishBatch(&self, state: &mut ScanState, bootstrap: bool, mut durable: bool) -> Result<BTreeMap<String, Result<(), String>>, String> {
+    async fn finishBatch(&self, state: &mut ScanState, bootstrap: bool, durable: bool) -> Result<BTreeMap<String, Result<(), String>>, String> {
         let mut outcomes = BTreeMap::new();
         let mut retry = Vec::new();
         let mut applied = Vec::new();
         let mut batch = WorkspacePolicyBatch::default();
-        let mut checkpointError = None;
-        for operation in state.pendingBatch.clone() {
+        let mut checkpoint = BatchCheckpoint { durable, failure: None };
+        for index in 0..state.pendingBatch.len() {
+            let operation = state.pendingBatch[index].clone();
             if !FileUtils::isPortableFilePath(&operation.entityId) { continue; }
-            match self.applyToState(state, &operation.entityId, &operation.operation, operation.payload.clone(), false, &mut batch, |state| {
-                if !durable {
-                    if let Err(error) = self.save(state) {
-                        checkpointError = Some(error.clone());
-                        return Err(error);
-                    }
-                    durable = true;
-                }
-                Ok(())
-            }) {
+            match self.applyToState(state, &operation.entityId, &operation.operation, &operation.payload, &mut batch, Some(&mut checkpoint)).await {
                 Ok(()) => { outcomes.insert(operation.opId.clone(), Ok(())); applied.push(operation); },
                 Err(error) => {
                     // Missing blobs have not touched the destination and stay in the journal.
@@ -1112,7 +1320,7 @@ impl WorkspaceFileSyncStore {
                     if state.pending.is_some() { retry.push(operation); }
                 }
             }
-            if let Some(error) = checkpointError.take() { return Err(error); }
+            if let Some(error) = checkpoint.failure.take() { return Err(error); }
             state.pending = None;
         }
         let indexed = applied.iter().filter(|op| !state.deferred.contains_key(&op.entityId))
@@ -1121,16 +1329,21 @@ impl WorkspaceFileSyncStore {
         // The durable batch intent remains on disk if any file or directory flush fails.
         let written = indexed.iter().filter(|(_, reference)| reference.is_some())
             .map(|(path, _)| *path).collect::<Vec<_>>();
-        if !written.is_empty() { self.host.flushFiles(&written).map_err(|e| e.to_string())?; }
+        if !written.is_empty() {
+            let paths = written.iter().map(|path| (*path).to_owned()).collect::<Vec<_>>();
+            self.storageMutation("flush workspace file batch", move |store| {
+                store.host.flushFiles(&paths.iter().map(String::as_str).collect::<Vec<_>>()).map_err(|e| e.to_string())
+            }).await??;
+        }
         self.files().indexMaterializedFiles(&indexed.iter().map(|(path, reference)| {
             (*path, reference.as_ref().map(|reference| (reference, state.files[*path].modifiedAt)))
-        }).collect::<Vec<_>>())?;
+        }).collect::<Vec<_>>()).await?;
         state.pendingBatch = retry;
         // Metadata-only pages must make the deferred states durable before their versions.
-        if !durable { self.save(state)?; }
-        if bootstrap { self.operations().recordBootstrapAppliedOperations(&applied) }
-        else { self.operations().recordAppliedOperations(&applied) }.map_err(|e|e.to_string())?;
-        if durable { self.save(state)?; }
+        if !checkpoint.durable { self.saveStateOnHost(state).await?; }
+        if bootstrap { self.operations().recordBootstrapAppliedOperations(&applied).await }
+        else { self.operations().recordAppliedOperations(&applied).await }.map_err(|e|e.to_string())?;
+        if checkpoint.durable { self.saveStateOnHost(state).await?; }
         if !written.is_empty() { self.publishMaterialization(); }
         Ok(outcomes)
     }
@@ -1139,84 +1352,125 @@ impl WorkspaceFileSyncStore {
 
 impl WorkspaceInventory {
     /// Low-level file materialization used by RuntimeFileSyncStore callers.
-    pub fn apply(
+    pub async fn apply(
         &self,
         path: &str,
         operation: &str,
         payload: serde_json::Value,
     ) -> Result<(), String> {
-        validateFilePath(path)?;
-        self.scanScope(ScanScope::Requested(&BTreeSet::from([managedDirectory(path)?])))?;
-        self.requireDiscoveredWrites(std::iter::once(path))?;
-        self.applyUnlocked(path, operation, payload)
+        self.withCommitNotices(async {
+            validateFilePath(path)?;
+            self.scanScope(ScanScope::Requested(&BTreeSet::from([managedDirectory(path)?]))).await?;
+            self.requireDiscoveredWrites(vec![path.to_owned()]).await?;
+            self.applyUnlocked(path, operation, payload).await
+        }).await
     }
 }
 
-impl WorkspaceFileSyncStore {
+impl WorkspaceInventory {
 
     /// A concurrent local edit must be journaled before any remote conflict decision.
-    fn requireDiscoveredWrites<'a>(&self, paths: impl Iterator<Item = &'a str>) -> Result<(), String> {
-        let dirty = self.dirtyScopes()?;
-        for path in paths {
-            let root = managedDirectory(path)?;
-            if isSkipped(&root, &dirty) || dirty.range(format!("{root}/")..format!("{root}0")).next().is_some() {
-                return Err(format!("Workspace changed during synchronization; local discovery is pending: {root}"));
+    async fn requireDiscoveredWrites(&self, paths: Vec<String>) -> Result<(), String> {
+        self.storageRead("check pending workspace discovery", move |store| {
+            let dirty = store.dirtyScopes()?;
+            for path in paths {
+                let root = managedDirectory(&path)?;
+                if isSkipped(&root, &dirty) || dirty.range(format!("{root}/")..format!("{root}0")).next().is_some() {
+                    return Err(format!("Workspace changed during synchronization; local discovery is pending: {root}"));
+                }
             }
-        }
-        Ok(())
+            Ok(())
+        }).await?
     }
 
     /// Saves a complete recovery intent before materializing the incoming state.
-    fn applyUnlocked(&self, path: &str, operation: &str, payload: serde_json::Value) -> Result<(), String> {
+    async fn applyUnlocked(&self, path: &str, operation: &str, payload: serde_json::Value) -> Result<(), String> {
         self.lock.recovered.store(false, Ordering::Release);
-        self.applyToState(&mut self.load()?, path, operation, payload, true, &mut WorkspacePolicyBatch::default(), |_| Ok(()))?;
+        self.applyToState(&mut self.loadOnHost().await?, path, operation, &payload, &mut WorkspacePolicyBatch::default(), None).await?;
         self.lock.recovered.store(true, Ordering::Release);
         Ok(())
     }
 
+    /// Checks policy and destination in order while keeping scan errors distinct from queue failures.
+    async fn inspectPendingDestination(&self, state: &mut ScanState, path: &str, next: Option<&RuntimeFileSnapshot>,
+        batch: &mut WorkspacePolicyBatch, skipped: &mut ScanSkips) -> Result<Result<Option<bool>, String>, String> {
+        let owned = std::mem::take(state);
+        let mut policy = std::mem::take(batch);
+        let mut skips = std::mem::take(skipped);
+        let path = path.to_owned();
+        let next = next.cloned();
+        let (inventory, policy, skips, result) = self.storageRead("inspect workspace destination", move |store| {
+            let accepted = store.acceptsForScan(&path, next.as_ref(), Some(&owned), &mut policy);
+            let result = store.scanRead(accepted, &path, &mut skips).and_then(|accepted| {
+                if accepted == Some(true) { store.scanRead(store.checkDestination(&path), &path, &mut skips) }
+                else { Ok(None) }
+            });
+            (owned, policy, skips, result)
+        }).await?;
+        *state = inventory;
+        *batch = policy;
+        *skipped = skips;
+        Ok(result)
+    }
+
     /// Applies one incoming state using the current page's inventory and policy limits.
-    fn applyToState(&self, state: &mut ScanState, path: &str, operation: &str, payload: serde_json::Value,
-        checkpoint: bool, batch: &mut WorkspacePolicyBatch, checkpointBatch: impl FnOnce(&ScanState) -> Result<(), String>) -> Result<(), String> {
+    async fn applyToState(&self, state: &mut ScanState, path: &str, operation: &str, payload: &serde_json::Value,
+        batch: &mut WorkspacePolicyBatch, mut page: Option<&mut BatchCheckpoint>) -> Result<(), String> {
+        let checkpoint = page.is_none();
         if !FileUtils::isPortableFilePath(path) { return Ok(()); }
+        let _activity = self.activeFile(|| WorkspaceFileActivity::Applying(path.to_owned()));
         let next: Option<RuntimeFileSnapshot> = match operation {
-            "upsert" => Some(serde_json::from_value(payload).map_err(|e| e.to_string())?),
+            "upsert" => Some(RuntimeFileSnapshot::deserialize(payload).map_err(|e| e.to_string())?),
             "delete" => None,
             other => return Err(format!("Unsupported managed file operation: {other}")),
         };
-        if !self.scanRead(self.acceptsForScan(path, next.as_ref(), Some(state), batch), path, &mut ScanSkips::default())?.unwrap_or(false) {
+        let observed = self.inspectPendingDestination(state, path, next.as_ref(), batch, &mut ScanSkips::default()).await;
+        // A lost Host handoff can consume the owned state; stop the page before using it again.
+        let observed = observed.map_err(|error| {
+            if let Some(page) = page.as_deref_mut() { page.failure = Some(error.clone()); }
+            error
+        })?;
+        let Some(destination) = observed? else {
             state.deferred.insert(path.to_string(), next);
-            return self.saveProgress(state, checkpoint);
-        }
-        let Some(destination) = self.scanRead(self.checkDestination(path), path, &mut ScanSkips::default())? else {
-            state.deferred.insert(path.to_string(), next);
-            return self.saveProgress(state, checkpoint);
+            return self.saveProgress(state, checkpoint).await;
         };
         // Metadata can commit before a missing body is transferred.
         let content = match &next {
             Some(snapshot) => {
-                let Some(content) = self.files().readAvailableBlob(&snapshot.reference)? else {
+                let Some(content) = self.files().readAvailableBlob(&snapshot.reference).await? else {
                     state.deferred.insert(path.to_string(), next);
-                    return self.saveProgress(state, checkpoint);
+                    return self.saveProgress(state, checkpoint).await;
                 };
                 Some(content)
             }
             None => None,
         };
+        // Persist the original page before touching a file or removing empty directories.
+        if let Some(page) = page {
+            if !page.durable {
+                self.saveStateOnHost(state).await.map_err(|error| {
+                    page.failure = Some(error.clone());
+                    error
+                })?;
+                page.durable = true;
+            }
+        }
         if next.is_none() && !destination && !state.files.contains_key(path) {
             batch.invalidateRules(path);
-            self.removeEmptyParents(path)?;
+            self.removeEmptyParentsOnHost(path).await?;
             state.deferred.remove(path);
-            if checkpoint { self.files().indexMaterializedFiles(&[(path, None)])?; }
-            return self.saveProgress(state, checkpoint);
+            if checkpoint { self.files().indexMaterializedFiles(&[(path, None)]).await?; }
+            return self.saveProgress(state, checkpoint).await;
         }
-        // Persist the page with its original inventory before the first live mutation.
-        checkpointBatch(state)?;
         state.deferred.remove(path);
         state.pending = Some((path.to_string(), next));
-        self.saveProgress(state, checkpoint)?;
-        self.finishPending(state, content.as_deref(), destination, checkpoint, batch)
+        self.saveProgress(state, checkpoint).await?;
+        self.finishPending(state, content, destination, checkpoint, batch).await
     }
 
+}
+
+impl WorkspaceFileSyncStore {
     /// Policy decisions precede content transfer as well as materialization.
     pub fn wantsBlob(&self, operation: &SyncOperation) -> Result<bool, String> {
         if !FileUtils::isPortableFilePath(&operation.entityId) { return Ok(false); }
@@ -1225,14 +1479,14 @@ impl WorkspaceFileSyncStore {
     }
 
     /// Files deferred by a policy become eligible for transfer when it changes.
-    pub fn deferredBlobs(&self) -> Result<Vec<crate::RuntimeFileSyncStore::RuntimeFileSyncReference>, String> {
+    pub async fn deferredBlobs(&self) -> Result<Vec<crate::RuntimeFileSyncStore::RuntimeFileSyncReference>, String> {
         let enabled = self.subscribedRoots()?;
-        Ok(self.plannedDownloads(self.load()?, &enabled, None, true)?.into_iter().map(|(_, snapshot)| snapshot.reference).collect())
+        Ok(self.plannedDownloads(self.load()?, &enabled, None, true).await?.into_iter().map(|(_, snapshot)| snapshot.reference).collect())
     }
 
     /// Reserve each accepted file's size while planning a batch so thousands of
     /// individually small files cannot bypass the receiving root's total budget.
-    fn plannedDownloads(&self, mut state: ScanState, enabled: &BTreeSet<String>, roots: Option<&[String]>, subscribedOnly: bool) -> Result<Vec<(String, RuntimeFileSnapshot)>, String> {
+    async fn plannedDownloads(&self, mut state: ScanState, enabled: &BTreeSet<String>, roots: Option<&[String]>, subscribedOnly: bool) -> Result<Vec<(String, RuntimeFileSnapshot)>, String> {
         let mut batch = WorkspacePolicyBatch::default();
         let mut policyReady = BTreeMap::new();
         let deferred = std::mem::take(&mut state.deferred);
@@ -1247,7 +1501,7 @@ impl WorkspaceFileSyncStore {
                 let ready = match policyReady.entry(root.clone()) {
                     std::collections::btree_map::Entry::Occupied(entry) => *entry.get(),
                     std::collections::btree_map::Entry::Vacant(entry) => *entry.insert(match deferred.get(&policyPath) {
-                        Some(Some(policy)) => self.files().hasBlob(&policy.reference)?,
+                        Some(Some(policy)) => self.files().hasBlob(&policy.reference).await?,
                         _ => true,
                     }),
                 };
@@ -1256,7 +1510,7 @@ impl WorkspaceFileSyncStore {
             if !self.acceptsPolicyForScan(path, &root, Some(snapshot), Some(&state), &mut batch).map_err(|e| e.to_string())? { continue; }
             batch.recordSize(path, &state, Some(snapshot.reference.size))?;
             state.files.insert(path.clone(), FileStamp { size: snapshot.reference.size, modifiedAt: snapshot.modifiedAt });
-            if !self.files().hasBlob(&snapshot.reference)? { result.push((path.clone(), snapshot.clone())); }
+            if !self.files().hasBlob(&snapshot.reference).await? { result.push((path.clone(), snapshot.clone())); }
         }
         Ok(result)
     }
@@ -1305,24 +1559,38 @@ impl WorkspaceFileSyncStore {
         Ok(total <= policy.policy.maxTotalBytes as u128)
     }
 
+}
+
+impl WorkspaceInventory {
+    /// Cleans up directories under the same admission as the associated deletion.
+    async fn removeEmptyParentsOnHost(&self, path: &str) -> Result<(), String> {
+        let path = path.to_owned();
+        self.storageMutation("remove empty workspace directories", move |store| store.removeEmptyParents(&path)).await?
+    }
+
     /// Completes an interrupted incoming write before any scan can publish local changes.
-    fn recoverPending(&self, state: &mut ScanState) -> Result<(), String> {
+    async fn recoverPending(&self, state: &mut ScanState) -> Result<(), String> {
         self.lock.recovered.store(false, Ordering::Release);
         if !state.pendingBatch.is_empty() {
-            let errors = self.finishBatch(state, false, true)?.into_values().filter_map(Result::err).collect::<Vec<_>>();
+            let errors = Box::pin(self.finishBatch(state, false, true)).await?.into_values().filter_map(Result::err).collect::<Vec<_>>();
             if !errors.is_empty() { return Err(errors.join("; ")); }
         }
         if state.pending.as_ref().is_some_and(|(path, _)| !FileUtils::isPortableFilePath(path)) {
             state.pending = None;
-            self.save(state)?;
+            self.saveStateOnHost(state).await?;
         }
         if let Some((path, next)) = &state.pending {
-            let content = next.as_ref().map(|snapshot| self.files().readBlob(&snapshot.reference)).transpose()?;
-            if let Some(destination) = self.scanRead(self.checkDestination(path), path, &mut ScanSkips::default())? {
-                self.finishPending(state, content.as_deref(), destination, true, &mut WorkspacePolicyBatch::default())?;
+            let content = match next {
+                Some(snapshot) => Some(self.files().readBlob(&snapshot.reference).await?),
+                None => None,
+            };
+            let target = path.clone();
+            let destination = self.storageRead("check workspace recovery destination", move |store| store.checkDestination(&target)).await?;
+            if let Some(destination) = self.scanRead(destination, path, &mut ScanSkips::default())? {
+                self.finishPending(state, content, destination, true, &mut WorkspacePolicyBatch::default()).await?;
             } else if let Some((path, next)) = state.pending.take() {
                 state.deferred.insert(path, next);
-                self.save(state)?;
+                self.saveStateOnHost(state).await?;
             }
         }
         self.lock.recovered.store(true, Ordering::Release);
@@ -1330,15 +1598,20 @@ impl WorkspaceFileSyncStore {
     }
 
     /// Publishes already verified bytes and commits the corresponding metadata inventory.
-    fn finishPending(&self, state: &mut ScanState, content: Option<&[u8]>, destination: bool, checkpoint: bool, batch: &mut WorkspacePolicyBatch) -> Result<(), String> {
+    async fn finishPending(&self, state: &mut ScanState, content: Option<Vec<u8>>, destination: bool, checkpoint: bool, batch: &mut WorkspacePolicyBatch) -> Result<(), String> {
         let Some((path, next)) = state.pending.clone() else {
             return Ok(());
         };
         batch.invalidateRules(&path);
-        let Some(stamp) = self.scanRead(self.writePending(&path, next.as_ref(), content, destination, checkpoint), &path, &mut ScanSkips::default())? else {
+        let target = path.clone();
+        let snapshot = next.clone();
+        let written = self.storageMutation("write pending workspace file", move |store| {
+            store.writePending(&target, snapshot.as_ref(), content.as_deref(), destination, checkpoint)
+        }).await?;
+        let Some(stamp) = self.scanRead(written, &path, &mut ScanSkips::default())? else {
             state.deferred.insert(path, next);
             state.pending = None;
-            return self.saveProgress(state, checkpoint);
+            return self.saveProgress(state, checkpoint).await;
         };
         batch.recordSize(&path, state, stamp.as_ref().map(|stamp| stamp.size))?;
         let modifiedAt = stamp.as_ref().and_then(|stamp| stamp.modifiedAt);
@@ -1346,18 +1619,21 @@ impl WorkspaceFileSyncStore {
             Some(stamp) => { state.files.insert(path.clone(), stamp); }
             None => {
                 state.files.remove(&path);
-                self.removeEmptyParents(&path)?;
+                self.removeEmptyParentsOnHost(&path).await?;
             }
         }
         if checkpoint {
-            self.files().indexMaterializedFiles(&[(&path, next.as_ref().map(|snapshot| (&snapshot.reference, modifiedAt)))])?;
+            self.files().indexMaterializedFiles(&[(&path, next.as_ref().map(|snapshot| (&snapshot.reference, modifiedAt)))]).await?;
         }
         state.pending = None;
-        self.saveProgress(state, checkpoint)?;
+        self.saveProgress(state, checkpoint).await?;
         if checkpoint && next.is_some() { self.publishMaterialization(); }
         Ok(())
     }
 
+}
+
+impl WorkspaceFileSyncStore {
     /// Materializes one pending file while keeping permission failures recoverable.
     fn writePending(&self, path: &str, next: Option<&RuntimeFileSnapshot>, content: Option<&[u8]>, destination: bool, checkpoint: bool) -> HostResult<Option<FileStamp>> {
         match next {

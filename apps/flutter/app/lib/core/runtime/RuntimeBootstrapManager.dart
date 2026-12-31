@@ -282,6 +282,9 @@ class RuntimeBootstrapManager extends ChangeNotifier {
         chatBackupDirectories: Map.unmodifiable(
           {..._config.chatBackupDirectories}..remove(identityId),
         ),
+        chatBackupRetentionCounts: Map.unmodifiable(
+          {..._config.chatBackupRetentionCounts}..remove(identityId),
+        ),
         identities: identities
             .where((identity) => identity.id != identityId)
             .toList(growable: false),
@@ -431,6 +434,20 @@ class RuntimeBootstrapManager extends ChangeNotifier {
         }),
         clearLegacyChatBackupDirectory:
             directory == _config.legacyChatBackupDirectory,
+      );
+    });
+  }
+
+  /// Persists the scheduled backup limit for the identity that owns the backups.
+  Future<void> saveChatBackupRetentionCount(int count) {
+    final owner = activeIdentity.id;
+    return _updateBootstrapConfig(() {
+      _requireIdentity(owner);
+      return _config.copyWith(
+        chatBackupRetentionCounts: Map.unmodifiable({
+          ..._config.chatBackupRetentionCounts,
+          owner: count,
+        }),
       );
     });
   }

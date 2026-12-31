@@ -113,7 +113,22 @@ class TopBarDynamicCapsule extends StatelessWidget {
                     ),
                   ),
                   if (syncing)
-                    Icon(Icons.sync_rounded, size: 13, color: colors.tertiary),
+                    TweenAnimationBuilder<double>(
+                      tween: Tween(begin: 0.0, end: 1.0),
+                      duration: MediaQuery.disableAnimationsOf(context)
+                          ? Duration.zero
+                          : const Duration(milliseconds: 1100),
+                      curve: Curves.easeOutCubic,
+                      builder: (context, turns, child) => Transform.rotate(
+                        angle: turns * 2 * math.pi,
+                        child: child,
+                      ),
+                      child: Icon(
+                        Icons.sync_rounded,
+                        size: 13,
+                        color: colors.primary,
+                      ),
+                    ),
                   const SizedBox(width: 2),
                   AnimatedRotation(
                     turns: isOpen ? 0.5 : 0.0,

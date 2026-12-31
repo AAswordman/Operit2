@@ -84,7 +84,7 @@ impl GitHubAuthPreferences {
 
     #[allow(non_snake_case)]
     /// Saves a GitHub login session including token metadata and user profile data.
-    pub fn saveAuthInfo(
+    pub async fn saveAuthInfo(
         &self,
         accessToken: &str,
         tokenType: &str,
@@ -96,12 +96,12 @@ impl GitHubAuthPreferences {
             tokenType,
             userInfo,
             grantedScope,
-        )?)
+        )?).await
     }
 
     #[allow(non_snake_case)]
     /// Updates the saved GitHub access token without replacing the saved user profile.
-    pub fn updateAccessToken(
+    pub async fn updateAccessToken(
         &self,
         accessToken: &str,
         tokenType: &str,
@@ -139,13 +139,13 @@ impl GitHubAuthPreferences {
                     grantedScope.unwrap_or(Self::GITHUB_SCOPE).to_string(),
                 );
                 Ok(())
-            })
+            }).await
     }
 
     #[allow(non_snake_case)]
     /// Returns the saved GitHub access token when the stored session is current.
     pub fn getCurrentAccessToken(&self) -> Result<Option<String>, PreferencesDataStoreError> {
-        let preferences = self.dataStore.data()?;
+        let preferences = self.dataStore.committedData()?;
         if !self.isAuthSessionCurrent(&preferences)? {
             return Ok(None);
         }
@@ -155,7 +155,7 @@ impl GitHubAuthPreferences {
     #[allow(non_snake_case)]
     /// Returns the saved GitHub profile while propagating malformed session data.
     pub fn getCurrentUserInfo(&self) -> Result<Option<GitHubUser>, PreferencesDataStoreError> {
-        let preferences = self.dataStore.data()?;
+        let preferences = self.dataStore.committedData()?;
         if !self.isAuthSessionCurrent(&preferences)? {
             return Ok(None);
         }
@@ -165,7 +165,7 @@ impl GitHubAuthPreferences {
     #[allow(non_snake_case)]
     /// Reports whether the saved GitHub session is usable without concealing storage or type errors.
     pub fn isLoggedIn(&self) -> Result<bool, PreferencesDataStoreError> {
-        let preferences = self.dataStore.data()?;
+        let preferences = self.dataStore.committedData()?;
         Ok(matches!(
             preferences.getTyped::<bool>(&stringPreferencesKey("is_logged_in"))?,
             Some(true)
@@ -173,7 +173,7 @@ impl GitHubAuthPreferences {
     }
 
     /// Clears the saved GitHub authentication session.
-    pub fn logout(&self) -> Result<(), PreferencesDataStoreError> {
+    pub async fn logout(&self) -> Result<(), PreferencesDataStoreError> {
         self.dataStore.edit(|preferences| {
             for key in [
                 "is_logged_in",
@@ -189,7 +189,7 @@ impl GitHubAuthPreferences {
             ] {
                 preferences.remove(&stringPreferencesKey(key));
             }
-        })
+        }).await
     }
 
     #[allow(non_snake_case)]
@@ -307,8 +307,8 @@ mod tests {
     }
 
     /// Saves and clears native session values through the owning schema.
-    #[test]
-    fn native_login_round_trip_retains_typed_fields() {
+    #[tokio::test]
+    async fn native_login_round_trip_retains_typed_fields() {
         let auth = manager();
         assert!(!auth.isLoggedIn().unwrap());
         let user = GitHubUser {
@@ -321,25 +321,25 @@ mod tests {
             "bearer",
             Some(&user),
             Some(GitHubAuthPreferences::GITHUB_SCOPE),
-        )
+        ).await
         .unwrap();
         assert!(auth.isLoggedIn().unwrap());
         assert_eq!(auth.getCurrentAccessToken().unwrap(), Some("token".into()));
         assert_eq!(auth.getCurrentUserInfo().unwrap(), Some(user));
-        auth.logout().unwrap();
+        auth.logout().await.unwrap();
         assert!(!auth.isLoggedIn().unwrap());
         assert_eq!(auth.getCurrentAccessToken().unwrap(), None);
     }
 
     /// Refreshing a token must not create a logged-in session without a profile.
-    #[test]
-    fn update_access_token_preserves_an_existing_profile_session() {
+    #[tokio::test]
+    async fn update_access_token_preserves_an_existing_profile_session() {
         let auth = manager();
         auth.updateAccessToken(
             "orphan-token",
             "bearer",
             Some(GitHubAuthPreferences::GITHUB_SCOPE),
-        )
+        ).await
         .unwrap();
         assert!(!auth.isLoggedIn().unwrap());
         assert!(auth.getCurrentUserInfo().unwrap().is_none());
@@ -354,13 +354,13 @@ mod tests {
             "bearer",
             Some(&user),
             Some(GitHubAuthPreferences::GITHUB_SCOPE),
-        )
+        ).await
         .unwrap();
         auth.updateAccessToken(
             "new-token",
             "bearer",
             Some(GitHubAuthPreferences::GITHUB_SCOPE),
-        )
+        ).await
         .unwrap();
         assert!(auth.isLoggedIn().unwrap());
         assert_eq!(auth.getCurrentUserInfo().unwrap(), Some(user));
@@ -371,8 +371,8 @@ mod tests {
     }
 
     /// Propagates malformed native auth values instead of reporting an unauthenticated session.
-    #[test]
-    fn malformed_native_login_fields_are_reported() {
+    #[tokio::test]
+    async fn malformed_native_login_fields_are_reported() {
         let auth = manager();
         let user = GitHubUser {
             id: "test-id".into(),
@@ -384,14 +384,14 @@ mod tests {
             "bearer",
             Some(&user),
             Some(GitHubAuthPreferences::GITHUB_SCOPE),
-        )
+        ).await
         .unwrap();
         auth.dataStore
             .edit(|p| {
                 p.set(&stringPreferencesKey("access_token"), 17);
                 p.set(&stringPreferencesKey("is_logged_in"), "true");
                 p.set(&stringPreferencesKey("user_info"), true);
-            })
+            }).await
             .unwrap();
         assert!(auth.isLoggedIn().is_err());
         assert!(auth.getCurrentAccessToken().is_err());

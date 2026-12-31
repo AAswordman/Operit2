@@ -59,10 +59,11 @@ fn seed(host: &dyn RuntimeStorageHost, external: bool, payload_exists: bool) {
     }
 }
 
-fn assert_business_data(store: &PreferencesDataStore) {
+async fn assert_business_data(store: &PreferencesDataStore) {
     assert_eq!(
         store
             .data()
+            .await
             .unwrap()
             .getTyped::<String>(&stringPreferencesKey("sentinel"))
             .unwrap()
@@ -71,8 +72,8 @@ fn assert_business_data(store: &PreferencesDataStore) {
     );
 }
 
-#[test]
-fn missing_legacy_payload_resets_ledger_and_rebuilds_exportable_baseline() {
+#[tokio::test]
+async fn missing_legacy_payload_resets_ledger_and_rebuilds_exportable_baseline() {
     let node = Node::new();
     let host = node.storage();
     seed(host.as_ref(), true, false);
@@ -85,25 +86,26 @@ fn missing_legacy_payload_resets_ledger_and_rebuilds_exportable_baseline() {
     {
         let journal = SyncOperationStore::new(host.clone(), SYNC);
         let store = PreferencesDataStore::newWithStorage(host.clone(), FILE);
-        assert_business_data(&store);
+        assert_business_data(&store).await;
         assert_eq!(host.readBytes(FILE).unwrap(), original_file);
-        assert!(journal.receipt().unwrap().ranges.is_empty());
-        assert!(journal.pendingOperationIds().unwrap().is_empty());
-        assert!(journal.preferenceDatasets().unwrap().is_empty());
-        let snapshot = store.syncSnapshot().unwrap();
+        assert!(journal.receipt().await.unwrap().ranges.is_empty());
+        assert!(journal.pendingOperationIds().await.unwrap().is_empty());
+        assert!(journal.preferenceDatasets().await.unwrap().is_empty());
+        let snapshot = store.syncSnapshot().await.unwrap();
         assert_eq!(snapshot.data.values["sentinel"], json!("keep"));
-        let history = journal.preferenceHistory().unwrap();
+        let history = journal.preferenceHistory().await.unwrap();
         assert_eq!(history.len(), 1);
         assert_eq!(history[0].payload["storagePath"], FILE);
         assert!(snapshot.covered.contains(&history[0].opId));
 
         let peer = Node::new();
         let destination = PreferencesDataStore::newWithStorage(peer.storage(), FILE);
-        let empty = destination.syncSnapshot().unwrap();
+        let empty = destination.syncSnapshot().await.unwrap();
         assert!(destination
             .repairSyncedSnapshot(&empty.token().unwrap(), &snapshot)
+            .await
             .unwrap());
-        assert_business_data(&destination);
+        assert_business_data(&destination).await;
     }
     drop(host);
     // A fresh Host must use the committed reset marker, even if the retired inputs get worse.
@@ -112,25 +114,25 @@ fn missing_legacy_payload_resets_ledger_and_rebuilds_exportable_baseline() {
         .unwrap();
     let journal = SyncOperationStore::new(host.clone(), SYNC);
     let store = PreferencesDataStore::newWithStorage(host, FILE);
-    assert_business_data(&store);
-    assert_eq!(journal.preferenceHistory().unwrap().len(), 1);
+    assert_business_data(&store).await;
+    assert_eq!(journal.preferenceHistory().await.unwrap().len(), 1);
 }
 
-#[test]
-fn valid_preview18_inline_and_later_external_ledgers_still_import() {
+#[tokio::test]
+async fn valid_preview18_inline_and_later_external_ledgers_still_import() {
     for external in [false, true] {
         let node = Node::new();
         let host = node.storage();
         seed(host.as_ref(), external, external);
-        assert_business_data(&PreferencesDataStore::newWithStorage(host.clone(), FILE));
+        assert_business_data(&PreferencesDataStore::newWithStorage(host.clone(), FILE)).await;
         let journal = SyncOperationStore::new(host, SYNC);
-        assert_eq!(journal.pendingOperationIds().unwrap(), vec!["remote:1"]);
-        assert!(journal.receipt().unwrap().containsSequence("completed", 8));
+        assert_eq!(journal.pendingOperationIds().await.unwrap(), vec!["remote:1"]);
+        assert!(journal.receipt().await.unwrap().containsSequence("completed", 8));
     }
 }
 
-#[test]
-fn corrupt_legacy_inputs_reset_without_losing_business_files() {
+#[tokio::test]
+async fn corrupt_legacy_inputs_reset_without_losing_business_files() {
     for path in [
         "runtime/sync/receive_state.json",
         "runtime/sync/preference_outboxes.json",
@@ -142,15 +144,15 @@ fn corrupt_legacy_inputs_reset_without_losing_business_files() {
         host.writeBytes("runtime/sync/devices.json", br#"["remote"]"#)
             .unwrap();
         host.writeBytes(path, b"corrupt legacy data").unwrap();
-        assert_business_data(&PreferencesDataStore::newWithStorage(host.clone(), FILE));
+        assert_business_data(&PreferencesDataStore::newWithStorage(host.clone(), FILE)).await;
         let journal = SyncOperationStore::new(host, SYNC);
-        assert!(journal.receipt().unwrap().ranges.is_empty());
-        assert!(journal.pendingOperationIds().unwrap().is_empty());
+        assert!(journal.receipt().await.unwrap().ranges.is_empty());
+        assert!(journal.pendingOperationIds().await.unwrap().is_empty());
     }
 }
 
-#[test]
-fn reset_preserves_authored_sequence_floor() {
+#[tokio::test]
+async fn reset_preserves_authored_sequence_floor() {
     let node = Node::new();
     let host = node.storage();
     seed(host.as_ref(), true, false);
@@ -164,9 +166,10 @@ fn reset_preserves_authored_sequence_floor() {
     let store = PreferencesDataStore::newWithStorage(host.clone(), FILE);
     store
         .edit(|values| values.set(&stringPreferencesKey("sentinel"), "changed"))
+        .await
         .unwrap();
     let journal = SyncOperationStore::new(host, SYNC);
-    let history = journal.preferenceHistory().unwrap();
+    let history = journal.preferenceHistory().await.unwrap();
     let local = history
         .iter()
         .find(|op| op.originDeviceId == "local:preferences")
@@ -174,18 +177,19 @@ fn reset_preserves_authored_sequence_floor() {
     assert_eq!(local.sequence, 42);
     assert!(journal
         .operationsSince(&SyncClock::empty(), &["preferences".into()], 100)
+        .await
         .unwrap()
         .contains(local));
 }
 
-#[test]
-fn failed_reset_is_not_reported_as_success() {
+#[tokio::test]
+async fn failed_reset_is_not_reported_as_success() {
     let node = Node::new();
     let host = node.storage();
     seed(host.as_ref(), true, false);
     let journal = SyncOperationStore::new(host.clone(), SYNC);
     // Force a fresh open to retry the legacy import, then reject the reset marker.
-    assert!(journal.receipt().is_ok());
+    assert!(journal.receipt().await.is_ok());
     let mut sql = host
         .openTransactionDatabase("runtime/sync/transactions.sqlite")
         .unwrap();
@@ -202,6 +206,7 @@ fn failed_reset_is_not_reported_as_success() {
     let journal = SyncOperationStore::new(host.clone(), SYNC);
     assert!(journal
         .receipt()
+        .await
         .unwrap_err()
         .to_string()
         .contains("reset cannot commit"));

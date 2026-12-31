@@ -180,8 +180,10 @@ impl EnhancedAISharedState {
 
 pub trait SendMessageCallbacks: Send + Sync {
     /// Commits a device transition against the finalized prompt before the new input is appended.
-    fn onSystemPrompt(&self, _system: &mut String, _toolsEnabled: bool) -> Result<Option<PromptTurn>, String> {
-        Ok(None)
+    fn onSystemPrompt<'a>(&'a self, _system: &'a mut String, _toolsEnabled: bool) -> futures_util::future::BoxFuture<'a, Result<Option<PromptTurn>, String>> {
+        Box::pin(async move {
+            Ok(None)
+        })
     }
 
     /// Reports transport retry attempts and provider warnings separately.
@@ -536,6 +538,7 @@ pub struct MessageExecutionContext {
     pub workspacePath: Option<String>,
     pub workspaceFolders: Vec<String>,
     preparedRequest: Option<PreparedRequestWindow>,
+    accountingRequest: Arc<Snapshot<Option<Arc<RequestTokenUsage>>>>,
 }
 
 impl MessageExecutionContext {
@@ -552,6 +555,7 @@ impl MessageExecutionContext {
             workspacePath: options.workspacePath.clone(),
             workspaceFolders: options.workspaceFolders.clone(),
             preparedRequest: None,
+            accountingRequest: Arc::new(Snapshot::default()),
         }
     }
 
@@ -780,19 +784,19 @@ impl SystemPromptComposer for RuntimeSystemPromptComposer {
             let package_manager = self.tool_handler.getOrCreatePackageManager();
             let (enabled_packages, mcp_servers) = {
                 let package_manager_guard = package_manager.load_full();
-                let enabled_packages = package_manager_guard
-                    .getEnabledPackageNames()
-                    .into_iter()
-                    .filter_map(|package_name| {
-                        package_manager_guard
-                            .getEffectivePackageTools(&package_name)
-                            .filter(|_| !package_manager_guard.isToolPkgContainer(&package_name))
-                            .map(|tool_package| PackageInfo {
-                                name: package_name,
-                                description: tool_package.description.resolve(use_english),
-                            })
-                    })
-                    .collect::<Vec<_>>();
+                let mut enabled_packages = Vec::new();
+                for package_name in package_manager_guard.getEnabledPackageNames().await {
+                    if let Some(tool_package) = package_manager_guard
+                        .getEffectivePackageTools(&package_name)
+                        .await
+                        .filter(|_| !package_manager_guard.isToolPkgContainer(&package_name))
+                    {
+                        enabled_packages.push(PackageInfo {
+                            name: package_name,
+                            description: tool_package.description.resolve(use_english),
+                        });
+                    }
+                }
                 let mcp_servers = package_manager_guard
                     .getAvailableServerPackages()
                     .into_iter()
@@ -807,6 +811,7 @@ impl SystemPromptComposer for RuntimeSystemPromptComposer {
                 .provider_runtime_context
                 .support()
                 .aiVisibleSkillPackages()
+                .await
                 .expect("provider runtime support must provide skill packages")
                 .into_iter()
                 .map(|package| PackageInfo {
@@ -1064,7 +1069,7 @@ impl EnhancedAIService {
     }
 
     /// Applies the committed prefix after hooks, then places a new switch before the current input.
-    fn finalizeHistory(
+    async fn finalizeHistory(
         mut preparedHistory: Vec<PromptTurn>,
         context: HistoryFinalization,
         callbacks: Option<&(dyn SendMessageCallbacks + Send + Sync)>,
@@ -1079,7 +1084,7 @@ impl EnhancedAIService {
                 .find(|turn| turn.kind == PromptTurnKind::SYSTEM)
                 .ok_or_else(|| AiServiceError::RequestFailed("Finalized chat has no system prompt".into()))?;
             if let Some(callbacks) = callbacks {
-                switch = callbacks.onSystemPrompt(&mut system.content, !toolsDisabled)
+                switch = callbacks.onSystemPrompt(&mut system.content, !toolsDisabled).await
                     .map_err(AiServiceError::RequestFailed)?;
             }
             if let Some(prefix) = pinnedSystem {
@@ -1290,7 +1295,7 @@ impl EnhancedAIService {
             executionParticipantId: Some(configuration.profile.id.clone()),
             ..SendMessageOptions::new()
         };
-        let mut runtime = self.createSendMessageRuntime(&sendOptions, configuration.clone())?;
+        let mut runtime = self.createSendMessageRuntime(&sendOptions, configuration.clone()).await?;
         runtime.promptMetadata.insert("promptPreparationId".into(), uuid::Uuid::new_v4().to_string());
         let (history, finalization) = self.prepareConversationHistory(
             messages, String::new(), sendOptions.chatId.clone(), options.workspacePath.clone(),
@@ -1325,7 +1330,7 @@ impl EnhancedAIService {
         let processed = finalized.processed_input.ok_or_else(||
             AiServiceError::RequestFailed("Summary preparation removed processed input".into()))?;
         Ok(Self::conversationContext(
-            &runtime, Self::finalizeHistory(finalized.prepared_history, finalization, None, "", &processed)?,
+            &runtime, Self::finalizeHistory(finalized.prepared_history, finalization, None, "", &processed).await?,
             tools, true,
         ))
     }
@@ -1561,7 +1566,7 @@ impl EnhancedAIService {
             .ok_or_else(|| AiServiceError::RequestFailed("Estimate hooks removed processed input".into()))?;
         let preparedHistory = Self::finalizeHistory(
             finalized.prepared_history, finalization, None, &message, &processedInput,
-        )?;
+        ).await?;
         let request = SendMessageRequest {
             chat_history: preparedHistory,
             available_tools: availableTools,
@@ -1700,12 +1705,12 @@ impl EnhancedAIService {
         options.participantName = Some(configuration.profile.name.clone());
         options.executionParticipantId = Some(configuration.profile.id.clone());
         options.chatConfiguration = Some(configuration.clone());
-        let runtime = self.createSendMessageRuntime(&options, configuration)?;
+        let runtime = self.createSendMessageRuntime(&options, configuration).await?;
         self.sendMessageWithRuntime(options, runtime).await
     }
 
     /// Builds the canonical request shared by execution and current-participant context estimates.
-    pub fn chatConfigurationRequestForOptions(
+    pub async fn chatConfigurationRequestForOptions(
         &self,
         options: &SendMessageOptions,
     ) -> Result<ChatConfigurationRequest, AiServiceError> {
@@ -1723,7 +1728,7 @@ impl EnhancedAIService {
                 }
             }
             (None, None) => support
-                .modelBindingForChat(options.chatId.as_deref(), options.functionType.clone())
+                .modelBindingForChat(options.chatId.as_deref(), options.functionType.clone()).await
                 .map_err(AiServiceError::RequestFailed)?,
             _ => {
                 return Err(AiServiceError::RequestFailed(
@@ -1752,7 +1757,7 @@ impl EnhancedAIService {
     ) -> Result<ChatConfigurationResult, AiServiceError> {
         self.provider_runtime_context
             .support()
-            .resolveChatConfiguration(self.chatConfigurationRequestForOptions(options)?)
+            .resolveChatConfiguration(self.chatConfigurationRequestForOptions(options).await?)
             .await
             .map_err(AiServiceError::RequestFailed)
     }
@@ -1765,7 +1770,7 @@ impl EnhancedAIService {
     ) -> Result<(), AiServiceError> {
         let configuration = self.resolveChatConfigurationForOptions(options).await?;
         if configuration.profile.modelBinding != runtime.chatConfiguration.profile.modelBinding {
-            let mut next = self.createSendMessageRuntime(options, configuration)?;
+            let mut next = self.createSendMessageRuntime(options, configuration).await?;
             next.promptMetadata = std::mem::take(&mut runtime.promptMetadata);
             next.useEnglish = runtime.useEnglish;
             *runtime = next;
@@ -1803,7 +1808,7 @@ impl EnhancedAIService {
 
     /// Builds the chat runtime from its execution profile and recognition function bindings.
     #[allow(non_snake_case)]
-    pub fn createSendMessageRuntime(
+    pub async fn createSendMessageRuntime(
         &mut self,
         options: &SendMessageOptions,
         configuration: ChatConfigurationResult,
@@ -1816,14 +1821,14 @@ impl EnhancedAIService {
             self.multi_service_manager.getServiceBundleForModel(
                 profile.modelBinding.providerId.clone(),
                 profile.modelBinding.modelId.clone(),
-            )?;
+            ).await?;
         let introPrompt = profile.introPrompt.clone();
         let aiName = profile.name.clone();
         let userPreferencesText = profile.userPreferencesText.clone();
         let permissionMode = if options.textOnly {
             AiPermissionMode::Disabled
         } else {
-            self.tool_handler.getToolPermissionSystem().getAiPermissionMode()
+            self.tool_handler.getToolPermissionSystem().getAiPermissionMode().await
                 .map_err(|error| AiServiceError::RequestFailed(error.to_string()))?
         };
 
@@ -1839,9 +1844,9 @@ impl EnhancedAIService {
             // Do not let the retired Core preference silently veto the plugin's switch.
             disableUserPreferenceDescription: false,
             aiName,
-            hasImageRecognition: self.multi_service_manager.hasImageRecognitionConfigured()?,
-            hasAudioRecognition: self.multi_service_manager.hasAudioRecognitionConfigured()?,
-            hasVideoRecognition: self.multi_service_manager.hasVideoRecognitionConfigured()?,
+            hasImageRecognition: self.multi_service_manager.hasImageRecognitionConfigured().await?,
+            hasAudioRecognition: self.multi_service_manager.hasAudioRecognitionConfigured().await?,
+            hasVideoRecognition: self.multi_service_manager.hasVideoRecognitionConfigured().await?,
             chatModelHasDirectAudio: modelConfig.capabilities.directAudio,
             chatModelHasDirectVideo: modelConfig.capabilities.directVideo,
             chatModelHasDirectImage: modelConfig.capabilities.directImage,
@@ -1895,6 +1900,7 @@ impl EnhancedAIService {
                         let cancellationToken = execContext.cancellationToken.clone();
                         let cancelled = execContext.cancelled();
                         let executionId = execContext.executionId;
+                        let accountingRequest = execContext.accountingRequest.clone();
                         let result = tokio::select! {
                             biased;
                             _ = cancelled => Err(AiServiceError::RequestCancelled),
@@ -1908,6 +1914,12 @@ impl EnhancedAIService {
                                 ),
                             ) => result,
                         };
+                        if matches!(&result, Err(AiServiceError::RequestCancelled)) {
+                            let request = accountingRequest.load();
+                            if let Some(request) = request.as_ref() {
+                                request.finishStartedRecord().await;
+                            }
+                        }
                         service.shared_state.update(|shared| {
                             shared.active_execution_contexts.remove(&executionId);
                         });
@@ -2077,7 +2089,7 @@ impl EnhancedAIService {
             options.callbacks.as_deref(),
             &options.message,
             prompt.processed_input.as_deref().unwrap_or(&options.message),
-        )?;
+        ).await?;
         let mut request = options.provider_request(runtime, &context.conversationHistory, &availableTools);
         let (requestWindowSize, input) = self.estimate_input_window(&runtime.aiService, &mut request).await?;
         let mut window = PreparedRequestWindow::default();
@@ -2174,7 +2186,7 @@ impl EnhancedAIService {
                 } else {
                     UsageRequestStatus::FAILED
                 });
-                turnUsage.finishRequest(&tokenRequest, runtimeSupport.as_ref()).await;
+                turnUsage.finishRequest(&tokenRequest, runtimeSupport.clone()).await;
                 self.invalidateExecutionContext(&mut execContext, "sendMessage.provider.error".to_string());
                 AppLogger::e(TAG, &format!("发送消息时发生错误: {}", error));
                 self.unregisterExecutionContext(&execContext);
@@ -2236,7 +2248,7 @@ impl EnhancedAIService {
         } else if provider_stream.terminal_failure().is_some() {
             tokenRequest.markStatus(UsageRequestStatus::FAILED);
         }
-        let tokens = turnUsage.finishRequest(&tokenRequest, runtimeSupport.as_ref()).await;
+        let tokens = turnUsage.finishRequest(&tokenRequest, runtimeSupport.clone()).await;
         if !self.isExecutionContextActive(&execContext) {
             self.unregisterExecutionContext(&execContext);
             return Ok(());
@@ -2308,7 +2320,7 @@ impl EnhancedAIService {
     async fn pauseModelRequest(&self, runtime: &SendMessageRuntime, usage: &TurnTokenUsage, request: &RequestTokenUsage) {
         request.markStatus(UsageRequestStatus::CANCELLED);
         runtime.aiService.lock().await.cancel_streaming();
-        usage.finishRequest(request, self.provider_runtime_context.support()).await;
+        usage.finishRequest(request, self.provider_runtime_context.shared_support()).await;
     }
 
     async fn finishSendRequest(
@@ -2631,14 +2643,14 @@ impl EnhancedAIService {
                 } else {
                     UsageRequestStatus::FAILED
                 });
-                turnUsage.finishRequest(&tokenRequest, self.provider_runtime_context.support()).await;
+                turnUsage.finishRequest(&tokenRequest, self.provider_runtime_context.shared_support()).await;
                 return Err(error);
             }
         };
 
         if !self.isExecutionContextActive(context) {
             tokenRequest.markStatus(UsageRequestStatus::CANCELLED);
-            turnUsage.finishRequest(&tokenRequest, self.provider_runtime_context.support()).await;
+            turnUsage.finishRequest(&tokenRequest, self.provider_runtime_context.shared_support()).await;
             return Ok(false);
         }
 
@@ -2680,7 +2692,7 @@ impl EnhancedAIService {
         } else if response.terminal_failure().is_some() {
             tokenRequest.markStatus(UsageRequestStatus::FAILED);
         }
-        let tokens = turnUsage.finishRequest(&tokenRequest, self.provider_runtime_context.support()).await;
+        let tokens = turnUsage.finishRequest(&tokenRequest, self.provider_runtime_context.shared_support()).await;
         if !self.isExecutionContextActive(context) {
             return Ok(false);
         }
@@ -2968,7 +2980,7 @@ impl EnhancedAIService {
         let (turnUsage, request) = self.cancelExecutionContexts("cancelConversation");
         self.multi_service_manager.cancelAllStreaming().await;
         if let Some(request) = request {
-            turnUsage.finishRequest(&request, self.provider_runtime_context.support()).await;
+            turnUsage.finishRequest(&request, self.provider_runtime_context.shared_support()).await;
         }
         self.input_processing_state
             .set_value(InputProcessingState::Idle);
@@ -3041,6 +3053,7 @@ impl EnhancedAIService {
             shared.current_request = Some(request.clone());
             Ok(shared.turn_token_usage.clone())
         })?;
+        context.accountingRequest.store(Some(request.clone()));
         usage.resetRequestTokens();
         Ok((usage, request))
     }
@@ -3461,11 +3474,13 @@ mod provider_error_callback_tests {
 
     impl SendMessageCallbacks for SwitchCallback {
         /// Observes the fully composed target before restoring the previous device prompt.
-        fn onSystemPrompt(&self, system: &mut String, toolsEnabled: bool) -> Result<Option<PromptTurn>, String> {
-            assert_eq!(system, "target after hooks");
-            if !toolsEnabled { return Ok(None); }
-            *system = "previous device".into();
-            Ok(Some(PromptTurn::new(PromptTurnKind::SWITCH, "device delta")))
+        fn onSystemPrompt<'a>(&'a self, system: &'a mut String, toolsEnabled: bool) -> futures_util::future::BoxFuture<'a, Result<Option<PromptTurn>, String>> {
+            Box::pin(async move {
+                assert_eq!(system, "target after hooks");
+                if !toolsEnabled { return Ok(None); }
+                *system = "previous device".into();
+                Ok(Some(PromptTurn::new(PromptTurnKind::SWITCH, "device delta")))
+            })
         }
 
         /// Rejects unrelated error delivery in this prompt-only fixture.
@@ -3476,8 +3491,8 @@ mod provider_error_callback_tests {
     }
 
     /// Places a switch before the current input once, including when hooks already appended that input.
-    #[test]
-    fn image_attachment_prefix_matches_when_replaying_signed_thinking() {
+    #[tokio::test]
+    async fn image_attachment_prefix_matches_when_replaying_signed_thinking() {
         use crate::chat::llmprovider::{
             ClaudeProvider::ClaudeProvider,
             ProviderMediaTestSupport::{send_request, TestImage},
@@ -3498,15 +3513,15 @@ mod provider_error_callback_tests {
             true,
         )
         .with_anthropic_prompt_cache_policy(AnthropicPromptCachePolicy::Disabled);
-        let request = |history, current: &str| {
+        let request = async |history, current: &str| {
             let context = HistoryFinalization {
                 fileDirectory: Some("/operitapp/workspaces/demo".into()),
                 ..Default::default()
             };
-            let turns = EnhancedAIService::finalizeHistory(history, context, None, current, current).unwrap();
+            let turns = EnhancedAIService::finalizeHistory(history, context, None, current, current).await.unwrap();
             provider.create_request_body(&send_request(turns)).unwrap()
         };
-        let first = request(vec![], &input);
+        let first = request(vec![], &input).await;
         let mut thinking = MessagePart::thinking("t".into(), 0, "reason".into());
         thinking.providerData.anthropicThinking =
             Some(AnthropicThinking { thinking: "reason".into(), signature: Some("sig".into()) });
@@ -3519,7 +3534,7 @@ mod provider_error_callback_tests {
                 ),
             ],
             "continue",
-        );
+        ).await;
         assert_eq!(first["messages"][0], next["messages"][0]);
         let blocks = &first["messages"][0]["content"];
         assert_eq!(blocks[0]["type"], "image");
@@ -3528,8 +3543,8 @@ mod provider_error_callback_tests {
     }
 
     /// Old device instructions must not replace the current tool-free system prompt.
-    #[test]
-    fn disabled_tools_preserve_fresh_prompt_across_device_switches() {
+    #[tokio::test]
+    async fn disabled_tools_preserve_fresh_prompt_across_device_switches() {
         let mut prefix = PromptTurn::new(PromptTurnKind::SYSTEM, "previous device");
         let mut delta = PromptTurn::new(PromptTurnKind::SWITCH, "previous terminal");
         prefix.metadata.insert(SWITCH_EXTENSION.into(), true.into());
@@ -3542,7 +3557,7 @@ mod provider_error_callback_tests {
         let result = EnhancedAIService::finalizeHistory(
             history, HistoryFinalization { pinnedSystem, toolsDisabled: true, fileDirectory: None },
             Some(&SwitchCallback), "question", "question",
-        ).unwrap();
+        ).await.unwrap();
         assert_eq!(result, [
             PromptTurn::new(PromptTurnKind::SYSTEM, "target after hooks"),
             handoff,
@@ -3551,8 +3566,8 @@ mod provider_error_callback_tests {
     }
 
     /// Keeps normal device replay intact when tools are enabled.
-    #[test]
-    fn environment_switch_finalizes_prefix_and_current_input_once() {
+    #[tokio::test]
+    async fn environment_switch_finalizes_prefix_and_current_input_once() {
         for hasCurrentInput in [false, true] {
             let mut prepared = vec![
                 PromptTurn::new(PromptTurnKind::SYSTEM, "target after hooks"),
@@ -3561,7 +3576,7 @@ mod provider_error_callback_tests {
             if hasCurrentInput { prepared.push(PromptTurn::new(PromptTurnKind::USER, "question")); }
             let finalized = EnhancedAIService::finalizeHistory(
                 prepared, HistoryFinalization { pinnedSystem: Some("first device".into()), ..Default::default() }, Some(&SwitchCallback), "question", "processed question",
-            ).unwrap();
+            ).await.unwrap();
             assert_eq!(finalized, [
                 PromptTurn::new(PromptTurnKind::SYSTEM, "first device"),
                 PromptTurn::new(PromptTurnKind::ASSISTANT, "progress so far"),
@@ -3574,13 +3589,13 @@ mod provider_error_callback_tests {
                 PromptTurn::new(PromptTurnKind::SYSTEM, "target after hooks"),
                 PromptTurn::new(PromptTurnKind::USER, "already submitted"),
             ], Default::default(), Some(&SwitchCallback), "", "",
-        ).unwrap();
+        ).await.unwrap();
         assert_eq!(resumed[0].content, "previous device");
         assert_eq!(resumed[1].content, "already submitted");
         assert_eq!(resumed.last().unwrap().kind, PromptTurnKind::SWITCH);
         let estimate = EnhancedAIService::finalizeHistory(
             vec![PromptTurn::new(PromptTurnKind::SYSTEM, "fresh estimate")], HistoryFinalization { pinnedSystem: Some("first device".into()), ..Default::default() }, None, "", "",
-        ).unwrap();
+        ).await.unwrap();
         assert_eq!(estimate, [PromptTurn::new(PromptTurnKind::SYSTEM, "first device")]);
     }
 

@@ -8,7 +8,7 @@ use operit_runtime::data::preferences::ThemeConfigManager::ThemeConfigManager;
 use serde_json::{json, Value};
 
 /// Manages saved appearance through its transactional owner, including active-theme updates.
-pub fn run_theme_command(
+pub async fn run_theme_command(
     application: &OperitApplication,
     args: &[String],
     output: &mut CoreCommandOutput,
@@ -42,31 +42,42 @@ pub fn run_theme_command(
     let manager = ThemeConfigManager::new(storage.clone());
     let value = match args {
         [command] if command == "list" => {
-            json!(manager.list().map_err(|error| error.to_string())?)
+            json!(manager.list().await.map_err(|error| error.to_string())?)
         }
         [command] if command == "active" => {
-            json!(manager.getActive().map_err(|error| error.to_string())?)
+            json!(manager
+                .getActive()
+                .await
+                .map_err(|error| error.to_string())?)
         }
         [command, id] if command == "show" => {
-            json!(manager.get(id.clone()).map_err(|error| error.to_string())?)
+            json!(manager
+                .get(id.clone())
+                .await
+                .map_err(|error| error.to_string())?)
         }
         [command, name, input] if command == "create" => json!(manager
             .create(name.clone(), snapshot(application, input)?)
+            .await
             .map_err(|error| error.to_string())?),
         [command, id, name, input] if command == "update" => json!(manager
             .update(id.clone(), name.clone(), snapshot(application, input)?)
+            .await
             .map_err(|error| error.to_string())?),
         [command, id, name] if command == "rename" => json!(manager
             .rename(id.clone(), name.clone())
+            .await
             .map_err(|error| error.to_string())?),
         [command, id] if command == "delete" => {
             manager
                 .delete(id.clone())
+                .await
                 .map_err(|error| error.to_string())?;
             json!({"id": id, "deleted": true})
         }
         [command, id] if command == "apply" => json!(manager
             .apply(id.clone())
+            .await
             .map_err(|error| error.to_string())?),
         [command] if command == "appearance" => json!(PreferenceStorageManager::withStorage(storage.clone())
             .preferencesFlow("user_preferences.preferences.json")
@@ -75,6 +86,7 @@ pub fn run_theme_command(
             .map_err(|error| error.to_string())?),
         [command, input] if command == "appearance-save" => json!(manager
             .saveAppearance(snapshot(application, input)?)
+            .await
             .map_err(|error| error.to_string())?),
         [command, initial, values, rest @ ..]
             if command == "appearance-patch" && rest.len() <= 1 =>
@@ -92,11 +104,13 @@ pub fn run_theme_command(
                     snapshot(application, values)?,
                     remove
                 )
+                .await
                 .map_err(|error| error.to_string())?)
         }
         [command, input] if command == "custom" => {
             manager
                 .useCustomAppearance(snapshot(application, input)?)
+                .await
                 .map_err(|error| error.to_string())?;
             json!({"customAppearance": true})
         }

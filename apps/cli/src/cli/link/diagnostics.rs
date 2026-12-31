@@ -103,8 +103,10 @@ pub(super) async fn execute_link_stream_probe_command(
             .client
             .coreNodeLocalRuntime()
             .runtimeStorageHost(),
-    )?
-    .create(&chatId, &peerNodeId)?;
+    )
+    .await?
+    .create(&chatId, &peerNodeId)
+    .await?;
     if !json_mode {
         output.push_stdout_line(format!(
             "Probe binding created for chat {chatId} -> {}",

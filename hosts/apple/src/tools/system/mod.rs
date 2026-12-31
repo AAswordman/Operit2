@@ -31,6 +31,8 @@ impl AppleSystemOperationHost {
 
 #[operit_host_api::async_trait]
 impl SystemOperationHost for AppleSystemOperationHost {
+    fn supports_app_management(&self) -> bool { cfg!(target_os = "macos") }
+    fn screenshot_scope(&self) -> &'static str { if cfg!(target_os = "macos") { "display" } else { "none" } }
     /// Reads the installed macOS distribution without exposing bundle paths to clients.
     fn applicationUpdateTarget(
         &self,

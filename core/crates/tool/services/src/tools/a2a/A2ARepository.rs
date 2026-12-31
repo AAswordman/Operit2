@@ -44,12 +44,13 @@ impl A2ARepository {
     }
 
     /// Returns the effective installations selected by the shared extension policy.
-    pub fn records(&self) -> Result<Vec<ExtensionRecord>, String> {
-        self.store.activeRecords("a2a")
+    pub async fn records(&self) -> Result<Vec<ExtensionRecord>, String> {
+        self.store.activeRecords("a2a").await
     }
 
-    pub fn config(&self, id: &str) -> Result<A2AConfig, String> {
-        let record = self.store.record("a2a", id)?;
+    /// Reads and validates the connection configuration for one installation.
+    pub async fn config(&self, id: &str) -> Result<A2AConfig, String> {
+        let record = self.store.record("a2a", id).await?;
         let config: A2AConfig =
             serde_json::from_value(record.settings["agent"].clone()).map_err(|e| e.to_string())?;
         validate_config(&config)?;
@@ -76,18 +77,18 @@ impl A2ARepository {
     }
 
     /// Installs the same portable a2aAgents manifest used by files and marketplace entries.
-    pub fn import(&self, text: &str) -> Result<Vec<String>, String> {
+    pub async fn import(&self, text: &str) -> Result<Vec<String>, String> {
         let definitions = self.definitions(text)?;
         let mut ids = Vec::new();
         for (id, config) in definitions {
-            self.save(&id, config)?;
+            self.save(&id, config).await?;
             ids.push(id);
         }
         Ok(ids)
     }
 
     /// Market updates retain the user's authorization and enabled state in the existing scope.
-    pub fn import_market(
+    pub async fn import_market(
         &self,
         text: &str,
         entry_id: &str,
@@ -97,13 +98,13 @@ impl A2ARepository {
             return Err("A2A market entry/version is missing".into());
         }
         let mut definitions = self.definitions(text)?;
-        let records = self.records()?;
+        let records = self.records().await?;
         for (id, config) in &mut definitions {
             if let Some(record) = records.iter().find(|record| record.id == *id) {
                 if record.settings["marketEntryId"].as_str() != Some(entry_id) {
                     return Err(format!("A2A {id} already belongs to another installation"));
                 }
-                let old = self.config(id)?;
+                let old = self.config(id).await?;
                 config.disabled = old.disabled;
                 // Only carry credentials over when the service origin has not changed.
                 if http_url(&old.url)?.origin() == http_url(&config.url)?.origin() {
@@ -122,36 +123,43 @@ impl A2ARepository {
             settings["marketEntryId"] = json!(entry_id);
             settings["installedMarketVersionId"] = json!(version_id);
             if records.iter().any(|record| record.id == id) {
-                self.store.setSettings("a2a", &id, settings)?;
+                self.store.setSettings("a2a", &id, settings).await?;
             } else {
-                self.store.registerDevice("a2a", &id, "", settings)?;
+                self.store.registerDevice("a2a", &id, "", settings).await?;
             }
             ids.push(id);
         }
         Ok(ids)
     }
 
-    pub fn save(&self, id: &str, config: A2AConfig) -> Result<(), String> {
+    pub async fn save(&self, id: &str, config: A2AConfig) -> Result<(), String> {
         validate_id(id)?;
         validate_config(&config)?;
-        if !self.records()?.iter().any(|record| record.id == id) {
+        if !self.records().await?.iter().any(|record| record.id == id) {
             self.store
                 .registerDevice("a2a", id, "", json!({"agent": config}))
+                .await
         } else {
-            let mut settings = self.store.record("a2a", id)?.settings;
+            let mut settings = self.store.record("a2a", id).await?.settings;
             settings["agent"] = serde_json::to_value(config).map_err(|e| e.to_string())?;
-            self.store.setSettings("a2a", id, settings)
+            self.store.setSettings("a2a", id, settings).await
         }
     }
 
-    pub fn set_enabled(&self, id: &str, enabled: bool) -> Result<(), String> {
-        let mut config = self.config(id)?;
+    pub async fn set_enabled(&self, id: &str, enabled: bool) -> Result<(), String> {
+        let mut config = self.config(id).await?;
         config.disabled = !enabled;
-        self.save(id, config)
+        self.save(id, config).await
     }
 
-    pub fn delete(&self, id: &str) -> Result<(), String> {
-        self.store.delete("a2a", id, self.host.runtimeSqliteHost.clone().ok_or("A2A deletion requires runtime SQLite")?)
+    /// Deletes an installation through the extension store for its owner scope.
+    pub async fn delete(&self, id: &str) -> Result<(), String> {
+        let sqlite = self
+            .host
+            .runtimeSqliteHost
+            .clone()
+            .ok_or("A2A deletion requires runtime SQLite")?;
+        self.store.delete("a2a", id, sqlite).await
     }
 
     /// Discovery uses the configured Agent Card URL or the standard well-known location.
@@ -184,13 +192,13 @@ impl A2ARepository {
         operation: &str,
         arguments: Value,
     ) -> Result<Value, String> {
-        let mut config = self.config(id)?;
+        let mut config = self.config(id).await?;
         if config.disabled {
             return Err(format!("A2A is disabled: {id}"));
         }
         if config.card.is_null() {
             config = self.discover(config).await?;
-            self.save(id, config.clone())?;
+            self.save(id, config.clone()).await?;
         }
         let selected = interface(&config.card)?;
         let input_origin = http_url(&config.url)?.origin();

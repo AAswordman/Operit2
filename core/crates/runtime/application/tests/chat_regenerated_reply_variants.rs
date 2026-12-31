@@ -58,8 +58,8 @@ impl HostRuntimeTaskSchedulerHost for VariantScheduler {
 }
 
 /// Reproduces TestFlight replies becoming identical or refusing to switch after regeneration.
-#[test]
-fn regenerated_replies_switch_and_delete_without_reusing_another_revision_stream() {
+#[tokio::test]
+async fn regenerated_replies_switch_and_delete_without_reusing_another_revision_stream() {
     let root =
         std::env::temp_dir().join(format!("operit-feedback-variants-{}", uuid::Uuid::new_v4()));
     let runtime = root.join("runtime");
@@ -73,27 +73,27 @@ fn regenerated_replies_switch_and_delete_without_reusing_another_revision_stream
     setDefaultRuntimeStorageHost(host.clone());
     setDefaultRuntimeSqliteHost(host);
     setDefaultHostRuntimeTaskSchedulerHost(Arc::new(VariantScheduler::default()));
-    let database = AppDatabase::getDatabaseWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost(), RuntimeStorePaths::default()).unwrap();
+    let database = AppDatabase::getDatabaseWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost(), RuntimeStorePaths::default()).await.unwrap();
     database
         .chatDao()
         .insertChat(ChatEntity::new(
             "chat".into(),
             "Feedback variants".into(),
             1,
-        ))
+        )).await
         .unwrap();
-    let mut history = ChatHistoryDelegate::withManager(ChatSelectionMode::LOCAL_ONLY, operit_store::repository::ChatHistoryManager::ChatHistoryManager::getInstanceWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(), operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost(), operit_store::RuntimeStorePaths::RuntimeStorePaths::default()).unwrap());
-    database.chatDao().insertChat(ChatEntity::new("other".into(), "Other".into(), 2)).unwrap();
-    history.openChatHistory("chat".into(), false).unwrap();
+    let mut history = ChatHistoryDelegate::withManager(ChatSelectionMode::LOCAL_ONLY, operit_store::repository::ChatHistoryManager::ChatHistoryManager::getInstanceWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(), operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost(), operit_store::RuntimeStorePaths::RuntimeStorePaths::default()).await.unwrap());
+    database.chatDao().insertChat(ChatEntity::new("other".into(), "Other".into(), 2)).await.unwrap();
+    history.openChatHistory("chat".into(), false).await.unwrap();
     let original = reply("original reply", 123, 100);
     history
         .chatHistoryManager
-        .addMessage("chat".into(), original.clone())
+        .addMessage("chat".into(), original.clone()).await
         .unwrap();
     let unrelated = reply("other active reply", 456, 0);
     history
         .chatHistoryManager
-        .addMessage("chat".into(), unrelated.clone())
+        .addMessage("chat".into(), unrelated.clone()).await
         .unwrap();
     let unrelated = with_stream(unrelated, "other-active-stream");
 
@@ -105,13 +105,13 @@ fn regenerated_replies_switch_and_delete_without_reusing_another_revision_stream
         ],
         None,
         None,
-    );
+    ).await;
     let regenerated = reply("first regenerated reply", 123, 200);
     assert_eq!(
-        history.addMessageVariant(123, regenerated.clone(), Some("chat".into())),
+        history.addMessageVariant(123, regenerated.clone(), Some("chat".into())).await,
         1
     );
-    let committed = history.currentChatMessagesSnapshot()[0].clone();
+    let committed = history.currentChatMessagesSnapshot().await[0].clone();
 
     // Switching must discard the selected revision's stream as well as its text.
     let mut streamed_revision = regenerated;
@@ -124,9 +124,9 @@ fn regenerated_replies_switch_and_delete_without_reusing_another_revision_stream
         ],
         None,
         None,
-    );
-    history.selectMessageVariant(123, 0);
-    let selected_original = history.currentChatMessagesSnapshot()[0].clone();
+    ).await;
+    history.selectMessageVariant(123, 0).await;
+    let selected_original = history.currentChatMessagesSnapshot().await[0].clone();
     assert_eq!(
         (committed.displayText(), selected_original.displayText()),
         ("first regenerated reply".into(), "original reply".into()),
@@ -136,7 +136,7 @@ fn regenerated_replies_switch_and_delete_without_reusing_another_revision_stream
     assert!(committed.contentStream.is_none());
     assert!(selected_original.contentStream.is_none());
     assert_eq!(
-        history.currentChatMessagesSnapshot()[1].contentStream,
+        history.currentChatMessagesSnapshot().await[1].contentStream,
         unrelated.contentStream
     );
 
@@ -151,19 +151,19 @@ fn regenerated_replies_switch_and_delete_without_reusing_another_revision_stream
         ],
         None,
         None,
-    );
-    let observed = history.chatMessageFlowForChat("chat".into());
-    history.openChatHistory("other".into(), false).unwrap();
-    history.openChatHistory("chat".into(), false).unwrap();
+    ).await;
+    let observed = history.chatMessageFlowForChat("chat".into()).await;
+    history.openChatHistory("other".into(), false).await.unwrap();
+    history.openChatHistory("chat".into(), false).await.unwrap();
     assert_eq!(observed.value()[0].displayText(), "second reply still streaming");
     assert!(observed.value()[0].contentStream.is_some());
-    history.openChatHistory("other".into(), false).unwrap();
+    history.openChatHistory("other".into(), false).await.unwrap();
     assert_eq!(
         history.addMessageVariant(
             123,
             reply("second regenerated reply", 123, 300),
             Some("chat".into())
-        ),
+        ).await,
         2
     );
     assert_eq!(history.currentChatIdFlow.value().as_deref(), Some("other"));
@@ -172,53 +172,53 @@ fn regenerated_replies_switch_and_delete_without_reusing_another_revision_stream
     assert_eq!(completed_preview.completedAt, 300);
     assert!(!completed_preview.isVariantPreview);
     assert!(completed_preview.contentStream.is_none());
-    history.openChatHistory("chat".into(), false).unwrap();
+    history.openChatHistory("chat".into(), false).await.unwrap();
     for (index, text) in [
         (0, "original reply"),
         (1, "first regenerated reply"),
         (2, "second regenerated reply"),
         (0, "original reply"),
     ] {
-        history.selectMessageVariant(123, index);
-        assert_eq!(history.currentChatMessagesSnapshot()[0].displayText(), text);
+        history.selectMessageVariant(123, index).await;
+        assert_eq!(history.currentChatMessagesSnapshot().await[0].displayText(), text);
     }
-    history.deleteMessageVariant(123, 0);
+    history.deleteMessageVariant(123, 0).await;
     assert_eq!(
-        history.currentChatMessagesSnapshot()[0].displayText(),
+        history.currentChatMessagesSnapshot().await[0].displayText(),
         "first regenerated reply"
     );
-    history.selectMessageVariant(123, 1);
+    history.selectMessageVariant(123, 1).await;
     assert_eq!(
-        history.currentChatMessagesSnapshot()[0].displayText(),
+        history.currentChatMessagesSnapshot().await[0].displayText(),
         "second regenerated reply"
     );
-    history.deleteMessageVariant(123, 1);
+    history.deleteMessageVariant(123, 1).await;
     assert_eq!(
-        history.currentChatMessagesSnapshot()[0].displayText(),
+        history.currentChatMessagesSnapshot().await[0].displayText(),
         "first regenerated reply"
     );
-    history.reloadCurrentChatDisplayHistory("chat".into());
-    let survivor = &history.currentChatMessagesSnapshot()[0];
+    history.reloadCurrentChatDisplayHistory("chat".into()).await;
+    let survivor = &history.currentChatMessagesSnapshot().await[0];
     assert_eq!(survivor.variantCount, 1);
     assert_eq!(survivor.displayText(), "first regenerated reply");
     assert_eq!(
-        history.currentChatMessagesSnapshot()[1].contentStream,
+        history.currentChatMessagesSnapshot().await[1].contentStream,
         unrelated.contentStream
     );
-    history.addMessageToChat(reply("completed", 456, 500), Some("chat".into()));
-    history.openChatHistory("other".into(), false).unwrap();
-    history.openChatHistory("chat".into(), false).unwrap();
+    history.addMessageToChat(reply("completed", 456, 500), Some("chat".into())).await;
+    history.openChatHistory("other".into(), false).await.unwrap();
+    history.openChatHistory("chat".into(), false).await.unwrap();
     // Reading an older page must survive a round trip without jumping to the latest reply.
-    history.setCurrentChatMessagesInMemory(vec![observed.value()[0].clone()], Some(false), Some(true));
-    history.openChatHistory("other".into(), false).unwrap();
-    history.openChatHistory("chat".into(), false).unwrap();
+    history.setCurrentChatMessagesInMemory(vec![observed.value()[0].clone()], Some(false), Some(true)).await;
+    history.openChatHistory("other".into(), false).await.unwrap();
+    history.openChatHistory("chat".into(), false).await.unwrap();
     assert!(history.hasNewerDisplayHistory);
     assert_eq!(observed.value().len(), 1);
-    assert!(history.loadNewerMessagesForCurrentChat());
+    assert!(history.loadNewerMessagesForCurrentChat().await);
     assert!(!history.hasNewerDisplayHistory);
-    history.openChatHistory("other".into(), false).unwrap();
-    history.chatHistoryManager.updateMessage("chat".into(), reply("edited elsewhere", 456, 500)).unwrap();
-    history.openChatHistory("chat".into(), false).unwrap();
+    history.openChatHistory("other".into(), false).await.unwrap();
+    history.chatHistoryManager.updateMessage("chat".into(), reply("edited elsewhere", 456, 500)).await.unwrap();
+    history.openChatHistory("chat".into(), false).await.unwrap();
     assert_eq!(observed.value()[1].displayText(), "edited elsewhere");
     drop(observed);
     drop(history);

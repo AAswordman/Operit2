@@ -465,6 +465,22 @@ impl TerminalHost for IosTerminalHost {
         }
     }
 
+    /// Waits for the guest or system shell's process status independently of PTY output.
+    fn waitPtyExitCode<'a>(
+        &'a self,
+        sessionId: &'a str,
+    ) -> operit_host_api::HostOperationFuture<'a, i32> {
+        Box::pin(async move {
+            if sessionId
+                .strip_prefix(PLATFORM)
+                .is_some_and(|suffix| suffix.starts_with("-arm64-"))
+            {
+                return crate::bridge::waitArm64TerminalExit(sessionId).await;
+            }
+            self.systemShell()?.waitPtyExitCode(sessionId).await
+        })
+    }
+
     /// Closes one iOS terminal PTY and removes its backend registration.
     fn closePtySession(&self, sessionId: &str) -> HostResult<()> {
         match self.sessionBackend(sessionId)? {

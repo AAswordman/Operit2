@@ -17,6 +17,11 @@ final class AppleRuntimeChannel: NSObject, UIDocumentInteractionControllerDelega
   private static var notificationActivationReceiverReady = false
   private var channel: FlutterMethodChannel
   private let workQueue = DispatchQueue(label: "operit.runtime.apple", qos: .userInitiated)
+  // Runtime lifecycle operations and their state are confined to workQueue.
+  private var runtimeOperationInProgress = false
+  private var pendingRuntimeOperations: [(run: () -> Void, cancel: () -> Void)] = []
+  private var runtimeClosing = false
+  private var pendingHostEvents: [[String: Any]] = []
   private var handle: UnsafeMutableRawPointer?
   private var locationManager: CLLocationManager?
   private var locationCompletion: FlutterResult?
@@ -107,24 +112,18 @@ final class AppleRuntimeChannel: NSObject, UIDocumentInteractionControllerDelega
   private func handle(call: FlutterMethodCall, result: @escaping FlutterResult) {
     switch call.method {
     case "connectCoreFfi":
-      runRuntime(result: result) { handle in
-        self.takeString(operit_flutter_bridge_ffi_connect(handle))
+      runRuntime(result: result) { handle, complete in
+        complete(.success(self.takeString(operit_flutter_bridge_ffi_connect(handle))))
       }
     case "switchRuntimeIdentity":
       guard let arguments = call.arguments as? [String: Any] else {
         result(FlutterError(code: "INVALID_ARGS", message: "Identity roots are required", details: nil))
         return
       }
-      runRuntime(result: result) { handle in
+      runRuntime(result: result) { handle, complete in
         let runtime = try self.absoluteDirectory(from: arguments["runtimeRoot"], label: "runtimeRoot")
         let workspace = try self.absoluteDirectory(from: arguments["workspaceRoot"], label: "workspaceRoot")
-        let response = self.takeString(operit_flutter_bridge_switch_identity(handle, runtime.path, workspace.path))
-        let decoded = try JSONSerialization.jsonObject(with: Data(response.utf8)) as? [String: Any]
-        if decoded?["ok"] as? Bool == true {
-          self.configuredRuntimeRoot = runtime
-          self.configuredWorkspaceRoot = workspace
-        }
-        return response
+        self.switchRuntimeIdentity(handle: handle, runtime: runtime, workspace: workspace, complete: complete)
       }
     case "restartApplication":
       restartApplication(result: result)
@@ -147,9 +146,10 @@ final class AppleRuntimeChannel: NSObject, UIDocumentInteractionControllerDelega
         return
       }
       let root = defaultStorageRoots().runtime.path
-      workQueue.async {
+      enqueueRuntimeOperation(result: result) {
         let response = self.takeString(operit_flutter_bridge_data_rescue(root, request))
         DispatchQueue.main.async { result(response) }
+        self.finishRuntimeOperation()
       }
     case "runtimeBootstrapRead":
       runtimeBootstrapRead(result: result)
@@ -198,38 +198,130 @@ final class AppleRuntimeChannel: NSObject, UIDocumentInteractionControllerDelega
     }
   }
 
+  /// Enqueues a lifecycle operation in the order received on the runtime queue.
+  private func enqueueRuntimeOperation(result: FlutterResult? = nil, _ operation: @escaping () -> Void) {
+    let cancel = {
+      if let result = result {
+        DispatchQueue.main.async {
+          result(FlutterError(code: "OPERIT_RUNTIME_CLOSED", message: "The iOS runtime is restarting", details: nil))
+        }
+      }
+    }
+    workQueue.async {
+      if self.runtimeClosing {
+        cancel()
+        return
+      }
+      self.pendingRuntimeOperations.append((operation, cancel))
+      self.startNextRuntimeOperation()
+    }
+  }
+
+  /// Starts the next lifecycle operation when its predecessor has completed.
+  private func startNextRuntimeOperation() {
+    guard !runtimeClosing, !runtimeOperationInProgress, !pendingRuntimeOperations.isEmpty else { return }
+    runtimeOperationInProgress = true
+    let operation = pendingRuntimeOperations.removeFirst()
+    operation.run()
+  }
+
+  /// Releases the active operation and schedules the next one without recursive draining.
+  private func finishRuntimeOperation() {
+    runtimeOperationInProgress = false
+    workQueue.async { self.startNextRuntimeOperation() }
+  }
+
   /// Releases runtime resources and terminates the iOS host process.
   private func restartApplication(result: @escaping FlutterResult) {
-    workQueue.async {
+    enqueueRuntimeOperation(result: result) {
+      self.runtimeClosing = true
+      let pending = self.pendingRuntimeOperations
+      self.pendingRuntimeOperations.removeAll()
+      for operation in pending { operation.cancel() }
       if let handle = self.handle {
         operit_flutter_bridge_destroy(handle)
         self.handle = nil
       }
-      DispatchQueue.main.async {
-        result(nil)
-        Darwin.exit(0)
+      self.workQueue.async {
+        DispatchQueue.main.async {
+          result(nil)
+          Darwin.exit(0)
+        }
       }
     }
   }
 
-  private func ensureRuntimeHandle() throws -> UnsafeMutableRawPointer {
+  /// Acquires the current handle or starts it with the configured roots.
+  private func ensureRuntimeHandle(
+    _ complete: @escaping (Result<UnsafeMutableRawPointer, Error>) -> Void
+  ) {
     if let handle = handle {
-      return handle
+      complete(.success(handle))
+      return
     }
     guard let runtimeRoot = configuredRuntimeRoot,
           let workspaceRoot = configuredWorkspaceRoot else {
-      throw RuntimeChannelError.createFailed("Runtime and workspace roots are not configured")
+      complete(.failure(RuntimeChannelError.createFailed("Runtime and workspace roots are not configured")))
+      return
     }
-    guard let created = operit_flutter_bridge_create_with_storage_roots(
-      runtimeRoot.path,
-      workspaceRoot.path
-    ) else {
-      let error = takeString(operit_flutter_bridge_create_error())
-      throw RuntimeChannelError.createFailed(error)
+    typealias Callback = RuntimeCallback<(UnsafeMutableRawPointer?, UnsafeMutablePointer<CChar>?)>
+    let context = Unmanaged.passRetained(Callback { result in
+      let (created, error) = result
+      let errorMessage = error.map { self.takeString($0) }
+      self.workQueue.async {
+        if let errorMessage = errorMessage {
+          complete(.failure(RuntimeChannelError.createFailed(errorMessage)))
+          return
+        }
+        guard let created = created else {
+          complete(.failure(RuntimeChannelError.createFailed("Runtime creation returned no handle")))
+          return
+        }
+        self.handle = created
+        self.installHostEventMonitoring()
+        if !self.pendingHostEvents.isEmpty {
+          let events = self.pendingHostEvents
+          self.pendingHostEvents.removeAll()
+          self.pendingRuntimeOperations.insert((run: {
+            for event in events {
+              self.deliverHostEvent(event, handle: created)
+            }
+            self.finishRuntimeOperation()
+          }, cancel: {}), at: 0)
+        }
+        complete(.success(created))
+      }
+    }).toOpaque()
+    operit_flutter_bridge_create_with_storage_roots_async(runtimeRoot.path, workspaceRoot.path, context) {
+      context, handle, error in
+      Unmanaged<Callback>.fromOpaque(context!).takeRetainedValue().complete((handle, error))
     }
-    handle = created
-    installHostEventMonitoring()
-    return created
+  }
+
+  /// Commits the new roots only after Rust reports a successful identity switch.
+  private func switchRuntimeIdentity(
+    handle: UnsafeMutableRawPointer,
+    runtime: URL,
+    workspace: URL,
+    complete: @escaping (Result<String, Error>) -> Void
+  ) {
+    typealias Callback = RuntimeCallback<UnsafeMutablePointer<CChar>?>
+    let context = Unmanaged.passRetained(Callback { pointer in
+      let response = self.takeString(pointer)
+      self.workQueue.async {
+        complete(Result {
+          let decoded = try JSONSerialization.jsonObject(with: Data(response.utf8)) as? [String: Any]
+          if decoded?["ok"] as? Bool == true {
+            self.configuredRuntimeRoot = runtime
+            self.configuredWorkspaceRoot = workspace
+          }
+          return response
+        })
+      }
+    }).toOpaque()
+    operit_flutter_bridge_switch_identity_async(handle, runtime.path, workspace.path, context) { context, response in
+      Unmanaged<Callback>.fromOpaque(context!).takeRetainedValue().complete(response)
+    }
   }
 
   /// Installs iOS network, battery, session, and Bluetooth event producers once.
@@ -414,33 +506,42 @@ final class AppleRuntimeChannel: NSObject, UIDocumentInteractionControllerDelega
     )
   }
 
-  /// Serializes and forwards one canonical iOS event through the existing native bridge.
+  /// Queues a canonical iOS event until the runtime can receive it.
   private func emitHostEvent(topic: String, data: [String: Any]) {
-    workQueue.async { [weak self] in
-      guard let self, let handle = self.handle else { return }
-      let event: [String: Any] = [
-        "domain": "host",
-        "source": "ios.system",
-        "topic": topic,
-        "platform": "ios",
-        "payload": data,
-        "occurredAtMillis": Int64(Date().timeIntervalSince1970 * 1000),
-      ]
-      do {
-        let encoded = try JSONSerialization.data(withJSONObject: event)
-        guard let json = String(data: encoded, encoding: .utf8) else {
-          throw RuntimeChannelError.invalidState("iOS host event JSON is not UTF-8")
-        }
-        let response = json.withCString { pointer in
-          self.takeString(operit_flutter_bridge_emit_runtime_event(handle, pointer))
-        }
-        guard let value = try JSONSerialization.jsonObject(with: Data(response.utf8)) as? [String: Any],
-              value["ok"] as? Bool == true else {
-          throw RuntimeChannelError.invalidState("iOS host event delivery failed: \(response)")
-        }
-      } catch {
-        NSLog("Operit iOS host event failed: %@", error.localizedDescription)
+    let event: [String: Any] = [
+      "domain": "host",
+      "source": "ios.system",
+      "topic": topic,
+      "platform": "ios",
+      "payload": data,
+      "occurredAtMillis": Int64(Date().timeIntervalSince1970 * 1000),
+    ]
+    enqueueRuntimeOperation {
+      if let handle = self.handle {
+        self.deliverHostEvent(event, handle: handle)
+      } else {
+        self.pendingHostEvents.append(event)
       }
+      self.finishRuntimeOperation()
+    }
+  }
+
+  /// Serializes and forwards one canonical iOS event through the existing native bridge.
+  private func deliverHostEvent(_ event: [String: Any], handle: UnsafeMutableRawPointer) {
+    do {
+      let encoded = try JSONSerialization.data(withJSONObject: event)
+      guard let json = String(data: encoded, encoding: .utf8) else {
+        throw RuntimeChannelError.invalidState("iOS host event JSON is not UTF-8")
+      }
+      let response = json.withCString { pointer in
+        self.takeString(operit_flutter_bridge_emit_runtime_event(handle, pointer))
+      }
+      guard let value = try JSONSerialization.jsonObject(with: Data(response.utf8)) as? [String: Any],
+            value["ok"] as? Bool == true else {
+        throw RuntimeChannelError.invalidState("iOS host event delivery failed: \(response)")
+      }
+    } catch {
+      NSLog("Operit iOS host event failed: %@", error.localizedDescription)
     }
   }
 
@@ -509,11 +610,12 @@ final class AppleRuntimeChannel: NSObject, UIDocumentInteractionControllerDelega
   /// Reads the client bootstrap record through the Rust startup Host.
   private func runtimeBootstrapRead(result: @escaping FlutterResult) {
     let defaultRuntimeRoot = defaultStorageRoots().runtime.path
-    workQueue.async {
+    enqueueRuntimeOperation(result: result) {
       let response = self.takeString(
         operit_flutter_bridge_runtime_bootstrap_read(defaultRuntimeRoot)
       )
       DispatchQueue.main.async { result(response) }
+      self.finishRuntimeOperation()
     }
   }
 
@@ -524,11 +626,12 @@ final class AppleRuntimeChannel: NSObject, UIDocumentInteractionControllerDelega
       return
     }
     let defaultRuntimeRoot = defaultStorageRoots().runtime.path
-    workQueue.async {
+    enqueueRuntimeOperation(result: result) {
       let response = self.takeString(
         operit_flutter_bridge_runtime_bootstrap_write(defaultRuntimeRoot, content)
       )
       DispatchQueue.main.async { result(response) }
+      self.finishRuntimeOperation()
     }
   }
 
@@ -559,34 +662,49 @@ final class AppleRuntimeChannel: NSObject, UIDocumentInteractionControllerDelega
     do {
       let runtimeRoot = try absoluteDirectory(from: arguments["runtimeRoot"] ?? nil, label: "runtimeRoot")
       let workspaceRoot = try absoluteDirectory(from: arguments["workspaceRoot"] ?? nil, label: "workspaceRoot")
-      if handle != nil {
-        // URL equality keeps a trailing slash that appears only after the
-        // directory exists, so the same roots look changed on a second apply.
-        if configuredRuntimeRoot?.path == runtimeRoot.path &&
-            configuredWorkspaceRoot?.path == workspaceRoot.path {
-          result(nil)
-          return
+      enqueueRuntimeOperation(result: result) {
+        // Compare paths because URL equality depends on the directory's existence.
+        let response: FlutterError?
+        if self.handle == nil {
+          self.configuredRuntimeRoot = runtimeRoot
+          self.configuredWorkspaceRoot = workspaceRoot
+          response = nil
+        } else if self.configuredRuntimeRoot?.path == runtimeRoot.path &&
+                    self.configuredWorkspaceRoot?.path == workspaceRoot.path {
+          response = nil
+        } else {
+          response = FlutterError(code: "RUNTIME_ALREADY_CREATED", message: "Runtime and workspace roots cannot change after runtime creation", details: nil)
         }
-        result(FlutterError(code: "RUNTIME_ALREADY_CREATED", message: "Runtime and workspace roots cannot change after runtime creation", details: nil))
-        return
+        DispatchQueue.main.async { result(response) }
+        self.finishRuntimeOperation()
       }
-      configuredRuntimeRoot = runtimeRoot
-      configuredWorkspaceRoot = workspaceRoot
-      result(nil)
     } catch {
       result(FlutterError(code: "INVALID_ARGS", message: error.localizedDescription, details: nil))
     }
   }
 
-  private func runRuntime(result: @escaping FlutterResult, _ body: @escaping (UnsafeMutableRawPointer) throws -> String) {
-    workQueue.async {
-      do {
-        let handle = try self.ensureRuntimeHandle()
-        let response = try body(handle)
-        DispatchQueue.main.async { result(response) }
-      } catch {
+  /// Runs a lifecycle operation after handle acquisition and replies on the Flutter thread.
+  private func runRuntime(
+    result: @escaping FlutterResult,
+    _ body: @escaping (UnsafeMutableRawPointer, @escaping (Result<String, Error>) -> Void) throws -> Void
+  ) {
+    enqueueRuntimeOperation(result: result) {
+      let complete: (Result<String, Error>) -> Void = { outcome in
         DispatchQueue.main.async {
-          result(FlutterError(code: "OPERIT_RUNTIME_ERROR", message: error.localizedDescription, details: nil))
+          switch outcome {
+          case .success(let response):
+            result(response)
+          case .failure(let error):
+            result(FlutterError(code: "OPERIT_RUNTIME_ERROR", message: error.localizedDescription, details: nil))
+          }
+        }
+        self.finishRuntimeOperation()
+      }
+      self.ensureRuntimeHandle { acquisition in
+        do {
+          try body(acquisition.get(), complete)
+        } catch {
+          complete(.failure(error))
         }
       }
     }
@@ -1058,6 +1176,7 @@ final class AppleRuntimeChannel: NSObject, UIDocumentInteractionControllerDelega
     }
   }
 
+  /// Validates the request and reads the committed runtime root for speech synthesis.
   private func ownerTtsSynthesize(call: FlutterMethodCall, result: @escaping FlutterResult) {
     guard let payload = call.arguments as? [String: Any],
       let text = payload["text"] as? String,
@@ -1069,8 +1188,25 @@ final class AppleRuntimeChannel: NSObject, UIDocumentInteractionControllerDelega
       result(FlutterError(code: "INVALID_ARGS", message: "TTS synthesis requires nonempty text, speed, pitch and wav outputFormat", details: nil))
       return
     }
+    workQueue.async {
+      let root = self.configuredRuntimeRoot
+      DispatchQueue.main.async {
+        self.synthesizeTts(text: text, payload: payload, speed: speed, pitch: pitch, root: root, result: result)
+      }
+    }
+  }
+
+  /// Runs speech synthesis on the main thread using the root captured on the runtime queue.
+  private func synthesizeTts(
+    text: String,
+    payload: [String: Any],
+    speed: NSNumber,
+    pitch: NSNumber,
+    root: URL?,
+    result: @escaping FlutterResult
+  ) {
     do {
-      guard let root = configuredRuntimeRoot else {
+      guard let root = root else {
         throw RuntimeChannelError.invalidArgs("runtime storage is not configured")
       }
       let utterance = AVSpeechUtterance(string: text)
@@ -1427,6 +1563,16 @@ final class AppleRuntimeChannel: NSObject, UIDocumentInteractionControllerDelega
     return value
   }
 
+}
+
+/// Retains Swift completion state until a Rust callback returns its owned result.
+private final class RuntimeCallback<Value> {
+  let complete: (Value) -> Void
+
+  /// Stores the completion invoked exactly once by Rust.
+  init(_ complete: @escaping (Value) -> Void) {
+    self.complete = complete
+  }
 }
 
 private enum AppleCrashChannel {

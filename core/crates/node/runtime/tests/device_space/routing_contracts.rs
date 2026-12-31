@@ -7,11 +7,9 @@ mod watch_distribution {
 }
 
 /// Creates a cyclic graph with a single last-hop bridge to the fourth member.
-fn routedMesh(prefix: &str) -> (Vec<CoreNodeRouter>, Vec<Arc<ApprovalMeshPeer>>) {
-    let routers = (0..4)
-        .map(|index| approvalService(&format!("{prefix}-{index}")).0)
-        .collect::<Vec<_>>();
-    mergedChainFixture(&routers.iter().collect::<Vec<_>>());
+async fn routedMesh(prefix: &str) -> (Vec<CoreNodeRouter>, Vec<Arc<ApprovalMeshPeer>>) {
+    let routers = futures_util::future::join_all((0..4).map(|index| async move { approvalService(&format!("{prefix}-{index}")).await.0 })).await;
+    mergedChainFixture(&routers.iter().collect::<Vec<_>>()).await;
     let peers = routers
         .iter()
         .map(|router| ApprovalMeshPeer::new(router.localNodeId()))
@@ -25,19 +23,19 @@ fn routedMesh(prefix: &str) -> (Vec<CoreNodeRouter>, Vec<Arc<ApprovalMeshPeer>>)
             .installNodeServices(NodeServices::new(peer.clone()))
             .unwrap();
     }
-    publishMesh(&routers, &peers);
+    publishMesh(&routers, &peers).await;
     (routers, peers)
 }
 
 /// Publishes only active direct links and replicates measured topology through the production store.
-fn publishMesh(routers: &[CoreNodeRouter], peers: &[Arc<ApprovalMeshPeer>]) {
+async fn publishMesh(routers: &[CoreNodeRouter], peers: &[Arc<ApprovalMeshPeer>]) {
     let now = operit_host_api::TimeUtils::currentTimeMillis();
     for (router, peer) in routers.iter().zip(peers) {
         let adjacent = peer.activePeerNodeIds().unwrap();
         router
             .spaceStore
             .setDirectPeers(adjacent.iter().cloned().collect())
-            .unwrap();
+            .await.unwrap();
         for target in adjacent {
             router
                 .spaceStore
@@ -51,7 +49,7 @@ fn publishMesh(routers: &[CoreNodeRouter], peers: &[Arc<ApprovalMeshPeer>]) {
                     measuredAt: now,
                     expiresAt: now + 600_000,
                 })
-                .unwrap();
+                .await.unwrap();
         }
     }
     let revision = routers
@@ -83,7 +81,7 @@ fn publishMesh(routers: &[CoreNodeRouter], peers: &[Arc<ApprovalMeshPeer>]) {
         router
             .spaceStore
             .importTopologyRecords(topology.clone())
-            .unwrap();
+            .await.unwrap();
     }
 }
 
@@ -107,7 +105,7 @@ async fn routedRead(source: &CoreNodeRouter, target: &CoreNodeRouter) -> CoreCal
 async fn multi_hop_cycle_partition_and_reconnect_preserve_space_membership() {
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
-    let (routers, peers) = routedMesh("route-partition");
+    let (routers, peers) = routedMesh("route-partition").await;
     let before = routers[0].spaceStore.space().unwrap();
     assert!(routers[0]
         .nodeIsReachable(&routers[3].localNodeId())
@@ -131,7 +129,7 @@ async fn multi_hop_cycle_partition_and_reconnect_preserve_space_membership() {
         .disconnectPeer(&routers[2].localNodeId())
         .await
         .unwrap();
-    publishMesh(&routers, &peers);
+    publishMesh(&routers, &peers).await;
     assert!(!routers[0]
         .nodeIsReachable(&routers[3].localNodeId())
         .unwrap());
@@ -145,7 +143,7 @@ async fn multi_hop_cycle_partition_and_reconnect_preserve_space_membership() {
     assert_eq!(routers[0].spaceStore.space().unwrap(), before);
     peers[2].link(&routers[3]);
     peers[3].link(&routers[2]);
-    publishMesh(&routers, &peers);
+    publishMesh(&routers, &peers).await;
     assert!(routedRead(&routers[0], &routers[3]).await.result.is_ok());
     assert_eq!(routers[0].spaceStore.space().unwrap(), before);
 }
@@ -155,7 +153,7 @@ async fn multi_hop_cycle_partition_and_reconnect_preserve_space_membership() {
 async fn removing_relay_capability_blocks_transit_but_not_direct_access() {
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
-    let (routers, _) = routedMesh("route-permission");
+    let (routers, _) = routedMesh("route-permission").await;
     assert!(routers[0]
         .nodeIsReachable(&routers[3].localNodeId())
         .unwrap());
@@ -164,12 +162,12 @@ async fn removing_relay_capability_blocks_transit_but_not_direct_access() {
         .setIdentity(NetworkControlIdentityAssignment {
             nodeId: routers[2].localNodeId(),
             roleId: "edge".into(),
-        })
+        }).await
         .unwrap();
     for router in routers.iter().skip(1) {
         router
             .networkControlStore
-            .applySyncedOperation(&operation)
+            .applySyncedOperation(&operation).await
             .unwrap();
     }
     assert!(!routers[0]
@@ -187,7 +185,7 @@ async fn removing_relay_capability_blocks_transit_but_not_direct_access() {
 async fn exhausted_route_ttl_is_rejected_without_forwarding() {
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
-    let (routers, peers) = routedMesh("route-ttl");
+    let (routers, peers) = routedMesh("route-ttl").await;
     let beforeCalls = peers[1].calls.lock().unwrap().len();
     let response = peers[0]
         .call(
@@ -219,24 +217,24 @@ async fn exhausted_route_ttl_is_rejected_without_forwarding() {
 async fn removed_target_cannot_be_reached_through_still_connected_peers() {
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
-    let (routers, peers) = routedMesh("route-revocation");
+    let (routers, peers) = routedMesh("route-revocation").await;
     let removed = routers[3].localNodeId();
     let operation = routers[0]
         .networkControlStore
-        .removeMember(removed.clone())
+        .removeMember(removed.clone()).await
         .unwrap();
     for router in routers.iter() {
         if router.localNodeId() != removed {
             router
                 .spaceStore
-                .removeRemoteMember(removed.clone())
+                .removeRemoteMember(removed.clone()).await
                 .unwrap();
         }
     }
     for router in routers.iter().skip(1) {
         router
             .networkControlStore
-            .applySyncedOperation(&operation)
+            .applySyncedOperation(&operation).await
             .unwrap();
     }
     assert!(peers[2]
@@ -258,32 +256,32 @@ async fn removed_target_cannot_be_reached_through_still_connected_peers() {
 async fn binding_owner_changes_replicate_and_reject_stale_writers() {
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
-    let (routers, _) = routedMesh("binding-move");
-    let stores = routers
-        .iter()
-        .map(|router| {
-            operit_store::CoreNodeBindingStore::CoreNodeBindingStore::new(
-                router.localCore.runtimeStorageHost(),
-            )
-            .unwrap()
-        })
-        .collect::<Vec<_>>();
+    let (routers, _) = routedMesh("binding-move").await;
+    let mut stores = Vec::with_capacity(routers.len());
+    for router in &routers {
+        let store = operit_store::CoreNodeBindingStore::CoreNodeBindingStore::new(
+            router.localCore.runtimeStorageHost(),
+        )
+        .await
+        .unwrap();
+        stores.push(store);
+    }
     let key = "space-contract-chat";
-    let initial = stores[0].create(key, &routers[0].localNodeId()).unwrap();
+    let initial = stores[0].create(key, &routers[0].localNodeId()).await.unwrap();
     for store in stores.iter().skip(1) {
-        store.applySyncedOperation(&initial.operation).unwrap();
+        store.applySyncedOperation(&initial.operation).await.unwrap();
     }
     let moved = stores[0]
         .compareAndSet(key, &routers[0].localNodeId(), &routers[3].localNodeId())
-        .unwrap();
+        .await.unwrap();
     assert_eq!(moved.binding.generation, 2);
     assert!(stores[0]
         .compareAndSet(key, &routers[0].localNodeId(), &routers[1].localNodeId())
-        .is_err());
+        .await.is_err());
     for (router, store) in routers.iter().zip(&stores) {
-        store.applySyncedOperation(&moved.operation).unwrap();
-        store.applySyncedOperation(&initial.operation).unwrap();
-        store.applySyncedOperation(&moved.operation).unwrap();
+        store.applySyncedOperation(&moved.operation).await.unwrap();
+        store.applySyncedOperation(&initial.operation).await.unwrap();
+        store.applySyncedOperation(&moved.operation).await.unwrap();
         assert_eq!(store.binding(key).unwrap(), moved.binding);
         assert_eq!(router.bindingStore.binding(key).unwrap(), moved.binding);
     }

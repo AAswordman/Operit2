@@ -22,7 +22,7 @@ pub struct SpaceDevice {
 impl SpaceDevice {
     /// Builds the shared protocol around a manufacturer's custom service surface.
     /// The Host supplies persistent storage, sockets, entropy and affine tasks.
-    pub fn assemble(
+    pub async fn assemble(
         host: HostManager,
         info: LinkDeviceInfo,
         node: EdgeNode,
@@ -33,12 +33,12 @@ impl SpaceDevice {
             .clone()
             .ok_or("Install a RuntimeStorageHost")?;
         let node_id = CoreNodeIdentityStore::new(storage.clone())
-            .initialize()?
+            .initialize().await?
             .nodeId;
         let router = EdgePeerRouter::new(node_id.clone());
         let peers = createPeerService(Arc::new(host), &router, info.clone(), limits)?;
         let services = NodeServices::new(peers);
-        let space = NodeSpaceService::new(storage, services.peers())?;
+        let space = NodeSpaceService::new(storage, services.peers()).await?;
         space.initialize(CoreSpaceDeviceProfile {
             protocolVersion: None,
             nodeId: node_id.clone(),
@@ -49,7 +49,7 @@ impl SpaceDevice {
             coreVersion: None,
             updatedAt: crate::host::TimeUtils::currentTimeMillis(),
             pairingIncarnation: None,
-        })?;
+        }).await?;
         router.installSpace(space.clone())?;
         let node = Arc::new(node.withNodeServices(services.clone()));
         router.install(node.clone())?;
@@ -65,7 +65,7 @@ impl SpaceDevice {
     /// Saves the actual product listener configuration before opening resources.
     pub async fn listen(&self, config: PeerHostConfig) -> Result<(), String> {
         use crate::space::NodeSpaceContext;
-        PeerStateStore::new(self.space.storage()).saveHostConfig(&config)?;
+        PeerStateStore::new(self.space.storage()).saveHostConfig(&config).await?;
         self.services
             .peers()
             .startListening(&config.transports)

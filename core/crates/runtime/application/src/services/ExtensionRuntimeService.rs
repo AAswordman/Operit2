@@ -146,17 +146,17 @@ impl Worker {
                 .clone()
                 .ok_or("Runtime storage is missing")?;
             // Compatibility upgrades must finish before scanning the installation directory.
-            operit_store::ExtensionStore::ExtensionStore::new(storage).records("package")?;
+            operit_store::ExtensionStore::ExtensionStore::new(storage).records("package").await?;
             let manager = self.tools.getOrCreatePackageManager();
             operit_tools::tools::packTool::RuntimePackageManager::RuntimePackageManager::reloadRegistry(manager).await?;
         }
         if changes.a2a && !changes.packages {
-            operit_tools::tools::packTool::RuntimePackageManager::RuntimePackageManager::edit(&self.tools.getOrCreatePackageManager(), |owner| owner.reloadA2APackages()).await;
+            self.tools.getOrCreatePackageManager().load_full().reloadA2APackages().await;
         }
         if changes.mcp {
             // Propagate malformed/conflicting definitions BEFORE making destructive changes.
-            let local = MCPLocalServer::getInstance(&self.host);
-            let definitions = local.getAllMCPServersChecked()?;
+            let local = MCPLocalServer::getInstance(&self.host).await;
+            let definitions = local.getAllMCPServersChecked().await?;
             let manager = MCPManager::getInstance(self.host.clone());
             let bridge = MCPBridge::getInstance(&self.host);
             for id in manager.getRegisteredServers().keys() {
@@ -171,7 +171,7 @@ impl Worker {
                 .clone()
                 .ok_or("Runtime storage is missing")?;
             let records =
-                operit_store::ExtensionStore::ExtensionStore::new(storage).records("mcp")?;
+                operit_store::ExtensionStore::ExtensionStore::new(storage).records("mcp").await?;
             let starter = MCPStarter::new(self.host.clone());
             for record in records.into_iter().filter(|record| record.scope == "space") {
                 if definitions

@@ -28,7 +28,7 @@ class HostEventHandoffTest {
         val beginOutcome = HostEventHandoff.begin(
             schedule = schedule,
             firedAtMillis = firedAtMillis,
-            storageReady = { true },
+
             startCore = { fired, atMillis ->
                 assertEquals(schedule, fired)
                 assertEquals(firedAtMillis, atMillis)
@@ -66,19 +66,19 @@ class HostEventHandoffTest {
 
 
     @Test
-    fun storageNotReadyWaitsWithoutStartingOrRetaining() {
+    fun handoffStartsServiceWithoutWaitingForRuntimeReadiness() {
         var started = 0
 
         val outcome = HostEventHandoff.begin(
             schedule = schedule,
             firedAtMillis = firedAtMillis,
-            storageReady = { false },
+
             startCore = { _, _ -> started++ },
             retain = { retained.add(it) },
         )
 
-        assertEquals(HostEventHandoffOutcome.WaitingForStorage, outcome)
-        assertEquals(0, started)
+        assertEquals(HostEventHandoffOutcome.Submitted, outcome)
+        assertEquals(1, started)
         assertTrue(retained.isEmpty())
     }
 
@@ -87,7 +87,7 @@ class HostEventHandoffTest {
         val outcome = HostEventHandoff.begin(
             schedule = schedule,
             firedAtMillis = firedAtMillis,
-            storageReady = { true },
+
             startCore = { _, _ -> throw IllegalStateException("core service unavailable") },
             retain = { retained.add(it) },
         )
@@ -186,7 +186,7 @@ class HostEventHandoffTest {
         val outcome = HostEventHandoff.begin(
             schedule = schedule,
             firedAtMillis = firedAtMillis,
-            storageReady = { true },
+
             startCore = { _, _ -> throw failure },
             retain = { retained.add(it) },
         )
@@ -204,7 +204,7 @@ class HostEventHandoffTest {
         var retentionCalls = 0
         val outcome = HostEventHandoff.begin(
             schedule, firedAtMillis,
-            storageReady = { true },
+
             startCore = { _, _ -> throw deliveryError },
             retain = { retentionCalls++; throw storageError },
         ) as HostEventHandoffOutcome.Undelivered

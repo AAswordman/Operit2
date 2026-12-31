@@ -84,8 +84,8 @@ impl StandardChatManagerTool {
 
     #[allow(non_snake_case)]
     /// Starts chat service processing for the main and floating runtime slots.
-    pub fn startChatService(&self, tool: &AITool) -> ToolResult {
-        match self.runtimeSupport.startChatServices() {
+    pub async fn startChatService(&self, tool: &AITool) -> ToolResult {
+        match self.runtimeSupport.startChatServices().await {
             Ok(()) => successData(
                 tool,
                 ToolResultData::ChatServiceStartResultData(ChatServiceStartResultData {
@@ -99,8 +99,8 @@ impl StandardChatManagerTool {
 
     #[allow(non_snake_case)]
     /// Stops chat service processing by clearing active runtime cores.
-    pub fn stopChatService(&self, tool: &AITool) -> ToolResult {
-        match self.runtimeSupport.stopChatServices() {
+    pub async fn stopChatService(&self, tool: &AITool) -> ToolResult {
+        match self.runtimeSupport.stopChatServices().await {
             Ok(()) => successData(
                 tool,
                 ToolResultData::ChatServiceStartResultData(ChatServiceStartResultData {
@@ -165,8 +165,12 @@ impl StandardChatManagerTool {
 
     #[allow(non_snake_case)]
     /// Lists stored chat histories with the requested filters.
-    pub fn listChats(&self, tool: &AITool) -> ToolResult {
-        match self.runtimeSupport.chatHistoryManager().and_then(|manager| buildFilteredChatList(&manager, tool)) {
+    pub async fn listChats(&self, tool: &AITool) -> ToolResult {
+        let manager = match self.runtimeSupport.chatHistoryManager() {
+            Ok(manager) => manager,
+            Err(error) => return toolError(tool, error),
+        };
+        match buildFilteredChatList(&manager, tool).await {
             Ok((totalCount, currentChatId, chats)) => successData(
                 tool,
                 ToolResultData::ChatListResultData(ChatListResultData {
@@ -181,7 +185,7 @@ impl StandardChatManagerTool {
 
     #[allow(non_snake_case)]
     /// Finds a chat by matching the requested query and match mode.
-    pub fn findChat(&self, tool: &AITool) -> ToolResult {
+    pub async fn findChat(&self, tool: &AITool) -> ToolResult {
         let query = parameterValue(tool, "query");
         if query.trim().is_empty() {
             return toolError(tool, "Invalid parameter: missing query".to_string());
@@ -206,7 +210,7 @@ impl StandardChatManagerTool {
             Ok(manager) => manager,
             Err(error) => return toolError(tool, format!("Error opening chat history: {error}")),
         };
-        let histories = match manager.loadChatHistories() {
+        let histories = match manager.loadChatHistories().await {
             Ok(value) => value,
             Err(error) => return toolError(tool, format!("Error loading chats: {error}")),
         };
@@ -214,7 +218,7 @@ impl StandardChatManagerTool {
             Ok(value) => value,
             Err(error) => return toolError(tool, format!("Error loading current chat: {error}")),
         };
-        let messageCounts = match manager.getMessageCountsByChatId() {
+        let messageCounts = match manager.getMessageCountsByChatId().await {
             Ok(value) => value,
             Err(error) => return toolError(tool, format!("Error loading message counts: {error}")),
         };
@@ -284,7 +288,7 @@ impl StandardChatManagerTool {
             Ok(manager) => manager,
             Err(error) => return toolError(tool, format!("Error opening chat history: {error}")),
         };
-        let title = match manager.getChatTitle(chatId.clone()) {
+        let title = match manager.getChatTitle(chatId.clone()).await {
             Ok(Some(title)) => title,
             Ok(None) => return toolError(tool, format!("Chat does not exist: {chatId}")),
             Err(error) => return toolError(tool, format!("Error loading chat: {error}")),
@@ -304,7 +308,7 @@ impl StandardChatManagerTool {
 
     #[allow(non_snake_case)]
     /// Updates the title for a persisted chat.
-    pub fn updateChatTitle(&self, tool: &AITool) -> ToolResult {
+    pub async fn updateChatTitle(&self, tool: &AITool) -> ToolResult {
         let chatId = parameterValue(tool, "chat_id");
         if chatId.trim().is_empty() {
             return toolError(tool, "Invalid parameter: missing chat_id".to_string());
@@ -317,12 +321,12 @@ impl StandardChatManagerTool {
             Ok(manager) => manager,
             Err(error) => return toolError(tool, format!("Error opening chat history: {error}")),
         };
-        match manager.getChatTitle(chatId.clone()) {
+        match manager.getChatTitle(chatId.clone()).await {
             Ok(Some(_)) => {}
             Ok(None) => return toolError(tool, format!("Chat does not exist: {chatId}")),
             Err(error) => return toolError(tool, format!("Error loading chat: {error}")),
         }
-        match manager.updateChatTitle(chatId.clone(), title.clone()) {
+        match manager.updateChatTitle(chatId.clone(), title.clone()).await {
             Ok(()) => successData(
                 tool,
                 ToolResultData::ChatTitleUpdateResultData(ChatTitleUpdateResultData {
@@ -337,7 +341,7 @@ impl StandardChatManagerTool {
 
     /// Clears only the parent relationship through the canonical history repository.
     #[allow(non_snake_case)]
-    pub fn promoteChatToRoot(&self, tool: &AITool) -> ToolResult {
+    pub async fn promoteChatToRoot(&self, tool: &AITool) -> ToolResult {
         if let Err(error) = validateChatParameterNames(tool, &["chat_id"]) {
             return toolError(tool, error);
         }
@@ -349,7 +353,7 @@ impl StandardChatManagerTool {
             Ok(manager) => manager,
             Err(error) => return toolError(tool, error.to_string()),
         };
-        match manager.promoteChatToRoot(chatId) {
+        match manager.promoteChatToRoot(chatId).await {
             Ok(()) => successData(tool, stringResultData("Conversation promoted to root".to_string())),
             Err(error) => toolError(tool, error.to_string()),
         }
@@ -357,7 +361,7 @@ impl StandardChatManagerTool {
 
     /// Mutates only neutral chat metadata through the existing store operations.
     #[allow(non_snake_case)]
-    pub fn updateChatFlag(&self, tool: &AITool, pinned: bool) -> ToolResult {
+    pub async fn updateChatFlag(&self, tool: &AITool, pinned: bool) -> ToolResult {
         let flag = if pinned { "pinned" } else { "locked" };
         if let Err(error) = validateChatParameterNames(tool, &["chat_id", flag]) {
             return toolError(tool, error);
@@ -372,13 +376,13 @@ impl StandardChatManagerTool {
             Ok(manager) => manager,
             Err(error) => return toolError(tool, error.to_string()),
         };
-        match manager.chatExists(chatId.clone()) {
+        match manager.chatExists(chatId.clone()).await {
             Ok(true) => {},
             Ok(false) => return toolError(tool, format!("Chat does not exist: {chatId}")),
             Err(error) => return toolError(tool, error.to_string()),
         }
-        let result = if pinned { manager.updateChatPinned(chatId, value) }
-                     else { manager.updateChatLocked(chatId, value) };
+        let result = if pinned { manager.updateChatPinned(chatId, value).await }
+                     else { manager.updateChatLocked(chatId, value).await };
         match result {
             Ok(()) => successData(tool, stringResultData("")),
             Err(error) => toolError(tool, error.to_string()),
@@ -387,7 +391,7 @@ impl StandardChatManagerTool {
 
     /// Mutates native folder membership, never character-card repository data.
     #[allow(non_snake_case)]
-    pub fn updateChatGroup(&self, tool: &AITool) -> ToolResult {
+    pub async fn updateChatGroup(&self, tool: &AITool) -> ToolResult {
         if let Err(error) = validateChatParameterNames(tool, &["chat_ids", "group_name"]) {
             return toolError(tool, error);
         }
@@ -404,7 +408,7 @@ impl StandardChatManagerTool {
             Ok(manager) => manager,
             Err(error) => return toolError(tool, error.to_string()),
         };
-        match manager.updateChatGroups(ids, name) {
+        match manager.updateChatGroups(ids, name).await {
             Ok(()) => successData(tool, stringResultData("")),
             Err(error) => toolError(tool, error.to_string()),
         }
@@ -412,7 +416,7 @@ impl StandardChatManagerTool {
 
     /// Persists the same canonical ordering used by the native drawer, with no group fields.
     #[allow(non_snake_case)]
-    pub fn reorderChats(&self, tool: &AITool) -> ToolResult {
+    pub async fn reorderChats(&self, tool: &AITool) -> ToolResult {
         if let Err(error) = validateChatParameterNames(tool, &["chat_ids"]) {
             return toolError(tool, error);
         }
@@ -424,7 +428,7 @@ impl StandardChatManagerTool {
             Ok(manager) => manager,
             Err(error) => return toolError(tool, error.to_string()),
         };
-        match manager.updateChatOrder(ids) {
+        match manager.updateChatOrder(ids).await {
             Ok(()) => successData(tool, stringResultData("")),
             Err(error) => toolError(tool, error.to_string()),
         }
@@ -432,7 +436,7 @@ impl StandardChatManagerTool {
 
     #[allow(non_snake_case)]
     /// Deletes a chat through the chat history manager.
-    pub fn deleteChat(&self, tool: &AITool) -> ToolResult {
+    pub async fn deleteChat(&self, tool: &AITool) -> ToolResult {
         let chatId = parameterValue(tool, "chat_id");
         if chatId.trim().is_empty() {
             return toolError(tool, "Invalid parameter: missing chat_id".to_string());
@@ -441,7 +445,7 @@ impl StandardChatManagerTool {
             Ok(manager) => manager,
             Err(error) => return toolError(tool, format!("Error opening chat history: {error}")),
         };
-        match manager.deleteChatHistory(chatId.clone()) {
+        match manager.deleteChatHistory(chatId.clone()).await {
             Ok(true) => successData(
                 tool,
                 ToolResultData::ChatDeleteResultData(ChatDeleteResultData {
@@ -496,9 +500,11 @@ impl StandardChatManagerTool {
         let chatId =
             optionalParameterValue(tool, "chat_id").filter(|value| !value.trim().is_empty());
         if let Some(chatId) = chatId.as_deref() {
-            match self.runtimeSupport.chatHistoryManager()
-                .and_then(|manager| manager.chatExists(chatId.to_string()).map_err(|error| error.to_string()))
-            {
+            let manager = match self.runtimeSupport.chatHistoryManager() {
+                Ok(manager) => manager,
+                Err(error) => return toolError(tool, format!("Error loading chat: {error}")),
+            };
+            match manager.chatExists(chatId.to_string()).await {
                 Ok(true) => {}
                 Ok(false) => {
                     return toolError(tool, format!("Specified chat does not exist: {chatId}"))
@@ -575,7 +581,7 @@ impl StandardChatManagerTool {
 
     #[allow(non_snake_case)]
     /// Loads stored messages for a chat.
-    pub fn getChatMessages(&self, tool: &AITool) -> ToolResult {
+    pub async fn getChatMessages(&self, tool: &AITool) -> ToolResult {
         let chatId = parameterValue(tool, "chat_id");
         if chatId.trim().is_empty() {
             return toolError(tool, "Invalid parameter: missing chat_id".to_string());
@@ -611,7 +617,7 @@ impl StandardChatManagerTool {
             Ok(manager) => manager,
             Err(error) => return toolError(tool, format!("Error opening chat history: {error}")),
         };
-        match manager.getChatTitle(chatId.clone()) {
+        match manager.getChatTitle(chatId.clone()).await {
             Ok(Some(_)) => {}
             Ok(None) => return toolError(tool, format!("Chat does not exist: {chatId}")),
             Err(error) => return toolError(tool, format!("Error loading chat: {error}")),
@@ -625,8 +631,8 @@ impl StandardChatManagerTool {
             _ => return toolError(tool, "A message revision requires both timestamp and variant index".into()),
         };
         let messages = match revision {
-            Some((timestamp, variant)) => manager.loadChatMessageVariant(&chatId, timestamp, variant).map(|message| vec![message]),
-            None => manager.loadChatMessagesRange(chatId.clone(), order.clone(), 0, limit - 1),
+            Some((timestamp, variant)) => manager.loadChatMessageVariant(&chatId, timestamp, variant).await.map(|message| vec![message]),
+            None => manager.loadChatMessagesRange(chatId.clone(), order.clone(), 0, limit - 1).await,
         };
         match messages {
             Ok(messages) => successData(
@@ -659,7 +665,7 @@ impl StandardChatManagerTool {
 
     #[allow(non_snake_case)]
     /// Loads an inclusive zero-based message range from a chat.
-    pub fn getChatMessagesRange(&self, tool: &AITool) -> ToolResult {
+    pub async fn getChatMessagesRange(&self, tool: &AITool) -> ToolResult {
         let chatId = parameterValue(tool, "chat_id");
         if chatId.trim().is_empty() {
             return toolError(tool, "Invalid parameter: missing chat_id".to_string());
@@ -729,7 +735,7 @@ impl StandardChatManagerTool {
             Ok(manager) => manager,
             Err(error) => return toolError(tool, format!("Error opening chat history: {error}")),
         };
-        match manager.getChatTitle(chatId.clone()) {
+        match manager.getChatTitle(chatId.clone()).await {
             Ok(Some(_)) => {}
             Ok(None) => return toolError(tool, format!("Chat does not exist: {chatId}")),
             Err(error) => return toolError(tool, format!("Error loading chat: {error}")),
@@ -746,7 +752,7 @@ impl StandardChatManagerTool {
             },
             (Some(_), Some(_)) => return toolError(tool, "timestamps and through_timestamp are mutually exclusive".into()),
         };
-        match manager.loadChatTranscriptRange(&chatId, order == "desc", start, limit, filter) {
+        match manager.loadChatTranscriptRange(&chatId, order == "desc", start, limit, filter).await {
             Ok(messages) => successData(
                 tool,
                 ToolResultData::ChatMessagesResultData(ChatMessagesResultData {
@@ -817,37 +823,34 @@ impl AsyncToolExecutor for ChatManagerToolExecutor {
         let request = tool.clone();
         let context = ToolExecutionManager::currentToolRuntimeContext();
         let (sender, receiver) = tokio::sync::oneshot::channel();
-        // Chat operations read the conversation database synchronously, so they
-        // must never occupy the coordination workers that drive JS deadlines and
-        // promise pumps.
         let scheduled = operit_host_api::HostManager::defaultHostRuntimeTaskSchedulerHost()
-            .scheduleHostRuntimeBlockingAsyncTask("chat-tool-invocation", Box::new(move || {
+            .scheduleHostRuntimeAsyncTask("chat-tool-invocation", Box::new(move || {
                 Box::pin(async move {
                     let invocation = async move {
                         let tool = request;
                         let result = match operation {
-                            ChatManagerToolOperation::StartChatService => tools.startChatService(&tool),
-                            ChatManagerToolOperation::StopChatService => tools.stopChatService(&tool),
+                            ChatManagerToolOperation::StartChatService => tools.startChatService(&tool).await,
+                            ChatManagerToolOperation::StopChatService => tools.stopChatService(&tool).await,
                             ChatManagerToolOperation::CreateNewChat => tools.createNewChat(&tool).await,
-                            ChatManagerToolOperation::ListChats => tools.listChats(&tool),
-                            ChatManagerToolOperation::FindChat => tools.findChat(&tool),
+                            ChatManagerToolOperation::ListChats => tools.listChats(&tool).await,
+                            ChatManagerToolOperation::FindChat => tools.findChat(&tool).await,
                             ChatManagerToolOperation::AgentStatus => tools.agentStatus(&tool),
                             ChatManagerToolOperation::SwitchChat => tools.switchChat(&tool).await,
-                            ChatManagerToolOperation::UpdateChatTitle => tools.updateChatTitle(&tool),
-                            ChatManagerToolOperation::UpdateChatGroup => tools.updateChatGroup(&tool),
-                            ChatManagerToolOperation::UpdateChatPinned => tools.updateChatFlag(&tool, true),
-                            ChatManagerToolOperation::UpdateChatLocked => tools.updateChatFlag(&tool, false),
-                            ChatManagerToolOperation::PromoteChatToRoot => tools.promoteChatToRoot(&tool),
-                            ChatManagerToolOperation::ReorderChats => tools.reorderChats(&tool),
-                            ChatManagerToolOperation::DeleteChat => tools.deleteChat(&tool),
+                            ChatManagerToolOperation::UpdateChatTitle => tools.updateChatTitle(&tool).await,
+                            ChatManagerToolOperation::UpdateChatGroup => tools.updateChatGroup(&tool).await,
+                            ChatManagerToolOperation::UpdateChatPinned => tools.updateChatFlag(&tool, true).await,
+                            ChatManagerToolOperation::UpdateChatLocked => tools.updateChatFlag(&tool, false).await,
+                            ChatManagerToolOperation::PromoteChatToRoot => tools.promoteChatToRoot(&tool).await,
+                            ChatManagerToolOperation::ReorderChats => tools.reorderChats(&tool).await,
+                            ChatManagerToolOperation::DeleteChat => tools.deleteChat(&tool).await,
                             ChatManagerToolOperation::SendMessageToAi => tools.sendMessageToAi(&tool).await,
                             ChatManagerToolOperation::SendMessageToAiStreaming => {
                                 tools.sendMessageToAi(&tool).await
                             }
                             ChatManagerToolOperation::CallChatModel => tools.callChatModel(&tool).await,
-                            ChatManagerToolOperation::GetChatMessages => tools.getChatMessages(&tool),
+                            ChatManagerToolOperation::GetChatMessages => tools.getChatMessages(&tool).await,
                             ChatManagerToolOperation::GetChatMessagesRange => {
-                                tools.getChatMessagesRange(&tool)
+                                tools.getChatMessagesRange(&tool).await
                             }
                         };
                         result
@@ -1386,7 +1389,7 @@ fn filterByTitle(
 }
 
 /// Reads and sorts chat summaries using the explicit complete-list or bounded-list contract.
-fn buildFilteredChatList(manager: &ChatHistoryManager, tool: &AITool) -> Result<(usize, Option<String>, Vec<ChatInfo>), String> {
+async fn buildFilteredChatList(manager: &ChatHistoryManager, tool: &AITool) -> Result<(usize, Option<String>, Vec<ChatInfo>), String> {
     let (histories, messageCounts) = match optionalParameterValue(tool, "chat_ids") {
         Some(value) => {
             let ids: Vec<String> = serde_json::from_str(&value)
@@ -1400,19 +1403,19 @@ fn buildFilteredChatList(manager: &ChatHistoryManager, tool: &AITool) -> Result<
                 return Err("chat_ids requires 1..200 unique nonempty identities".into());
             }
             let histories = manager
-                .loadChatHistoriesByIds(&ids)
+                .loadChatHistoriesByIds(&ids).await
                 .map_err(|error| format!("Error loading selected chats: {error}"))?;
             let counts = manager
-                .getMessageCountsForChats(&ids)
+                .getMessageCountsForChats(&ids).await
                 .map_err(|error| format!("Error loading selected message counts: {error}"))?;
             (histories, counts)
         }
         None => (
             manager
-                .loadChatHistories()
+                .loadChatHistories().await
                 .map_err(|error| format!("Error loading chats: {error}"))?,
             manager
-                .getMessageCountsByChatId()
+                .getMessageCountsByChatId().await
                 .map_err(|error| format!("Error loading message counts: {error}"))?,
         ),
     };
@@ -1697,7 +1700,7 @@ impl SharedToolExecutor for PluginChatToolExecutor {
                         let extension = context
                             .host()
                             .runtimeSupport()
-                            .readChatExtension(&context.requirePluginOwner()?, &args.target)?;
+                            .readChatExtension(&context.requirePluginOwner()?, &args.target).await?;
                         Ok(ToolResultData::ChatReadExtensionResultData(
                             ChatReadExtensionResultData {
                                 extension: JsNullable::from_option(extension),
@@ -1718,7 +1721,7 @@ impl SharedToolExecutor for PluginChatToolExecutor {
                             &context.requirePluginOwner()?,
                             &args.target,
                             args.value,
-                        )?;
+                        ).await?;
                         Ok(ToolResultData::ChatWriteExtensionResultData(
                             ChatWriteExtensionResultData { extension },
                         ))
@@ -1736,7 +1739,7 @@ impl SharedToolExecutor for PluginChatToolExecutor {
                         let deleted = context
                             .host()
                             .runtimeSupport()
-                            .deleteChatExtension(&context.requirePluginOwner()?, &args.target)?;
+                            .deleteChatExtension(&context.requirePluginOwner()?, &args.target).await?;
                         Ok(ToolResultData::ChatDeleteExtensionResultData(
                             ChatDeleteExtensionResultData { deleted },
                         ))
@@ -1775,7 +1778,7 @@ pub(crate) async fn executePluginChatSend(
     let stream = context
         .host()
         .runtimeSupport()
-        .openPluginChatMessage(&owner, request, false)?;
+        .openPluginChatMessage(&owner, request, false).await?;
     let result = loop {
         match stream.next().await {
             Ok(Some(ChatSendEvent::Part { .. })) => {}
@@ -1921,7 +1924,7 @@ pub(crate) async fn executePluginChatObservation(
     let host = context.host();
     let stream = match request {
         ChatObservationRequest::Open { request } => ChatObservation::Send(
-            host.runtimeSupport().openPluginChatMessage(&owner, request, true)?
+            host.runtimeSupport().openPluginChatMessage(&owner, request, true).await?
         ),
         ChatObservationRequest::OpenExtensions { request } => ChatObservation::Extensions(Arc::new(
             ExtensionWatch::open(

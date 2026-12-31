@@ -1,5 +1,7 @@
 package app.operit
 
+import android.os.Handler
+import android.os.Looper
 import android.os.Process
 import java.io.File
 import kotlin.system.exitProcess
@@ -17,7 +19,18 @@ object ModuleMain {
             val library = File(deployment, "system/app/Operit/lib/arm64/liboperit_flutter_bridge.so")
             check(library.isFile) { "Shared Android Host library is missing" }
             System.load(library.absolutePath)
-            runRuntime(deployment.path, arguments[1], arguments[2], arguments[3], arguments[4].toInt())
+            Looper.prepare()
+            val looper = checkNotNull(Looper.myLooper())
+            val handler = Handler(looper)
+            var runtimeError: String? = null
+            runRuntime(deployment.path, arguments[1], arguments[2], arguments[3], arguments[4].toInt()) { _, _, error ->
+                handler.post {
+                    runtimeError = error
+                    looper.quitSafely()
+                }
+            }
+            Looper.loop()
+            runtimeError?.let { throw IllegalStateException(it) }
         } catch (error: Throwable) {
             System.err.println("Privileged Android Host failed: ${error.message}")
             error.printStackTrace(System.err)
@@ -25,7 +38,14 @@ object ModuleMain {
         }
     }
 
-    /** Runs the same Core implementation used by the application with privileged Host assembly. */
+    /** Starts the shared Core and reports terminal lifecycle status on completion. */
     @JvmStatic
-    external fun runRuntime(deployment: String, dataRoot: String, model: String, language: String, clientUid: Int)
+    external fun runRuntime(
+        deployment: String,
+        dataRoot: String,
+        model: String,
+        language: String,
+        clientUid: Int,
+        completion: OperitRuntimeNative.Completion,
+    )
 }

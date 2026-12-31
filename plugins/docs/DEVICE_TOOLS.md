@@ -1,8 +1,9 @@
 # Device tools (ToolPkg API v2)
 
-`Tools.device(nodeId)` selects the device that executes a tool. Core namespaces
-(`Files`, `Net`, `System`, `SoftwareSettings`, `Chat`, `Memory`) retain the
-overloads and return types of local `Tools`. The device view also exposes
+`Tools.device(nodeId)` selects the device that executes a tool. The namespaces
+listed in [`DeviceTools`](../types/v201/index.d.ts) retain the overloads and
+return types of local `Tools`. In v201 these include `Files`, `Net`, `System`,
+`UI`, `SoftwareSettings` and `Chat`. The device view also exposes
 `Edge.execute(interfaceInfo, args?)` and `Io.execute(interfaceInfo, args?)` for
 firmware actions; the global `Tools.Edge` and `Tools.Io` APIs have been removed.
 The interface requires `manifest.api_version` in the v2 family. It is absent from
@@ -73,3 +74,33 @@ stops waiting; cancellation does not stop that action. A completed side effect
 cannot be undone by cancelling, and underlying synchronous host work may finish
 before cancellation can be observed. Calls are not automatically resubmitted
 following an execution error or missing final result.
+
+## UI automation with v201
+
+Use `Tools.UI` locally or `Tools.device(nodeId).UI` on the executing device. The following example assumes a package under `plugins/packages/buildin/<package>/src` and a window ID from `ui.listWindows()`.
+
+```ts
+import type { UI } from "../../../../types/v201/ui"
+
+async function save(nodeId: string, windowId: string) {
+  const ui = Tools.device(nodeId).UI
+  const caps = await ui.capabilities()
+  if (!caps.input || !caps.windowTargeting) return
+  try {
+    await ui.clickElement({ window_id: windowId, text: "Save" })
+    return await ui.getPageInfo(windowId)
+  } catch (error) {
+    const failure = error as Partial<UI.Failure>
+    if (failure?.code === "UI_WINDOW_UNAVAILABLE") return await ui.listWindows()
+    throw error
+  }
+}
+```
+
+`UI.Capabilities` reports registered support. Check `windows`, `input`, `windowTargeting`, `listApps`, `launchApp` and `supportedKeys`. Permissions and the current window can further limit them. `screenshot` is `display`, `application`, `userSelected` or `none`. `ui.screenshot(windowId)` returns a VFS path. Only pass a window ID when window targeting is available.
+
+Pass the same ID to every operation. `getPageInfo(id)` can update the current selection. Omitting the ID uses the current selection. `focusWindow(id)` selects a window without guaranteeing foreground or text focus. Use `ui.tap(x, y, id)`, `ui.setText(text, undefined, id)`, `ui.scroll("down", undefined, undefined, id)` and `ui.swipe(x1, y1, x2, y2, duration, id)` for explicit input. An acknowledgement with `effectVerified: false` requires checking the resulting page. Retry only a failed read when `retryable` is true. Never repeat an input because its subsequent verification failed.
+
+Direct SDK failures expose `code`, `message` and `retryable` on the exception. Branch on `UI.ErrorCode`. Refresh the window list for `UI_WINDOW_UNAVAILABLE`, request the necessary permission for `UI_PERMISSION_DENIED`, and locate an editable field for `UI_INPUT_TARGET`. Preserve unknown errors. Transport failures can occur before the UI tool runs.
+
+For AI calls to `Automatic_ui_base`, an immediate single result without progress is returned directly. When the host returns an execution receipt, wait on the same `execution_id` while `status` is `running`. Read the business value from `result` on completion. A successful wait can carry `status: "failed"`. Check `code`, `message` and `retryable` on the business failure. Argument conversion, authorization and execution failures before the plugin runs can have only a host error. A partial double tap can report `acknowledged: 1`. Inspect progress before resuming remaining work after `UI_PAUSED` or `UI_STOPPED`.

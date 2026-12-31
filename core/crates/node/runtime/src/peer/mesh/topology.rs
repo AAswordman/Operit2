@@ -24,7 +24,7 @@ impl HostRuntimePeerService {
     }
 
     /// Publishes live adjacency and measured latency independently of business data replication.
-    pub(in crate::HostRuntimePeerService) fn publishConnectionTopology(
+    pub(in crate::HostRuntimePeerService) async fn publishConnectionTopology(
         &self,
     ) -> Result<bool, CoreLinkError> {
         let now = self.discoveryNow()?;
@@ -52,7 +52,7 @@ impl HostRuntimePeerService {
             })
             .collect::<Result<Vec<_>, _>>()?;
         store
-            .publishLocalAdjacency(active.clone(), 45_000, 20_000)
+            .publishLocalAdjacency(active.clone(), 45_000, 20_000).await
             .map_err(CoreLinkError::internal)?;
         let mut hints = self
             .state
@@ -78,7 +78,7 @@ impl HostRuntimePeerService {
         }
         hints.retain(|_, addresses| !addresses.is_empty());
         store
-            .publishLocalConnectionMetadata(&self.automaticPeers(), hints)
+            .publishLocalConnectionMetadata(&self.automaticPeers(), hints).await
             .map_err(CoreLinkError::internal)?;
         for peer in active {
             let Some(channel) = self.peerChannel(&peer) else {
@@ -100,7 +100,7 @@ impl HostRuntimePeerService {
                         lossPermille: 0,
                         congestionPermille: 0,
                     },
-                )
+                ).await
                 .map_err(CoreLinkError::internal)?;
         }
         self.changed();
@@ -108,7 +108,7 @@ impl HostRuntimePeerService {
     }
 
     /// Imports a bounded, admitted-Space topology snapshot and returns the current projection.
-    pub(in crate::HostRuntimePeerService) fn exchangeConnectionTopology(
+    pub(in crate::HostRuntimePeerService) async fn exchangeConnectionTopology(
         &self,
         peer: &str,
         value: CoreValue,
@@ -124,7 +124,7 @@ impl HostRuntimePeerService {
         let store = self.meshSpaceStore()?;
         let previous = store.topologyRecords().map_err(CoreLinkError::internal)?;
         store
-            .importTopologyRecords(incoming.records)
+            .importTopologyRecords(incoming.records).await
             .map_err(CoreLinkError::internal)?;
         let current = store.topologyRecords().map_err(CoreLinkError::internal)?;
         if current != previous {
@@ -183,7 +183,7 @@ impl HostRuntimePeerService {
                         .timeout(std::time::Duration::from_secs(5), self.call(&node, request))
                         .await
                         .map_err(|_| error("Topology exchange timed out"))?;
-                    let _: CoreValue = self.exchangeConnectionTopology(&node, response.result?)?;
+                    let _: CoreValue = self.exchangeConnectionTopology(&node, response.result?).await?;
                     Ok::<(), CoreLinkError>(())
                 }
             })

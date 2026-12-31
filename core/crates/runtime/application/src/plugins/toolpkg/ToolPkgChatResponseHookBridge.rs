@@ -456,7 +456,6 @@ async fn publish_presentation(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Mutex;
 
     /// A slow observer sees the final state even after the sender has retired.
     #[tokio::test]

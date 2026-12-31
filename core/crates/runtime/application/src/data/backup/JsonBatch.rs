@@ -9,10 +9,12 @@ use crate::services::SnapshotImportManager::JsonTransferPreview;
 pub(crate) const MODEL_BYTES: usize = 1024 * 1024;
 
 /// Writes each selected record directly to the host output stream.
-pub(crate) fn write<T: Eq + std::hash::Hash>(
-    mut writer: impl Write,
+pub(crate) async fn write<T: Eq + std::hash::Hash, W: Write + Send, C>(
+    writer: &mut W,
     items: Vec<T>,
-    mut emit: impl FnMut(&mut dyn Write, T) -> Result<(), String>,
+    context: &mut C,
+    mut emit: impl for<'a> FnMut(&'a mut W, &'a mut C, T)
+        -> futures_util::future::BoxFuture<'a, Result<(), String>>,
 ) -> Result<(), String> {
     if items.is_empty() || items.iter().collect::<HashSet<_>>().len() != items.len() {
         return Err("Select one or more distinct items".into());
@@ -22,7 +24,9 @@ pub(crate) fn write<T: Eq + std::hash::Hash>(
         if index > 0 {
             writer.write_all(b",\n").map_err(|e| e.to_string())?;
         }
-        emit(&mut writer, item).map_err(|e| format!("Item {}: {e}", index + 1))?;
+        emit(writer, context, item)
+            .await
+            .map_err(|e| format!("Item {}: {e}", index + 1))?;
     }
     writer.write_all(b"\n]").map_err(|e| e.to_string())
 }
@@ -38,43 +42,45 @@ fn token(input: &mut impl BufRead) -> Result<Option<u8>, String> {
     }
 }
 
-/// Lets serde consume one nested object at a time, checking array framing and trailing input here.
-fn walk<R: BufRead + Seek>(
-    input: &mut R,
-    headersOnly: bool,
-    mut visit: impl FnMut(Document, &mut R, u64, u64) -> Result<(), String>,
-) -> Result<bool, String> {
+/// Consumes an optional array opening and reports whether more than one object is allowed.
+fn begin(input: &mut impl BufRead) -> Result<bool, String> {
     let array = token(input)? == Some(b'[');
     if array {
         input.consume(1);
     }
-    loop {
-        if token(input)? != Some(b'{') {
-            return Err("Expected an Operit JSON object".into());
-        }
-        let start = input.stream_position().map_err(|e| e.to_string())?;
-        let entry = ChatJson::readOne(&mut *input, headersOnly)?;
-        let length = input.stream_position().map_err(|e| e.to_string())? - start;
-        if entry == Document::Model && length > MODEL_BYTES as u64 {
-            return Err("Model JSON exceeds 1 MiB".into());
-        }
-        visit(entry, input, start, length)?;
-        if !array {
-            break;
-        }
+    Ok(array)
+}
+
+/// Reads one object and records its bounded byte range for replay.
+fn readEntry(input: &mut (impl BufRead + Seek), headersOnly: bool) -> Result<(Document, u64, u64), String> {
+    if token(input)? != Some(b'{') {
+        return Err("Expected an Operit JSON object".into());
+    }
+    let start = input.stream_position().map_err(|e| e.to_string())?;
+    let entry = ChatJson::readOne(&mut *input, headersOnly)?;
+    let length = input.stream_position().map_err(|e| e.to_string())? - start;
+    if entry == Document::Model && length > MODEL_BYTES as u64 {
+        return Err("Model JSON exceeds 1 MiB".into());
+    }
+    Ok((entry, start, length))
+}
+
+/// Advances to the next object or verifies that the selection ended without trailing data.
+fn advance(input: &mut impl BufRead, array: bool) -> Result<bool, String> {
+    if array {
         match token(input)? {
-            Some(b',') => input.consume(1),
-            Some(b']') => {
+            Some(b',') => {
                 input.consume(1);
-                break;
+                return Ok(true);
             }
+            Some(b']') => input.consume(1),
             _ => return Err("Expected ',' or ']' in Operit JSON array".into()),
         }
     }
     if token(input)?.is_some() {
         return Err("Trailing data after Operit JSON".into());
     }
-    Ok(array)
+    Ok(false)
 }
 
 /// Keeps only a display name and totals, validating each model within its own byte limit.
@@ -85,14 +91,16 @@ pub(crate) fn inspect(input: &mut (impl BufRead + Seek)) -> Result<JsonTransferP
         itemCount: 0,
         messageCount: 0,
     };
-    let array = walk(input, false, |entry, source, start, length| {
+    let array = begin(input)?;
+    loop {
+        let (entry, start, length) = readEntry(input, false)?;
         let (kind, name, messages) = match entry {
             Document::Chat { title, count } => ("chat", title, count),
             Document::Model => {
-                source
+                input
                     .seek(SeekFrom::Start(start))
                     .map_err(|e| e.to_string())?;
-                ("model", ModelJson::inspectModel(source.take(length))?, 0)
+                ("model", ModelJson::inspectModel(input.take(length))?, 0)
             }
         };
         if summary.itemCount == 0 {
@@ -109,8 +117,10 @@ pub(crate) fn inspect(input: &mut (impl BufRead + Seek)) -> Result<JsonTransferP
             .messageCount
             .checked_add(messages)
             .ok_or("Too many messages")?;
-        Ok(())
-    })?;
+        if !advance(input, array)? {
+            break;
+        }
+    }
     if array {
         summary.kind.push('s');
     }
@@ -118,20 +128,24 @@ pub(crate) fn inspect(input: &mut (impl BufRead + Seek)) -> Result<JsonTransferP
 }
 
 /// Replays a validated immutable source, isolating each object from the following delimiter.
-pub(crate) fn import(
-    input: &mut (impl BufRead + Seek),
-    mut persist: impl FnMut(Document, &mut dyn Read) -> Result<String, String>,
+pub(crate) async fn import(
+    input: &mut (impl BufRead + Seek + Send),
+    mut persist: impl AsyncFnMut(Document, &mut (dyn Read + Send)) -> Result<String, String>,
 ) -> Result<Vec<String>, String> {
     input.rewind().map_err(|e| e.to_string())?;
     let mut ids = Vec::new();
-    let result = walk(input, true, |entry, source, start, length| {
-        source
-            .seek(SeekFrom::Start(start))
-            .map_err(|e| e.to_string())?;
-        let mut item = source.take(length);
-        ids.push(persist(entry, &mut item)?);
-        Ok(())
-    });
+    let result: Result<(), String> = async {
+        let array = begin(input)?;
+        loop {
+            let (entry, start, length) = readEntry(input, true)?;
+            input.seek(SeekFrom::Start(start)).map_err(|e| e.to_string())?;
+            let mut item = (&mut *input).take(length);
+            ids.push(persist(entry, &mut item).await?);
+            if !advance(input, array)? {
+                return Ok(());
+            }
+        }
+    }.await;
     result.map_err(|e| format!("Imported {} items before failure: {e}", ids.len()))?;
     Ok(ids)
 }
@@ -145,20 +159,22 @@ mod tests {
         r#"{"archiveType":"operit.chat","formatVersion":1,"title":"a, ] }","messages":[]}"#;
 
     /// Exercises bounded replay of two objects and rejects malformed suffixes before import.
-    #[test]
-    fn json_selection_round_trip() {
+    #[tokio::test]
+    async fn json_selection_round_trip() {
         let mut bytes = Vec::new();
-        write(&mut bytes, vec![1, 2], |out, _| {
-            out.write_all(CHAT.as_bytes()).map_err(|e| e.to_string())
+        write(&mut bytes, vec![1, 2], &mut (), |out, _, _| {
+            Box::pin(async move { out.write_all(CHAT.as_bytes()).map_err(|e| e.to_string()) })
         })
+        .await
         .unwrap();
         let mut input = Cursor::new(bytes);
         let summary = inspect(&mut input).unwrap();
         assert_eq!((summary.kind.as_str(), summary.itemCount), ("chats", 2));
-        let ids = import(&mut input, |_, reader| {
+        let ids = import(&mut input, async |_, reader| {
             ChatJson::readChat(reader, &mut |_| unreachable!())?;
             Ok("new".into())
         })
+        .await
         .unwrap();
         assert_eq!(ids, ["new", "new"]);
         assert_eq!(inspect(&mut Cursor::new(CHAT)).unwrap().kind, "chat");

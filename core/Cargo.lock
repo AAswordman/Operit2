@@ -3459,6 +3459,7 @@ version = "0.1.0"
 dependencies = [
  "fs2",
  "operit-host-contract",
+ "operit-host-native-scheduler",
  "rusqlite",
  "uuid",
  "windows-sys 0.59.0",
@@ -3473,6 +3474,7 @@ dependencies = [
  "operit-host-api",
  "operit-host-native-scheduler",
  "portable-pty",
+ "tokio",
  "uuid",
 ]
 
@@ -3965,6 +3967,7 @@ dependencies = [
  "base64 0.22.1",
  "chacha20poly1305",
  "chrono",
+ "futures-util",
  "getrandom 0.2.17",
  "ignore",
  "image",

@@ -1472,8 +1472,8 @@ mod tests {
     }
 
     /// Exercises actual storage and replay on two independent execution nodes without a live provider.
-    #[test]
-    fn environment_switch_commits_once_and_preserves_the_first_prefix() {
+    #[tokio::test]
+    async fn environment_switch_commits_once_and_preserves_the_first_prefix() {
         use crate::services::core::ChatHistoryDelegate::{ChatHistoryDelegate, ChatSelectionMode};
         use operit_host_native_storage::NativeRuntimeStorageHost;
         use operit_store::RuntimeStorePaths::RuntimeStorePaths;
@@ -1482,17 +1482,17 @@ mod tests {
             operit_host_native_scheduler::NativeHostRuntimeTaskSchedulerHost::new(),
         ));
         let root = std::env::temp_dir().join(format!("operit-switch-{}", uuid::Uuid::new_v4()));
-        let node = |name: &str| {
+        let node = async |name: &str| {
             let storage = Arc::new(NativeRuntimeStorageHost::new(root.join(name), root.join(name).join("workspaces")));
-            CoreNodeIdentityStore::new(storage.clone()).initialize().unwrap();
+            CoreNodeIdentityStore::new(storage.clone()).initialize().await.unwrap();
             let database = operit_store::db::AppDatabase::AppDatabase::getDatabaseWithStorage(
                 storage.clone(), RuntimeStorePaths::default(),
-            ).unwrap();
-            database.chatDao().insertChat(operit_model::ChatEntity::ChatEntity::new("chat".into(), "test".into(), 1)).unwrap();
-            ChatHistoryDelegate::withStorage(ChatSelectionMode::LOCAL_ONLY, storage.clone(), storage)
+            ).await.unwrap();
+            database.chatDao().insertChat(operit_model::ChatEntity::ChatEntity::new("chat".into(), "test".into(), 1)).await.unwrap();
+            ChatHistoryDelegate::withStorage(ChatSelectionMode::LOCAL_ONLY, storage.clone(), storage).await
         };
-        let desktop = node("desktop");
-        let phone = node("phone");
+        let desktop = node("desktop").await;
+        let phone = node("phone").await;
         let configuration = historyConfiguration(false, true);
         let submit = |history: &ChatHistoryDelegate, messages: &[ChatMessage], platform: &str| {
             ChatEnvironment::Submission::new(history, "chat", messages, &configuration, platform.into()).unwrap()
@@ -1500,24 +1500,24 @@ mod tests {
         let original = "same\r\n\r\ndesktop only";
         let target = "same\n  \nphone only\n\nphone only\n\nlast";
         let initial = submit(&desktop, &[], "Windows");
-        assert!(initial.prepare(&mut original.to_owned(), true).unwrap().is_none());
+        assert!(initial.prepare(&mut original.to_owned(), true).await.unwrap().is_none());
         let mut reply = ChatMessage::new_with_markdown("ai".into(), "work so far".into());
-        desktop.chatHistoryManager.addMessage("chat".into(), reply.clone()).unwrap();
+        desktop.chatHistoryManager.addMessage("chat".into(), reply.clone()).await.unwrap();
         initial.attachBaseline(&mut reply);
-        desktop.chatHistoryManager.commitAssistantMessageSegment("chat".into(), reply.clone(), None).unwrap();
-        let committed = desktop.getRuntimeChatHistory("chat".into()).remove(0);
+        desktop.chatHistoryManager.commitAssistantMessageSegment("chat".into(), reply.clone(), None).await.unwrap();
+        let committed = desktop.getRuntimeChatHistory("chat".into()).await.remove(0);
         assert_eq!(committed.pluginExtensions, reply.pluginExtensions);
-        phone.chatHistoryManager.addMessage("chat".into(), committed).unwrap();
-        let source = phone.getRuntimeChatHistory("chat".into());
+        phone.chatHistoryManager.addMessage("chat".into(), committed).await.unwrap();
+        let source = phone.getRuntimeChatHistory("chat".into()).await;
         drop(submit(&phone, &source, "Android"));
-        assert!(submit(&desktop, &source, "Windows").prepare(&mut original.to_owned(), true).unwrap().is_none());
-        assert_eq!(phone.getRuntimeChatHistory("chat".into()).len(), 1);
+        assert!(submit(&desktop, &source, "Windows").prepare(&mut original.to_owned(), true).await.unwrap().is_none());
+        assert_eq!(phone.getRuntimeChatHistory("chat".into()).await.len(), 1);
 
         let manual = submit(&phone, &source, "Android");
         let user = ChatMessage::new_with_markdown("user".into(), "next".into());
-        phone.chatHistoryManager.addMessage("chat".into(), user).unwrap();
+        phone.chatHistoryManager.addMessage("chat".into(), user).await.unwrap();
         let mut system = target.to_owned();
-        let delta = manual.prepare(&mut system, true).unwrap().unwrap();
+        let delta = manual.prepare(&mut system, true).await.unwrap().unwrap();
         assert_eq!(system, original);
         assert_eq!(delta.kind, PromptTurnKind::SWITCH);
         assert!(delta.metadata.contains_key(operit_model::ChatMessage::SWITCH_EXTENSION));
@@ -1525,11 +1525,11 @@ mod tests {
         assert!(delta.content.ends_with("phone only\n\nlast"));
         assert!(!delta.content.contains("same"));
         assert_eq!(delta.content.matches("phone only").count(), 1);
-        let switched = phone.getRuntimeChatHistory("chat".into());
+        let switched = phone.getRuntimeChatHistory("chat".into()).await;
         assert_eq!(switched.iter().map(|message| message.sender.as_str()).collect::<Vec<_>>(), ["ai", "switch", "user"]);
         assert_eq!(manual.committedSwitch().as_deref(), Some(&switched[1]));
         assert!(!switched[1].displayText().contains("phone only"));
-        assert!(submit(&phone, &switched, "Android").prepare(&mut target.to_owned(), true).unwrap().is_none());
+        assert!(submit(&phone, &switched, "Android").prepare(&mut target.to_owned(), true).await.unwrap().is_none());
         let first = AIMessageManager::getMemoryFromMessages(switched.clone(), &configuration).unwrap();
         assert_eq!(first[0].content, original);
         assert_eq!(first[2], delta);
@@ -1539,19 +1539,19 @@ mod tests {
         assert!(ChatEnvironment::editSwitch(&mut edited, r#"{"from":" ","to":"B","instruction":"bad"}"#).is_err());
         assert_eq!(edited, switched[1]);
         ChatEnvironment::editSwitch(&mut edited, r#"{"from":"PC → A","to":"Phone","instruction":"custom handoff"}"#).unwrap();
-        phone.chatHistoryManager.updateMessage("chat".into(), edited).unwrap();
-        let saved = phone.getRuntimeChatHistory("chat".into());
+        phone.chatHistoryManager.updateMessage("chat".into(), edited).await.unwrap();
+        let saved = phone.getRuntimeChatHistory("chat".into()).await;
         assert_eq!(saved[1].displayText(), "PC → A → Phone");
         assert_eq!(saved[1].pluginExtensions, switched[1].pluginExtensions);
         assert_eq!(ChatEnvironment::switchInstruction(&saved[1]).unwrap(), "custom handoff");
-        assert!(submit(&phone, &saved, "Android").prepare(&mut target.to_owned(), true).unwrap().is_none());
+        assert!(submit(&phone, &saved, "Android").prepare(&mut target.to_owned(), true).await.unwrap().is_none());
         let replay = AIMessageManager::getMemoryFromMessages(saved, &configuration).unwrap();
         assert_eq!(replay[0], first[0]);
         assert_eq!(replay[2], PromptTurn::new(PromptTurnKind::SWITCH, "custom handoff"));
-        let mut cached = phone.getRuntimeChatHistory("chat".into())[1].clone();
+        let mut cached = phone.getRuntimeChatHistory("chat".into()).await[1].clone();
         ChatEnvironment::editSwitch(&mut cached, r#"{"sourcePrompt":"old desktop","targetPrompt":"new phone"}"#).unwrap();
-        phone.chatHistoryManager.updateMessage("chat".into(), cached).unwrap();
-        let saved = phone.getRuntimeChatHistory("chat".into());
+        phone.chatHistoryManager.updateMessage("chat".into(), cached).await.unwrap();
+        let saved = phone.getRuntimeChatHistory("chat".into()).await;
         let replay = AIMessageManager::getMemoryFromMessages(saved.clone(), &configuration).unwrap();
         assert_eq!(replay[0].content, "old desktop");
         assert_eq!(replay[2].content, "custom handoff");
@@ -1567,8 +1567,8 @@ mod tests {
         let blankTurns = AIMessageManager::getMemoryFromMessages(blankHistory, &configuration).unwrap();
         assert!(blankTurns.iter().all(|turn| !matches!(turn.kind, PromptTurnKind::SYSTEM | PromptTurnKind::SWITCH)));
         assert!(blankTurns.iter().any(|turn| turn.content == "[From user]\nnext"));
-        phone.chatHistoryManager.deleteMessage("chat".into(), switched[1].timestamp).unwrap();
-        let deleted = phone.getRuntimeChatHistory("chat".into());
+        phone.chatHistoryManager.deleteMessage("chat".into(), switched[1].timestamp).await.unwrap();
+        let deleted = phone.getRuntimeChatHistory("chat".into()).await;
         assert_eq!(deleted.len(), 2);
         assert!(AIMessageManager::getMemoryFromMessages(deleted, &configuration).unwrap()
             .iter().all(|turn| turn.kind != PromptTurnKind::SWITCH));
@@ -1586,12 +1586,12 @@ mod tests {
             completedHistory, &configuration, completed.timestamp, digest, Some(&switched[1]),
         ).unwrap().is_none());
 
-        for message in switched { desktop.chatHistoryManager.addMessage("chat".into(), message).unwrap(); }
-        desktop.chatHistoryManager.addMessage("chat".into(), ChatMessage::new_with_markdown("ai".into(), "tool result".into())).unwrap();
-        let resume = submit(&desktop, &desktop.getRuntimeChatHistory("chat".into()), "Windows");
-        let returned = resume.prepare(&mut original.to_owned(), true).unwrap().unwrap();
+        for message in switched { desktop.chatHistoryManager.addMessage("chat".into(), message).await.unwrap(); }
+        desktop.chatHistoryManager.addMessage("chat".into(), ChatMessage::new_with_markdown("ai".into(), "tool result".into())).await.unwrap();
+        let resume = submit(&desktop, &desktop.getRuntimeChatHistory("chat".into()).await, "Windows");
+        let returned = resume.prepare(&mut original.to_owned(), true).await.unwrap().unwrap();
         assert!(returned.content.ends_with("desktop only"));
-        let mut messages = desktop.getRuntimeChatHistory("chat".into());
+        let mut messages = desktop.getRuntimeChatHistory("chat".into()).await;
         let replayed = AIMessageManager::getMemoryFromMessages(messages.clone(), &configuration).unwrap();
         assert_eq!(&replayed[..first.len()], &first);
         assert_eq!(replayed.last(), Some(&returned));
@@ -1601,39 +1601,39 @@ mod tests {
         messages.push(summary);
         let compacted = AIMessageManager::getMemoryFromMessages(messages.clone(), &configuration).unwrap();
         assert_eq!(compacted, [PromptTurn::new(PromptTurnKind::SUMMARY, "checkpoint")]);
-        assert!(submit(&desktop, &messages, "Windows").prepare(&mut original.to_owned(), true).unwrap().is_none());
+        assert!(submit(&desktop, &messages, "Windows").prepare(&mut original.to_owned(), true).await.unwrap().is_none());
 
         // A tool-free request records a switch without reusing the previous device's prompt.
-        let tablet = node("tablet");
+        let tablet = node("tablet").await;
         let offline = submit(&tablet, &messages, "Android");
         let mut fresh = "character only".to_owned();
-        assert!(offline.prepare(&mut fresh, false).unwrap().is_none());
+        assert!(offline.prepare(&mut fresh, false).await.unwrap().is_none());
         assert_eq!(fresh, "character only");
         assert_eq!(ChatEnvironment::switchInstruction(&offline.committedSwitch().unwrap()).unwrap(), "");
 
         // A different configuration still records the device change, but must not inherit its prompt.
         let checkpoint = messages.last().unwrap().clone();
-        phone.chatHistoryManager.addMessage("chat".into(), checkpoint).unwrap();
-        let source = phone.getRuntimeChatHistory("chat".into());
+        phone.chatHistoryManager.addMessage("chat".into(), checkpoint).await.unwrap();
+        let source = phone.getRuntimeChatHistory("chat".into()).await;
         let mut changed = configuration.clone();
         changed.extensionOwner = "other-configuration-owner".into();
         changed.profile.modelBinding.modelId = "another-model".into();
         let resumed = ChatEnvironment::Submission::new(&phone, "chat", &source, &changed, "Android".into()).unwrap();
-        let flow = phone.chatMessageFlowForChat("chat".into());
+        let flow = phone.chatMessageFlowForChat("chat".into()).await;
         let mut system = "current configuration prompt".to_string();
-        assert!(resumed.prepare(&mut system, true).unwrap().is_none());
+        assert!(resumed.prepare(&mut system, true).await.unwrap().is_none());
         assert_eq!(system, "current configuration prompt");
         let marker = resumed.committedSwitch().unwrap();
         assert!(flow.value().iter().any(|message| message == marker.as_ref()));
         assert_eq!(marker.sender, "switch");
         assert_eq!(marker.parts.iter().map(|part| part.partId.as_str()).collect::<Vec<_>>(), ["from", "direction", "to"]);
         assert_eq!(ChatEnvironment::switchInstruction(&marker).unwrap(), "");
-        let history = phone.getRuntimeChatHistory("chat".into());
+        let history = phone.getRuntimeChatHistory("chat".into()).await;
         assert_eq!(history.iter().filter(|message| message.sender == "switch").count(), 1);
         let projected = AIMessageManager::getMemoryFromMessages(history.clone(), &changed).unwrap();
         assert!(projected.iter().all(|turn| !matches!(turn.kind, PromptTurnKind::SYSTEM | PromptTurnKind::SWITCH)));
         assert!(ChatEnvironment::Submission::new(&phone, "chat", &history, &changed, "Android".into()).unwrap()
-            .prepare(&mut system, true).unwrap().is_none());
+            .prepare(&mut system, true).await.unwrap().is_none());
 
         // Empty edits disable an earlier pinned prefix as well, without hiding the marker.
         let mut turns = first.clone();

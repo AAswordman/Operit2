@@ -37,7 +37,7 @@ async fn run() {
     host.httpHost = Some(http.clone());
     host.hostJavaScriptRuntimeHost = Some(Arc::new(NativeHostJavaScriptRuntimeHost::new()));
     host.hostRuntimeTaskSchedulerHost = Some(Arc::new(NativeHostRuntimeTaskSchedulerHost::new()));
-    let app = OperitApplication::newWithContext(host);
+    let app = OperitApplication::newWithContext(host).await;
     let packages = app.packageManager();
     assert!(packages.load().claimInitialPackageRegistryLoad().unwrap());
     operit_tools::tools::packTool::RuntimePackageManager::RuntimePackageManager::reloadRegistry(packages).await.unwrap();
@@ -52,19 +52,19 @@ async fn run() {
         &serde_json::to_string(&vec![provider]).unwrap()).await.unwrap();
     let functions = FunctionalConfigManager::withStorage(storage.clone());
     for function in [FunctionType::CHAT, FunctionType::SUMMARY] {
-        functions.setModelForFunction(function, "fixture".into(), "fixture-model".into()).unwrap();
+        functions.setModelForFunction(function, "fixture".into(), "fixture-model".into()).await.unwrap();
     }
-    let db = AppDatabase::getDatabaseWithStorage(storage, RuntimeStorePaths::default()).unwrap();
+    let db = AppDatabase::getDatabaseWithStorage(storage, RuntimeStorePaths::default()).await.unwrap();
     for id in ["source", "other"] {
-        db.chatDao().insertChat(ChatEntity::new(id.into(), id.into(), 1)).unwrap();
+        db.chatDao().insertChat(ChatEntity::new(id.into(), id.into(), 1)).await.unwrap();
     }
     let (manager, selected, compact) = {
         let mut holder = app.chatRuntimeHolder.lock().await;
         let core = holder.getCore(ChatRuntimeSlot::MAIN);
         let history = &mut core.chatHistoryDelegate;
-        history.openChatHistory("source".into(), false).unwrap();
+        history.openChatHistory("source".into(), false).await.unwrap();
         for (sender, time) in [("user", 10), ("ai", 20)] {
-            history.addMessageToChat(ChatMessage::new_with_markdown_timestamp(sender.into(), sender.into(), time), Some("source".into()));
+            history.addMessageToChat(ChatMessage::new_with_markdown_timestamp(sender.into(), sender.into(), time), Some("source".into())).await;
         }
         (history.chatHistoryManager.clone(), history.currentChatIdFlow.clone(), core.compactChat(Some("source".into())))
     };
@@ -76,9 +76,9 @@ async fn run() {
             let core = holder.getCore(ChatRuntimeSlot::MAIN);
             core.enqueuePendingQueueMessage("source".into(), "after-compaction".into(), vec![], None);
             core.enqueuePendingQueueMessage("source".into(), "second-draft".into(), vec![], None);
-            core.chatHistoryDelegate.openChatHistory("other".into(), false).unwrap();
+            core.chatHistoryDelegate.openChatHistory("other".into(), false).await.unwrap();
         }
-        assert!(!manager.loadRuntimeChatMessages("source".into()).unwrap().iter().any(|row| row.displayText() == "after-compaction"));
+        assert!(!manager.loadRuntimeChatMessages("source".into()).await.unwrap().iter().any(|row| row.displayText() == "after-compaction"));
         chunk(b"data: {\"choices\":[{\"delta\":{\"content\":\"Earlier conversation summary.\"}}]}\n\ndata: [DONE]\n\n".to_vec());
         closed(Ok(()));
     };
@@ -98,9 +98,9 @@ async fn run() {
             closed(Ok(()));
         }
     }).await.expect("background delivery did not reach the provider");
-    let rows = manager.loadRuntimeChatMessages("source".into()).unwrap();
+    let rows = manager.loadRuntimeChatMessages("source".into()).await.unwrap();
     for text in ["after-compaction", "second-draft"] {
         assert_eq!(rows.iter().filter(|m| m.sender == "user" && m.displayText().contains(text)).count(), 1);
     }
-    assert!(manager.loadRuntimeChatMessages("other".into()).unwrap().is_empty());
+    assert!(manager.loadRuntimeChatMessages("other".into()).await.unwrap().is_empty());
 }

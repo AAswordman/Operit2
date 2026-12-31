@@ -42,12 +42,12 @@ fn corruptLastControlLine(storage: Arc<dyn RuntimeStorageHost>, deviceId: &str) 
 async fn doctor_detects_quarantines_and_selfchecks_damaged_lines() {
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
-    let (router, service) = approvalService("doc-local");
+    let (router, service) = approvalService("doc-local").await;
     let local = router.localNodeId();
-    router.networkControlStore.admitMember("doc-away".into()).unwrap();
+    router.networkControlStore.admitMember("doc-away".into()).await.unwrap();
     router
         .networkControlStore
-        .setIdentity(NetworkControlIdentityAssignment { nodeId: "doc-away".into(), roleId: "admin".into() })
+        .setIdentity(NetworkControlIdentityAssignment { nodeId: "doc-away".into(), roleId: "admin".into() }).await
         .unwrap();
     // Diagnostic repair touches only the retired carrier. SQL authority stays immutable.
     let storage = service.storage();
@@ -58,14 +58,14 @@ async fn doctor_detects_quarantines_and_selfchecks_damaged_lines() {
     storage.writeBytes(&sync.operationsPath(&local),raw.as_bytes()).unwrap();
     corruptLastControlLine(storage, &local);
 
-    let report = space_doctor::diagnose(&service, false).unwrap();
+    let report = space_doctor::diagnose(&service, false).await.unwrap();
     assert!(report.policyReadable, "resilient reads survive one damaged line: {:?}", report.policyError);
     let journal = report.journals.iter().find(|journal| journal.deviceId == local).expect("local journal");
     assert_eq!(journal.findings.len(), 1);
     assert!(report.findings.iter().any(|finding| finding.check == "D4_raw_line_scan"));
     assert!(report.counters.divergencesDetected >= 1);
 
-    let repaired = space_doctor::diagnose(&service, true).unwrap();
+    let repaired = space_doctor::diagnose(&service, true).await.unwrap();
     let repair = repaired.repair.expect("repair report");
     assert!(repair.selfcheckPassed, "selfcheck detail: {}", repair.detail);
     assert_eq!(repair.linesQuarantined, 1);
@@ -90,14 +90,14 @@ async fn doctor_detects_quarantines_and_selfchecks_damaged_lines() {
 async fn doctor_reports_member_record_vs_replay_divergence() {
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
-    let (router, service) = approvalService("doc-diverge");
+    let (router, service) = approvalService("doc-diverge").await;
     // A projection write without any policy operation: the record side claims
     // a member the replayed control log never admitted.
-    let mut target = router.spaceStore.initialize().unwrap();
+    let mut target = router.spaceStore.initialize().await.unwrap();
     target.members.push("ghost-member".into());
-    router.spaceStore.adopt(target).unwrap();
+    router.spaceStore.adopt(target).await.unwrap();
 
-    let report = space_doctor::diagnose(&service, false).unwrap();
+    let report = space_doctor::diagnose(&service, false).await.unwrap();
     assert!(report.policyReadable);
     assert!(report.recordMembers.contains(&"ghost-member".to_string()));
     assert!(!report.replayMembers.contains(&"ghost-member".to_string()));

@@ -112,7 +112,16 @@ fn packageToolResult(result: JsPackageToolCallResult) -> ToolResult {
             Err(error) => return ToolResult { toolName: result.tool_name, success: false,
                 result: stringResultData(""), error: Some(format!("Invalid package result JSON: {error}")) },
         }
-    } else { stringResultData(result.result) };
+    } else {
+        // Preserve traditional text failures and only surface explicit code/retry contracts.
+        match serde_json::from_str::<serde_json::Value>(&result.result) {
+            Ok(mut value) if value["code"].is_string() && value["retryable"].is_boolean() => {
+                value["message"] = result.error.clone().unwrap_or_default().into();
+                ToolResultData::JsonResultData(crate::tools::ToolResultDataClasses::JsonResultData { value })
+            }
+            _ => stringResultData(result.result),
+        }
+    };
     ToolResult {
         toolName: result.tool_name,
         success: result.success,
@@ -201,7 +210,19 @@ mod tests {
         assert_eq!(result.result.toString(), "");
     }
 
-    /// Keeps the original package error without attempting to decode a failure as JSON.
+    #[test]
+    fn coded_failure_retains_progress_and_failure_status() {
+        let result = packageToolResult(JsPackageToolCallResult {
+            tool_name: "example:act".into(), success: false,
+            result: json!({"code":"UI_PAUSED","retryable":true,"actions":2}).to_string(),
+            error: Some("paused".into()),
+        });
+        assert!(!result.success);
+        assert_eq!(result.result.toBusinessValue(),
+            json!({"code":"UI_PAUSED","retryable":true,"actions":2,"message":"paused"}));
+    }
+
+    /// Keeps the original package error for ordinary text failures.
     #[test]
     fn package_failure_preserves_its_error() {
         let result = packageToolResult(JsPackageToolCallResult { tool_name: "example:read".into(),

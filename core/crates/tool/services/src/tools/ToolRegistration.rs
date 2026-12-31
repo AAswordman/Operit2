@@ -82,16 +82,19 @@ pub(crate) fn registerPackageActivationTool(handler: &mut AIToolHandler) {
                     if let Err(error) = RuntimePackageManager::prepareMcpPackage(&usePackageManager, &packageName).await {
                         return toolErrorResult(tool, error);
                     }
-                    let (result, selectedPackage) = RuntimePackageManager::edit(&usePackageManager, |guard| {
-                        let result = guard.executeUsePackageTool(&tool.name, &packageName);
-                        let selectedPackage = if result.success {
-                            guard
-                                .getEffectivePackageTools(&packageName)
-                                .filter(|package| !guard.isToolPkgContainer(&package.name))
-                        } else {
-                            None
-                        };
-                        (result, selectedPackage)
+                    let (result, selectedPackage) = RuntimePackageManager::editAsync(&usePackageManager, |guard| {
+                        let toolName = tool.name.clone();
+                        Box::pin(async move {
+                            let result = guard.executeUsePackageToolInternal(&toolName, &packageName).await;
+                            let selectedPackage = if result.success {
+                                guard
+                                    .getEffectivePackageTools(&packageName).await
+                                    .filter(|package| !guard.isToolPkgContainer(&package.name))
+                            } else {
+                                None
+                            };
+                            (result, selectedPackage)
+                        })
                     }).await;
                     if let Some(selectedPackage) = selectedPackage {
                         let mut usePackageHandler = usePackageHandler;
@@ -558,6 +561,12 @@ fn registerSystemOperationTools(
     registerSystemOperationTool(
         handler,
         &systemOperationTools,
+        BuiltinToolName::UiCapabilities,
+        SystemOperationToolOperation::UiCapabilities,
+    );
+    registerSystemOperationTool(
+        handler,
+        &systemOperationTools,
         BuiltinToolName::CaptureScreenshot,
         SystemOperationToolOperation::CaptureScreenshot,
     );
@@ -936,154 +945,160 @@ fn registerInternalTools(handler: &mut AIToolHandler, context: &HostManager) {
     );
     handler.registerBuiltinTool(
         BuiltinToolName::ReadEnvironmentVariable,
-        Box::new(FnToolExecutor {
+        RegisteredToolExecutor::Asynchronous(Box::new(AsyncFnToolExecutor {
             effect: ToolEffect::READ,
             validate: Arc::new(|_| ToolValidationResult {
                 valid: true,
                 errorMessage: String::new(),
             }),
-            invoke: Arc::new(move |tool| {
-                let packageName = requiredParameterValue(tool, "package_name");
-                if packageName.trim().is_empty() {
-                    return toolErrorResult(tool, "Missing required parameter: package_name".to_string());
-                }
-                let key = requiredParameterValue(tool, "key");
-                if key.trim().is_empty() {
-                    return ToolResult {
-                        toolName: tool.name.clone(),
-                        success: false,
-                        result: ToolResultData::EnvironmentVariableReadResultData(
-                            EnvironmentVariableReadResultData {
-                                key: String::new(),
-                                value: JsOptional::Null,
-                                exists: false,
-                            },
-                        ),
-                        error: Some("Missing required parameter: key".to_string()),
-                    };
-                }
-                match readEnvironmentRuntimeSupport.readEnvironmentVariable(&packageName, &key) {
-                    Ok(value) => ToolResult {
-                        toolName: tool.name.clone(),
-                        success: true,
-                        result: ToolResultData::EnvironmentVariableReadResultData(
-                            EnvironmentVariableReadResultData {
-                                key,
-                                exists: value.is_some(),
-                                value: JsOptional::from_nullable_option(value),
-                            },
-                        ),
-                        error: None,
-                    },
-                    Err(error) => ToolResult {
-                        toolName: tool.name.clone(),
-                        success: false,
-                        result: ToolResultData::EnvironmentVariableReadResultData(
-                            EnvironmentVariableReadResultData {
-                                key,
-                                value: JsOptional::Null,
-                                exists: false,
-                            },
-                        ),
-                        error: Some(error.to_string()),
-                    },
-                }
+            invoke: Arc::new(move |tool, _| {
+                let readEnvironmentRuntimeSupport = readEnvironmentRuntimeSupport.clone();
+                Box::pin(async move {
+                    let packageName = requiredParameterValue(&tool, "package_name");
+                    if packageName.trim().is_empty() {
+                        return toolErrorResult(&tool, "Missing required parameter: package_name".to_string());
+                    }
+                    let key = requiredParameterValue(&tool, "key");
+                    if key.trim().is_empty() {
+                        return ToolResult {
+                            toolName: tool.name.clone(),
+                            success: false,
+                            result: ToolResultData::EnvironmentVariableReadResultData(
+                                EnvironmentVariableReadResultData {
+                                    key: String::new(),
+                                    value: JsOptional::Null,
+                                    exists: false,
+                                },
+                            ),
+                            error: Some("Missing required parameter: key".to_string()),
+                        };
+                    }
+                    match readEnvironmentRuntimeSupport.readEnvironmentVariable(&packageName, &key).await {
+                        Ok(value) => ToolResult {
+                            toolName: tool.name.clone(),
+                            success: true,
+                            result: ToolResultData::EnvironmentVariableReadResultData(
+                                EnvironmentVariableReadResultData {
+                                    key,
+                                    exists: value.is_some(),
+                                    value: JsOptional::from_nullable_option(value),
+                                },
+                            ),
+                            error: None,
+                        },
+                        Err(error) => ToolResult {
+                            toolName: tool.name.clone(),
+                            success: false,
+                            result: ToolResultData::EnvironmentVariableReadResultData(
+                                EnvironmentVariableReadResultData {
+                                    key,
+                                    value: JsOptional::Null,
+                                    exists: false,
+                                },
+                            ),
+                            error: Some(error.to_string()),
+                        },
+                    }
+                })
             }),
-        }),
+        })),
         ToolRegistrationVisibility::INTERNAL,
     );
     let writeEnvironmentRuntimeSupport = handler.runtimeSupport();
     handler.registerBuiltinTool(
         BuiltinToolName::WriteEnvironmentVariable,
-        Box::new(FnToolExecutor {
+        RegisteredToolExecutor::Asynchronous(Box::new(AsyncFnToolExecutor {
             effect: ToolEffect::WRITE,
             validate: Arc::new(|_| ToolValidationResult {
                 valid: true,
                 errorMessage: String::new(),
             }),
-            invoke: Arc::new(move |tool| {
-                let packageName = requiredParameterValue(tool, "package_name");
-                if packageName.trim().is_empty() {
-                    return toolErrorResult(tool, "Missing required parameter: package_name".to_string());
-                }
-                let key = requiredParameterValue(tool, "key");
-                let value = tool
-                    .parameters
-                    .iter()
-                    .find(|parameter| parameter.name == "value")
-                    .map(|parameter| parameter.value.clone())
-                    .unwrap_or_default();
-                let cleared = value.trim().is_empty();
-                if key.trim().is_empty() {
-                    return ToolResult {
-                        toolName: tool.name.clone(),
-                        success: false,
-                        result: ToolResultData::EnvironmentVariableWriteResultData(
-                            EnvironmentVariableWriteResultData {
-                                key: String::new(),
-                                requestedValue: String::new(),
-                                value: JsOptional::Null,
-                                exists: false,
-                                cleared: false,
-                            },
-                        ),
-                        error: Some("Missing required parameter: key".to_string()),
+            invoke: Arc::new(move |tool, _| {
+                let writeEnvironmentRuntimeSupport = writeEnvironmentRuntimeSupport.clone();
+                Box::pin(async move {
+                    let packageName = requiredParameterValue(&tool, "package_name");
+                    if packageName.trim().is_empty() {
+                        return toolErrorResult(&tool, "Missing required parameter: package_name".to_string());
+                    }
+                    let key = requiredParameterValue(&tool, "key");
+                    let value = tool
+                        .parameters
+                        .iter()
+                        .find(|parameter| parameter.name == "value")
+                        .map(|parameter| parameter.value.clone())
+                        .unwrap_or_default();
+                    let cleared = value.trim().is_empty();
+                    if key.trim().is_empty() {
+                        return ToolResult {
+                            toolName: tool.name.clone(),
+                            success: false,
+                            result: ToolResultData::EnvironmentVariableWriteResultData(
+                                EnvironmentVariableWriteResultData {
+                                    key: String::new(),
+                                    requestedValue: String::new(),
+                                    value: JsOptional::Null,
+                                    exists: false,
+                                    cleared: false,
+                                },
+                            ),
+                            error: Some("Missing required parameter: key".to_string()),
+                        };
+                    }
+                    let writeResult = if cleared {
+                        writeEnvironmentRuntimeSupport.removeEnvironmentVariable(&packageName, &key).await
+                    } else {
+                        writeEnvironmentRuntimeSupport.writeEnvironmentVariable(&packageName, &key, &value).await
                     };
-                }
-                let writeResult = if cleared {
-                    writeEnvironmentRuntimeSupport.removeEnvironmentVariable(&packageName, &key)
-                } else {
-                    writeEnvironmentRuntimeSupport.writeEnvironmentVariable(&packageName, &key, &value)
-                };
-                if let Err(error) = writeResult {
-                    return ToolResult {
-                        toolName: tool.name.clone(),
-                        success: false,
-                        result: ToolResultData::EnvironmentVariableWriteResultData(
-                            EnvironmentVariableWriteResultData {
-                                key,
-                                requestedValue: value.clone(),
-                                value: JsOptional::Null,
-                                exists: false,
-                                cleared,
-                            },
-                        ),
-                        error: Some(error.to_string()),
-                    };
-                }
+                    if let Err(error) = writeResult {
+                        return ToolResult {
+                            toolName: tool.name.clone(),
+                            success: false,
+                            result: ToolResultData::EnvironmentVariableWriteResultData(
+                                EnvironmentVariableWriteResultData {
+                                    key,
+                                    requestedValue: value.clone(),
+                                    value: JsOptional::Null,
+                                    exists: false,
+                                    cleared,
+                                },
+                            ),
+                            error: Some(error.to_string()),
+                        };
+                    }
 
-                match writeEnvironmentRuntimeSupport.readEnvironmentVariable(&packageName, &key) {
-                    Ok(current) => ToolResult {
-                        toolName: tool.name.clone(),
-                        success: true,
-                        result: ToolResultData::EnvironmentVariableWriteResultData(
-                            EnvironmentVariableWriteResultData {
-                                key,
-                                requestedValue: value,
-                                exists: current.is_some(),
-                                value: JsOptional::from_nullable_option(current),
-                                cleared,
-                            },
-                        ),
-                        error: None,
-                    },
-                    Err(error) => ToolResult {
-                        toolName: tool.name.clone(),
-                        success: false,
-                        result: ToolResultData::EnvironmentVariableWriteResultData(
-                            EnvironmentVariableWriteResultData {
-                                key,
-                                requestedValue: value.clone(),
-                                value: JsOptional::Null,
-                                exists: false,
-                                cleared,
-                            },
-                        ),
-                        error: Some(error.to_string()),
-                    },
-                }
+                    match writeEnvironmentRuntimeSupport.readEnvironmentVariable(&packageName, &key).await {
+                        Ok(current) => ToolResult {
+                            toolName: tool.name.clone(),
+                            success: true,
+                            result: ToolResultData::EnvironmentVariableWriteResultData(
+                                EnvironmentVariableWriteResultData {
+                                    key,
+                                    requestedValue: value,
+                                    exists: current.is_some(),
+                                    value: JsOptional::from_nullable_option(current),
+                                    cleared,
+                                },
+                            ),
+                            error: None,
+                        },
+                        Err(error) => ToolResult {
+                            toolName: tool.name.clone(),
+                            success: false,
+                            result: ToolResultData::EnvironmentVariableWriteResultData(
+                                EnvironmentVariableWriteResultData {
+                                    key,
+                                    requestedValue: value.clone(),
+                                    value: JsOptional::Null,
+                                    exists: false,
+                                    cleared,
+                                },
+                            ),
+                            error: Some(error.to_string()),
+                        },
+                    }
+                })
             }),
-        }),
+        })),
         ToolRegistrationVisibility::INTERNAL,
     );
     registerModelTools(handler);

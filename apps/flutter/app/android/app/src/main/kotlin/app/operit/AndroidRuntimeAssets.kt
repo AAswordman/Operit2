@@ -30,6 +30,7 @@ object AndroidRuntimeAssets {
     private const val perUserRange = 100000
     private const val TAG = "OperitRuntimeAssets"
 
+    /** Installs the packaged filesystem and describes the requested roots. */
     @Synchronized
     fun prepare(
         context: Context,
@@ -100,7 +101,6 @@ object AndroidRuntimeAssets {
         Os.setenv("OPERIT_ANDROID_PROOT", proot.absolutePath, true)
         Os.setenv("OPERIT_ANDROID_LOADER", loader.absolutePath, true)
         Os.setenv("OPERIT_ANDROID_ROOTFS_DIR", rootfsDir.absolutePath, true)
-        installIdentityRoots(rootfsDir, runtimeRoot, workspaceRoot)
         Os.setenv("OPERIT_ANDROID_INTERNAL_ROOT", context.filesDir.absolutePath, true)
         Os.setenv("OPERIT_ANDROID_RUNTIME_TMP", tmpDir.absolutePath, true)
 

@@ -232,7 +232,7 @@ class ChatVoiceInputSession extends ChangeNotifier {
   List<ChatVoiceToken> _tokens = const <ChatVoiceToken>[];
   ChatVoiceInputProblem? _problem;
   Timer? _clock;
-  Timer? _emptyTimer;
+  Timer? _noticeTimer;
   RuntimeWindowRecording? _capture;
   StreamSubscription<String>? _partialTexts;
   String? _sessionId;
@@ -268,7 +268,7 @@ class ChatVoiceInputSession extends ChangeNotifier {
       return;
     }
     final generation = ++_generation;
-    _emptyTimer?.cancel();
+    _noticeTimer?.cancel();
     _tokens = const <ChatVoiceToken>[];
     _tokensChangedAt = null;
     _problem = null;
@@ -359,9 +359,8 @@ class ChatVoiceInputSession extends ChangeNotifier {
         _setPhase(ChatVoiceInputPhase.idle);
         _commit(transcript);
       case ChatVoiceInputPhase.empty:
-        _emptyTimer?.cancel();
-        _setPhase(ChatVoiceInputPhase.idle);
       case ChatVoiceInputPhase.error:
+        _noticeTimer?.cancel();
         _setPhase(ChatVoiceInputPhase.idle);
       case ChatVoiceInputPhase.idle:
       case ChatVoiceInputPhase.listening:
@@ -374,7 +373,7 @@ class ChatVoiceInputSession extends ChangeNotifier {
   void dispose() {
     _generation += 1;
     _clock?.cancel();
-    _emptyTimer?.cancel();
+    _noticeTimer?.cancel();
     unawaited(_capture?.finish(discard: true));
     unawaited(_releaseCore());
     _phrases?.closed = true;
@@ -524,12 +523,8 @@ class ChatVoiceInputSession extends ChangeNotifier {
     }
     final tokens = _tokensFor(transcript);
     if (tokens.isEmpty) {
+      _noticeTimer = Timer(_emptyNoticeDuration, advance);
       _setPhase(ChatVoiceInputPhase.empty);
-      _emptyTimer = Timer(_emptyNoticeDuration, () {
-        if (_phase == ChatVoiceInputPhase.empty) {
-          _setPhase(ChatVoiceInputPhase.idle);
-        }
-      });
       return;
     }
     _transcript = transcript;
@@ -578,6 +573,9 @@ class ChatVoiceInputSession extends ChangeNotifier {
     _clock?.cancel();
     unawaited(_releaseCore());
     _problem = problem;
+    if (problem.isMissingConfiguration) {
+      _noticeTimer = Timer(const Duration(seconds: 4), advance);
+    }
     _setPhase(ChatVoiceInputPhase.error);
   }
 

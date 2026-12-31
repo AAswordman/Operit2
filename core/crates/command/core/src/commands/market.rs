@@ -12,7 +12,6 @@ use operit_providers::market::MarketStatsApiService::{
 };
 use operit_runtime::core::application::OperitApplication::OperitApplication;
 use operit_runtime::data::preferences::GitHubAuthPreferences::GitHubAuthPreferences;
-use operit_tools::tools::mcp_runtime::MCPLocalServer::MCPLocalServer;
 use operit_tools::tools::mcp_runtime::MCPRepository::MCPRepository;
 use operit_tools::tools::packTool::RuntimePackageManager::{
     ExternalPackageImportResult, RuntimePackageManager,
@@ -57,14 +56,9 @@ impl MarketCommand {
         SkillRepository::getInstance(&self.context, self.tool_handler.runtimeSupport())
     }
 
-    /// Returns the local MCP server registry bound to the active host context.
-    fn mcp_local(&self) -> MCPLocalServer {
-        MCPLocalServer::getInstance(&self.context)
-    }
-
     /// Returns the MCP repository installer bound to the active host context.
-    fn mcp_repo(&self) -> MCPRepository {
-        MCPRepository::getInstance(&self.context, self.tool_handler.runtimeSupport())
+    async fn mcp_repo(&self) -> MCPRepository {
+        MCPRepository::getInstance(&self.context, self.tool_handler.runtimeSupport()).await
     }
 
     /// Returns a package manager command adapter.
@@ -114,7 +108,10 @@ pub async fn run_market_command(
                 Ok(())
             }
             [command] if command == "logout" => {
-                core.github_auth().logout().map_err(|error| error.to_string())?;
+                core.github_auth()
+                    .logout()
+                    .await
+                    .map_err(|error| error.to_string())?;
                 output.push_stdout_line("Signed out of GitHub");
                 output.setJsonStdout(json!({"signedOut": true}));
                 Ok(())
@@ -898,8 +895,8 @@ async fn install_entry(
                 .ok_or("A2A market entry has no installation configuration")?;
             let repository =
                 operit_tools::tools::a2a::A2ARepository::A2ARepository::new(core.context.clone())?;
-            let ids = repository.import_market(config, &entry.id, &version.id)?;
-            RuntimePackageManager::edit(&core.tool_handler.getOrCreatePackageManager(), |owner| owner.reloadA2APackages()).await;
+            let ids = repository.import_market(config, &entry.id, &version.id).await?;
+            core.tool_handler.getOrCreatePackageManager().load_full().reloadA2APackages().await;
             output.push_stdout_line(format!("Installed A2A: {}", ids.join(", ")));
             output.setJsonStdout(
                 json!({"type":"a2a", "ids":ids, "entryId":entry.id, "versionId":version.id}),
@@ -953,7 +950,7 @@ async fn install_mcp_from_entry(
             .unwrap_or_default(),
         version: "1.0.0".to_string(),
     };
-    match core.mcp_repo().installMCPServerWithObject(
+    match core.mcp_repo().await.installMCPServerWithObject(
         plugin_id.clone(),
         source_url.clone(),
         metadata,
@@ -1246,7 +1243,7 @@ fn current_millis() -> i64 {
 mod tests {
     use super::*;
     use std::path::PathBuf;
-    use std::sync::{Mutex, OnceLock};
+    use std::sync::OnceLock;
 
     use operit_host_api::HostManager::{setDefaultHttpHost, HostManager};
     use operit_host_api::{
@@ -1275,7 +1272,7 @@ mod tests {
     }
 
     /// Creates an application with native test hosts rooted in the shared temporary directory.
-    fn market_test_application(root: PathBuf) -> OperitApplication {
+    async fn market_test_application(root: PathBuf) -> OperitApplication {
         let runtime_root = root.join("runtime");
         let workspace_root = root.join("workspaces");
         let storage_host = Arc::new(NativeRuntimeStorageHost::new(runtime_root, workspace_root));
@@ -1287,7 +1284,7 @@ mod tests {
             Some(Arc::new(NativeHostRuntimeTaskSchedulerHost::new()));
         host_manager.runtimeStorageHost = Some(storage_host.clone());
         host_manager.runtimeSqliteHost = Some(storage_host);
-        OperitApplication::newWithContext(host_manager)
+        Box::pin(OperitApplication::newWithContext(host_manager)).await
     }
 
     /// Accepts bytes only when their digest matches the immutable market record.
@@ -1413,82 +1410,78 @@ mod tests {
     }
 
     /// Drives each parsing fixture through the asynchronous command entry point.
-    fn run_market_cli(args: &[&str]) {
-        static TEST_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-        let _guard = TEST_LOCK
-            .get_or_init(|| Mutex::new(()))
-            .lock()
-            .expect("market test lock must not be poisoned");
-        let application = market_test_application(market_test_root());
+    async fn run_market_cli(args: &[&str]) {
+        static TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+        let _guard = TEST_LOCK.lock().await;
+        let application = market_test_application(market_test_root()).await;
         let mut out = CoreCommandOutput::new();
         let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
         // Tests that parsing does not panic; network/IO errors are OK at this level.
-        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        let _ = runtime.block_on(run_market_command(&application, &args, &mut out));
+        let _ = Box::pin(run_market_command(&application, &args, &mut out)).await;
     }
 
-    #[test]
-    fn empty_prints_usage() {
-        run_market_cli(&[]);
+    #[tokio::test]
+    async fn empty_prints_usage() {
+        run_market_cli(&[]).await;
     }
 
-    #[test]
-    fn show_missing_id_prints_usage() {
-        run_market_cli(&["show"]);
+    #[tokio::test]
+    async fn show_missing_id_prints_usage() {
+        run_market_cli(&["show"]).await;
     }
 
-    #[test]
-    fn comments_missing_id_prints_usage() {
-        run_market_cli(&["comments"]);
+    #[tokio::test]
+    async fn comments_missing_id_prints_usage() {
+        run_market_cli(&["comments"]).await;
     }
 
-    #[test]
-    fn search_missing_query_prints_usage() {
-        run_market_cli(&["search"]);
+    #[tokio::test]
+    async fn search_missing_query_prints_usage() {
+        run_market_cli(&["search"]).await;
     }
 
-    #[test]
-    fn comment_missing_body_prints_usage() {
-        run_market_cli(&["comment", "entry_1"]);
+    #[tokio::test]
+    async fn comment_missing_body_prints_usage() {
+        run_market_cli(&["comment", "entry_1"]).await;
     }
 
-    #[test]
-    fn download_missing_id_prints_usage() {
-        run_market_cli(&["download"]);
+    #[tokio::test]
+    async fn download_missing_id_prints_usage() {
+        run_market_cli(&["download"]).await;
     }
 
-    #[test]
-    fn install_missing_id_prints_usage() {
-        run_market_cli(&["install"]);
+    #[tokio::test]
+    async fn install_missing_id_prints_usage() {
+        run_market_cli(&["install"]).await;
     }
 
-    #[test]
-    fn notifications_rejects_bad_limit_without_network() {
-        run_market_cli(&["notifications", "bad-limit"]);
+    #[tokio::test]
+    async fn notifications_rejects_bad_limit_without_network() {
+        run_market_cli(&["notifications", "bad-limit"]).await;
     }
 
-    #[test]
-    fn publish_missing_subcommand_prints_usage() {
-        run_market_cli(&["publish"]);
+    #[tokio::test]
+    async fn publish_missing_subcommand_prints_usage() {
+        run_market_cli(&["publish"]).await;
     }
 
-    #[test]
-    fn publish_artifact_missing_args_prints_usage() {
-        run_market_cli(&["publish", "artifact", "script", "title"]);
+    #[tokio::test]
+    async fn publish_artifact_missing_args_prints_usage() {
+        run_market_cli(&["publish", "artifact", "script", "title"]).await;
     }
 
-    #[test]
-    fn publish_repo_missing_args_prints_usage() {
-        run_market_cli(&["publish", "repo", "mcp", "title"]);
+    #[tokio::test]
+    async fn publish_repo_missing_args_prints_usage() {
+        run_market_cli(&["publish", "repo", "mcp", "title"]).await;
     }
 
-    #[test]
-    fn publish_version_missing_args_prints_usage() {
-        run_market_cli(&["publish", "version"]);
+    #[tokio::test]
+    async fn publish_version_missing_args_prints_usage() {
+        run_market_cli(&["publish", "version"]).await;
     }
 
-    #[test]
-    fn invalid_featured_sort_is_rejected_without_network() {
-        run_market_cli(&["rank", "featured"]);
+    #[tokio::test]
+    async fn invalid_featured_sort_is_rejected_without_network() {
+        run_market_cli(&["rank", "featured"]).await;
     }
 }

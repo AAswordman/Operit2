@@ -52,7 +52,7 @@ impl MessageDao {
     }
 
     /// Reads metadata, variants, and parts under one transaction and connection lock.
-    pub(crate) fn getSnapshot(
+    pub(crate) async fn getSnapshot(
         &self,
         chatId: &str,
         sql: &str,
@@ -61,7 +61,7 @@ impl MessageDao {
     ) -> Result<MessageSnapshot, SqliteStoreError> {
         self.store.transaction(|transaction| {
             Self::getSnapshotInTransaction(transaction, chatId, sql, params, parts)
-        })
+        }).await
     }
 
     /// Reads one unfiltered, timestamp-ordered interval of a single chat in this transaction.
@@ -100,13 +100,13 @@ impl MessageDao {
     }
 
     /// Processes the exact persisted message record with explicit storage errors.
-    pub fn getTotalMessageCount(&self) -> Result<i32, SqliteStoreError> {
+    pub async fn getTotalMessageCount(&self) -> Result<i32, SqliteStoreError> {
         self.store
-            .queryScalar("SELECT COUNT(*) FROM messages", sqliteParams![])
+            .queryScalar("SELECT COUNT(*) FROM messages", sqliteParams![]).await
     }
 
     /// Processes the exact persisted message record with explicit storage errors.
-    pub fn countMessagesForChatUpToTimestamp(
+    pub async fn countMessagesForChatUpToTimestamp(
         &self,
         chatId: &str,
         upToTimestampInclusive: Option<i64>,
@@ -114,31 +114,31 @@ impl MessageDao {
         self.store.queryScalar(
             "SELECT COUNT(*) FROM messages WHERE chatId = ?1 AND (?2 IS NULL OR timestamp <= ?2)",
             sqliteParams![chatId, upToTimestampInclusive],
-        )
+        ).await
     }
 
     /// Counts later messages without materializing their identities or content.
-    pub fn countMessagesAfterTimestamp(&self, chatId: &str, timestamp: i64) -> Result<i32, SqliteStoreError> {
+    pub async fn countMessagesAfterTimestamp(&self, chatId: &str, timestamp: i64) -> Result<i32, SqliteStoreError> {
         self.store.queryScalar("SELECT COUNT(*) FROM messages WHERE chatId = ?1 AND timestamp > ?2",
-            sqliteParams![chatId, timestamp])
+            sqliteParams![chatId, timestamp]).await
     }
 
     /// Checks continuation ownership using the persisted user-message index.
-    pub fn existsUserMessageAfterTimestamp(&self, chatId: &str, timestamp: i64) -> Result<bool, SqliteStoreError> {
+    pub async fn existsUserMessageAfterTimestamp(&self, chatId: &str, timestamp: i64) -> Result<bool, SqliteStoreError> {
         self.store.queryScalar("SELECT EXISTS(SELECT 1 FROM messages WHERE chatId = ?1 AND sender = 'user' AND timestamp > ?2)",
-            sqliteParams![chatId, timestamp])
+            sqliteParams![chatId, timestamp]).await
     }
 
     /// Resolves an exact global index position without hydrating message content.
-    pub fn getMessageIndexPosition(&self, chatId: &str, timestamp: i64) -> Result<Option<i32>, SqliteStoreError> {
+    pub async fn getMessageIndexPosition(&self, chatId: &str, timestamp: i64) -> Result<Option<i32>, SqliteStoreError> {
         self.store.queryOne(
             "SELECT (SELECT COUNT(*) FROM messages AS earlier WHERE earlier.chatId = messages.chatId AND earlier.timestamp < messages.timestamp) FROM messages WHERE chatId = ?1 AND timestamp = ?2",
             sqliteParams![chatId, timestamp],
-        )?.map(|row| row.get(0)).transpose()
+        ).await?.map(|row| row.get(0)).transpose()
     }
 
     /// Reads every matching index entry while returning only metadata and a bounded text preview.
-    pub fn getMessageLocatorIndex(
+    pub async fn getMessageLocatorIndex(
         &self,
         chatId: &str,
         query: &str,
@@ -203,12 +203,12 @@ impl MessageDao {
                 AND INSTR(LOWER(content), LOWER(?2)) > 0
             )
             ORDER BY timestamp ASC
-        "#, sqliteParams![chatId, query, previewCharCount])?
+        "#, sqliteParams![chatId, query, previewCharCount]).await?
             .into_iter().map(|row| mapLocatorPreview(&row)).collect()
     }
 
     /// Processes the exact persisted message record with explicit storage errors.
-    pub fn getMessagesForChatAsc(
+    pub async fn getMessagesForChatAsc(
         &self,
         chatId: &str,
         limit: i32,
@@ -216,11 +216,11 @@ impl MessageDao {
         self.selectMessages(
             "SELECT * FROM messages WHERE chatId = ?1 ORDER BY timestamp ASC LIMIT ?2",
             sqliteParams![chatId, limit],
-        )
+        ).await
     }
 
     /// Processes the exact persisted message record with explicit storage errors.
-    pub fn getMessagesForChatDesc(
+    pub async fn getMessagesForChatDesc(
         &self,
         chatId: &str,
         limit: i32,
@@ -228,11 +228,11 @@ impl MessageDao {
         self.selectMessages(
             "SELECT * FROM messages WHERE chatId = ?1 ORDER BY timestamp DESC LIMIT ?2",
             sqliteParams![chatId, limit],
-        )
+        ).await
     }
 
     /// Keeps raw page offsets for history browsing and counts only visible rows for context.
-    pub(crate) fn transcriptRange(
+    pub(crate) async fn transcriptRange(
         &self, chatId: &str, descending: bool, offset: i32, limit: i32,
         filter: TranscriptFilter,
     ) -> Result<Vec<MessageTranscriptRow>, SqliteStoreError> {
@@ -272,7 +272,7 @@ impl MessageDao {
                 AND v.messageTimestamp = m.timestamp AND v.variantIndex = m.selectedVariantIndex
             WHERE m.sender <> 'summary' ORDER BY m.timestamp {direction}
         "#);
-        self.store.queryRows(&sql, params)?
+        self.store.queryRows(&sql, params).await?
             .into_iter().map(|row| {
                 let timestamp: i64 = row.get("timestamp")?;
                 let variantIndex: i32 = row.get("selectedVariantIndex")?;
@@ -290,7 +290,7 @@ impl MessageDao {
     }
 
     /// Loads an ascending message range using a zero-based offset and limit.
-    pub fn getMessagesForChatAscRange(
+    pub async fn getMessagesForChatAscRange(
         &self,
         chatId: &str,
         offset: i32,
@@ -299,11 +299,11 @@ impl MessageDao {
         self.selectMessages(
             "SELECT * FROM messages WHERE chatId = ?1 ORDER BY timestamp ASC LIMIT ?3 OFFSET ?2",
             sqliteParams![chatId, offset, limit],
-        )
+        ).await
     }
 
     /// Loads a descending message range using a zero-based offset and limit.
-    pub fn getMessagesForChatDescRange(
+    pub async fn getMessagesForChatDescRange(
         &self,
         chatId: &str,
         offset: i32,
@@ -312,11 +312,11 @@ impl MessageDao {
         self.selectMessages(
             "SELECT * FROM messages WHERE chatId = ?1 ORDER BY timestamp DESC LIMIT ?3 OFFSET ?2",
             sqliteParams![chatId, offset, limit],
-        )
+        ).await
     }
 
     /// Processes the exact persisted message record with explicit storage errors.
-    pub fn getMessagesForChatAfterTimestampExclusiveAsc(
+    pub async fn getMessagesForChatAfterTimestampExclusiveAsc(
         &self,
         chatId: &str,
         afterTimestampExclusive: i64,
@@ -325,11 +325,11 @@ impl MessageDao {
         self.selectMessages(
             "SELECT * FROM messages WHERE chatId = ?1 AND timestamp > ?2 ORDER BY timestamp ASC LIMIT ?3",
             sqliteParams![chatId, afterTimestampExclusive, limit],
-        )
+        ).await
     }
 
     /// Processes the exact persisted message record with explicit storage errors.
-    pub fn getMessagesForChatBeforeTimestampDesc(
+    pub async fn getMessagesForChatBeforeTimestampDesc(
         &self,
         chatId: &str,
         maxTimestamp: i64,
@@ -338,11 +338,11 @@ impl MessageDao {
         self.selectMessages(
             "SELECT * FROM messages WHERE chatId = ?1 AND timestamp <= ?2 ORDER BY timestamp DESC LIMIT ?3",
             sqliteParams![chatId, maxTimestamp, limit],
-        )
+        ).await
     }
 
     /// Processes the exact persisted message record with explicit storage errors.
-    pub fn getMessagesForChatBeforeTimestampExclusiveDesc(
+    pub async fn getMessagesForChatBeforeTimestampExclusiveDesc(
         &self,
         chatId: &str,
         beforeTimestampExclusive: i64,
@@ -351,11 +351,11 @@ impl MessageDao {
         self.selectMessages(
             "SELECT * FROM messages WHERE chatId = ?1 AND timestamp < ?2 ORDER BY timestamp DESC LIMIT ?3",
             sqliteParams![chatId, beforeTimestampExclusive, limit],
-        )
+        ).await
     }
 
     /// Processes the exact persisted message record with explicit storage errors.
-    pub fn existsMessagesBeforeTimestamp(
+    pub async fn existsMessagesBeforeTimestamp(
         &self,
         chatId: &str,
         beforeTimestampExclusive: i64,
@@ -363,11 +363,11 @@ impl MessageDao {
         self.exists(
             "SELECT EXISTS(SELECT 1 FROM messages WHERE chatId = ?1 AND timestamp < ?2 LIMIT 1)",
             sqliteParams![chatId, beforeTimestampExclusive],
-        )
+        ).await
     }
 
     /// Processes the exact persisted message record with explicit storage errors.
-    pub fn existsMessagesAfterTimestamp(
+    pub async fn existsMessagesAfterTimestamp(
         &self,
         chatId: &str,
         afterTimestampExclusive: i64,
@@ -375,19 +375,19 @@ impl MessageDao {
         self.exists(
             "SELECT EXISTS(SELECT 1 FROM messages WHERE chatId = ?1 AND timestamp > ?2 LIMIT 1)",
             sqliteParams![chatId, afterTimestampExclusive],
-        )
+        ).await
     }
 
     /// Processes the exact persisted message record with explicit storage errors.
-    pub fn getLatestSummaryTimestamp(&self, chatId: &str) -> Result<Option<i64>, SqliteStoreError> {
+    pub async fn getLatestSummaryTimestamp(&self, chatId: &str) -> Result<Option<i64>, SqliteStoreError> {
         self.optionalTimestamp(
             "SELECT timestamp FROM messages WHERE chatId = ?1 AND sender = 'summary' ORDER BY timestamp DESC LIMIT 1",
             sqliteParams![chatId],
-        )
+        ).await
     }
 
     /// Processes the exact persisted message record with explicit storage errors.
-    pub fn getLatestSummaryTimestampBefore(
+    pub async fn getLatestSummaryTimestampBefore(
         &self,
         chatId: &str,
         beforeTimestampExclusive: i64,
@@ -395,11 +395,11 @@ impl MessageDao {
         self.optionalTimestamp(
             "SELECT timestamp FROM messages WHERE chatId = ?1 AND sender = 'summary' AND timestamp < ?2 ORDER BY timestamp DESC LIMIT 1",
             sqliteParams![chatId, beforeTimestampExclusive],
-        )
+        ).await
     }
 
     /// Processes the exact persisted message record with explicit storage errors.
-    pub fn getLatestSummaryTimestampUpTo(
+    pub async fn getLatestSummaryTimestampUpTo(
         &self,
         chatId: &str,
         upToTimestampInclusive: i64,
@@ -407,48 +407,44 @@ impl MessageDao {
         self.optionalTimestamp(
             "SELECT timestamp FROM messages WHERE chatId = ?1 AND sender = 'summary' AND timestamp <= ?2 ORDER BY timestamp DESC LIMIT 1",
             sqliteParams![chatId, upToTimestampInclusive],
-        )
+        ).await
     }
 
     /// Processes the exact persisted message record with explicit storage errors.
-    pub fn existsUserMessage(&self, chatId: &str) -> Result<bool, SqliteStoreError> {
+    pub async fn existsUserMessage(&self, chatId: &str) -> Result<bool, SqliteStoreError> {
         self.exists(
             "SELECT EXISTS(SELECT 1 FROM messages WHERE chatId = ?1 AND sender = 'user' LIMIT 1)",
             sqliteParams![chatId],
-        )
+        ).await
     }
 
     /// Processes the exact persisted message record with explicit storage errors.
-    pub fn getMaxOrderIndex(&self, chatId: &str) -> Result<Option<i32>, SqliteStoreError> {
+    pub async fn getMaxOrderIndex(&self, chatId: &str) -> Result<Option<i32>, SqliteStoreError> {
         self.store
             .queryOne(
                 "SELECT MAX(orderIndex) FROM messages WHERE chatId = ?1",
                 sqliteParams![chatId],
-            )?
+            ).await?
             .map(|row| row.get(0))
             .transpose()
     }
 
     /// Processes the exact persisted message record with explicit storage errors.
-    pub fn insertMessage(&self, message: MessageEntity) -> Result<i64, SqliteStoreError> {
+    pub async fn insertMessage(&self, message: MessageEntity) -> Result<i64, SqliteStoreError> {
         if message.messageId == 0 {
-            self.store.execute(
-                insertMessageSql(false),
-                insertMessageParams(&message, false)?,
-            )?;
-            let rowId: i64 = self
-                .store
-                .queryScalar("SELECT last_insert_rowid()", sqliteParams![])?;
-            Ok(rowId)
+            self.store.transaction(|tx| {
+                tx.execute(insertMessageSql(false), insertMessageParams(&message, false)?)?;
+                tx.lastInsertRowId()
+            }).await
         } else {
             self.store
-                .execute(insertMessageSql(true), insertMessageParams(&message, true)?)?;
+                .execute(insertMessageSql(true), insertMessageParams(&message, true)?).await?;
             Ok(message.messageId)
         }
     }
 
     /// Processes the exact persisted message record with explicit storage errors.
-    pub fn insertMessages(&self, messages: Vec<MessageEntity>) -> Result<(), SqliteStoreError> {
+    pub async fn insertMessages(&self, messages: Vec<MessageEntity>) -> Result<(), SqliteStoreError> {
         self.store.transaction(|transaction| {
             for message in messages {
                 if message.messageId == 0 {
@@ -462,11 +458,11 @@ impl MessageDao {
                 }
             }
             Ok(())
-        })
+        }).await
     }
 
     /// Processes the exact persisted message record with explicit storage errors.
-    pub fn copyMessagesToChat(
+    pub async fn copyMessagesToChat(
         &self,
         sourceChatId: &str,
         targetChatId: &str,
@@ -489,12 +485,12 @@ impl MessageDao {
                 WHERE chatId = ?1 AND (?3 IS NULL OR timestamp <= ?3)
                 "#,
             sqliteParams![sourceChatId, targetChatId, upToTimestampInclusive],
-        )?;
+        ).await?;
         Ok(())
     }
 
     /// Processes the exact persisted message record with explicit storage errors.
-    pub fn updateMessage(&self, message: MessageEntity) -> Result<(), SqliteStoreError> {
+    pub async fn updateMessage(&self, message: MessageEntity) -> Result<(), SqliteStoreError> {
         self.store.execute(
             r#"
                 UPDATE messages
@@ -528,21 +524,21 @@ impl MessageDao {
                 message.displayMode,
                 message.isFavorite,
             ],
-        )?;
+        ).await?;
         Ok(())
     }
 
     /// Processes the exact persisted message record with explicit storage errors.
-    pub fn deleteAllMessagesForChat(&self, chatId: &str) -> Result<(), SqliteStoreError> {
+    pub async fn deleteAllMessagesForChat(&self, chatId: &str) -> Result<(), SqliteStoreError> {
         self.store.execute(
             "DELETE FROM messages WHERE chatId = ?1",
             sqliteParams![chatId],
-        )?;
+        ).await?;
         Ok(())
     }
 
     /// Processes the exact persisted message record with explicit storage errors.
-    pub fn getMessageByTimestamp(
+    pub async fn getMessageByTimestamp(
         &self,
         chatId: &str,
         timestamp: i64,
@@ -555,22 +551,22 @@ impl MessageDao {
                 LIMIT 1
                 "#,
                 sqliteParams![chatId, timestamp],
-            )?
+            ).await?
             .map(|row| mapMessageEntity(&row))
             .transpose()
     }
 
     /// Processes the exact persisted message record with explicit storage errors.
-    pub fn deleteMessagesFrom(&self, chatId: &str, timestamp: i64) -> Result<(), SqliteStoreError> {
+    pub async fn deleteMessagesFrom(&self, chatId: &str, timestamp: i64) -> Result<(), SqliteStoreError> {
         self.store.execute(
             "DELETE FROM messages WHERE chatId = ?1 AND timestamp >= ?2",
             sqliteParams![chatId, timestamp],
-        )?;
+        ).await?;
         Ok(())
     }
 
     /// Processes the exact persisted message record with explicit storage errors.
-    pub fn deleteMessageByTimestamp(
+    pub async fn deleteMessageByTimestamp(
         &self,
         chatId: &str,
         timestamp: i64,
@@ -578,17 +574,17 @@ impl MessageDao {
         self.store.execute(
             "DELETE FROM messages WHERE chatId = ?1 AND timestamp = ?2",
             sqliteParams![chatId, timestamp],
-        )?;
+        ).await?;
         Ok(())
     }
 
     /// Processes the exact persisted message record with explicit storage errors.
-    pub fn getMessageCountsByChatId(&self) -> Result<Vec<ChatMessageCount>, SqliteStoreError> {
+    pub async fn getMessageCountsByChatId(&self) -> Result<Vec<ChatMessageCount>, SqliteStoreError> {
         self.store
             .queryRows(
                 "SELECT chatId AS chatId, COUNT(*) AS count FROM messages GROUP BY chatId",
                 sqliteParams![],
-            )?
+            ).await?
             .into_iter()
             .map(|row| {
                 Ok(ChatMessageCount {
@@ -600,7 +596,7 @@ impl MessageDao {
     }
 
     /// Counts messages only for an explicitly bounded set of chat identities.
-    pub fn getMessageCountsForChats(
+    pub async fn getMessageCountsForChats(
         &self,
         chat_ids: &[String],
     ) -> Result<Vec<ChatMessageCount>, SqliteStoreError> {
@@ -614,15 +610,15 @@ impl MessageDao {
         self.store.queryRows(
             &format!("SELECT chatId, COUNT(*) FROM messages WHERE chatId IN ({placeholders}) GROUP BY chatId"),
             params,
-        )?.into_iter().map(|row| Ok(ChatMessageCount { chatId: row.get(0)?, count: row.get(1)? })).collect()
+        ).await?.into_iter().map(|row| Ok(ChatMessageCount { chatId: row.get(0)?, count: row.get(1)? })).collect()
     }
 
     /// Sums persisted input and cached input tokens across measured messages in a chat.
-    pub fn getChatCachedTokenTotals(&self, chatId: &str) -> Result<(i64, i64), SqliteStoreError> {
+    pub async fn getChatCachedTokenTotals(&self, chatId: &str) -> Result<(i64, i64), SqliteStoreError> {
         let row = self.store.queryOne(
             "SELECT COALESCE(SUM(CASE WHEN inputTokens > 0 THEN inputTokens ELSE 0 END), 0), COALESCE(SUM(CASE WHEN inputTokens > 0 AND cachedInputTokens > 0 THEN MIN(cachedInputTokens, inputTokens) ELSE 0 END), 0) FROM messages WHERE chatId = ?1",
             sqliteParams![chatId],
-        )?;
+        ).await?;
         match row {
             Some(row) => Ok((row.get(0)?, row.get(1)?)),
             None => Ok((0, 0)),
@@ -630,7 +626,7 @@ impl MessageDao {
     }
 
     /// Processes the exact persisted message record with explicit storage errors.
-    pub fn updateSelectedVariantIndex(
+    pub async fn updateSelectedVariantIndex(
         &self,
         chatId: &str,
         timestamp: i64,
@@ -639,11 +635,11 @@ impl MessageDao {
         self.execute(
             "UPDATE messages SET selectedVariantIndex = ?3 WHERE chatId = ?1 AND timestamp = ?2",
             sqliteParams![chatId, timestamp, selectedVariantIndex],
-        )
+        ).await
     }
 
     /// Processes the exact persisted message record with explicit storage errors.
-    pub fn updateMessageFavorite(
+    pub async fn updateMessageFavorite(
         &self,
         chatId: &str,
         timestamp: i64,
@@ -652,11 +648,11 @@ impl MessageDao {
         self.execute(
             "UPDATE messages SET isFavorite = ?3 WHERE chatId = ?1 AND timestamp = ?2",
             sqliteParams![chatId, timestamp, isFavorite],
-        )
+        ).await
     }
 
     /// Processes the exact persisted message record with explicit storage errors.
-    pub fn searchChatIdsByContent(&self, query: &str) -> Result<Vec<String>, SqliteStoreError> {
+    pub async fn searchChatIdsByContent(&self, query: &str) -> Result<Vec<String>, SqliteStoreError> {
         self.store
             .queryRows(
                 r#"
@@ -670,55 +666,55 @@ impl MessageDao {
                     AND message_parts.content LIKE '%' || ?1 || '%' ESCAPE '\\' COLLATE NOCASE
                 "#,
                 sqliteParams![query],
-            )?
+            ).await?
             .into_iter()
             .map(|row| row.get(0))
             .collect()
     }
 
     /// Processes the exact persisted message record with explicit storage errors.
-    pub fn renameRoleName(&self, oldName: &str, newName: &str) -> Result<i32, SqliteStoreError> {
+    pub async fn renameRoleName(&self, oldName: &str, newName: &str) -> Result<i32, SqliteStoreError> {
         let count = self.store.execute(
             "UPDATE messages SET roleName = ?2 WHERE roleName = ?1",
             sqliteParams![oldName, newName],
-        )? as i32;
+        ).await? as i32;
         Ok(count)
     }
 
     /// Processes the exact persisted message record with explicit storage errors.
-    fn selectMessages(
+    async fn selectMessages(
         &self,
         sql: &str,
         params: Vec<SqliteValue>,
     ) -> Result<Vec<MessageEntity>, SqliteStoreError> {
         self.store
-            .queryRows(sql, params)?
+            .queryRows(sql, params).await?
             .into_iter()
             .map(|row| mapMessageEntity(&row))
             .collect()
     }
 
     /// Processes the exact persisted message record with explicit storage errors.
-    fn exists(&self, sql: &str, params: Vec<SqliteValue>) -> Result<bool, SqliteStoreError> {
-        let value: i32 = self.store.queryScalar(sql, params)?;
+    async fn exists(&self, sql: &str, params: Vec<SqliteValue>) -> Result<bool, SqliteStoreError> {
+        let value: i32 = self.store.queryScalar(sql, params).await?;
         Ok(value != 0)
     }
 
     /// Processes the exact persisted message record with explicit storage errors.
-    fn optionalTimestamp(
+    async fn optionalTimestamp(
         &self,
         sql: &str,
         params: Vec<SqliteValue>,
     ) -> Result<Option<i64>, SqliteStoreError> {
         self.store
-            .queryOne(sql, params)?
+            .queryOne(sql, params).await?
             .map(|row| row.get(0))
             .transpose()
     }
 
     /// Processes the exact persisted message record with explicit storage errors.
-    fn execute(&self, sql: &str, params: Vec<SqliteValue>) -> Result<(), SqliteStoreError> {
-        self.store.execute(sql, params)?;
+    async fn execute(&self, sql: &str, params: Vec<SqliteValue>) -> Result<(), SqliteStoreError> {
+        self.store.execute(sql, params).await?;
         Ok(())
     }
 }

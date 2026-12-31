@@ -18,26 +18,26 @@ impl SkillVisibilityPreferences {
 
     /// Reads the installed skill's explicitly stored AI visibility.
     #[allow(non_snake_case)]
-    pub fn isSkillVisibleToAi(&self, skillName: &str) -> bool {
+    pub async fn isSkillVisibleToAi(&self, skillName: &str) -> bool {
         // A concurrent removal/conflict must not panic while AI enumerates tools.
-        self.store.record("skill", skillName)
+        self.store.record("skill", skillName).await
             .ok().and_then(|record| record.settings["visible"].as_bool()).unwrap_or(false)
     }
 
     /// Persists AI visibility through the skill's exact owning storage contract.
     #[allow(non_snake_case)]
-    pub fn setSkillVisibleToAi(
+    pub async fn setSkillVisibleToAi(
         &self,
         skillName: &str,
         visible: bool,
     ) -> Result<(), PreferencesDataStoreError> {
         let store = &self.store;
         let mut record = store
-            .record("skill", skillName)
+            .record("skill", skillName).await
             .map_err(PreferencesDataStoreError::Message)?;
         record.settings["visible"] = serde_json::json!(visible);
         store
-            .setSettings("skill", skillName, record.settings)
+            .setSettings("skill", skillName, record.settings).await
             .map_err(PreferencesDataStoreError::Message)
     }
 }

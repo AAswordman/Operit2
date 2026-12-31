@@ -60,7 +60,7 @@ fn generated_summary_follows_source_chat_and_rejects_edited_history() {
             host.httpHost = Some(http.clone());
             host.hostJavaScriptRuntimeHost = Some(Arc::new(operit_host_native_scheduler::NativeHostJavaScriptRuntimeHost::new()));
             host.hostRuntimeTaskSchedulerHost = Some(Arc::new(operit_host_native_scheduler::NativeHostRuntimeTaskSchedulerHost::new()));
-            let app = OperitApplication::newWithContext(host);
+            let app = OperitApplication::newWithContext(host).await;
             let models = ModelConfigManager::withStorage(storage.clone());
             let mut provider = ProviderProfile::new("fixture".into(), "Fixture".into(),
                 ApiProviderType::OPENAI_GENERIC, "https://summary.invalid/v1/chat/completions".into());
@@ -71,7 +71,7 @@ fn generated_summary_follows_source_chat_and_rejects_edited_history() {
             models.importAllProvidersFromBackupContent(&serde_json::to_string(&vec![provider]).unwrap()).await.unwrap();
             let functions = FunctionalConfigManager::withStorage(storage.clone());
             for function in [FunctionType::CHAT, FunctionType::SUMMARY] {
-                functions.setModelForFunction(function, "fixture".into(), "fixture-model".into()).unwrap();
+                functions.setModelForFunction(function, "fixture".into(), "fixture-model".into()).await.unwrap();
             }
             let mut service = EnhancedAIService::new(app.toolHandler.clone(), app.providerRuntimeContext.clone());
             let mut holder = app.chatRuntimeHolder.lock().await;
@@ -82,7 +82,7 @@ fn generated_summary_follows_source_chat_and_rejects_edited_history() {
             drop(holder);
             let preferences = crate::data::preferences::UserPreferencesManager::UserPreferencesManager::withStorage(storage.clone());
             let preferenceStorage = PreferenceStorageManager::withStorage(storage.clone());
-            let database = operit_store::db::AppDatabase::AppDatabase::getDatabaseWithStorage(storage, RuntimeStorePaths::default()).unwrap();
+            let database = operit_store::db::AppDatabase::AppDatabase::getDatabaseWithStorage(storage, RuntimeStorePaths::default()).await.unwrap();
             let profile = serde_json::json!({"id":"model:chat", "name":"Fixture", "avatarUri":null,
                 "introPrompt":"", "userPreferencesText":"", "openingStatement":"", "ttsConfigId":"voice",
                 "modelBinding":{"providerId":"fixture", "modelId":"fixture-model"},
@@ -91,7 +91,7 @@ fn generated_summary_follows_source_chat_and_rejects_edited_history() {
                 "contextKey":"fixture", "historyPolicy":{"isolateParticipants":false,"labelUserMessages":false},
                 "profile":profile,"participants":[profile],"executionData":{"version":1}})).unwrap();
             configuration.extensionOwner = MODEL_CONFIGURATION_OWNER.into();
-            database.chatDao().insertChat(ChatEntity::new("blank".into(), "Blank".into(), 1)).unwrap();
+            database.chatDao().insertChat(ChatEntity::new("blank".into(), "Blank".into(), 1)).await.unwrap();
             let blank = app.chatRuntimeHolder.lock().await.getCore(ChatRuntimeSlot::MAIN)
                 .compactChat(Some("blank".into()));
             assert_eq!(blank.await, Ok(false));
@@ -100,19 +100,19 @@ fn generated_summary_follows_source_chat_and_rejects_edited_history() {
                 let source = format!("source-{scenario}");
                 let other = format!("other-{scenario}");
                 for id in [&source, &other] {
-                    database.chatDao().insertChat(ChatEntity::new(id.clone(), id.clone(), 1)).unwrap();
+                    database.chatDao().insertChat(ChatEntity::new(id.clone(), id.clone(), 1)).await.unwrap();
                 }
                 for (sender, timestamp) in [("user", 10), ("ai", 20)] {
-                    manager.addMessage(source.clone(), ChatMessage::new_with_markdown_timestamp(sender.into(), sender.into(), timestamp)).unwrap();
+                    manager.addMessage(source.clone(), ChatMessage::new_with_markdown_timestamp(sender.into(), sender.into(), timestamp)).await.unwrap();
                 }
                 if scenario == "variant" {
                     manager.addMessageVariant(source.clone(), 20,
-                        ChatMessage::new_with_markdown_timestamp("ai".into(), "alternative".into(), 20)).unwrap();
-                    manager.selectMessageVariant(source.clone(), 20, 0).unwrap();
+                        ChatMessage::new_with_markdown_timestamp("ai".into(), "alternative".into(), 20)).await.unwrap();
+                    manager.selectMessageVariant(source.clone(), 20, 0).await.unwrap();
                 }
-                coordinator.chatHistoryDelegate.openChatHistory(source.clone(), false).unwrap();
+                coordinator.chatHistoryDelegate.openChatHistory(source.clone(), false).await.unwrap();
                 let selection = coordinator.chatHistoryDelegate.currentChatIdFlow.clone();
-                let input = coordinator.chatHistoryDelegate.getRuntimeChatHistory(source.clone());
+                let input = coordinator.chatHistoryDelegate.getRuntimeChatHistory(source.clone()).await;
                 let request = ConversationSummaryRequest {
                     chatId: source.clone(), configuration: configuration.clone(),
                     participantId: Some("model:chat".into()), promptFunctionType: PromptFunctionType::CHAT,
@@ -124,14 +124,14 @@ fn generated_summary_follows_source_chat_and_rejects_edited_history() {
                     let mode = match scenario { "limit" => "detailed", "empty-auto" => "dynamic", _ => "minimal" };
                     preferenceStorage.setPreference(
                         "user_preferences.preferences.json", "context_compression_mode", mode.into(),
-                    ).unwrap();
+                    ).await.unwrap();
                     // A new draft on each trigger catches stale runtime snapshots as well as missing overrides.
-                    let mut draft = preferences.getSummaryPromptSettings().unwrap().defaults;
+                    let mut draft = preferences.getSummaryPromptSettings().await.unwrap().defaults;
                     draft.sections[0].title = format!("Progress for {scenario}");
                     draft.sections[1].enabled = false;
                     draft.globalRules = format!("Preserve the {scenario} example.");
-                    let preview = preferences.previewSummaryPrompt(draft.clone()).unwrap();
-                    preferences.saveSummaryPrompt(draft).unwrap();
+                    let preview = preferences.previewSummaryPrompt(draft.clone()).await.unwrap();
+                    preferences.saveSummaryPrompt(draft).await.unwrap();
                     let limit = scenario == "limit";
                     http.2.store(limit, std::sync::atomic::Ordering::SeqCst);
                     let pending = async {
@@ -169,7 +169,7 @@ fn generated_summary_follows_source_chat_and_rejects_edited_history() {
                     }).await.unwrap();
                     let expected = if limit { "chat.context.limit:1048576" } else { "chat.summary.empty:OPENAI_GENERIC:fixture-model" };
                     assert_eq!(result, Err(expected.to_owned()));
-                    assert_eq!(manager.loadChatMessagesRange(source.clone(), "asc".into(), 0, 100).unwrap().len(), 2);
+                    assert_eq!(manager.loadChatMessagesRange(source.clone(), "asc".into(), 0, 100).await.unwrap().len(), 2);
                     continue;
                 }
                 let display = app.chatRuntimeHolder.lock().await.getCore(ChatRuntimeSlot::MAIN).chatMessagesFlow(source.clone()).await;
@@ -184,20 +184,20 @@ fn generated_summary_follows_source_chat_and_rejects_edited_history() {
                 let preview = live.last().unwrap();
                 assert_eq!((&*preview.sender, preview.timestamp), ("summary", 21));
                 assert!(preview.contentStream.is_some());
-                assert_eq!(manager.loadChatMessagesRange(source.clone(), "asc".into(), 0, 100).unwrap().len(), 2);
+                assert_eq!(manager.loadChatMessagesRange(source.clone(), "asc".into(), 0, 100).await.unwrap().len(), 2);
                 match scenario {
                     "save" => {}
                     "navigation" => selection.set_value(Some(other.clone())),
-                    "edit" => { manager.updateMessage(source.clone(), ChatMessage::new_with_markdown_timestamp("ai".into(), "edited".into(), 20)).unwrap(); },
-                    "variant" => { manager.selectMessageVariant(source.clone(), 20, 1).unwrap(); },
-                    "append" => { manager.addMessage(source.clone(), ChatMessage::new_with_markdown_timestamp("user".into(), "next".into(), 40)).unwrap(); },
+                    "edit" => { manager.updateMessage(source.clone(), ChatMessage::new_with_markdown_timestamp("ai".into(), "edited".into(), 20)).await.unwrap(); },
+                    "variant" => { manager.selectMessageVariant(source.clone(), 20, 1).await.unwrap(); },
+                    "append" => { manager.addMessage(source.clone(), ChatMessage::new_with_markdown_timestamp("user".into(), "next".into(), 40)).await.unwrap(); },
                     _ => unreachable!(),
                 }
                 chunk(b"data: {\"choices\":[{\"delta\":{\"content\":\"The user asked a question and the assistant answered it.\"}}]}\n\ndata: [DONE]\n\n".to_vec());
                 closed(Ok(()));
                 generated.await.unwrap();
                 assert!(!display.value().iter().any(|m| m.sender == "summary" && m.contentStream.is_some()));
-                let history = manager.loadChatMessagesRange(source.clone(), "asc".into(), 0, 100).unwrap();
+                let history = manager.loadChatMessagesRange(source.clone(), "asc".into(), 0, 100).await.unwrap();
                 let count = history.iter().filter(|message| message.sender == "summary").count();
                 if scenario == "save" {
                     let committed = display.value();
@@ -213,7 +213,7 @@ fn generated_summary_follows_source_chat_and_rejects_edited_history() {
                 let displayed = display.value().iter().filter(|message| message.sender == "summary").count();
                 assert_eq!(displayed, expected, "{scenario}: committed summary must remain visible after preview removal");
                 if count != expected { failures.push(format!("{scenario}: saved={count}, expected={expected}")); }
-                assert!(manager.loadChatMessagesRange(other.clone(), "asc".into(), 0, 100).unwrap().is_empty());
+                assert!(manager.loadChatMessagesRange(other.clone(), "asc".into(), 0, 100).await.unwrap().is_empty());
                 if scenario == "navigation" { assert_eq!(selection.value(), Some(other)); }
             }
             assert!(failures.is_empty(), "{}", failures.join("; "));

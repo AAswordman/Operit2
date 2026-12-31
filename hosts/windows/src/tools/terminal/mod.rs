@@ -321,6 +321,22 @@ impl TerminalHost for WindowsTerminalHost {
         session.process.resize(rows, cols)
     }
 
+    /// Waits without holding the session registry and collects the signalled process status once.
+    fn waitPtyExitCode<'a>(&'a self, sessionId: &'a str) -> operit_host_api::HostOperationFuture<'a, i32> {
+        Box::pin(async move {
+            let mut signal = {
+                let state = self.lockState()?;
+                let session = state.ptySessions.get(sessionId)
+                    .ok_or_else(|| HostError::new(format!("PTY session does not exist: {sessionId}")))?;
+                session.process.exitSignal()
+            };
+            signal.wait_for(|exited| *exited).await
+                .map_err(|_| HostError::new("Terminal session was closed"))?;
+            self.pollPtyExitCode(sessionId)?
+                .ok_or_else(|| HostError::new("Signalled ConPTY process has no exit status"))
+        })
+    }
+
     fn pollPtyExitCode(&self, sessionId: &str) -> HostResult<Option<i32>> {
         let mut state = self.lockState()?;
         let session = state

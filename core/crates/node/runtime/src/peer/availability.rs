@@ -166,7 +166,7 @@ impl HostRuntimePeerService {
                         tick = tasks.waitForHostRuntimeDelay(DISCOVERY_INTERVAL_MS);
                         let Some(state) = state.upgrade() else { break; };
                         let service = HostRuntimePeerService { state };
-                        match service.publishConnectionTopology() {
+                        match service.publishConnectionTopology().await {
                             Ok(true) if topology.is_empty() => {
                                 let publisher = service.clone();
                                 topology.push(Box::pin(async move { publisher.synchronizeConnectionTopology().await }));

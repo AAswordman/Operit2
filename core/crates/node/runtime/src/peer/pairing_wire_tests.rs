@@ -73,7 +73,7 @@ async fn current_hello_and_reply_preserve_identity_over_binary_link_in_both_dire
         let (_, id, info, _, node) = started.unwrap();
         assert_eq!(node, "receiver");
         assert_eq!(info.platform, to);
-        let pending = receiver.pending(true, &id).unwrap();
+        let pending = receiver.pending(true, &id).await.unwrap();
         assert!(pending.confirmationCode.is_some(), "receiver must create the code after the wire handshake");
     }
 }

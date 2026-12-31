@@ -155,6 +155,8 @@ static NSString *ORTRuntimeError(ort_arm64_vm *vm, NSString *operation) {
 @end
 
 // Mutable session state, including every VM API call, belongs to queue.
+typedef void (^ORTExitWaiter)(NSDictionary *receipt);
+
 @interface ORTArm64TerminalSession : NSObject
 @property(nonatomic, copy) NSString *sessionId;
 @property(nonatomic, copy) NSString *sessionName;
@@ -185,6 +187,8 @@ static NSString *ORTRuntimeError(ort_arm64_vm *vm, NSString *operation) {
 @property(nonatomic, strong) NSMutableData *protocolBuffer;
 @property(nonatomic, strong) NSMutableData *pendingOutput;
 @property(nonatomic, copy) dispatch_block_t outputChanged;
+@property(nonatomic, strong) NSMutableArray<ORTExitWaiter> *exitWaiters;
+- (void)notifyExitWaiters;
 @property(nonatomic, strong) NSMutableData *screenOutput;
 @property(nonatomic, strong) NSMutableData *queuedInput;
 @property(nonatomic, strong) ORTArm64Execution *execution;
@@ -235,6 +239,15 @@ static NSString *ORTRuntimeError(ort_arm64_vm *vm, NSString *operation) {
     (void)[configuration class];
   });
 }
+/// Completes a snapshot of the waiters on the session queue when the process exits or closes.
+- (void)notifyExitWaiters {
+  if (!self.exitWaiters.count || (!self.hasExitCode && !self.closed)) return;
+  NSDictionary *receipt = self.hasExitCode ? ORTResult(@{ @"exitCode": @(self.exitCode) }) :
+    ORTError(self.failure ?: @"ARM64 terminal closed before the process exited");
+  NSArray<ORTExitWaiter> *waiters = self.exitWaiters;
+  self.exitWaiters = nil;
+  for (ORTExitWaiter waiter in waiters) waiter(receipt);
+}
 - (void)releaseVM {
   [self cancelWait];
   if (self.vm) {
@@ -247,6 +260,7 @@ static NSString *ORTRuntimeError(ort_arm64_vm *vm, NSString *operation) {
     self.vm = nullptr;
   }
   self.closed = YES;
+  [self notifyExitWaiters];
   [self.execution removeScript];
   self.configuration = nil;
   [self.queuedInput setLength:0];
@@ -528,6 +542,11 @@ static NSString *ORTRuntimeError(ort_arm64_vm *vm, NSString *operation) {
       // Byte I/O also updates last_error, so retain the run diagnostic first.
       runFailure = ORTRuntimeError(self.vm, operation);
     }
+    if (result.status == ORT_ARM64_EXITED) {
+      self.exitCode = result.exit_code;
+      self.hasExitCode = YES;
+      [self notifyExitWaiters];
+    }
     [self readOutput];
     if (!self.vm) return;
     if (result.status == ORT_ARM64_EXITED) {
@@ -543,8 +562,6 @@ static NSString *ORTRuntimeError(ort_arm64_vm *vm, NSString *operation) {
         [self.protocolBuffer setLength:0];
         [self publish:tail];
       }
-      self.hasExitCode = YES;
-      self.exitCode = result.exit_code;
       self.commandRunning = NO;
       if (self.execution && !self.execution.done) {
         if (self.execution.started) self.execution.exitCode = result.exit_code;
@@ -1265,6 +1282,26 @@ static NSDictionary *ORTHandle(NSString *command, NSDictionary *request, void *c
       dispatch_sync(session.queue, ^{ if (!session.closed || session.processOwned) [entries addObject:ORTEntry(session)]; });
     [entries sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) { return [a[@"sessionId"] compare:b[@"sessionId"]]; }];
     return ORTResult(@{ @"sessions": entries });
+  }
+  if ([command isEqualToString:@"terminalWaitExit"]) {
+    if (!context || !completion) return ORTError(@"ARM64 exit callback is missing");
+    NSString *identifier = ORTString(request, @"sessionId", &error);
+    if (!identifier) return ORTError(error);
+    dispatch_async(ORTRegistryQueue, ^{
+      ORTArm64TerminalSession *session = ORTSessions[identifier];
+      if (!session) {
+        completion(context, ORTEncode(ORTError([NSString stringWithFormat:@"ARM64 terminal session does not exist: %@", identifier])));
+        return;
+      }
+      dispatch_async(session.queue, ^{
+        if (!session.exitWaiters) session.exitWaiters = [NSMutableArray array];
+        [session.exitWaiters addObject:^(NSDictionary *receipt) {
+          completion(context, ORTEncode(receipt));
+        }];
+        [session notifyExitWaiters];
+      });
+    });
+    return ORTResult(@{});
   }
   ORTArm64TerminalSession *session = ORTSession(request, &error);
   if (!session) return ORTError(error);

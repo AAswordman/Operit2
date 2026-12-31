@@ -831,6 +831,66 @@ async fn discoveryErrorsDoNotReplayAgainstLegacy() {
     }
 }
 
+/// A timed-out tool call keeps the HTTP session ready and the next call completes without re-handshake.
+#[tokio::test]
+async fn toolCallTimeoutKeepsSessionReadyForNextCall() {
+    let stalled = ScriptedResponse {
+        head: Some(HttpResponseHead {
+            finalUrl: "https://test.invalid/mcp".into(),
+            statusCode: 200,
+            statusMessage: "OK".into(),
+            headers: vec![("Content-Type".into(), "application/json".into())],
+        }),
+        chunks: Vec::new(),
+        closed: None,
+    };
+    let ok = ScriptedResponse::response("application/json",
+        &json!({"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"ok after timeout"}]}}).to_string());
+    let host = ResponseHost::with(vec![stalled, ok]);
+    let mut active = ActiveService {
+        stateless: false,
+        scheduler: testScheduler(),
+        process: None,
+        remote: Some(session(host.clone())),
+        requestId: 0,
+        tools: Vec::new(),
+        ready: true,
+        logs: String::new(),
+    };
+
+    let err = inputs::call(&mut active, "srv", "slow", json!({}), 30, None).await.unwrap_err();
+    assert!(err.contains("timed out"), "{err}");
+    assert!(err.contains("do NOT immediately retry"), "{err}");
+    assert!(active.ready, "a request timeout must not mark the session not ready");
+
+    let result = inputs::call(&mut active, "srv", "echo", json!({}), 1000, None).await.unwrap();
+    assert_eq!(result["content"][0]["text"], "ok after timeout");
+    assert!(active.ready);
+    assert_eq!(host.requests.lock().unwrap().len(), 2, "no extra initialize or replay requests");
+}
+
+/// Fatal HTTP errors (such as expired sessions) still invalidate the remote session.
+#[tokio::test]
+async fn toolCallSessionFailureStillInvalidatesSession() {
+    let mut gone = ScriptedResponse::response("text/plain", "session expired");
+    gone.head.as_mut().unwrap().statusCode = 404;
+    let host = ResponseHost::with(vec![gone]);
+    let mut active = ActiveService {
+        stateless: false,
+        scheduler: testScheduler(),
+        process: None,
+        remote: Some(session(host)),
+        requestId: 0,
+        tools: Vec::new(),
+        ready: true,
+        logs: String::new(),
+    };
+
+    let err = inputs::call(&mut active, "srv", "slow", json!({}), 1000, None).await.unwrap_err();
+    assert!(err.contains("404"), "{err}");
+    assert!(!active.ready, "session-not-found errors must still force a reconnect");
+}
+
 /// Exercises the production HTTP Host against tools/tests/fixtures/mcp_mrtr_server.mjs.
 #[tokio::test]
 #[ignore = "requires the official MCP SDK fixture and OPERIT_MCP_TEST_URL"]

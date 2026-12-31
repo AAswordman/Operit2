@@ -46,7 +46,7 @@ async fn package_ui_headless_latency_probe() {
     use operit_plugin_sdk::toolpkg::ToolPkgPackageService::ToolPkgPackageHost;
     use std::time::Instant;
     let _test_guard = SHARED_CONCURRENCY_TEST_LOCK.lock().await;
-    let (storage, app) = package_test_application();
+    let (storage, app) = package_test_application().await;
     let packages = app.packageManager();
     RuntimePackageManager::reloadRegistry(Arc::clone(&packages)).await.unwrap();
     let proxy = LocalCoreProxy::new(app);
@@ -99,7 +99,7 @@ async fn package_ui_headless_latency_probe() {
                             assert!(manager.getToolPkgContainerRuntime(package).is_some());
                         }
                         "enabled-names" => {
-                            std::hint::black_box(manager.getEnabledPackageNames());
+                            std::hint::black_box(manager.getEnabledPackageNames().await);
                         }
                         "screen-path" => {
                             assert_eq!(
@@ -294,20 +294,20 @@ fn start_package_call(
     proxy: LocalCoreProxy,
     request: CoreCallRequest,
 ) -> std::thread::JoinHandle<operit_link::CoreCallResponse> {
-    std::thread::spawn(move || {
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap()
-            .block_on(CoreLinkSharedClient::call(&proxy, request))
-    })
+    std::thread::spawn(move || run_package_call(proxy, request))
+}
+
+/// Drives one proxy call on the caller thread's runtime.
+#[tokio::main(flavor = "current_thread")]
+async fn run_package_call(proxy: LocalCoreProxy, request: CoreCallRequest) -> operit_link::CoreCallResponse {
+    CoreLinkSharedClient::call(&proxy, request).await
 }
 
 /// Proves extraction and session I/O release the manager, including closure during resource loading.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn blocked_ui_resources_do_not_block_engines_or_resurrect_closed_sessions() {
     let _test_guard = SHARED_CONCURRENCY_TEST_LOCK.lock().await;
-    let storage = register_test_runtime_roots();
+    let storage = register_test_runtime_roots().await;
     let (entered, entering) = mpsc::channel();
     let gate = Arc::new(ResourceGate {
         operation: Mutex::new(None),
@@ -326,7 +326,7 @@ async fn blocked_ui_resources_do_not_block_engines_or_resurrect_closed_sessions(
     hosts.hostJavaScriptRuntimeHost = Some(Arc::new(NativeHostJavaScriptRuntimeHost::new()));
     hosts.hostRuntimeTaskSchedulerHost = Some(Arc::new(NativeHostRuntimeTaskSchedulerHost::new()));
     configure_package_hosts(&mut hosts);
-    let app = OperitApplication::newWithContext(hosts);
+    let app = OperitApplication::newWithContext(hosts).await;
     let packages = app.packageManager();
     RuntimePackageManager::reloadRegistry(Arc::clone(&packages)).await.unwrap();
     let package = "com.operit.character_cards";
@@ -532,8 +532,8 @@ impl operit_host_api::HttpStreamHost for NoNetworkHttpHost {
 }
 
 /// Creates real package hosts with isolated storage and explicit registration ownership.
-pub(super) fn package_test_application() -> (Arc<TestRuntimeStorageHost>, OperitApplication) {
-    let storage = register_test_runtime_roots();
+pub(super) async fn package_test_application() -> (Arc<TestRuntimeStorageHost>, OperitApplication) {
+    let storage = register_test_runtime_roots().await;
     let mut hosts = HostManager::withFileSystemHost(Arc::new(PosixFileSystemHost::new()));
     hosts.runtimeStorageHost = Some(storage.clone());
     hosts.runtimeSqliteHost = Some(storage.clone());
@@ -541,7 +541,7 @@ pub(super) fn package_test_application() -> (Arc<TestRuntimeStorageHost>, Operit
     hosts.hostJavaScriptRuntimeHost = Some(Arc::new(NativeHostJavaScriptRuntimeHost::new()));
     hosts.hostRuntimeTaskSchedulerHost = Some(Arc::new(NativeHostRuntimeTaskSchedulerHost::new()));
     configure_package_hosts(&mut hosts);
-    let app = OperitApplication::newWithContext(hosts);
+    let app = OperitApplication::newWithContext(hosts).await;
     (storage, app)
 }
 
@@ -565,11 +565,11 @@ fn character_preferences_request() -> operit_plugin_sdk::javascript::JsToolPkgIp
 }
 
 /// Creates a canonical registry whose startup has been scheduled but has not published a catalog.
-fn public_api_startup_fixture() -> (
+async fn public_api_startup_fixture() -> (
     LocalCoreProxy,
     Arc<arc_swap::ArcSwap<RuntimePackageManager>>,
 ) {
-    let (storage, app) = package_test_application();
+    let (storage, app) = package_test_application().await;
     let packages = app.packageManager();
     assert!(packages.load_full().claimInitialPackageRegistryLoad().unwrap());
     (LocalCoreProxy::new(app), packages)
@@ -595,7 +595,7 @@ fn public_api_startup_requests() -> Vec<CoreCallRequest> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn public_api_startup_waits_for_canonical_publication() {
     let _test_guard = SHARED_CONCURRENCY_TEST_LOCK.lock().await;
-    let (proxy, packages) = public_api_startup_fixture();
+    let (proxy, packages) = public_api_startup_fixture().await;
     let mut pending = public_api_startup_requests().into_iter()
         .map(|request| Box::pin(CoreLinkSharedClient::call(&proxy, request)))
         .collect::<Vec<_>>();
@@ -633,7 +633,7 @@ async fn public_api_startup_waits_for_canonical_publication() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn public_api_startup_propagates_failure_to_waiters() {
     let _test_guard = SHARED_CONCURRENCY_TEST_LOCK.lock().await;
-    let (proxy, packages) = public_api_startup_fixture();
+    let (proxy, packages) = public_api_startup_fixture().await;
     let mut pending = public_api_startup_requests().into_iter()
         .map(|request| Box::pin(CoreLinkSharedClient::call(&proxy, request)))
         .collect::<Vec<_>>();
@@ -653,7 +653,7 @@ async fn public_api_and_ipc_preserve_the_engine_after_installation_settings_chan
     use operit_store::ExtensionStore::ExtensionStore;
     use operit_tools::tools::ToolJsRuntime::invokeToolPkgIpc;
     let _test_guard = SHARED_CONCURRENCY_TEST_LOCK.lock().await;
-    let (storage, app) = package_test_application();
+    let (storage, app) = package_test_application().await;
     let packages = app.packageManager();
     let handler = app.aiToolHandler();
     RuntimePackageManager::reloadRegistry(Arc::clone(&packages)).await.unwrap();
@@ -666,16 +666,16 @@ async fn public_api_and_ipc_preserve_the_engine_after_installation_settings_chan
     let result = CoreLinkSharedClient::call(&proxy, request()).await.result.unwrap();
     let result: Value = fromCoreValue(result).unwrap();
     assert_eq!(result["entries"][0]["entryId"], "sidebar-characters");
-    let engine = packages.load_full().getToolPkgExecutionEngine(&context, package).unwrap();
+    let engine = packages.load_full().getToolPkgExecutionEngine(&context, package).await.unwrap();
     let expected = invokeToolPkgIpc(&handler, character_preferences_request()).await.unwrap();
     let store = ExtensionStore::new(storage);
-    let mut record = store.record("package", package).unwrap();
+    let mut record = store.record("package", package).await.unwrap();
     record.settings["order"] = json!(9);
-    store.setSettings("package", package, record.settings).unwrap();
+    store.setSettings("package", package, record.settings).await.unwrap();
     RuntimePackageManager::reloadRegistry(Arc::clone(&packages)).await.unwrap();
-    let current = packages.load_full().getToolPkgExecutionEngine(&context, package).unwrap();
+    let current = packages.load_full().getToolPkgExecutionEngine(&context, package).await.unwrap();
     assert!(Arc::ptr_eq(&engine, &current), "Settings changes must retain the running plugin realm");
-    assert_eq!(store.record("package", package).unwrap().settings["order"], 9);
+    assert_eq!(store.record("package", package).await.unwrap().settings["order"], 9);
     assert_eq!(invokeToolPkgIpc(&handler, character_preferences_request()).await.unwrap(), expected);
     assert!(CoreLinkSharedClient::call(&proxy, request()).await.result.is_ok());
     let mut missing = character_preferences_request();
@@ -691,35 +691,35 @@ async fn public_api_and_ipc_preserve_the_engine_after_installation_settings_chan
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn bundled_subpackage_toggle_preserves_explicit_state() {
     let _test_guard = SHARED_CONCURRENCY_TEST_LOCK.lock().await;
-    let (storage, app) = package_test_application();
+    let (storage, app) = package_test_application().await;
     let packages = app.packageManager();
     RuntimePackageManager::reloadRegistry(Arc::clone(&packages)).await.unwrap();
     let mut manager = packages.load_full();
     let container = "com.operit.plan_mode_bundle";
     let child = "plan_mode_tools";
-    assert!(manager.isPackageEnabled(child));
-    assert!(operit_tools::tools::packTool::RuntimePackageManager::RuntimePackageManager::edit(&packages, |owner| owner.setToolPkgSubpackageEnabled(child, false)).await, "default-enabled child must accept disablement");
-    assert!(!manager.isPackageEnabled(child));
+    assert!(manager.isPackageEnabled(child).await);
+    assert!(packages.load_full().setToolPkgSubpackageEnabled(child, false).await, "default-enabled child must accept disablement");
+    assert!(!manager.isPackageEnabled(child).await);
     assert!(!manager.getToolPkgContainerDetails(container, false).unwrap().subpackages[0].enabled);
     drop(manager);
     RuntimePackageManager::reloadRegistry(Arc::clone(&packages)).await.unwrap();
     let mut manager = packages.load_full();
-    assert!(!manager.isPackageEnabled(child), "catalog reload must retain explicit disablement");
-    operit_tools::tools::packTool::RuntimePackageManager::RuntimePackageManager::edit(&packages, |owner| owner.disablePackage(container)).await;
+    assert!(!manager.isPackageEnabled(child).await, "catalog reload must retain explicit disablement");
+    packages.load_full().disablePackage(container).await;
     let enabled = operit_tools::tools::packTool::RuntimePackageManager::RuntimePackageManager::edit(&packages, |owner| owner.enablePackage(container)).await;
     drop(manager);
     enabled.await;
     let mut manager = packages.load_full();
-    assert!(!manager.isPackageEnabled(child), "container activation must retain child preference");
-    assert!(operit_tools::tools::packTool::RuntimePackageManager::RuntimePackageManager::edit(&packages, |owner| owner.setToolPkgSubpackageEnabled(child, true)).await);
-    assert!(manager.isPackageEnabled(child));
-    operit_tools::tools::packTool::RuntimePackageManager::RuntimePackageManager::edit(&packages, |owner| owner.disablePackage(container)).await;
-    assert!(!manager.isPackageEnabled(child), "a disabled container cannot expose its child");
-    assert!(operit_tools::tools::packTool::RuntimePackageManager::RuntimePackageManager::edit(&packages, |owner| owner.setToolPkgSubpackageEnabled(child, true)).await);
-    assert!(!manager.isPackageEnabled(child), "editing a child must not enable its container");
+    assert!(!manager.isPackageEnabled(child).await, "container activation must retain child preference");
+    assert!(packages.load_full().setToolPkgSubpackageEnabled(child, true).await);
+    assert!(manager.isPackageEnabled(child).await);
+    packages.load_full().disablePackage(container).await;
+    assert!(!manager.isPackageEnabled(child).await, "a disabled container cannot expose its child");
+    assert!(packages.load_full().setToolPkgSubpackageEnabled(child, true).await);
+    assert!(!manager.isPackageEnabled(child).await, "editing a child must not enable its container");
     let enabled = operit_tools::tools::packTool::RuntimePackageManager::RuntimePackageManager::edit(&packages, |owner| owner.enablePackage(container)).await;
     drop(manager);
     enabled.await;
     let manager = packages.load_full();
-    assert!(manager.isPackageEnabled(child));
+    assert!(manager.isPackageEnabled(child).await);
 }

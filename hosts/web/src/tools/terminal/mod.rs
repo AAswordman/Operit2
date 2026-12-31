@@ -203,6 +203,36 @@ impl TerminalHost for WebTerminalHost {
             .map_err(|error| HostError::new(error.to_string()))
     }
 
+    /// Waits asynchronously for the guest relay's process exit receipt.
+    fn waitPtyExitCode<'a>(
+        &'a self,
+        sessionId: &'a str,
+    ) -> operit_host_api::HostOperationFuture<'a, i32> {
+        Box::pin(async move {
+            ensureTerminalSession(sessionId)?;
+            let (sender, receiver) = tokio::sync::oneshot::channel();
+            {
+                let response = call_terminal("waitPtyExit", &[JsValue::from_str(sessionId)])?;
+                let promise = response
+                    .dyn_into::<js_sys::Promise>()
+                    .map_err(|_| HostError::new("Browser terminal exit wait returned no Promise"))?;
+                wasm_bindgen_futures::spawn_local(async move {
+                    let result = wasm_bindgen_futures::JsFuture::from(promise)
+                        .await
+                        .map_err(crate::common::js_error)
+                        .and_then(|code| {
+                            i32::try_from(js_i64(code, "Linux VM terminal exit code")?)
+                                .map_err(|error| HostError::new(error.to_string()))
+                        });
+                    let _ = sender.send(result);
+                });
+            }
+            receiver
+                .await
+                .map_err(|_| HostError::new("Browser terminal exit callback was dropped"))?
+        })
+    }
+
     /// Stops one Linux VM terminal session and releases its browser resources.
     fn closePtySession(&self, sessionId: &str) -> HostResult<()> {
         ensureTerminalSession(sessionId)?;

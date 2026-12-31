@@ -82,47 +82,22 @@ where
     }
 }
 
-/// Retains a blocking operation's result and the current asynchronous consumer.
-struct BlockingCompletion<T> {
-    result: Option<T>,
-    waker: Option<Waker>,
-}
-
 /// Awaits finite host work without occupying the caller's asynchronous executor thread.
 pub async fn runTerminalBlocking<T: Send + 'static>(
     scheduler: Arc<dyn HostRuntimeTaskSchedulerHost>,
     name: &'static str,
     work: impl FnOnce() -> HostResult<T> + Send + 'static,
 ) -> HostResult<T> {
-    let state = Arc::new(Mutex::new(BlockingCompletion {
-        result: None,
-        waker: None,
-    }));
-    let completed = state.clone();
+    let (sender, receiver) = futures_channel::oneshot::channel();
     scheduler.scheduleHostRuntimeTask(
         name,
         Box::new(move || {
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work))
                 .unwrap_or_else(|_| Err(HostError::new("Terminal host operation panicked")));
-            let waker = {
-                let mut state = completed.lock().unwrap_or_else(|error| error.into_inner());
-                state.result = Some(result);
-                state.waker.take()
-            };
-            if let Some(waker) = waker {
-                waker.wake();
-            }
+            let _ = sender.send(result);
         }),
     )?;
-    poll_fn(move |context| {
-        let mut state = state.lock().unwrap_or_else(|error| error.into_inner());
-        if let Some(result) = state.result.take() {
-            return Poll::Ready(result);
-        }
-        state.waker = Some(context.waker().clone());
-        Poll::Pending
-    })
-    .await
+    receiver.await.map_err(|_| HostError::new(format!("Terminal host operation stopped: {name}")))?
 }
 
 /// Observes real process exit independently of terminal input and drains its final output.
@@ -133,35 +108,46 @@ pub async fn observeTerminalProcess(
     sessionId: String,
     mut onOutput: crate::TerminalOutputCallback,
 ) -> HostResult<i32> {
-    let mut exit = None;
-    let mut exitedAt = 0;
-    let mut lastOutputAt = 0;
-    loop {
-        let reader = host.clone();
-        let id = sessionId.clone();
-        let (bytes, status) = runTerminalBlocking(scheduler.clone(), "terminal-process-poll", move || {
-            let status = reader.pollPtyExitCode(&id)?;
-            Ok((reader.readPtySession(&id)?, status))
+    enum Event {
+        Exit(i32),
+        Output(Option<Vec<u8>>),
+    }
+    let mut exit = host.waitPtyExitCode(&sessionId);
+    let mut output = host.nextPtySessionOutput(&sessionId);
+    let code = loop {
+        // Keep the pending read alive when exit wins so that no final bytes are lost.
+        let event = poll_fn(|cx| {
+            if let Poll::Ready(code) = exit.as_mut().poll(cx) {
+                return Poll::Ready(code.map(Event::Exit));
+            }
+            output.as_mut().poll(cx).map(|chunk| chunk.map(Event::Output))
         }).await?;
-        let now = scheduler.monotonicTimeMillis()?;
-        if exit.is_none() && status.is_some() {
-            exit = status;
-            exitedAt = now;
-            lastOutputAt = now;
-        }
-        if !bytes.is_empty() {
-            onOutput(&bytes, false)?;
-            lastOutputAt = now;
-        }
-        if let Some(code) = exit {
-            // Descendants may keep the PTY open; their lifetime cannot delay the parent's receipt.
-            if now.saturating_sub(lastOutputAt) >= 100 || now.saturating_sub(exitedAt) >= 1000 {
+        match event {
+            Event::Exit(code) => break code,
+            Event::Output(Some(bytes)) => onOutput(&bytes, false)?,
+            Event::Output(None) => {
+                let code = exit.await?;
                 onOutput(&[], true)?;
                 return Ok(code);
             }
         }
-        scheduler.waitForHostRuntimeDelay(25).await?;
+        output = host.nextPtySessionOutput(&sessionId);
+    };
+
+    // Descendants may retain the PTY. Bound the tail by 100 ms of silence or 1 s total.
+    let end = scheduler.monotonicTimeMillis()?.saturating_add(1000);
+    loop {
+        let remaining = end.saturating_sub(scheduler.monotonicTimeMillis()?);
+        if remaining == 0 { break; }
+        let chunk = waitForCommandEvent(scheduler.clone(), remaining.min(100), |cx, expired| {
+            if expired { Poll::Ready(Ok(None)) } else { output.as_mut().poll(cx) }
+        }).await?;
+        let Some(bytes) = chunk else { break };
+        onOutput(&bytes, false)?;
+        output = host.nextPtySessionOutput(&sessionId);
     }
+    onOutput(&[], true)?;
+    Ok(code)
 }
 
 /// Polls command output cooperatively; execution ownership survives the caller's foreground wait.

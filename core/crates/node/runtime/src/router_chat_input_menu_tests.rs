@@ -87,7 +87,7 @@ async fn chat_menu_reads_writes_and_permission_decisions_follow_remote_binding()
             spaceRevision: 2,
             members: vec![phone.clone(), computer.clone()],
         },
-    );
+    ).await;
     let remote = Arc::new(MenuEndpoint {
         calls: StdMutex::new(vec![]),
     });

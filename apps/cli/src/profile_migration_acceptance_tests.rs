@@ -35,8 +35,8 @@ async fn restored_profile_migration_acceptance() {
     assert_eq!(std::fs::canonicalize(storage["workspaceRoot"].as_str().unwrap()).unwrap(), root.join("workspaces"));
     assert_eq!(storage["activeIdentityId"], input["identity"]);
     operit_util::AppLogger::AppLogger::set_enable_console_logging(false);
-    let mut application = create_cli_application();
-    application.onCreate().expect("Restored production startup must migrate successfully");
+    let mut application = create_cli_application().await.unwrap();
+    application.onCreate().await.expect("Restored production startup must migrate successfully");
     let cards = command(&mut application, &["character", "list"]).await;
     let mut complete = Vec::new();
     let mut memories = Vec::new();

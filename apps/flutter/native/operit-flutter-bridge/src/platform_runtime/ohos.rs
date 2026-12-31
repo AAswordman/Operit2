@@ -95,7 +95,7 @@ pub(crate) fn release_host() {}
 
 impl crate::OperitFlutterBridge {
     /// Starts OpenHarmony using storage roots and device metadata supplied by its owner.
-    pub(crate) fn new_with_storage_roots(
+    pub(crate) async fn new_with_storage_roots(
         runtimeRoot: PathBuf,
         workspaceRoot: PathBuf,
         systemLanguageCode: String,
@@ -103,11 +103,12 @@ impl crate::OperitFlutterBridge {
         bundleName: String,
         filesDir: PathBuf,
     ) -> Result<Self, String> {
-        crate::PlatformRuntimeFactory::startBridge(BridgeStartup {
+        crate::PlatformRuntimeFactory::startEmbeddedBridge(BridgeStartup {
             runtimeRoot,
             workspaceRoot,
             metadata: StartupMetadata::OpenHarmonyDevice { model, systemLanguageCode, bundleName, filesDir },
         })
+        .await
     }
 }
 

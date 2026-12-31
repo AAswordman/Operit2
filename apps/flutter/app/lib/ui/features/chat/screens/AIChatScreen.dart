@@ -2439,8 +2439,16 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
         _pendingChatSwitchTargetId = null;
         _loading = false;
         _messages = const [];
-        _saveCurrentInputDraft();
+        _inputDraftsByChatId.remove(_currentChatId);
         _currentChatId = null;
+        _currentChatTitle = '';
+        _chatUiContext = null;
+        _isMultiSelectMode = false;
+        _selectedMessageTimestamps = const <int>{};
+        _hasOlderDisplayHistory = false;
+        _hasNewerDisplayHistory = false;
+        _isLoadingDisplayWindow = false;
+        _toolPermissionRequests = const [];
         _restoreInputDraftForChat(null);
         _currentWorkspacePath = null;
         _currentFileDirectory = null;
@@ -2448,7 +2456,7 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
         if (!widget.embedded) _workspaceSession.updatePluginState(null);
         _inputProcessingState = core_proxy.InputProcessingState.idle();
         _chatMessagesNotifier.value = _messages;
-        _inputProcessingStateNotifier.value = _inputProcessingState;
+        _publishProcessingState();
         _setChatContentData(_currentChatContentData());
       });
       _updateTopBarActions();
@@ -2942,6 +2950,8 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
 
   /// Applies the submit decision before changing the composer or starting a send.
   Future<void> _sendMessageWithHooksInner(_BusyDraftSendMode busyMode) async {
+    final chatId = _activeChatIdForMessageAction();
+    if (chatId == null) return;
     final text = _messageController.text.trim();
     final submittedAttachments = _attachments;
     if (text.isEmpty && submittedAttachments.isEmpty) {
@@ -2961,12 +2971,6 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
       _showLocalToast(AppLocalizationContext.current.chatGuidanceRemoveReply);
       return;
     }
-    if (_currentChatId == null || _currentChatId!.trim().isEmpty) {
-      _showLocalToast(AppLocalizationContext.current.chatPleaseCreateNewChat);
-      return;
-    }
-
-    final chatId = _currentChatId!;
     if (_requestedChatFlowChatId != chatId || _isPreparingChatSwitch) return;
     if (!_chatExists) {
       if (_pendingChatSync != null || _chatFlowError != null) return;

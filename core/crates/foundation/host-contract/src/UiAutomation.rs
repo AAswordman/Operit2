@@ -174,6 +174,16 @@ pub trait UiAutomationHost: Send + Sync {
     async fn capture_screenshot(&self) -> HostResult<Vec<u8>>;
     /// Executes one validated input operation using the platform provider.
     async fn perform_action(&self, action: &UiAction) -> HostResult<()>;
+    /// An explicit target must never fall back to a mutable selection.
+    async fn perform_action_on(&self, window_id: Option<&str>, action: &UiAction) -> HostResult<()> {
+        if window_id.is_some() { return Err(crate::HostError::new("UI_UNSUPPORTED: Window-local input unavailable")); }
+        self.perform_action(action).await
+    }
+    async fn capture_screenshot_on(&self, window_id: Option<&str>) -> HostResult<Vec<u8>> {
+        if window_id.is_some() { return Err(crate::HostError::new("UI_UNSUPPORTED: Window capture unavailable")); }
+        self.capture_screenshot().await
+    }
+    fn supports_window_targeting(&self) -> bool { false }
     /// Captures an explicit window/display or the primary screen independently of automation selection.
     async fn capture_surface(&self, _window_id: Option<&str>, _max_width: u32, _quality: u8) -> HostResult<UiSurfaceFrame> {
         Err(crate::HostError::new("This host does not provide remote device surfaces"))
@@ -405,13 +415,23 @@ impl UiAutomationHost for OwnerUiAutomationHost {
 
     /// Decodes the same owner surface used for accessibility and input.
     async fn capture_screenshot(&self) -> HostResult<Vec<u8>> {
-        decode_ui_screenshot(&(self.invoke)("capture_screenshot", serde_json::json!({})).await?)
+        self.capture_screenshot_on(None).await
+    }
+    fn supports_window_targeting(&self) -> bool { true }
+    async fn capture_screenshot_on(&self, window_id: Option<&str>) -> HostResult<Vec<u8>> {
+        let mut parameters = serde_json::json!({});
+        if let Some(id) = window_id { parameters["window_id"] = id.into(); }
+        decode_ui_screenshot(&(self.invoke)("capture_screenshot", parameters).await?)
     }
 
     /// Forwards input to the same owner that supplied the snapshot.
     async fn perform_action(&self, action: &UiAction) -> HostResult<()> {
-        let envelope = serde_json::to_value(action)
+        self.perform_action_on(None, action).await
+    }
+    async fn perform_action_on(&self, window_id: Option<&str>, action: &UiAction) -> HostResult<()> {
+        let mut envelope = serde_json::to_value(action)
             .map_err(|error| crate::HostError::new(error.to_string()))?;
+        if let Some(id) = window_id { envelope["parameters"]["window_id"] = id.into(); }
         let operation = envelope["operation"]
             .as_str()
             .expect("UiAction operation is a string");
