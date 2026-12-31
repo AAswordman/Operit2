@@ -114,7 +114,7 @@ impl RuntimeStorageWriteSession for NativeRuntimeStorageWriteSession {
 pub const ARCHIVE_STAGING_DIRECTORY_NAME: &str = "archive_staging";
 
 /// Retention for unleased legacy archives and finalized rescue copies.
-pub const ARCHIVE_RETENTION: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+pub const ARCHIVE_RETENTION: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// Stages streamed archive uploads in the runtime-private temporary directory.
 #[derive(Clone, Debug)]
@@ -1939,8 +1939,8 @@ mod tests {
         let retired = staging.parent().unwrap().join("retired-identity");
         fs::create_dir_all(&retired).unwrap();
         let now = SystemTime::now();
-        let expired = now - Duration::from_secs(36 * 24 * 60 * 60);
-        let recent = now - Duration::from_secs(6 * 24 * 60 * 60);
+        let expired = now - Duration::from_secs(25 * 60 * 60);
+        let recent = now - Duration::from_secs(23 * 60 * 60);
         let writeAt = |path: &Path, modified: SystemTime| {
             fs::write(path, b"legacy payload").unwrap();
             fs::OpenOptions::new().write(true).open(path).unwrap()
