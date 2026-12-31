@@ -115,8 +115,10 @@ class RuntimeBootstrapManager extends ChangeNotifier {
     return LocalRuntimeStorageConfig.fromJson(decoded);
   }
 
-  /// Records a main-window exit before releasing its native runtime.
-  Future<void> leaveDesktopWindow() async => _windows?.leave();
+  /// Records the desktop exit and allows shutdown once the last window leaves.
+  Future<void> leaveDesktopWindow({
+    required Future<void> Function() onLastWindow,
+  }) async => _windows?.leave(onLastWindow: onLastWindow);
 
   /// Returns false when this launch was delivered to an existing desktop owner.
   Future<bool> initialize({DesktopIdentityWindows? windows}) async {

@@ -172,12 +172,15 @@ class DesktopIdentityWindows {
     }
   }
 
-  /// Records a visible exit exactly once, even after an earlier close to tray.
-  Future<void> leave() async {
+  /// Records the exit and runs the optional shutdown while admission is locked.
+  Future<void> leave({Future<void> Function()? onLastWindow}) async {
     final now = DateTime.now().millisecondsSinceEpoch;
-    await _update((session) {
+    await _update((session) async {
       session.close(_identity, now);
       session.release(_identity);
+      if (session.owners.isEmpty && onLastWindow != null) {
+        await onLastWindow();
+      }
     });
     await _activations?.cancel();
     await _lease.close();

@@ -27,6 +27,7 @@
          upstream DLL versions or modified files left in a custom destination. -->
     <Property Id="REINSTALLMODE" Value="amus" />
     <Property Id="OPERIT_DELETE_USER_DATA" Secure="yes" />
+    <Property Id="OPERIT_UPDATE_USER_SID" Secure="yes" />
     <Property Id="OPERIT_CLEANUP_PLAN" Hidden="yes" />
     <Property Id="INSTALLFOLDER" Secure="yes" />
     <Property Id="OPERIT_PREVIOUS_INSTALLFOLDER">
