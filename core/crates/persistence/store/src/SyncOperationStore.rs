@@ -1142,8 +1142,22 @@ impl SyncOperationStore {
         self.archivedPreferenceOriginals(path, false).await
     }
 
-    /// Shares owner routing and payload decryption across archive projections.
+    /// Collects the archived originals for replay callers that need to keep their payloads.
     async fn archivedPreferenceOriginals(&self, path: &str, initializations: bool) -> Result<Vec<SyncOperation>, SyncOperationStoreError> {
+        self.foldArchivedPreferenceOriginals(path, initializations, Vec::new(), |history, operation| {
+            history.push(operation);
+            Ok(())
+        }).await
+    }
+
+    /// Folds decoded originals in archive order without retaining the owner's history.
+    pub(crate) async fn foldArchivedPreferenceOriginals<T: Send + 'static>(
+        &self,
+        path: &str,
+        initializations: bool,
+        mut result: T,
+        mut fold: impl FnMut(&mut T, SyncOperation) -> Result<(), SyncOperationStoreError> + Send + 'static,
+    ) -> Result<T, SyncOperationStoreError> {
         if !cfg!(feature = "sqlite-journal") {
             return Err(SyncOperationStoreError::Message("SQLite transaction journals require the sqlite-journal feature".into()));
         }
@@ -1153,15 +1167,14 @@ impl SyncOperationStore {
         crate::RuntimeStorageHost::storageFuture(self.storageHost.as_ref(), "sync.preference.archive", async move {
             let routes = crate::PreferenceLayout::routes(store.storageHost.clone()).map_err(SyncOperationStoreError::Message)?;
             let paths = std::iter::once(&path).chain(routes.iter().filter(|(_, target)| *target == &path).map(|(source, _)| source));
-            let mut history = Vec::new();
             let mut encryption = None;
             for source in paths {
                 reader.preference_originals(source, initializations, store.storageHost.as_ref(), |operation| {
-                    history.push(store.decodeOperationPayloadWithEncryption(operation, &mut encryption)?);
-                    Ok(())
+                    let operation = store.decodeOperationPayloadWithEncryption(operation, &mut encryption)?;
+                    fold(&mut result, operation)
                 }).await?;
             }
-            Ok(history)
+            Ok(result)
         }).await?
     }
 

@@ -476,10 +476,25 @@ async fn initialize(store: &PreferencesDataStore, values: &mut Preferences, addi
             if !additions {
                 existing = state(store).await?.ok_or_else(|| Error::Message("Preference migration owner is missing".into()))?;
             }
-            let history = journal(store)?.archivedPreferenceHistory(&store.storagePath).await?;
-            let inputs = storageOperation(store.storageHost.as_ref(), "decode archived preference checkpoints", move || {
-                replay_inputs(&history, BTreeMap::new())
-            }).await??;
+            let inputs = journal(store)?.foldArchivedPreferenceOriginals(
+                &store.storagePath,
+                true,
+                (None, Vec::new()),
+                |(contract, initializations), operation| {
+                    use crate::SyncOperationStore::SyncOperationStoreError;
+                    let (schema, checkpoints) = replay_inputs([&operation], BTreeMap::new())
+                        .map_err(|error| SyncOperationStoreError::Message(error.to_string()))?;
+                    if let Some(schema) = schema {
+                        *contract = Some(match contract.as_ref() {
+                            Some(existing) => crate::PluginPreferenceSchema::combine(existing, &schema)
+                                .map_err(|error| SyncOperationStoreError::Message(error.to_string()))?,
+                            None => schema,
+                        });
+                    }
+                    initializations.extend(checkpoints);
+                    Ok(())
+                },
+            ).await?;
             let source = replay_start(store, existing.current.data.owner.format,
                 values.get(&stringPreferencesKey(crate::PluginPreferenceSchema::KEY)), inputs).await?.data;
             let mut converted = preferences(existing.current.data.clone());
