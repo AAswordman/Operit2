@@ -572,6 +572,7 @@ pub(crate) const EXTENDED_SNAPSHOT_FIELDS: &[SnapshotField] = &[
     SnapshotField { json_key: "chatStyle", preference_key: "chat_style", kind: FieldKind::Enum(&["cursor", "bubble"]) },
     SnapshotField { json_key: "userChatStyle", preference_key: "user_chat_style", kind: FieldKind::Enum(&["cursor", "bubble"]) },
     SnapshotField { json_key: "aiChatStyle", preference_key: "ai_chat_style", kind: FieldKind::Enum(&["cursor", "bubble"]) },
+    SnapshotField { json_key: "uiEngine", preference_key: "ui_engine", kind: FieldKind::Enum(&["material", "miuix"]) },
 ];
 
 /// Enumerates the declared ordinary appearance fields without inferring key names.

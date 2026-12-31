@@ -275,6 +275,7 @@ class UserPreferencesManager {
     'showMessageTimingStats': 'show_message_timing_stats',
     'showMessageTimestamp': 'show_message_timestamp',
     'showInputProcessingStatus': 'show_input_processing_status',
+    'uiEngine': 'ui_engine',
   };
 
   static const ThemePreferenceSnapshot defaultThemePreferenceSnapshot =
@@ -735,6 +736,7 @@ class UserPreferencesManager {
     String? codeFontType,
     String? codeFontSystemName,
     String? codeFontPath,
+    String? uiEngine,
     bool? bubbleUserUseCustomFont,
     String? bubbleUserFontType,
     String? bubbleUserSystemFontName,
@@ -876,6 +878,7 @@ class UserPreferencesManager {
       if (codeFontType != null) 'codeFontType': codeFontType,
       if (codeFontSystemName != null) 'codeFontSystemName': codeFontSystemName,
       if (codeFontPath != null) 'codeFontPath': codeFontPath,
+      if (uiEngine != null) 'uiEngine': uiEngine,
       if (changesGlobalFont || bubbleUserUseCustomFont != null)
         'bubbleUserUseCustomFont': changesGlobalFont
             ? false

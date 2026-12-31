@@ -4,7 +4,9 @@ import 'dart:math' as math;
 import 'dart:ui' show ImageFilter, lerpDouble;
 
 import 'package:flutter/material.dart';
-import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
+import 'package:flutter_miuix/miuix.dart';
+import 'package:operit_ui/operit_ui.dart'
+    show OperitFontWeight, ThemeUiEngineScope;
 
 import '../../../theme/OperitGlassSurface.dart';
 import 'SettingsControlStyles.dart';
@@ -226,6 +228,19 @@ class SatinSegmentedControl<T> extends StatelessWidget {
     final pad = compact ? 2.0 : 3.0;
     final gap = compact ? 2.0 : 3.0;
     final selectedIndex = items.indexWhere((item) => item.value == value);
+
+    if (ThemeUiEngineScope.isMiuixOf(context) &&
+        items.isNotEmpty &&
+        selectedIndex >= 0) {
+      return MiuixGlassSegmentedTabRow(
+        tabs: <String>[for (final item in items) item.label],
+        selectedIndex: selectedIndex,
+        onSelect: (index) => onChanged(items[index].value),
+        height: compact ? 34 : 40,
+        contentColor: scheme.onSurfaceVariant,
+        selectedContentColor: scheme.onSurface,
+      );
+    }
 
     return DecoratedBox(
       decoration: BoxDecoration(

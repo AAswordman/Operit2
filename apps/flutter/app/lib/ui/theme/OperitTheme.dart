@@ -1009,6 +1009,7 @@ class OperitThemeController {
     String? codeFontType,
     String? codeFontSystemName,
     String? codeFontPath,
+    String? uiEngine,
   }) async {
     await _preferencesManager.saveThemeSettings(
       inputStyle: inputStyle,
@@ -1096,6 +1097,7 @@ class OperitThemeController {
       codeFontType: codeFontType,
       codeFontSystemName: codeFontSystemName,
       codeFontPath: codeFontPath,
+      uiEngine: uiEngine,
     );
     await _reloadThemePreferenceSnapshot();
   }
@@ -1377,16 +1379,24 @@ class _OperitThemePreviewState extends State<OperitThemePreview> {
                 fontFamilyFallback: _fontFamilyFallback(snapshot),
               ),
               child: Builder(
-                builder: (context) => ThemeAssetNoticeHost(
-                  diagnostics: _assetDiagnostics,
-                  inline: true,
-                  child: DefaultTextStyle(
-                    style: Theme.of(context).textTheme.bodyMedium!,
-                    child: IgnorePointer(
-                      child: ExcludeFocus(child: widget.child),
+                builder: (context) {
+                  final content = ThemeAssetNoticeHost(
+                    diagnostics: _assetDiagnostics,
+                    inline: true,
+                    child: DefaultTextStyle(
+                      style: Theme.of(context).textTheme.bodyMedium!,
+                      child: IgnorePointer(
+                        child: ExcludeFocus(child: widget.child),
+                      ),
                     ),
-                  ),
-                ),
+                  );
+                  return ThemeUiEngineScope(
+                    uiEngine: snapshot.uiEngine,
+                    child: snapshot.usesMiuixEngine
+                        ? OperitMiuixTheme(child: content)
+                        : content,
+                  );
+                },
               ),
             ),
           ),
@@ -1567,6 +1577,7 @@ ThemePreferenceSnapshot _themePreferenceSnapshotWith(
     showMessageTimingStats: snapshot.showMessageTimingStats,
     showMessageTimestamp: snapshot.showMessageTimestamp,
     showInputProcessingStatus: snapshot.showInputProcessingStatus,
+    uiEngine: snapshot.uiEngine,
   );
 }
 

@@ -53,6 +53,7 @@ dependencies:
   web_socket_channel: ^3.0.3
   web: ^1.1.1
   dynamic_color: ^1.8.1
+  flutter_miuix: ^1.4.0
   hooks: ^2.0.0
   printing: ^5.14.3
   audioplayers: ^6.7.0

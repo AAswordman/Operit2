@@ -1,8 +1,10 @@
 import '../fonts/operit_font_weight.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_miuix/miuix.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 
 import '../model/theme_surface_style.dart';
+import 'miuix_theme_bridge.dart';
 import 'theme_glass_surface.dart';
 
 /// The title treatment used by the main app bar and the Studio fixture.
@@ -104,9 +106,43 @@ class ThemeTopBarChrome extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final navIcon = navigationIcon;
-    final navigationIconWidget = navIcon != null
-        ? Icon(navIcon, color: contentForeground)
+    final useMiuix = ThemeUiEngineScope.isMiuixOf(context);
+    final miuixNavigation = useMiuix && navIcon != null
+        ? _miuixNavigationVector(navIcon)
         : null;
+    final Widget? navigationButton;
+    if (navIcon == null) {
+      navigationButton = null;
+    } else if (useMiuix) {
+      final vector = miuixNavigation;
+      final child = vector != null
+          ? MiuixIcon(vector: vector, size: 22, tint: contentForeground)
+          : Icon(navIcon, color: contentForeground);
+      navigationButton = MiuixGlassIconButton(
+        onPressed: onNavigationPressed,
+        inheritTopBarMaterial: false,
+        size: 40,
+        tooltip: navigationTooltip,
+        semanticLabel: navigationTooltip,
+        child: flipNavigationIcon
+            ? Transform.flip(flipX: true, child: child)
+            : child,
+      );
+    } else {
+      final navigationIconWidget = Icon(navIcon, color: contentForeground);
+      navigationButton = IconButton(
+        onPressed: onNavigationPressed,
+        icon: flipNavigationIcon
+            ? Transform(
+                alignment: Alignment.center,
+                transform: Matrix4.identity()
+                  ..scaleByDouble(-1.0, 1.0, 1.0, 1.0),
+                child: navigationIconWidget,
+              )
+            : navigationIconWidget,
+        tooltip: navigationTooltip,
+      );
+    }
     return ThemeGlassSurface(
       color: contentColor,
       surfaceStyle: surfaceStyle,
@@ -117,23 +153,12 @@ class ThemeTopBarChrome extends StatelessWidget {
           padding: EdgeInsets.only(top: topPadding),
           child: Row(
             children: <Widget>[
-              if (navIcon != null && navigationIconWidget != null) ...<Widget>[
+              if (navigationButton != null) ...<Widget>[
                 const SizedBox(width: 4),
                 SizedBox(
                   width: 48,
                   height: 48,
-                  child: IconButton(
-                    onPressed: onNavigationPressed,
-                    icon: flipNavigationIcon
-                        ? Transform(
-                            alignment: Alignment.center,
-                            transform: Matrix4.identity()
-                              ..scaleByDouble(-1.0, 1.0, 1.0, 1.0),
-                            child: navigationIconWidget,
-                          )
-                        : navigationIconWidget,
-                    tooltip: navigationTooltip,
-                  ),
+                  child: Center(child: navigationButton),
                 ),
               ] else ...<Widget>[const SizedBox(width: 16)],
               Expanded(child: title),
@@ -146,6 +171,24 @@ class ThemeTopBarChrome extends StatelessWidget {
       ),
     );
   }
+}
+
+MiuixVectorIcon? _miuixNavigationVector(IconData icon) {
+  if (icon == Icons.arrow_back ||
+      icon == Icons.arrow_back_rounded ||
+      icon == Icons.arrow_back_ios) {
+    return MiuixIcons.os4.chevronBackward;
+  }
+  if (icon == Icons.segment ||
+      icon == Icons.menu ||
+      icon == Icons.menu_open ||
+      icon == Icons.menu_rounded) {
+    return MiuixIcons.os4.menu;
+  }
+  if (icon == Icons.close || icon == Icons.close_rounded) {
+    return MiuixIcons.os4.close;
+  }
+  return null;
 }
 
 /// Shared workspace toggle used as a top-bar action.
@@ -183,6 +226,25 @@ class ThemeWorkspaceTopBarButton extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final iconColor = open ? scheme.primary : scheme.onSurface;
+    if (ThemeUiEngineScope.isMiuixOf(context)) {
+      return SizedBox.fromSize(
+        size: ThemeTopBarChrome.actionSize,
+        child: Center(
+          child: MiuixGlassIconButton(
+            onPressed: onPressed,
+            inheritTopBarMaterial: false,
+            size: 36,
+            tooltip: tooltip,
+            semanticLabel: tooltip,
+            child: MiuixIcon(
+              vector: MiuixIcons.os4.sidebar,
+              size: 20,
+              tint: iconColor,
+            ),
+          ),
+        ),
+      );
+    }
     return SizedBox.fromSize(
       size: ThemeTopBarChrome.actionSize,
       child: IconButton(

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../model/theme_preference_snapshot.dart';
+import 'miuix_theme_bridge.dart';
 import 'theme_data.dart';
 
 /// Orders independent application roots before their own localized traversal groups.
@@ -81,10 +82,18 @@ class ThemeRenderRoot extends StatelessWidget {
       localizationsDelegates: localizationsDelegates,
       locale: locale,
       supportedLocales: supportedLocales,
-      builder: (context, child) => DefaultTextStyle(
-        style: Theme.of(context).textTheme.bodyMedium!,
-        child: builder(context, child),
-      ),
+      builder: (context, child) {
+        final content = DefaultTextStyle(
+          style: Theme.of(context).textTheme.bodyMedium!,
+          child: builder(context, child),
+        );
+        return ThemeUiEngineScope(
+          uiEngine: themePreferenceSnapshot.uiEngine,
+          child: themePreferenceSnapshot.usesMiuixEngine
+              ? OperitMiuixTheme(child: content)
+              : content,
+        );
+      },
       home: home,
     );
   }

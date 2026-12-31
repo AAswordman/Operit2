@@ -25,6 +25,8 @@ class ThemePreferenceDefaults {
   static const String SYSTEM_FONT_SANS_SERIF = 'sans-serif';
   static const String SYSTEM_FONT_MONOSPACE = 'monospace';
   static const String SYSTEM_FONT_CURSIVE = 'cursive';
+  static const String UI_ENGINE_MATERIAL = 'material';
+  static const String UI_ENGINE_MIUIX = 'miuix';
   static const ThemePreferenceSnapshot snapshot = ThemePreferenceSnapshot(
     themeMode: ThemeMode.system,
     useCustomColors: false,
@@ -135,5 +137,6 @@ class ThemePreferenceDefaults {
     showMessageTimingStats: false,
     showMessageTimestamp: false,
     showInputProcessingStatus: true,
+    uiEngine: UI_ENGINE_MATERIAL,
   );
 }

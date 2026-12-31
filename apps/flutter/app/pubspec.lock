@@ -448,6 +448,14 @@ packages:
       relative: true
     source: path
     version: "0.7.4"
+  flutter_miuix:
+    dependency: "direct main"
+    description:
+      name: flutter_miuix
+      sha256: "52647c4e4d2a3f03f3dafa48a0409cf5caf64d8107139d0e9fe8a097c17d085d"
+      url: "https://pub.dev"
+    source: hosted
+    version: "1.4.0"
   flutter_plugin_android_lifecycle:
     dependency: transitive
     description:

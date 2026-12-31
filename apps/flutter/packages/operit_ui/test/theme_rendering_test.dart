@@ -5,6 +5,7 @@ import 'dart:ui' as ui;
 import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_miuix/miuix.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:operit_ui/operit_ui.dart';
 
@@ -66,11 +67,26 @@ void main() {
 
   test('internal snapshot transport is unchanged and complete', () {
     const snapshot = ThemePreferenceDefaults.snapshot;
-    expect(snapshot.toJson(), hasLength(122));
+    expect(snapshot.toJson(), hasLength(128));
     expect(
       ThemePreferenceSnapshot.fromJson(snapshot.toJson()).toJson(),
       snapshot.toJson(),
     );
+  });
+
+  test('ui engine defaults to material and round-trips miuix', () {
+    const defaults = ThemePreferenceDefaults.snapshot;
+    expect(defaults.uiEngine, 'material');
+    expect(defaults.usesMiuixEngine, isFalse);
+    final miuix = ThemePreferenceSnapshot.fromJson(<String, Object?>{
+      ...defaults.toJson(),
+      'uiEngine': 'miuix',
+    });
+    expect(miuix.usesMiuixEngine, isTrue);
+    expect(ThemePreferenceSnapshot.fromJson(miuix.toJson()).uiEngine, 'miuix');
+    final legacy = Map<String, Object?>.from(defaults.toJson())
+      ..remove('uiEngine');
+    expect(ThemePreferenceSnapshot.fromJson(legacy).uiEngine, 'material');
   });
 
   test(
@@ -365,6 +381,67 @@ void main() {
       },
     );
   }
+
+  testWidgets('miuix engine renders OS4 chrome under the shared root', (
+    tester,
+  ) async {
+    final json = await tester.runAsync(fixture);
+    final spec = ThemeVisualSpecV1.fromCheckedContract(json!);
+    final snapshot = ThemePreferenceSnapshot.fromJson(<String, Object?>{
+      ...ThemePreferenceDefaults.snapshot.toJson(),
+      'uiEngine': 'miuix',
+    });
+    await tester.pumpWidget(
+      ThemeAssetScope(
+        resolver: MemoryThemeAssetResolver(const <String, Uint8List>{}),
+        child: ThemeRenderRoot(
+          themePreferenceSnapshot: snapshot,
+          lightColorScheme: spec.colorScheme(Brightness.light),
+          darkColorScheme: spec.colorScheme(Brightness.dark),
+          fontFamily: 'Ahem',
+          fontFamilyFallback: const <String>[],
+          themeMode: ThemeMode.light,
+          themeAnimationDuration: Duration.zero,
+          builder: (context, child) => child!,
+          home: Scaffold(
+            body: Column(
+              children: <Widget>[
+                Builder(
+                  builder: (context) =>
+                      Text('engine:${ThemeUiEngineScope.isMiuixOf(context)}'),
+                ),
+                ThemeTopBarChrome(
+                  title: const Text('Title'),
+                  navigationIcon: Icons.menu,
+                  navigationTooltip: 'Menu',
+                  onNavigationPressed: () {},
+                  contentColor: Colors.white,
+                  contentForeground: Colors.black,
+                ),
+                ThemeWorkspaceTopBarButton(
+                  open: false,
+                  hasBoundWorkspace: true,
+                  onPressed: () {},
+                  tooltip: 'Workspace',
+                ),
+                ThemeComposerIconTarget(
+                  icon: Icons.add,
+                  color: Colors.black,
+                  onTap: () {},
+                  tooltip: 'Add',
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(find.text('engine:true'), findsOneWidget);
+    expect(find.byType(MiuixTheme), findsOneWidget);
+    expect(find.byType(MiuixGlassIconButton), findsNWidgets(3));
+    expect(tester.takeException(), isNull);
+  });
 
   test(
     'buildOperitThemeData supports non-unit fontScale in light and dark modes',

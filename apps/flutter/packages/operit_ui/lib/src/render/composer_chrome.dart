@@ -2,8 +2,10 @@ import '../fonts/operit_font_weight.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/physics.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_miuix/miuix.dart';
 
 import '../assets/theme_asset_resolver.dart';
+import 'miuix_theme_bridge.dart';
 
 /// Width of the outline around the Classic composer's text field.
 const double _classicOutlineWidth = 1;
@@ -834,6 +836,7 @@ class _ThemeComposerIconTargetState extends State<ThemeComposerIconTarget>
         ? visualSize
         : widget.targetSize;
     final enabled = widget.onTap != null;
+    final useMiuix = ThemeUiEngineScope.isMiuixOf(context);
 
     Widget visual = hasImage
         ? SizedBox(
@@ -854,6 +857,53 @@ class _ThemeComposerIconTargetState extends State<ThemeComposerIconTarget>
         duration: const Duration(milliseconds: 280),
         curve: Curves.easeOutBack,
         child: visual,
+      );
+    }
+
+    if (useMiuix && !hasImage) {
+      Widget content;
+      if (widget.iconWidget != null) {
+        content = widget.iconWidget!;
+        if (widget.activeTurns != 0.0) {
+          content = AnimatedRotation(
+            turns: widget.active ? widget.activeTurns : 0.0,
+            duration: const Duration(milliseconds: 280),
+            curve: Curves.easeOutBack,
+            child: content,
+          );
+        }
+      } else {
+        final vector = miuixOs4VectorForIcon(widget.icon);
+        final iconWidget = vector != null
+            ? MiuixIcon(vector: vector, size: widget.size, tint: widget.color)
+            : MiuixIcon(
+                icon: widget.icon,
+                size: widget.size,
+                tint: widget.color,
+              );
+        content = widget.activeTurns != 0.0
+            ? AnimatedRotation(
+                turns: widget.active ? widget.activeTurns : 0.0,
+                duration: const Duration(milliseconds: 280),
+                curve: Curves.easeOutBack,
+                child: iconWidget,
+              )
+            : iconWidget;
+      }
+      return SizedBox(
+        width: effectiveTargetSize,
+        height: effectiveTargetSize,
+        child: Center(
+          child: MiuixGlassIconButton(
+            onPressed: widget.onTap,
+            inheritTopBarMaterial: false,
+            size: effectiveTargetSize,
+            fill: widget.active ? scheme.primary.withValues(alpha: 0.14) : null,
+            tooltip: widget.tooltip.isEmpty ? null : widget.tooltip,
+            semanticLabel: widget.tooltip.isEmpty ? null : widget.tooltip,
+            child: content,
+          ),
+        ),
       );
     }
 
@@ -1151,6 +1201,7 @@ class ThemeComposerActionButton extends StatelessWidget {
     final outerSize = hasImage
         ? (visualSize > buttonSize ? visualSize : buttonSize)
         : buttonSize;
+    final useMiuix = ThemeUiEngineScope.isMiuixOf(context);
     final button = SizedBox(
       width: outerSize,
       height: outerSize,
@@ -1178,6 +1229,28 @@ class ThemeComposerActionButton extends StatelessWidget {
                     ),
                   ),
                 ),
+              ),
+            )
+          else if (useMiuix)
+            SizedBox(
+              width: contentSize,
+              height: contentSize,
+              child: MiuixGlassIconButton(
+                onPressed: onPressed,
+                inheritTopBarMaterial: false,
+                size: contentSize,
+                fill: background,
+                showStroke: false,
+                child: () {
+                  final vector = miuixOs4VectorForIcon(icon);
+                  return vector != null
+                      ? MiuixIcon(
+                          vector: vector,
+                          size: iconSize,
+                          tint: foreground,
+                        )
+                      : MiuixIcon(icon: icon, size: iconSize, tint: foreground);
+                }(),
               ),
             )
           else

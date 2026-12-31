@@ -658,6 +658,34 @@ class _AppearanceThemeEditorState extends State<_AppearanceThemeEditor>
           ),
         ],
       ),
+      SatinSectionCard(
+        title: l10n.settingsAppearanceUiEngineTitle,
+        icon: Icons.widgets_outlined,
+        children: <Widget>[
+          SatinSegmentedControl<String>(
+            value: snapshot.uiEngine,
+            onChanged: (engine) {
+              unawaited(themeController.saveThemeSettings(uiEngine: engine));
+            },
+            items: <({String value, IconData? icon, String label})>[
+              (
+                value: ThemePreferenceDefaults.UI_ENGINE_MATERIAL,
+                icon: Icons.widgets_outlined,
+                label: l10n.settingsAppearanceUiEngineMaterial,
+              ),
+              (
+                value: ThemePreferenceDefaults.UI_ENGINE_MIUIX,
+                icon: Icons.auto_awesome_outlined,
+                label: l10n.settingsAppearanceUiEngineMiuix,
+              ),
+            ],
+          ),
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: _BodyText(l10n.settingsAppearanceUiEngineDescription),
+          ),
+        ],
+      ),
     ];
   }
 

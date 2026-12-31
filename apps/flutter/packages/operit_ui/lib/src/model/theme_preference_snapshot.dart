@@ -124,6 +124,7 @@ class ThemePreferenceSnapshot {
     required this.showMessageTimingStats,
     required this.showMessageTimestamp,
     required this.showInputProcessingStatus,
+    this.uiEngine = 'material',
   });
 
   final ThemeMode themeMode;
@@ -268,6 +269,12 @@ class ThemePreferenceSnapshot {
   final bool showMessageTimestamp;
   final bool showInputProcessingStatus;
 
+  /// Selects the shared UI engine: Material (default) or Miuix OS4 components.
+  final String uiEngine;
+
+  /// Whether the Miuix OS4 component engine is selected.
+  bool get usesMiuixEngine => uiEngine == 'miuix';
+
   /// Encodes the complete effective theme state for another Flutter engine.
   Map<String, Object?> toJson() {
     return <String, Object?>{
@@ -390,6 +397,7 @@ class ThemePreferenceSnapshot {
       'showMessageTimingStats': showMessageTimingStats,
       'showMessageTimestamp': showMessageTimestamp,
       'showInputProcessingStatus': showInputProcessingStatus,
+      'uiEngine': uiEngine,
     };
   }
 
@@ -571,6 +579,7 @@ class ThemePreferenceSnapshot {
       showMessageTimingStats: requiredBool('showMessageTimingStats'),
       showMessageTimestamp: requiredBool('showMessageTimestamp'),
       showInputProcessingStatus: requiredBool('showInputProcessingStatus'),
+      uiEngine: json['uiEngine'] == 'miuix' ? 'miuix' : 'material',
     );
   }
 }
