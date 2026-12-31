@@ -758,6 +758,8 @@ class _ChatVoiceInputCardState extends State<ChatVoiceInputCard>
     final VoidCallback? onTap = switch (phase) {
       ChatVoiceInputPhase.listening => () => unawaited(session.stop()),
       ChatVoiceInputPhase.thinking || ChatVoiceInputPhase.typing => null,
+      ChatVoiceInputPhase.error when session.problem!.isMissingConfiguration =>
+        session.advance,
       _ => () => unawaited(session.start()),
     };
     return _VoiceKey(

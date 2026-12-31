@@ -390,6 +390,7 @@ async fn strict_errors_and_owner_delete_affect_only_the_exact_record() {
 async fn clone_archive_and_sync_preserve_complete_record_extensions() {
     let _guard = DATABASE_MUTEX.lock().await;
     let (manager, _) = fixture("extensions-roundtrip").await;
+    manager.createBinding("extensions-chat").await.unwrap();
     manager
         .writePluginExtension("alpha", &chatTarget(), json!({"opaque":"conversation"})).await
         .unwrap();
@@ -540,6 +541,7 @@ async fn legacy_extension_key_order_survives_incremental_chat_sync() {
 async fn draft_transaction_failure_leaves_no_chat_or_opening_record() {
     let _guard = DATABASE_MUTEX.lock().await;
     let (manager, database) = fixture("extensions-draft-rollback").await;
+    manager.createBinding("extensions-chat").await.unwrap();
     let mut draft = manager
         .newChatDraft("Unpublished".to_string(), BTreeMap::new(), None, None).await
         .unwrap();

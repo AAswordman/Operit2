@@ -1695,24 +1695,14 @@ impl ChatHistoryManager {
         Ok(entity.toChatHistory(Vec::new()))
     }
 
-    /// Commits a resolved draft and initial messages or a true source branch in one SQLite transaction.
+    /// Commits the draft and binds branches to their source executor and new chats to this node.
     pub async fn commitChatDraft(
         &self,
         draft: ChatHistory,
         source: Option<(&str, Option<i64>)>,
     ) -> ChatHistoryManagerResult<ChatHistory> {
-        self.commitChatDraftWithBinding(draft, source, None).await
-    }
-
-    /// Resolves the executor before persisting the draft, independently of message cloning.
-    pub async fn commitChatDraftWithBinding(
-        &self,
-        draft: ChatHistory,
-        source: Option<(&str, Option<i64>)>,
-        bindingSourceChatId: Option<&str>,
-    ) -> ChatHistoryManagerResult<ChatHistory> {
-        let executor = bindingSourceChatId
-            .map(|id| self.bindingStore.binding(id))
+        let sourceBinding = source
+            .map(|(id, _)| self.bindingStore.binding(id))
             .transpose()
             .map_err(ChatHistoryManagerError::IllegalState)?;
         self.syncStore.commitChatDraft(&draft, source).await?;
@@ -1725,7 +1715,7 @@ impl ChatHistoryManager {
             .bind(&draft.id, draft.createdAt.parse().map_err(|_| ChatHistoryManagerError::IllegalArgument("Invalid creation time".into()))?, directory.as_deref())
             .await
             .map_err(ChatHistoryManagerError::IllegalState)?;
-        match executor {
+        match sourceBinding {
             Some(binding) => self.bindingStore.create(&draft.id, &binding.nodeId).await,
             None => self.bindingStore.createLocal(&draft.id).await,
         }
