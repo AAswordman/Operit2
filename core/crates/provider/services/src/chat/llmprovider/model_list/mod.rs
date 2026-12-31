@@ -87,6 +87,28 @@ impl DiscoveryProtocol {
         self.parse_items(response::model_items(response, operation)?, operation)
     }
 
+    /// Reads the declared forward cursor for protocols whose model endpoints
+    /// are paginated. Compatible single-page responses may omit it entirely.
+    pub(super) fn next_page(self, response: &Value) -> Result<Option<(&'static str, String)>, String> {
+        match self {
+            Self::Gemini => match response.get("nextPageToken") {
+                None | Some(Value::Null) => Ok(None),
+                Some(Value::String(token)) if token.is_empty() => Ok(None),
+                Some(Value::String(token)) if !token.trim().is_empty() => Ok(Some(("pageToken", token.clone()))),
+                _ => Err("Google model nextPageToken must be a string".into()),
+            },
+            Self::Anthropic => match response.get("has_more") {
+                None | Some(Value::Bool(false)) => Ok(None),
+                Some(Value::Bool(true)) => response.get("last_id").and_then(Value::as_str)
+                    .filter(|id| !id.trim().is_empty())
+                    .map(|id| Some(("after_id", id.to_owned())))
+                    .ok_or_else(|| "Anthropic model pagination requires last_id when has_more is true".into()),
+                _ => Err("Anthropic model has_more must be a boolean".into()),
+            },
+            _ => Ok(None),
+        }
+    }
+
     /// Parses models using protocol-specific discovery semantics.
     fn parse_items(
         self,
