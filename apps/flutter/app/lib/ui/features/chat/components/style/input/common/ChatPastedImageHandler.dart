@@ -85,7 +85,8 @@ class ChatPastedImageHandler extends StatefulWidget {
     final items = editor.contextMenuButtonItems;
     final canAttach =
         handler.widget.enabled &&
-        handler.widget.onPasteFiles != null &&
+        (handler.widget.onPasteFiles != null ||
+            handler.widget.onPasteImages != null) &&
         !editor.widget.readOnly;
     return AdaptiveTextSelectionToolbar.buttonItems(
       anchors: editor.contextMenuAnchors,
@@ -151,8 +152,7 @@ class _ChatPastedImageHandlerState extends State<ChatPastedImageHandler> {
       return;
     }
     if (!mounted || !editor.mounted) return;
-    if (cause == SelectionChangedCause.keyboard &&
-        widget.onPasteImages != null) {
+    if (widget.onPasteImages != null) {
       unawaited(_pasteImages());
     }
     final value = editor.textEditingValue;
@@ -207,7 +207,7 @@ class _ChatPastedImageHandlerState extends State<ChatPastedImageHandler> {
     }
   }
 
-  /// Reads image payloads for ordinary keyboard pastes.
+  /// Reads image payloads for an explicit paste action.
   Future<void> _pasteImages() async {
     try {
       final images = await _readHostClipboardImages();
