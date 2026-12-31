@@ -506,6 +506,7 @@ struct CountingHost {
     workspaceReads: AtomicUsize,
     subscriptionReads: AtomicUsize,
     subscriptionChecks: AtomicUsize,
+    destination_inspections: AtomicUsize,
     policyChecks: AtomicUsize,
     ignoreChecks: AtomicUsize,
     inventoryWrites: AtomicUsize,
@@ -520,6 +521,14 @@ struct CountingHost {
 }
 
 impl RuntimeStorageHost for CountingHost {
+    fn submitStorageTask(&self, name: &'static str, task: operit_host_api::HostRuntimePooledTask) -> operit_host_api::HostRuntimeTurnFuture {
+        if name == "inspect workspace destination" {
+            self.destination_inspections.fetch_add(1, Ordering::SeqCst);
+        }
+        // Preserve the fixture's default inline scheduling.
+        Box::pin(async move { task.await; Ok(()) })
+    }
+
     fn openTransactionDatabase(&self, path: &str) -> HostResult<Box<dyn operit_host_api::RuntimeSqliteConnection>> {
         self.inner.openTransactionDatabase(path)
     }
@@ -617,7 +626,7 @@ impl CountedNode {
     /// Reuses the native node fixture while instrumenting only workspace content reads.
     fn new() -> Self {
         let node = Node::new();
-        let host = Arc::new(CountingHost { inner: node.host.clone(), workspaceReads: AtomicUsize::new(0), subscriptionReads: AtomicUsize::new(0), subscriptionChecks: AtomicUsize::new(0), policyChecks: AtomicUsize::new(0), ignoreChecks: AtomicUsize::new(0), inventoryWrites: AtomicUsize::new(0), failInventoryAt: AtomicUsize::new(0), failFlush: Default::default(), batchFlushes: AtomicUsize::new(0), directoryListings: Default::default(), removeBeforeMetadata: Default::default(), deniedReads: Default::default(), deniedExists: Default::default(), deniedListings: Default::default() });
+        let host = Arc::new(CountingHost { inner: node.host.clone(), workspaceReads: AtomicUsize::new(0), subscriptionReads: AtomicUsize::new(0), subscriptionChecks: AtomicUsize::new(0), destination_inspections: AtomicUsize::new(0), policyChecks: AtomicUsize::new(0), ignoreChecks: AtomicUsize::new(0), inventoryWrites: AtomicUsize::new(0), failInventoryAt: AtomicUsize::new(0), failFlush: Default::default(), batchFlushes: AtomicUsize::new(0), directoryListings: Default::default(), removeBeforeMetadata: Default::default(), deniedReads: Default::default(), deniedExists: Default::default(), deniedListings: Default::default() });
         let journal = SyncOperationStore::new(host.clone(), SYNC);
         Self { host, _node: node, _journal: journal }
     }
@@ -654,13 +663,16 @@ async fn deferred_materialization_reuses_subscriptions_only_within_each_batch() 
     target.host.writeBytes("runtime/sync/workspace_inventory.json", &serde_json::to_vec(&state).unwrap()).unwrap();
     target.workspace().inventory().await.subscribe(&["workspaces/project".into()]).unwrap();
 
+    let mut inspection_counts = Vec::new();
     for (batch, roots) in [vec!["workspaces/project".into()], vec!["workspaces/later".into()]].into_iter().enumerate() {
         if batch == 1 { target.workspace().inventory().await.subscribe(&roots).unwrap(); }
         let reads = target.host.subscriptionReads.load(Ordering::SeqCst);
         let checks = target.host.subscriptionChecks.load(Ordering::SeqCst);
         target.host.directoryListings.lock().unwrap().clear();
         let checkpoints = target.host.inventoryWrites.load(Ordering::SeqCst);
+        let inspections = target.host.destination_inspections.load(Ordering::SeqCst);
         target.workspace().inventory().await.materializeDeferred().await.unwrap();
+        inspection_counts.push(target.host.destination_inspections.load(Ordering::SeqCst) - inspections);
         assert_eq!(target.host.inventoryWrites.load(Ordering::SeqCst) - checkpoints, if batch == 0 { 3 } else { 2 });
         assert_eq!(target.workspace().pendingFileCount(&roots).unwrap(), 0);
         assert_eq!(target.host.subscriptionReads.load(Ordering::SeqCst) - reads, 1);
@@ -671,6 +683,15 @@ async fn deferred_materialization_reuses_subscriptions_only_within_each_batch() 
         assert!(!target.host.directoryListings.lock().unwrap().iter().any(|path| path.starts_with("workspaces/unopened")));
         assert_eq!(target.workspace().downloadPending("workspaces/later/report.txt").unwrap(), batch == 0);
     }
+
+    // All remaining files are deferred by consent; the next refresh must not
+    // submit thousands of no-op destination inspections or alter the inventory.
+    let before = target.host.readBytes("runtime/sync/workspace_inventory.json").unwrap();
+    let inspections = target.host.destination_inspections.load(Ordering::SeqCst);
+    target.workspace().inventory().await.materializeDeferred().await.unwrap();
+    inspection_counts.push(target.host.destination_inspections.load(Ordering::SeqCst) - inspections);
+    assert_eq!(target.host.readBytes("runtime/sync/workspace_inventory.json").unwrap(), before);
+    assert_eq!(inspection_counts, [10, 1, 1]);
 }
 
 /// Inaccessible files and trees retain their observations while readable siblings keep syncing.
