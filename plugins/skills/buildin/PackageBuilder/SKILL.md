@@ -57,7 +57,7 @@ PackageBuilder/
 ## 创作步骤
 
 1. 阅读 `references/PLUGIN_CREATION_WORKFLOW.md`。调用 operit_editor 工具并传入 `{"args":"skill show PackageBuilder"}` 读取真实 Skill 目录，通过终端 host 信息和实际文件访问确定用户同意使用的 `<dev_root>`；不要写死平台目录，也不要把 VFS 地址直接当作终端或导入路径。
-2. 确定稳定的 package id，在 `<dev_root>/<package_id>/` 保存项目，把本 Skill 的 `types/` 完整复制到 `<dev_root>/types/`。继续开发时先核验原项目与源码，不根据已安装包名声称源码已找到。
+2. 确定稳定的 package id，在 `<dev_root>/<package_id>/` 保存项目，将本 Skill 的 `types/` 目录内容完整复制到 `<dev_root>/types/v201/`，确认其中直接包含 `index.d.ts` 和 `quickjs-runtime.d.ts`。继续开发时先核验原项目与源码，不根据已安装包名声称源码已找到。
 3. 使用当前类型定义，按上述 VFS 入口自行查阅已安装插件中实际存在的 manifest、入口与源码作为参考。脚本开发看 `references/SCRIPT_DEV_GUIDE.md`，ToolPkg 清单、资源和 UI 注册看 `references/TOOLPKG_FORMAT_GUIDE.md`。
 4. 使用 TypeScript 编写源码并输出 CommonJS JavaScript，保留 `.ts`、`tsconfig.json` 和最终产物。项目按 `../types/v201` 引用声明；在 `src/` 内直接引用声明时使用 `../../types/v201/index.d.ts`。
 5. 通过统一宿主接口实现插件功能。构建和打包前确认工具与路径可用。ToolPkg 归档根目录包含 manifest，成品放在源码目录之外，并包含二次开发源码。

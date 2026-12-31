@@ -48,7 +48,7 @@ ToolPkg API `2.0.0` 面向多平台开发，基本所有公共接口都通过统
 
 先阅读 [当前版本插件创作流程](./PLUGIN_CREATION_WORKFLOW.md)。向 `operit_editor` 传入 `{"args":"skill show PackageBuilder"}` 读取真实 Skill 目录，检查终端 host 与可写文件位置，确定 `<dev_root>`。所有平台都使用现有 host API；不固定到某个平台的下载目录。
 
-独立插件项目放在 `<dev_root>/<package_id>/`，将 Skill 的 `types/` 完整复制到 `<dev_root>/types/`。贡献 Operit 主项目时，脚本源码位于 `plugins/packages/buildin/` 或 `plugins/packages/external/`；不要把 Skill 内的示例副本当作应用已经安装的包。
+独立插件项目放在 `<dev_root>/<package_id>/`，将 Skill 的 `types/` 目录内容完整复制到 `<dev_root>/types/v201/`。贡献 Operit 主项目时，脚本源码位于 `plugins/packages/buildin/` 或 `plugins/packages/external/`；不要把 Skill 内的示例副本当作应用已经安装的包。
 
 ### 2.2. TypeScript 项目配置
 
@@ -66,7 +66,7 @@ ToolPkg API `2.0.0` 面向多平台开发，基本所有公共接口都通过统
 }
 ```
 
-`tsconfig.json` 示例适用于以下结构：`<dev_root>/types/` 与 `<dev_root>/<package_id>/src/`。ToolPkg 的 main、子包、UI 等编译入口按项目需要放在 `src/` 下，manifest 路径对应 `dist/` 中的产物。
+`tsconfig.json` 示例适用于以下结构：`<dev_root>/types/v201/` 与 `<dev_root>/<package_id>/src/`。ToolPkg 的 main、子包、UI 等编译入口按项目需要放在 `src/` 下，manifest 路径对应 `dist/` 中的产物。
 
 ```json
 {
@@ -353,15 +353,23 @@ METADATA
 
 ### 3.3. 使用内置工具 (Tools)
 
-平台提供了一个全局的 `Tools` 对象，它包含了所有与底层系统交互的API。这些API被分类到不同的命名空间下:
+从套件的 `types/index.d.ts` 查全局 `Tools`，再按下表打开同目录的声明。编辑器跳转到定义后，可从重载签名查看参数组合，从 JSDoc 查看调用条件，再沿返回类型查结果字段。`types/quickjs-runtime.d.ts` 描述脚本运行环境。运行时可用性还取决于宿主、权限和当前执行上下文。
 
--   `Tools.System`: 系统级操作，如 `sleep()`, `startApp()`, `stopApp()`。
--   `Tools.UI`: UI自动化操作，如 `getPageInfo()`, `pressKey()`, `swipe()`, `setText()`。
--   `Tools.Files`: 文件系统操作，如 `read()`, `write()`, `list()`。
--   `Tools.Network`: 网络请求，如 `httpGet()`, `httpPost()`。
--   `UINode`: 用于表示和操作UI元素的类。
+| 任务 | 入口 | 声明文件 |
+| --- | --- | --- |
+| 文件、VFS 和归档 | `Tools.Files.read`、`write`、`zip` | `files.d.ts`、`results.d.ts` |
+| HTTP、浏览器和文本 WebSocket | `Tools.Net.httpGet`、`browserNavigate`、`webSocket` | `network.d.ts` |
+| 系统、终端与界面自动化 | `Tools.System.terminal`、`Tools.UI`、`UINode` | `system.d.ts`、`ui.d.ts` |
+| 应用命令和环境变量 | `Tools.SoftwareSettings` | `software_settings.d.ts` |
+| 聊天、流式发送和定时消息 | `Tools.Chat` | `chat.d.ts` |
+| 模型、主题和工具来源 | `Tools.Models`、`Tools.Theme`、`Tools.Catalog` | `models.d.ts`、`theme.d.ts`、`catalog.d.ts` |
+| 语音合成、识别和媒体注册 | `Tools.Tts`、`Tools.Stt`、`Tools.Media` | `tts.d.ts`、`stt.d.ts`、`media.d.ts` |
+| 插件存储 | `Tools.Storage` | `storage.d.ts`、`storage.generated.d.ts` |
+| 指定设备、硬件和双向通道 | `Tools.device(nodeId)` 返回 `DeviceTools`，可用 `catalog()`、`call()`、`cancel()`、`Edge`、`Io`、`transport` | `index.d.ts`、`core.d.ts`、`edge.d.ts` |
 
-所有这些工具函数都是**异步**的，调用时必须使用 `await`。
+按签名决定何时 `await`。例如 `Tools.device(nodeId)` 同步创建视图，`await view.catalog()` 查询目标设备的可执行工具。API 2.0.1 的设备视图包含上表的命名空间，但不含 `UI`。远程调用失败时不会改在本机执行，文件路径和会话 ID 都属于目标设备。
+
+工具的返回值可沿 `ToolReturnType` 查找，运行时可用工具用 `getToolCatalog()` 查询。ToolPkg 注册、事件和 Compose 页面请看 [格式指南](./TOOLPKG_FORMAT_GUIDE.md) 第 3.2.5 节以及 `types/toolpkg.d.ts`、`types/compose-dsl.d.ts`。
 
 **示例：**
 ```typescript
@@ -463,7 +471,7 @@ console.log(context.toString());
 静态字段应显式使用 `getStatic` / `setStatic`，嵌套类应使用完整类名；
 不会通过捕获字段错误去猜测另一种成员调用方式。
 
-TypeScript 开发引用 `types/v201/index.d.ts` 获取 `Java`、`Kotlin` 的类型提示。
+TypeScript 开发引用开发目录中的 `types/v201/index.d.ts` 获取 `Java`、`Kotlin` 的类型提示。
 
 #### 3.4.7. 示例：suspend 调用（callback / Promise）
 
