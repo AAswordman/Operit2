@@ -80,20 +80,25 @@ class _DetachedChatWindowAppState extends State<DetachedChatWindowApp> {
     return OperitTheme(
       initialThemePreferenceSnapshot: widget.arguments.themePreferenceSnapshot,
       initialThemeIsReady: true,
+      detachedChat: _chatViewModel,
+      detachedReady: _ready,
+      detachedError: _error,
       hostInteractionHostsEnabled: false,
       unconfiguredChildEnabled: true,
-      child: Scaffold(
-        // Desktop windows do not need to reserve space for an on-screen
-        // keyboard; large macOS view insets would otherwise collapse chat to
-        // the app-bar height while the editor owns focus.
-        resizeToAvoidBottomInset: false,
-        appBar: AppBar(
-          leading: const SizedBox.shrink(),
-          leadingWidth: 48,
-          titleSpacing: 8,
-          title: Text(widget.arguments.title),
+      child: Builder(
+        builder: (_) => Scaffold(
+          // Desktop windows do not need to reserve space for an on-screen
+          // keyboard; large macOS view insets would otherwise collapse chat to
+          // the app-bar height while the editor owns focus.
+          resizeToAvoidBottomInset: false,
+          appBar: AppBar(
+            leading: const SizedBox.shrink(),
+            leadingWidth: 48,
+            titleSpacing: 8,
+            title: Text(widget.arguments.title),
+          ),
+          body: SizedBox.expand(child: _body()),
         ),
-        body: SizedBox.expand(child: _body()),
       ),
     );
   }

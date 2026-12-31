@@ -1,187 +1,117 @@
-import 'package:flutter/material.dart';
+import 'dart:io';
+import 'package:flutter/material.dart' as md;
+import 'package:flutter/widgets.dart';
 import 'package:flutter_miuix/miuix.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:operit2/l10n/AppLocalization.dart';
-import 'package:operit2/ui/common/OperitPopupAnimation.dart';
-import 'package:operit2/ui/common/components/M3LoadingIndicator.dart';
-import 'package:operit2/ui/features/settings/components/SettingsCategoryList.dart';
-import 'package:operit2/ui/features/settings/components/SettingsSatinControls.dart';
-import 'package:operit2/ui/main/components/CollapsedDrawerContent.dart';
-import 'package:operit2/ui/main/components/NavigationDrawerAppearance.dart';
+import 'package:operit2/ui/miuix/frontend.dart';
+import 'package:operit2/ui/theme/OperitTheme.dart';
 import 'package:operit_ui/operit_ui.dart';
 
-Widget _app(Widget child) => ThemeRenderRoot(
-  themePreferenceSnapshot: ThemePreferenceSnapshot.fromJson({
-    ...ThemePreferenceDefaults.snapshot.toJson(),
-    'uiEngine': 'miuix',
-  }),
-  lightColorScheme: const ColorScheme.light(),
-  darkColorScheme: const ColorScheme.dark(),
-  fontFamily: 'Ahem',
-  fontFamilyFallback: const [],
-  themeMode: ThemeMode.light,
-  locale: const Locale('zh'),
-  localizationsDelegates: AppLocalizations.localizationsDelegates,
-  supportedLocales: AppLocalizations.supportedLocales,
-  builder: (_, child) => child!,
-  home: MiuixScaffold(
-    content: (_) => Center(child: SizedBox(width: 340, child: child)),
-  ),
-);
+const _forbidden = <Type>{
+  md.MaterialApp,
+  md.Material,
+  md.Scaffold,
+  md.ScaffoldMessenger,
+  md.Theme,
+  md.AnimatedTheme,
+  md.TextField,
+  md.TextFormField,
+  md.InputDecorator,
+  md.InkWell,
+  md.InkResponse,
+  md.IconButton,
+  md.AlertDialog,
+  md.Dialog,
+  md.AppBar,
+  md.FilledButton,
+  md.TextButton,
+  md.Switch,
+  md.ListTile,
+  md.CircularProgressIndicator,
+  md.Tooltip,
+  md.Card,
+  md.SnackBar,
+  md.BottomSheet,
+  md.NavigationBar,
+  md.PopupMenuItem,
+};
+
+void checkNoMaterialTree(WidgetTester tester) {
+  for (final type in _forbidden) {
+    expect(
+      find.byType(type, skipOffstage: false),
+      findsNothing,
+      reason: 'Miuix tree contains forbidden component $type',
+    );
+  }
+  expect(tester.takeException(), isNull);
+}
 
 void main() {
-  testWidgets(
-    'Miuix settings group opens a category from a phone width panel',
-    (tester) async {
-      var opened = false;
-      await tester.pumpWidget(
-        _app(
-          SettingsCategoryList(
-            selectedCategory: null,
-            onCategorySelected: (_) => opened = true,
-          ),
-        ),
+  test('Miuix source has no application Material imports', () {
+    for (final file
+        in Directory('lib/ui/miuix')
+            .listSync(recursive: true)
+            .whereType<File>()
+            .where((file) => file.path.endsWith('.dart'))) {
+      final source = file.readAsStringSync();
+      expect(
+        RegExp(
+          r'''(?:import|export)\s+['"]package:flutter/material.dart''',
+        ).hasMatch(source),
+        isFalse,
+        reason: file.path,
       );
-      await tester.pumpAndSettle();
-      expect(find.byType(MaterialApp), findsNothing);
-      await tester.tap(find.byType(SettingsCategoryTile).first);
-      await tester.pumpAndSettle();
-      expect(opened, isTrue);
-    },
-  );
+    }
+  });
 
-  testWidgets(
-    'settings toggle and slider callbacks reach the owner exactly once',
-    (tester) async {
-      var changes = 0;
-      var commits = 0;
-      double? latest;
-      await tester.pumpWidget(
-        _app(
-          SatinSectionCard(
-            title: 'test',
-            children: [
-              SatinSwitchTile(
-                icon: Icons.home,
-                title: 'switch',
-                value: false,
-                onChanged: (value) {
-                  expect(value, isTrue);
-                  changes++;
-                },
-              ),
-              SizedBox(
-                height: 40,
-                child: SatinScrubCapsule(
-                  icon: Icons.tune,
-                  label: 'Size',
-                  valueText: '50%',
-                  value: .5,
-                  min: 0,
-                  max: 1,
-                  isActiveValue: false,
-                  onChanged: (v) => latest = v,
-                  onChangeEnd: (v) {
-                    expect(v, latest);
-                    commits++;
-                  },
-                ),
-              ),
-            ],
-          ),
-        ),
-      );
-      await tester.tap(find.byType(MiuixSwitch));
-      await tester.pumpAndSettle();
-      expect(changes, 1);
-      await tester.drag(find.byType(MiuixSlider), const Offset(58, 0));
-      await tester.pumpAndSettle();
-      expect(latest, greaterThan(.5));
-      expect(commits, 1);
-    },
-  );
-
-  testWidgets('drawer input and busy indicator use the Miuix implementations', (
+  testWidgets('Miuix root does not mount its supplied Material child', (
     tester,
   ) async {
-    final controller = TextEditingController();
-    addTearDown(controller.dispose);
+    var suppliedChildBuilt = false;
+    final snapshot = ThemePreferenceSnapshot.fromJson({
+      ...ThemePreferenceDefaults.snapshot.toJson(),
+      'uiEngine': 'miuix',
+    });
     await tester.pumpWidget(
-      _app(
-        Column(
-          children: [
-            ConversationSearchField(
-              controller: controller,
-              appearance: const NavigationDrawerAppearance(
-                containerColor: Colors.white,
-                titleColor: Colors.black,
-                statusAvailableColor: Colors.blue,
-                itemColor: Colors.black,
-                buttonContainerColor: Colors.grey,
-                selectedContainerColor: Colors.blue,
-                selectedContentColor: Colors.white,
-                dividerColor: Colors.grey,
-                transparentSurfaceEnabled: false,
-              ),
-            ),
-            const M3LoadingIndicator(size: 20),
-          ],
+      OperitTheme(
+        initialThemePreferenceSnapshot: snapshot,
+        initialThemeIsReady: true,
+        unconfiguredChildEnabled: true,
+        child: Builder(
+          builder: (_) {
+            suppliedChildBuilt = true;
+            return const md.Scaffold();
+          },
         ),
       ),
     );
-    expect(find.byType(MiuixTextField), findsOneWidget);
-    expect(find.byType(MiuixCircularProgressIndicator), findsOneWidget);
-    await tester.enterText(find.byType(EditableText), 'query');
-    expect(controller.text, 'query');
-    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
+    expect(suppliedChildBuilt, isFalse);
+    expect(find.byType(MiuixTheme), findsOneWidget);
+    checkNoMaterialTree(tester);
   });
 
-  testWidgets(
-    'Miuix popup selects an entry and settings modal avoids keyboard',
-    (tester) async {
-      int? result;
-      await tester.pumpWidget(
-        _app(
-          OperitPopupMenuButton<int>(
-            onSelected: (v) => result = v,
-            itemBuilder: (_) => const [
-              PopupMenuItem(value: 1, child: Text('item')),
-            ],
-            child: const Text('menu'),
-          ),
-        ),
-      );
-      await tester.tap(find.text('menu'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('item'));
-      await tester.pumpAndSettle();
-      expect(result, 1);
-      showSatinModalDialog<void>(
-        context: tester.element(find.text('menu')),
-        builder: (context) => SatinModalShell(
-          width: 280,
-          height: 160,
-          child: Center(
-            child: SatinModalActionButton(
-              label: 'done',
-              primary: true,
-              onPressed: () => Navigator.pop(context),
-            ),
-          ),
-        ),
-      );
-      await tester.pumpAndSettle();
-      final initial = tester.getCenter(find.byType(MiuixButton));
-      tester.view.viewInsets = const FakeViewPadding(bottom: 200);
-      addTearDown(tester.view.resetViewInsets);
-      await tester.pumpAndSettle();
-      expect(
-        tester.getCenter(find.byType(MiuixButton)).dy,
-        lessThan(initial.dy),
-      );
-      await tester.tap(find.byType(MiuixButton));
-      await tester.pumpAndSettle();
-      expect(find.byType(SatinModalShell), findsNothing);
-    },
-  );
+  testWidgets('Miuix loading root is a WidgetsApp tree', (tester) async {
+    await tester.pumpWidget(
+      const MiuixFrontend(
+        mode: 'system',
+        fontScale: 1,
+        ready: false,
+        status: 'Loading',
+        retry: _noop,
+        saveMode: _saveMode,
+        saveScale: _saveScale,
+        switchToMaterial: _noop,
+      ),
+    );
+    await tester.pump();
+    expect(find.byType(WidgetsApp), findsOneWidget);
+    expect(find.byType(MiuixTheme), findsOneWidget);
+    checkNoMaterialTree(tester);
+  });
 }
+
+Future<void> _noop() async {}
+Future<void> _saveMode(String _) async {}
+Future<void> _saveScale(double _) async {}

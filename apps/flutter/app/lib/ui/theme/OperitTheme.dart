@@ -33,6 +33,8 @@ import 'ThemeCircularRevealHost.dart';
 import 'ThemeColorPresets.dart';
 import 'ThemeVideoAssetLoader.dart';
 import '../common/components/M3LoadingIndicator.dart';
+import '../miuix/frontend.dart';
+import '../features/chat/viewmodel/ChatViewModel.dart';
 
 class OperitTheme extends StatefulWidget {
   /// Creates one themed Flutter application root.
@@ -45,8 +47,16 @@ class OperitTheme extends StatefulWidget {
     required this.initialThemeIsReady,
     this.hostInteractionHostsEnabled = true,
     this.unconfiguredChildEnabled = false,
+    this.frontendKey,
+    this.detachedChat,
+    this.detachedReady = false,
+    this.detachedError,
   });
 
+  final Key? frontendKey;
+  final ChatViewModel? detachedChat;
+  final bool detachedReady;
+  final Object? detachedError;
   final Widget child;
   final ThemePreferenceSnapshot initialThemePreferenceSnapshot;
   final ThemeMode? initialThemeMode;
@@ -376,6 +386,67 @@ class _OperitThemeState extends State<OperitTheme> {
         ? _controller.themeMode
         : widget.initialThemeMode ??
               widget.initialThemePreferenceSnapshot.themeMode;
+    // Choose before constructing any navigation, overlay or window hosts.
+    // The Material child is intentionally inaccessible to the Miuix frontend.
+    final appearance = _controller.themePreferenceSnapshot;
+    final miuix = appearance.usesMiuixEngine;
+    if (miuix ||
+        (runtimeConfigured &&
+            !_controller.hasLoadedTheme &&
+            !widget.initialThemeIsReady &&
+            !_preserveUnconfiguredChild)) {
+      final error =
+          _runtimeStartupError ??
+          _controller.themeLoadError ??
+          widget.detachedError;
+      if (!miuix && error == null) {
+        // Do not mount the default engine while the saved choice is unknown.
+        return Directionality(
+          textDirection: TextDirection.ltr,
+          child: ColoredBox(
+            color: themeMode == ThemeMode.dark
+                ? const Color(0xff141414)
+                : const Color(0xfff7f7f7),
+            child: Center(
+              child: Text(
+                _runtimeStartupMessage,
+                style: TextStyle(
+                  fontSize: 16,
+                  color: themeMode == ThemeMode.dark
+                      ? const Color(0xffeeeeee)
+                      : const Color(0xff333333),
+                ),
+              ),
+            ),
+          ),
+        );
+      }
+      if (miuix) {
+        return MiuixFrontend(
+          key: widget.frontendKey,
+          locale: UserPreferencesManager.appLanguage.value.locale,
+          mode: appearance.themeMode.name,
+          fontScale: appearance.fontScale,
+          fontFamily: _fontFamily(appearance),
+          fallback: _fontFamilyFallback(appearance),
+          ready:
+              activeThemeReady &&
+              (widget.detachedChat == null || widget.detachedReady),
+          status: _runtimeStartupMessage,
+          error: error,
+          retry: _runtimeStartupError != null
+              ? _startRuntimeUi
+              : _controller.reloadTheme,
+          saveMode: (mode) =>
+              _controller.setThemeMode(ThemeMode.values.byName(mode)),
+          saveScale: (scale) => _controller.saveThemeSettings(fontScale: scale),
+          switchToMaterial: () => _controller.saveThemeSettings(
+            uiEngine: ThemePreferenceDefaults.UI_ENGINE_MATERIAL,
+          ),
+          detachedChat: widget.detachedChat,
+        );
+      }
+    }
     return _OperitThemeScope(
       controller: _controller,
       child: DesktopWindowChrome(
@@ -401,7 +472,7 @@ class _OperitThemeState extends State<OperitTheme> {
                     child: ThemeAssetScope(
                       resolver: _themeAssets,
                       diagnostics: _assetDiagnostics,
-                      child: _OperitAppRoot(
+                      child: _OperitMaterialApp(
                         themeMode: themeMode,
                         themePreferenceSnapshot:
                             _controller.themePreferenceSnapshot,
@@ -470,8 +541,8 @@ class _OperitThemeState extends State<OperitTheme> {
   }
 }
 
-class _OperitAppRoot extends StatelessWidget {
-  const _OperitAppRoot({
+class _OperitMaterialApp extends StatelessWidget {
+  const _OperitMaterialApp({
     required this.themeMode,
     required this.themePreferenceSnapshot,
     required this.hostInteractionHostsEnabled,
@@ -1364,23 +1435,6 @@ class _OperitThemePreviewState extends State<OperitThemePreview> {
           ThemeMode.dark => Brightness.dark,
           ThemeMode.system => MediaQuery.platformBrightnessOf(context),
         };
-        final scheme = operitColorScheme(brightness, snapshot);
-        final fontFamily = _fontFamily(snapshot);
-        final fontFamilyFallback = _fontFamilyFallback(snapshot);
-        final useMiuix = snapshot.usesMiuixEngine;
-        final previewTheme = useMiuix
-            ? buildOperitMiuixCompatibilityThemeData(
-                scheme,
-                snapshot,
-                fontFamily: fontFamily,
-                fontFamilyFallback: fontFamilyFallback,
-              )
-            : buildOperitThemeData(
-                scheme,
-                snapshot,
-                fontFamily: fontFamily,
-                fontFamilyFallback: fontFamilyFallback,
-              );
         return _OperitThemeScope(
           controller: _controller,
           child: ThemeAssetScope(
@@ -1391,35 +1445,23 @@ class _OperitThemePreviewState extends State<OperitThemePreview> {
             },
             diagnostics: _assetDiagnostics,
             child: Theme(
-              data: previewTheme,
+              data: buildOperitThemeData(
+                operitColorScheme(brightness, snapshot),
+                snapshot,
+                fontFamily: _fontFamily(snapshot),
+                fontFamilyFallback: _fontFamilyFallback(snapshot),
+              ),
               child: Builder(
-                builder: (context) {
-                  Widget content = ThemeAssetNoticeHost(
-                    diagnostics: _assetDiagnostics,
-                    inline: true,
-                    child: DefaultTextStyle(
-                      style: Theme.of(context).textTheme.bodyMedium!,
-                      child: IgnorePointer(
-                        child: ExcludeFocus(child: widget.child),
-                      ),
+                builder: (context) => ThemeAssetNoticeHost(
+                  diagnostics: _assetDiagnostics,
+                  inline: true,
+                  child: DefaultTextStyle(
+                    style: Theme.of(context).textTheme.bodyMedium!,
+                    child: IgnorePointer(
+                      child: ExcludeFocus(child: widget.child),
                     ),
-                  );
-                  if (useMiuix) {
-                    content = OperitMiuixTheme(
-                      colorScheme: scheme,
-                      themePreferenceSnapshot: snapshot,
-                      fontFamily: fontFamily,
-                      fontFamilyFallback: fontFamilyFallback,
-                      child: content,
-                    );
-                  }
-                  return ThemeUiEngineScope(
-                    engine: useMiuix
-                        ? OperitUiEngine.miuix
-                        : OperitUiEngine.material,
-                    child: content,
-                  );
-                },
+                  ),
+                ),
               ),
             ),
           ),
