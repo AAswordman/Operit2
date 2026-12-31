@@ -1111,7 +1111,12 @@ impl OperitApplication {
 
     /// Clears disposable files only and refreshes the storage overview.
     pub fn clearFileCache(&self) -> impl std::future::Future<Output = Result<StorageUsage, String>> + 'static {
-        StorageAction::Clear.run(&self.hostManager, self.storageScan.clone())
+        StorageAction::ClearCache.run(&self.hostManager, self.storageScan.clone())
+    }
+
+    /// Apply the startup staging policy on demand and return a fresh usage report.
+    pub fn clearExpiredStaging(&self) -> impl std::future::Future<Output = Result<StorageUsage, String>> + 'static {
+        StorageAction::ClearStaging.run(&self.hostManager, self.storageScan.clone())
     }
 
     /// Returns the persistent, capacity-managed temporary file directory.

@@ -23,47 +23,39 @@ class StorageUsagePage extends StatefulWidget {
 }
 
 class _StorageUsagePageState extends State<StorageUsagePage> {
-  late Future<StorageUsage> _usage;
-
-  /// Starts exactly one initial scan.
-  @override
-  void initState() {
-    super.initState();
-    _usage = widget.clients.application.storageUsage();
-  }
+  late Future<StorageUsage> _usage = widget.clients.application.storageUsage();
 
   /// Replaces the report with a fresh scan after any change.
-  void _refresh() {
+  void _refresh([Future<StorageUsage>? report]) {
     setState(() {
-      _usage = widget.clients.application.storageUsage();
+      _usage = report ?? widget.clients.application.storageUsage();
     });
   }
 
-  /// Confirms removal of temporary files only.
-  Future<void> _clear() async {
-    final l = context.l10n;
+  /// Confirm the selected cleanup and display its refreshed report.
+  Future<void> _clear(
+    String title,
+    String detail,
+    Future<StorageUsage> Function() run,
+  ) async {
     final ok = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        title: Text(l.storageCacheClear),
-        content: Text(l.storageCacheConfirm),
+        title: Text(title),
+        content: Text(detail),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context),
-            child: Text(l.cancel),
+            child: Text(context.l10n.cancel),
           ),
           FilledButton(
             onPressed: () => Navigator.pop(context, true),
-            child: Text(l.storageCacheClear),
+            child: Text(title),
           ),
         ],
       ),
     );
-    if (ok == true && mounted) {
-      setState(() {
-        _usage = widget.clients.application.clearFileCache();
-      });
-    }
+    if (ok == true && mounted) _refresh(run());
   }
 
   /// Lets users choose a common size or enter an exact budget.
@@ -73,9 +65,7 @@ class _StorageUsagePageState extends State<StorageUsagePage> {
       builder: (_) => _LimitDialog(current),
     );
     if (mounted && value != null && value != current) {
-      setState(() {
-        _usage = widget.clients.application.setFileCacheLimit(limitMiB: value);
-      });
+      _refresh(widget.clients.application.setFileCacheLimit(limitMiB: value));
     }
   }
 
@@ -134,6 +124,7 @@ class _StorageUsagePageState extends State<StorageUsagePage> {
     final l = context.l10n;
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
+    final app = widget.clients.application;
     final groups = report.categories.where((g) => g.bytes > 0).toList();
     final total = groups.fold<int>(0, (bytes, g) => bytes + g.bytes);
     final cached =
@@ -185,44 +176,43 @@ class _StorageUsagePageState extends State<StorageUsagePage> {
               ],
             ),
             SatinSectionCard(
-              title: l.storageCache,
+              title: l.storageCleanup,
               icon: Icons.cleaning_services_outlined,
               children: [
-                Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        _size(cached),
-                        style: theme.textTheme.titleLarge,
-                      ),
-                    ),
-                    FilledButton.tonal(
-                      onPressed: cached == 0 ? null : _clear,
-                      child: Text(l.storageCacheClear),
-                    ),
-                  ],
-                ),
-                const Divider(),
                 ListTile(
                   contentPadding: EdgeInsets.zero,
-                  dense: true,
-                  onTap: () => _editLimit(report.limitMiB),
-                  title: Text(l.storageCacheLimit),
-                  trailing: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        _size(report.limitMiB * 1048576),
-                        style: TextStyle(color: colors.primary),
-                      ),
-                      const Icon(Icons.chevron_right_rounded),
-                    ],
+                  title: Text(l.storageCache),
+                  subtitle: Text(_size(cached)),
+                  trailing: FilledButton.tonal(
+                    onPressed: cached == 0
+                        ? null
+                        : () => _clear(
+                            l.storageCacheClear,
+                            l.storageCacheConfirm,
+                            app.clearFileCache,
+                          ),
+                    child: Text(l.storageCacheClear),
                   ),
                 ),
-                Text(
-                  l.storageCacheHint,
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: colors.onSurfaceVariant,
+                SatinActionTile(
+                  icon: Icons.tune_rounded,
+                  title: l.storageCacheLimit,
+                  subtitle: l.storageCacheHint,
+                  trailing: Text(
+                    _size(report.limitMiB * 1048576),
+                    style: TextStyle(color: colors.primary),
+                  ),
+                  onTap: () => _editLimit(report.limitMiB),
+                ),
+                const Divider(),
+                SatinActionTile(
+                  icon: Icons.auto_delete_outlined,
+                  title: l.storageStagingClear,
+                  subtitle: l.storageStagingHint,
+                  onTap: () => _clear(
+                    l.storageStagingClear,
+                    l.storageStagingHint,
+                    app.clearExpiredStaging,
                   ),
                 ),
               ],

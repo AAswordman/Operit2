@@ -489,6 +489,10 @@ fn workspace_file_actions(root: std::path::PathBuf) -> std::pin::Pin<Box<dyn std
         assert!(categories.iter().any(|group| group["kind"] == "workspaces"));
         assert_eq!(report!("setFileCacheLimit", json!({"limitMiB": 1}))["limitMiB"], 1);
         assert!(saved.exists(), "resizing must preserve current downloads");
+        let orphan = "runtime/.record.3d75c4a5-2e81-4d0a-8f85-11ee23df1e79.partial";
+        storage.writeSyncedFile(orphan, b"partial", Some(1_000_000)).unwrap();
+        assert_eq!(report!("clearExpiredStaging", json!({}))["limitMiB"], 1);
+        assert!(!storage.exists(orphan).unwrap() && saved.exists());
         assert_eq!(report!("clearFileCache", json!({}))["limitMiB"], 1);
         assert!(!saved.exists());
         assert_eq!(std::fs::read(remote_project.join("release.apk")).unwrap(), sample);

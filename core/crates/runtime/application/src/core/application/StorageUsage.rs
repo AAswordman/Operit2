@@ -58,7 +58,8 @@ pub struct StorageItem {
 pub(super) enum StorageAction {
     Inspect,
     Resize(i64),
-    Clear,
+    ClearCache,
+    ClearStaging,
 }
 
 impl StorageAction {
@@ -75,22 +76,16 @@ impl StorageAction {
             let generation = monitor.generation.fetch_add(1, Ordering::Relaxed) + 1;
             monitor.progress.set_value(StorageScanProgress::default());
             let (send, receive) = tokio::sync::oneshot::channel();
-            scheduler
-                .ok_or("Missing storage task scheduler")?
-                .scheduleHostRuntimeBlockingAsyncTask(
-                    "storage-usage",
-                    Box::new(move || {
-                        Box::pin(async move {
-                            let result = self.collect(storage, |progress| {
-                                if monitor.generation.load(Ordering::Relaxed) == generation {
-                                    monitor.progress.set_value(progress);
-                                }
-                            });
-                            let _ = send.send(result);
-                        })
-                    }),
-                )
-                .map_err(|e| e.message)?;
+            let scan: operit_host_api::HostRuntimeAsyncTask = Box::new(move || Box::pin(async move {
+                let result = self.collect(storage, |progress| {
+                    if monitor.generation.load(Ordering::Relaxed) == generation {
+                        monitor.progress.set_value(progress);
+                    }
+                });
+                let _ = send.send(result);
+            }));
+            scheduler.ok_or("Missing storage task scheduler")?
+                .scheduleHostRuntimeBlockingAsyncTask("storage-usage", scan).map_err(|e| e.message)?;
             receive.await.map_err(|e| e.to_string())?
         }
     }
@@ -105,7 +100,8 @@ impl StorageAction {
         match self {
             Self::Inspect => {}
             Self::Resize(limit) => pool.setLimitMiB(limit)?,
-            Self::Clear => pool.clear()?,
+            Self::ClearCache => pool.clear()?,
+            Self::ClearStaging => operit_vfs::StorageCleanup::cleanupStaging(storage.as_ref()).map_err(|e| e.message)?,
         }
         let mut groups = BTreeMap::new();
         let (mut count, mut bytes) = (0i64, 0i64);
@@ -139,9 +135,7 @@ impl StorageAction {
                     path: entry.path,
                     bytes: entry.size,
                 });
-                group
-                    .largest
-                    .sort_by(|a, b| b.bytes.cmp(&a.bytes).then(a.path.cmp(&b.path)));
+                group.largest.sort_by(|a, b| b.bytes.cmp(&a.bytes).then(a.path.cmp(&b.path)));
                 group.largest.truncate(5);
             }
         })?;
