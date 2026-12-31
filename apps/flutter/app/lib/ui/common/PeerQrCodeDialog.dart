@@ -15,8 +15,6 @@ import 'components/OperitDialog.dart';
 import 'PairingErrorText.dart';
 import './components/M3LoadingIndicator.dart';
 
-import 'package:operit_ui/operit_ui.dart' show showOperitDialog;
-
 enum PeerQrMode { scan, show }
 
 /// Returns a validated, explicitly confirmed code. Pairing remains owned by the caller.
@@ -26,7 +24,7 @@ Future<String?> showPeerQrCodeDialog(
   PeerQrMode mode = PeerQrMode.scan,
   String? onlyNodeId,
   ValueChanged<generated.PairedPeer>? onIcePaired,
-}) => showOperitDialog<String>(
+}) => showDialog<String>(
   context: context,
   builder: (_) => PeerQrCodeDialog(
     clients: clients,

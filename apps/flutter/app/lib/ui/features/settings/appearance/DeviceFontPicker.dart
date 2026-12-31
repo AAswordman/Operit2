@@ -7,8 +7,6 @@ import '../../../common/components/OperitDialog.dart';
 import '../../../theme/DeviceFontService.dart';
 import '../../../common/components/M3LoadingIndicator.dart';
 
-import 'package:operit_ui/operit_ui.dart' show showOperitDialog;
-
 /// Opens device font access from a user gesture, including browser permission requests.
 Future<PreparedDeviceFont?> showDeviceFontPicker(
   BuildContext context, {
@@ -19,7 +17,7 @@ Future<PreparedDeviceFont?> showDeviceFontPicker(
   final catalog = fonts.listFamilies();
   catalog
       .ignore(); // The route subscribes on its first frame; errors remain on this future.
-  return showOperitDialog<PreparedDeviceFont>(
+  return showDialog<PreparedDeviceFont>(
     context: context,
     builder: (context) => DeviceFontPicker(
       service: fonts,
@@ -178,7 +176,9 @@ class _DeviceFontPickerState extends State<DeviceFontPicker> {
                             ? const SizedBox(
                                 width: 18,
                                 height: 18,
-                                child: M3LoadingIndicator(strokeWidth: 2),
+                                child: M3LoadingIndicator(
+                                  strokeWidth: 2,
+                                ),
                               )
                             : _selected?.name == name
                             ? const Icon(Icons.check)

@@ -14,8 +14,6 @@ import '../../common/components/OperitDialog.dart';
 import '../../features/settings/components/SettingsSatinControls.dart';
 import '../../features/chat/components/workspace/WorkspaceOverviewModels.dart';
 
-import 'package:operit_ui/operit_ui.dart' show showOperitDialog;
-
 enum ConversationAction {
   searchMessages,
   viewFavorites,
@@ -162,7 +160,7 @@ class _WorkspaceSettingsDialogState extends State<WorkspaceSettingsDialog> {
 
   /// Confirms detachment and protects unsaved edits in the selected workspace.
   Future<void> _removeFolder(core_proxy.WorkspaceFolder folder) async {
-    await showOperitDialog<void>(
+    await showDialog<void>(
       context: context,
       barrierDismissible: false,
       builder: (context) => WorkspaceUnbindDialog(
@@ -251,10 +249,7 @@ class _WorkspaceSettingsDialogState extends State<WorkspaceSettingsDialog> {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   if (_error case final message?)
-                    Text(
-                      message,
-                      style: TextStyle(color: theme.colorScheme.error),
-                    ),
+                    Text(message, style: TextStyle(color: theme.colorScheme.error)),
                   if (folders.isEmpty)
                     Text(l10n.uiWorkspaceHomeContentChildren3),
                   for (final (index, folder) in folders.indexed) ...[

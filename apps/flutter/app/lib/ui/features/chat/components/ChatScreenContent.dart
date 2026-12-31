@@ -3,8 +3,7 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
-import 'package:operit_ui/operit_ui.dart'
-    show ThemePreferenceDefaults, showOperitDialog;
+import 'package:operit_ui/operit_ui.dart' show ThemePreferenceDefaults;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
@@ -406,9 +405,7 @@ class ChatScreenContent extends StatelessWidget {
                             ),
                           ),
                         ),
-                      if (onCancelSyncSend != null &&
-                          showInput &&
-                          !isMultiSelectMode)
+                      if (onCancelSyncSend != null && showInput && !isMultiSelectMode)
                         Semantics(
                           liveRegion: true,
                           child: Row(
@@ -417,20 +414,15 @@ class ChatScreenContent extends StatelessWidget {
                               Flexible(
                                 child: Text(
                                   context.l10n.chatSendAfterSync,
-                                  style: ChatActivityRowStyle.textStyle(context)
-                                      .copyWith(
-                                        color: Theme.of(
-                                          context,
-                                        ).colorScheme.onSurfaceVariant,
-                                      ),
+                                  style: ChatActivityRowStyle.textStyle(context).copyWith(
+                                    color: Theme.of(context).colorScheme.onSurfaceVariant,
+                                  ),
                                 ),
                               ),
                               TextButton(
                                 onPressed: onCancelSyncSend,
                                 style: TextButton.styleFrom(
-                                  textStyle: ChatActivityRowStyle.textStyle(
-                                    context,
-                                  ),
+                                  textStyle: ChatActivityRowStyle.textStyle(context),
                                   visualDensity: VisualDensity.compact,
                                 ),
                                 child: Text(context.l10n.cancel),
@@ -610,10 +602,7 @@ class ChatScreenContent extends StatelessWidget {
   }
 
   /// Only retry and failure transitions affect the transcript, not tool progress.
-  Widget _buildChatAreaWithStatus([
-    ChatTranscriptWindow? window,
-    bool preview = false,
-  ]) {
+  Widget _buildChatAreaWithStatus([ChatTranscriptWindow? window, bool preview = false]) {
     return ValueListenableSelector<
       core_proxy.InputProcessingState,
       core_proxy.InputProcessingState?
@@ -623,15 +612,13 @@ class ChatScreenContent extends StatelessWidget {
         'Retrying' || 'Error' => state,
         _ => null,
       },
-      builder: (context, status) =>
-          _buildChatArea(context, status, window, preview),
+      builder: (context, status) => _buildChatArea(context, status, window, preview),
     );
   }
 
   /// Builds the scrollable chat area with message-level actions.
   Widget _buildChatArea(
-    BuildContext context,
-    core_proxy.InputProcessingState? status, [
+    BuildContext context, core_proxy.InputProcessingState? status, [
     ChatTranscriptWindow? window,
     bool preview = false,
   ]) {
@@ -794,7 +781,7 @@ class ChatScreenContent extends StatelessWidget {
   /// Confirms deletion of the selected messages.
   Future<void> _confirmDeleteSelected(BuildContext context) async {
     final l10n = context.l10n;
-    final confirmed = await showOperitDialog<bool>(
+    final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) {
         return AlertDialog(
@@ -823,7 +810,7 @@ class ChatScreenContent extends StatelessWidget {
   /// Generates and previews a share image for the selected messages.
   Future<void> _generateShareImage(BuildContext context) async {
     final l10n = context.l10n;
-    showOperitDialog<void>(
+    showDialog<void>(
       context: context,
       barrierDismissible: false,
       builder: (context) {
@@ -853,7 +840,7 @@ class ChatScreenContent extends StatelessWidget {
         return;
       }
       Navigator.of(context).pop();
-      showOperitDialog<void>(
+      showDialog<void>(
         context: context,
         builder: (context) {
           return ChatShareImagePreviewDialog(

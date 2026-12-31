@@ -4,7 +4,6 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
-import 'package:operit_ui/operit_ui.dart' show operitDialogRoute;
 import '../../l10n/generated/app_localizations.dart';
 
 typedef _Json = Map<String, dynamic>;
@@ -15,7 +14,7 @@ class RuntimeInputDialog extends StatefulWidget {
   final Map<String, dynamic> requestData;
   static final anchor = GlobalKey();
 
-  static final _dialogs = <String, RawDialogRoute<_Json>>{};
+  static final _dialogs = <String, DialogRoute<_Json>>{};
 
   /// Removes the specific route even if another request is on top of it.
   static void dismiss(String requestId) {
@@ -38,8 +37,7 @@ class RuntimeInputDialog extends StatefulWidget {
     final context = anchor.currentContext;
     if (context == null) return {'action': 'cancel'};
     final navigator = Navigator.of(context, rootNavigator: true);
-    final route = operitDialogRoute<_Json>(
-      navigator: navigator,
+    final route = DialogRoute<_Json>(
       context: context,
       barrierDismissible: false,
       builder: (_) => RuntimeInputDialog._(data),

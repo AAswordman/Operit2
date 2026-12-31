@@ -5,9 +5,7 @@ import 'dart:ui';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
-import 'package:flutter_miuix/miuix.dart';
-import 'package:operit_ui/operit_ui.dart'
-    show OperitFontWeight, OperitUiMotionSpec, ThemeUiEngineScope;
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../../core/host/AppToastController.dart';
 import 'package:operit2/l10n/AppLocalization.dart';
@@ -39,13 +37,6 @@ class _AppToastHostState extends State<AppToastHost> {
   final List<_NoticeEntry> _entries = <_NoticeEntry>[];
   final Map<int, Timer> _exitTimers = <int, Timer>{};
   bool _syncScheduled = false;
-  OperitUiMotionSpec _motion = OperitUiMotionSpec.material;
-
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    _motion = ThemeUiEngineScope.motionOf(context);
-  }
 
   /// Starts mirroring the process-wide notice stack.
   @override
@@ -92,7 +83,7 @@ class _AppToastHostState extends State<AppToastHost> {
       if (!currentIds.contains(entry.notice.id) && !entry.leaving) {
         entry.leaving = true;
         _exitTimers[entry.notice.id] = Timer(
-          _motion.toastExitDuration,
+          const Duration(milliseconds: 240),
           () => _drop(entry.notice.id),
         );
       }
@@ -261,7 +252,6 @@ class _MacNoticeTileState extends State<_MacNoticeTile> {
   @override
   Widget build(BuildContext context) {
     final visible = _entered && !widget.leaving;
-    final motion = ThemeUiEngineScope.motionOf(context);
     return MouseRegion(
       onEnter: (_) {
         _hovered = true;
@@ -272,28 +262,19 @@ class _MacNoticeTileState extends State<_MacNoticeTile> {
         _updateLifetime();
       },
       child: AnimatedSlide(
-        offset: visible ? Offset.zero : Offset(motion.toastSlideOffset, 0),
-        duration: visible
-            ? motion.toastEnterDuration
-            : motion.toastExitDuration,
-        curve: motion.toastCurve,
+        offset: visible ? Offset.zero : const Offset(1.08, 0),
+        duration: const Duration(milliseconds: 240),
+        curve: Curves.easeOutCubic,
         child: AnimatedOpacity(
           opacity: visible ? 1 : 0,
-          duration: motion.toastFadeDuration,
-          child: AnimatedScale(
-            scale: visible ? 1.0 : motion.toastEntryScale,
-            duration: visible
-                ? motion.toastEnterDuration
-                : motion.toastExitDuration,
-            curve: motion.toastCurve,
-            child: IgnorePointer(
-              ignoring: !visible,
-              child: _MacNoticeCard(
-                notice: widget.notice,
-                onDismiss: widget.onDismiss,
-                expanded: _expanded,
-                onExpandedChanged: _setExpanded,
-              ),
+          duration: const Duration(milliseconds: 180),
+          child: IgnorePointer(
+            ignoring: !visible,
+            child: _MacNoticeCard(
+              notice: widget.notice,
+              onDismiss: widget.onDismiss,
+              expanded: _expanded,
+              onExpandedChanged: _setExpanded,
             ),
           ),
         ),
@@ -336,81 +317,6 @@ class _MacNoticeCard extends StatelessWidget {
       fontSize: 13,
       height: 1.3,
     );
-    final row = Padding(
-      padding: const EdgeInsets.fromLTRB(12, 10, 8, 10),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          DecoratedBox(
-            decoration: BoxDecoration(
-              color: iconWell,
-              borderRadius: BorderRadius.circular(9),
-            ),
-            child: const SizedBox.square(
-              dimension: 36,
-              child: Center(child: OperitLogoMark(size: 22)),
-            ),
-          ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[
-                Text(
-                  'Operit',
-                  style: theme.textTheme.labelMedium?.copyWith(
-                    color: onSurface.withValues(alpha: 0.62),
-                    fontSize: 12,
-                    fontWeight: OperitFontWeight.bold,
-                    height: 1.2,
-                  ),
-                ),
-                const SizedBox(height: 2),
-                _NoticeBody(
-                  notice: notice,
-                  style: bodyStyle,
-                  expanded: expanded,
-                  onExpandedChanged: onExpandedChanged,
-                ),
-                if (notice.actionLabel != null)
-                  TextButton(
-                    onPressed: () {
-                      notice.onAction!.call();
-                      onDismiss();
-                    },
-                    style: TextButton.styleFrom(
-                      visualDensity: VisualDensity.compact,
-                      padding: const EdgeInsets.symmetric(horizontal: 8),
-                      minimumSize: const Size(0, 32),
-                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                    ),
-                    child: Text(notice.actionLabel!),
-                  ),
-              ],
-            ),
-          ),
-          IconButton(
-            onPressed: onDismiss,
-            icon: const Icon(Icons.close),
-            iconSize: 14,
-            visualDensity: VisualDensity.compact,
-            constraints: const BoxConstraints.tightFor(width: 22, height: 22),
-            padding: EdgeInsets.zero,
-            tooltip: MaterialLocalizations.of(context).closeButtonTooltip,
-          ),
-        ],
-      ),
-    );
-    if (ThemeUiEngineScope.isMiuixOf(context)) {
-      final colors = MiuixTheme.of(context).colors;
-      return MiuixSurface(
-        cornerRadius: 24,
-        color: colors.surfaceContainerHigh,
-        border: Border.all(color: colors.dividerLine.withValues(alpha: 0.7)),
-        shadowElevation: 10,
-        child: row,
-      );
-    }
     return DecoratedBox(
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(16),
@@ -437,7 +343,78 @@ class _MacNoticeCard extends StatelessWidget {
               borderRadius: BorderRadius.circular(16),
               border: Border.all(color: border),
             ),
-            child: row,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(12, 10, 8, 10),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: iconWell,
+                      borderRadius: BorderRadius.circular(9),
+                    ),
+                    child: const SizedBox.square(
+                      dimension: 36,
+                      child: Center(child: OperitLogoMark(size: 22)),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        Text(
+                          'Operit',
+                          style: theme.textTheme.labelMedium?.copyWith(
+                            color: onSurface.withValues(alpha: 0.62),
+                            fontSize: 12,
+                            fontWeight: OperitFontWeight.bold,
+                            height: 1.2,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        _NoticeBody(
+                          notice: notice,
+                          style: bodyStyle,
+                          expanded: expanded,
+                          onExpandedChanged: onExpandedChanged,
+                        ),
+                        if (notice.actionLabel != null)
+                          TextButton(
+                            onPressed: () {
+                              notice.onAction!.call();
+                              onDismiss();
+                            },
+                            style: TextButton.styleFrom(
+                              visualDensity: VisualDensity.compact,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                              ),
+                              minimumSize: const Size(0, 32),
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            ),
+                            child: Text(notice.actionLabel!),
+                          ),
+                      ],
+                    ),
+                  ),
+                  IconButton(
+                    onPressed: onDismiss,
+                    icon: const Icon(Icons.close),
+                    iconSize: 14,
+                    visualDensity: VisualDensity.compact,
+                    constraints: const BoxConstraints.tightFor(
+                      width: 22,
+                      height: 22,
+                    ),
+                    padding: EdgeInsets.zero,
+                    tooltip: MaterialLocalizations.of(
+                      context,
+                    ).closeButtonTooltip,
+                  ),
+                ],
+              ),
+            ),
           ),
         ),
       ),

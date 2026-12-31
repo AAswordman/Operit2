@@ -9,9 +9,6 @@ import '../viewmodel/ChatMessageLookupRequests.dart';
 import 'ChatMessageLocatorPanel.dart';
 import 'ChatScrollNavigator.dart';
 
-import 'package:operit_ui/operit_ui.dart'
-    show operitDialogRoute, showOperitModalBottomSheet;
-
 /// Opens lookup on demand without adding a persistent control to the chat.
 class ChatMessageLocatorHost extends StatefulWidget {
   const ChatMessageLocatorHost({
@@ -126,7 +123,7 @@ class _ChatMessageLocatorHostState extends State<ChatMessageLocatorHost> {
     try {
       final int? timestamp;
       if (MediaQuery.sizeOf(context).width < 600) {
-        timestamp = await showOperitModalBottomSheet<int>(
+        timestamp = await showModalBottomSheet<int>(
           context: context,
           useRootNavigator: true,
           isScrollControlled: true,
@@ -152,8 +149,7 @@ class _ChatMessageLocatorHostState extends State<ChatMessageLocatorHost> {
           },
         );
       } else {
-        final route = operitDialogRoute<int>(
-          navigator: navigator,
+        final route = DialogRoute<int>(
           context: context,
           builder: (context) => Dialog(
             key: const ValueKey('message-locator-dialog'),

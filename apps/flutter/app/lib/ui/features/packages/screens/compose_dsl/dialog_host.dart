@@ -74,27 +74,18 @@ class _ComposeDialogHostState extends State<_ComposeDialogHost> {
   /// Opens a modal with independent outside-click and back-button policies.
   void _open() {
     if (!mounted || _closed || widget.embedded) return;
-    final navigator = Navigator.of(context);
-    Widget content(BuildContext context) => ValueListenableBuilder<int>(
-      valueListenable: _revision,
-      builder: (context, revision, child) => _buildDialog(context),
+    final route = RawDialogRoute<void>(
+      barrierDismissible: false,
+      barrierColor: Colors.black54,
+      pageBuilder: (context, animation, secondaryAnimation) {
+        return ValueListenableBuilder<int>(
+          valueListenable: _revision,
+          builder: (context, revision, child) => _buildDialog(context),
+        );
+      },
     );
-    final route = ThemeUiEngineScope.isMiuixOf(context)
-        ? operitDialogRoute<void>(
-            context: context,
-            navigator: navigator,
-            builder: content,
-            useSafeArea: false,
-            barrierDismissible: false,
-          )
-        : RawDialogRoute<void>(
-            barrierDismissible: false,
-            barrierColor: Colors.black54,
-            pageBuilder: (context, animation, secondaryAnimation) =>
-                content(context),
-          );
     _route = route;
-    unawaited(navigator.push(route));
+    unawaited(Navigator.of(context).push(route));
   }
 
   /// Removes the modal after the frame that removes its source node.

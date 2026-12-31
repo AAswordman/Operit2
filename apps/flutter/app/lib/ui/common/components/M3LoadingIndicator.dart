@@ -5,8 +5,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/physics.dart';
-import 'package:flutter_miuix/miuix.dart';
-import 'package:operit_ui/operit_ui.dart' show ThemeUiEngineScope;
+import 'package:vector_math/vector_math_64.dart';
 
 import 'M3LoadingShapes.dart';
 import 'm3e_shapes/shapes.dart' as polygon;
@@ -15,7 +14,7 @@ import 'm3e_shapes/shapes.dart' as polygon;
 ///
 /// The animation uses the same seven shape sequence, 650 ms spring morphs,
 /// quarter-turn per morph, and 4666 ms continuous rotation as M3ELoadingIndicator.
-class M3LoadingIndicator extends StatelessWidget {
+class M3LoadingIndicator extends StatefulWidget {
   const M3LoadingIndicator({
     super.key,
     this.size,
@@ -34,51 +33,10 @@ class M3LoadingIndicator extends StatelessWidget {
   final String? semanticsLabel;
 
   @override
-  Widget build(BuildContext context) {
-    if (!ThemeUiEngineScope.isMiuixOf(context)) return _MaterialLoader(this);
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final size = math.min(
-          this.size ?? 48.0,
-          constraints.biggest.shortestSide,
-        );
-        final colors = MiuixTheme.of(context).colors;
-        final foreground = color ?? colors.primary;
-        return Semantics(
-          label: semanticsLabel,
-          liveRegion: true,
-          child: RepaintBoundary(
-            child: SizedBox.square(
-              dimension: size,
-              child: Center(
-                child: MiuixCircularProgressIndicator(
-                  size: math.max(12, math.min(size, 40)),
-                  strokeWidth: strokeWidth != null && strokeWidth! > 0
-                      ? math.min(strokeWidth!, 5)
-                      : 3.2,
-                  colors: MiuixProgressIndicatorColors(
-                    foregroundColor: foreground,
-                    disabledForegroundColor: foreground.withValues(alpha: 0.38),
-                    backgroundColor: colors.secondaryContainer,
-                  ),
-                ),
-              ),
-            ),
-          ),
-        );
-      },
-    );
-  }
+  State<M3LoadingIndicator> createState() => _M3LoadingIndicatorState();
 }
 
-class _MaterialLoader extends StatefulWidget {
-  const _MaterialLoader(this.config);
-  final M3LoadingIndicator config;
-  @override
-  State<_MaterialLoader> createState() => _M3LoadingIndicatorState();
-}
-
-class _M3LoadingIndicatorState extends State<_MaterialLoader>
+class _M3LoadingIndicatorState extends State<M3LoadingIndicator>
     with TickerProviderStateMixin {
   static const int _rotationDurationMs = 4666;
   static const int _morphIntervalMs = 650;
@@ -104,7 +62,11 @@ class _M3LoadingIndicatorState extends State<_MaterialLoader>
   double _morphRotationTarget = _quarterRotation;
 
   static final SpringSimulation _morphSpring = SpringSimulation(
-    SpringDescription.withDampingRatio(ratio: 0.6, stiffness: 200, mass: 1),
+    SpringDescription.withDampingRatio(
+      ratio: 0.6,
+      stiffness: 200,
+      mass: 1,
+    ),
     0,
     1,
     5,
@@ -146,10 +108,10 @@ class _M3LoadingIndicatorState extends State<_MaterialLoader>
 
   @override
   Widget build(BuildContext context) {
-    final color = widget.config.color ?? Theme.of(context).colorScheme.primary;
+    final color = widget.color ?? Theme.of(context).colorScheme.primary;
     return LayoutBuilder(
       builder: (context, constraints) {
-        var size = widget.config.size ?? 48;
+        var size = widget.size ?? 48;
         if (constraints.hasBoundedWidth) {
           size = math.min(size, constraints.maxWidth);
         }
@@ -160,7 +122,7 @@ class _M3LoadingIndicatorState extends State<_MaterialLoader>
         final scale = _shapeScale * (_activeSize / 48);
 
         return Semantics(
-          label: widget.config.semanticsLabel,
+          label: widget.semanticsLabel,
           liveRegion: true,
           child: RepaintBoundary(
             child: SizedBox.square(
@@ -202,13 +164,17 @@ class _M3LoadingIndicatorState extends State<_MaterialLoader>
     );
   }
 
-  static double _calculateScaleFactor(List<polygon.RoundedPolygon> polygons) {
+  static double _calculateScaleFactor(
+    List<polygon.RoundedPolygon> polygons,
+  ) {
     var scaleFactor = 1.0;
     for (final shape in polygons) {
       final bounds = shape.calculateBounds();
       final maxBounds = shape.calculateMaxBounds();
-      final scaleX = (bounds[2] - bounds[0]) / (maxBounds[2] - maxBounds[0]);
-      final scaleY = (bounds[3] - bounds[1]) / (maxBounds[3] - maxBounds[1]);
+      final scaleX =
+          (bounds[2] - bounds[0]) / (maxBounds[2] - maxBounds[0]);
+      final scaleY =
+          (bounds[3] - bounds[1]) / (maxBounds[3] - maxBounds[1]);
       scaleFactor = math.min(scaleFactor, math.max(scaleX, scaleY));
     }
     return scaleFactor;
@@ -238,8 +204,8 @@ class _M3ExpressiveMorphPainter extends CustomPainter {
       1,
     );
     final scaledPath = path.transform(matrix.storage);
-    final translation =
-        Offset(size.width / 2, size.height / 2) - scaledPath.getBounds().center;
+    final translation = Offset(size.width / 2, size.height / 2) -
+        scaledPath.getBounds().center;
     canvas.drawPath(
       scaledPath.shift(translation),
       Paint()

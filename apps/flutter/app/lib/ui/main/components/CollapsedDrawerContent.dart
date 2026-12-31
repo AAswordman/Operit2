@@ -3,7 +3,6 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:flutter_miuix/miuix.dart';
 import 'package:operit_ui/operit_ui.dart';
 
 import 'package:operit2/l10n/AppLocalization.dart';
@@ -323,17 +322,6 @@ class ConversationSearchField extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (ThemeUiEngineScope.isMiuixOf(context)) {
-      return MiuixTextField(
-        controller: controller,
-        singleLine: true,
-        label: hintText ?? context.l10n.uiCollapsedDrawerContentHintText,
-        useLabelAsPlaceholder: true,
-        cornerRadius: 22,
-        leadingIcon: MiuixIcon(vector: MiuixIcons.os4.search, size: 19),
-        textInputAction: TextInputAction.search,
-      );
-    }
     final shape = BorderRadius.circular(14);
     return ThemeSidebarButtonSurface(
       appearance: appearance,
@@ -631,10 +619,7 @@ class _ConversationDrawerItemState extends State<ConversationDrawerItem>
                     alignment: AlignmentDirectional.centerStart,
                     child: AnimatedOpacity(
                       duration: const Duration(milliseconds: 140),
-                      opacity:
-                          widget.isRunning ||
-                              widget.unread ||
-                              widget.attention != null
+                      opacity: widget.isRunning || widget.unread || widget.attention != null
                           ? 1.0
                           : active
                           ? 0.72
@@ -1032,8 +1017,7 @@ class _ConversationStatusHandle extends StatelessWidget {
       tooltip: switch (attention) {
         DrawerAttention.failed => context.l10n.failed,
         DrawerAttention.approval => context.l10n.toolApprovalTitle,
-        null when isRunning =>
-          context.l10n.uiTopBarCapsuleModelsExecutionActivityLabel5,
+        null when isRunning => context.l10n.uiTopBarCapsuleModelsExecutionActivityLabel5,
         null when unread => context.l10n.drawerUnreadReply,
         null => context.l10n.drawerDragConversation,
       },

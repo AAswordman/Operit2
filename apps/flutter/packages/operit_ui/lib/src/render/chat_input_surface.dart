@@ -1,6 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:flutter_miuix/miuix.dart';
-import 'ui_engine.dart';
 
 import '../model/theme_surface_style.dart';
 
@@ -39,17 +37,6 @@ class AgentInputSurface extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final useImage = imageStyle != null;
-    if (!useImage && ThemeUiEngineScope.isMiuixOf(context)) {
-      return _miuixComposer(
-        context,
-        floating,
-        width,
-        margin,
-        surfaceStyle,
-        surfaceKey,
-        child,
-      );
-    }
     final useMaterial = surfaceStyle != ThemeSurfaceStyle.normal;
     final effectiveColor = (useMaterial || useImage)
         ? Colors.transparent
@@ -159,17 +146,6 @@ class ClassicInputSurface extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final useImage = imageStyle != null;
-    if (!useImage && ThemeUiEngineScope.isMiuixOf(context)) {
-      return _miuixComposer(
-        context,
-        floating,
-        width,
-        margin,
-        surfaceStyle,
-        surfaceKey,
-        child,
-      );
-    }
     final useMaterial = surfaceStyle != ThemeSurfaceStyle.normal;
     final effectiveColor = (useMaterial || useImage)
         ? Colors.transparent
@@ -235,61 +211,6 @@ class ClassicInputSurface extends StatelessWidget {
       child: Padding(padding: margin, child: surface),
     );
   }
-}
-
-Widget _miuixComposer(
-  BuildContext context,
-  bool floating,
-  double width,
-  EdgeInsetsGeometry margin,
-  ThemeSurfaceStyle style,
-  Key? surfaceKey,
-  Widget child,
-) {
-  final colors = MiuixTheme.of(context).colors;
-  final radius = floating ? 28.0 : 0.0;
-  final shape = MiuixSquircleBorder(cornerRadius: radius);
-  Widget content = SafeArea(
-    top: false,
-    left: false,
-    right: false,
-    bottom: !floating,
-    child: child,
-  );
-  if (style != ThemeSurfaceStyle.normal) {
-    content = _inputMaterialSurface(
-      style,
-      colors.surfaceContainer,
-      BorderRadius.circular(radius),
-      content,
-    );
-  }
-  return SafeArea(
-    top: false,
-    left: false,
-    right: false,
-    bottom: floating,
-    child: Padding(
-      padding: margin,
-      child: RepaintBoundary(
-        child: SizedBox(
-          width: width,
-          child: MiuixSurface(
-            key: surfaceKey ?? const ValueKey<String>('chat.input.surface'),
-            cornerRadius: radius,
-            shadowElevation: floating ? 12 : 0,
-            color: style == ThemeSurfaceStyle.normal
-                ? colors.surfaceContainer
-                : Colors.transparent,
-            child: ClipPath(
-              clipper: ShapeBorderClipper(shape: shape),
-              child: content,
-            ),
-          ),
-        ),
-      ),
-    ),
-  );
 }
 
 /// Preserves the composer's white liquid tint independently of its solid background color.

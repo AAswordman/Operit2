@@ -15,14 +15,12 @@ import '../../../../../../../core/proxy/generated/CoreProxyModels.g.dart'
 import '../../../../../packages/utils/MCPCommandRunner.dart';
 import '../../../../../../common/components/M3LoadingIndicator.dart';
 
-import 'package:operit_ui/operit_ui.dart' show showOperitDialog;
-
 /// Opens a quick dialog showing only currently enabled MCP servers.
 Future<void> showEnabledMcpServersDialog({
   required BuildContext context,
   required GeneratedCoreProxyClients clients,
 }) {
-  return showOperitDialog<void>(
+  return showDialog<void>(
     context: context,
     builder: (context) => _EnabledMcpServersDialog(clients: clients),
   );
@@ -265,7 +263,9 @@ class _EnabledMcpServersDialogState extends State<_EnabledMcpServersDialog> {
                               ? const SizedBox(
                                   width: 20,
                                   height: 20,
-                                  child: M3LoadingIndicator(strokeWidth: 2),
+                                  child: M3LoadingIndicator(
+                                    strokeWidth: 2,
+                                  ),
                                 )
                               : Switch(
                                   value: enabled,

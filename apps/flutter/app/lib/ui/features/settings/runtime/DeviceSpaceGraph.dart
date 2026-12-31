@@ -3,8 +3,7 @@
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
-import 'package:operit_ui/operit_ui.dart'
-    show OperitFontWeight, showOperitDialog;
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as generated;
 import 'package:operit2/l10n/AppLocalization.dart';
@@ -490,7 +489,7 @@ class _DeviceSpaceGraphState extends State<DeviceSpaceGraph>
   Future<void> _disconnect(generated.RuntimeDeviceSpaceDevice device) async {
     if (_disconnecting || widget.busy) return;
     final l10n = context.l10n;
-    final confirmed = await showOperitDialog<bool>(
+    final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
         title: Text(l10n.settingsRuntimeDisconnectConnectionTitle),
@@ -516,7 +515,7 @@ class _DeviceSpaceGraphState extends State<DeviceSpaceGraph>
       if (mounted) _closeDetails();
     } catch (error) {
       if (!mounted) return;
-      await showOperitDialog<void>(
+      await showDialog<void>(
         context: context,
         builder: (context) => AlertDialog(
           title: Text(l10n.settingsRuntimeDisconnectConnectionFailed),

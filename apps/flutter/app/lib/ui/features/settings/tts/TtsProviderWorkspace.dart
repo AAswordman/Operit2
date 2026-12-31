@@ -29,7 +29,7 @@ class _TtsProviderWorkspace extends StatefulWidget {
     required VoidCallback onChanged,
     required ValueChanged<String> onCurrentChanged,
   }) {
-    return showOperitDialog<void>(
+    return showDialog<void>(
       context: context,
       builder: (context) => _TtsProviderWorkspace(
         clients: clients,
@@ -121,12 +121,11 @@ class _TtsProviderWorkspaceState extends State<_TtsProviderWorkspace> {
   String get _providerGroupKey => _ttsProviderGroupKey(_configs.first);
 
   /// Applies the same protection to group and individual voice deletion.
-  String? get _deleteProviderBlockedReason =>
-      _ttsProviderGroupDeleteBlockedReason(
-        _configs,
-        _currentConfigId,
-        context.l10n,
-      );
+  String? get _deleteProviderBlockedReason => _ttsProviderGroupDeleteBlockedReason(
+    _configs,
+    _currentConfigId,
+    context.l10n,
+  );
 
   void _setStatus(String? message, {bool isError = false}) {
     if (!mounted) return;
@@ -1283,7 +1282,7 @@ class _TtsCreateWorkspace extends StatefulWidget {
     required BuildContext context,
     required List<core_proxy.TtsProviderCatalogEntry> providerCatalogEntries,
   }) {
-    return showOperitDialog<core_proxy.CoreOperitModelTtsConfigTtsConfig>(
+    return showDialog<core_proxy.CoreOperitModelTtsConfigTtsConfig>(
       context: context,
       builder: (context) =>
           _TtsCreateWorkspace(providerCatalogEntries: providerCatalogEntries),

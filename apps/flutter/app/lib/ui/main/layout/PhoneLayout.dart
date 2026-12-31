@@ -5,8 +5,7 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
-import 'package:operit_ui/operit_ui.dart'
-    show ThemeDesktopSidebarSurface, ThemeUiEngineScope;
+import 'package:operit_ui/operit_ui.dart' show ThemeDesktopSidebarSurface;
 import 'package:flutter/physics.dart';
 import 'package:flutter/rendering.dart';
 
@@ -65,6 +64,8 @@ class PhoneLayout extends StatefulWidget {
 
 class _PhoneLayoutState extends State<PhoneLayout>
     with SingleTickerProviderStateMixin {
+  static const double _noBouncyDampingRatio = 1.0;
+  static const double _springStiffness = 500;
   static const double _dragThreshold = 40;
   static const double _edgeSwipeWidth = 24;
 
@@ -136,9 +137,13 @@ class _PhoneLayoutState extends State<PhoneLayout>
   void _animateDrawerProgress() {
     _edgeSwipeStart = null;
     final target = widget.drawerOpenState.value ? 1.0 : 0.0;
-    final motion = ThemeUiEngineScope.motionOf(context);
+    const dampingRatio = _noBouncyDampingRatio;
     final simulation = SpringSimulation(
-      motion.drawerSpring,
+      SpringDescription(
+        mass: 1.0,
+        stiffness: _springStiffness,
+        damping: dampingRatio * 2 * math.sqrt(_springStiffness),
+      ),
       _drawerProgressController.value,
       target,
       _drawerProgressController.velocity,
@@ -257,27 +262,21 @@ class _PhoneLayoutState extends State<PhoneLayout>
 
   /// Applies the original tilt, scale and rounded shadow to the retained page.
   Widget _buildPageTransform(BuildContext context, Widget? child) {
-    final motion = ThemeUiEngineScope.motionOf(context);
     final progress = _drawerProgressController.value;
     final effects = widget.enableNavigationAnimation;
-    final scale = effects ? 1.0 - motion.drawerPageScaleAmount * progress : 1.0;
+    final scale = effects ? 1.0 - 0.08 * progress : 1.0;
     final radius = BorderRadius.circular(
-      effects ? (motion.drawerPageRadius * progress).clamp(0.0, 30.0) : 0.0,
+      effects ? (24.0 * progress).clamp(0.0, 30.0) : 0.0,
     );
     return Transform.translate(
       offset: Offset(
-        widget.drawerWidth *
-            (effects ? motion.drawerPageParallax * progress : progress),
-        effects ? motion.drawerPageVerticalLift * progress : 0.0,
+        widget.drawerWidth * (effects ? 0.82 * progress : progress),
+        effects ? 12.0 * progress : 0.0,
       ),
       child: Transform(
         alignment: Alignment.centerLeft,
         transform: Matrix4.identity()
-          ..rotateY(
-            effects
-                ? -motion.drawerPageTiltDegrees * progress * math.pi / 180
-                : 0.0,
-          ),
+          ..rotateY(effects ? -7.0 * progress * math.pi / 180 : 0.0),
         child: Transform.scale(
           alignment: Alignment.centerLeft,
           scale: scale,
@@ -287,11 +286,9 @@ class _PhoneLayoutState extends State<PhoneLayout>
               boxShadow: [
                 if (effects && progress > 0.001)
                   BoxShadow(
-                    blurRadius: motion.drawerShadowBlur,
+                    blurRadius: 18,
                     blurStyle: BlurStyle.outer,
-                    color: Colors.black.withValues(
-                      alpha: motion.drawerShadowAlpha,
-                    ),
+                    color: Colors.black.withValues(alpha: 0.16),
                   ),
               ],
             ),
@@ -304,9 +301,8 @@ class _PhoneLayoutState extends State<PhoneLayout>
 
   /// Fades the controls independently of the background during spring overshoot.
   double _drawerOpacity(double progress) {
-    final motion = ThemeUiEngineScope.motionOf(context);
     final opacity = widget.enableNavigationAnimation
-        ? motion.drawerMinOpacity + (1.0 - motion.drawerMinOpacity) * progress
+        ? 0.72 + 0.28 * progress
         : 0.8 + 0.2 * progress;
     return opacity.clamp(0.0, 1.0);
   }
@@ -460,7 +456,6 @@ class _PhoneLayoutState extends State<PhoneLayout>
                     child: drawer,
                     builder: (context, child) {
                       final progress = _drawerProgressController.value;
-                      final motion = ThemeUiEngineScope.motionOf(context);
                       return Transform.translate(
                         offset: Offset(
                           -widget.drawerWidth * (1.0 - progress),
@@ -469,9 +464,7 @@ class _PhoneLayoutState extends State<PhoneLayout>
                         child: Transform.scale(
                           alignment: Alignment.centerLeft,
                           scale: widget.enableNavigationAnimation
-                              ? 1.0 -
-                                    motion.drawerSurfaceScaleAmount +
-                                    motion.drawerSurfaceScaleAmount * progress
+                              ? 0.92 + 0.08 * progress
                               : 1.0,
                           child: RepaintBoundary(
                             child: DecoratedBox(

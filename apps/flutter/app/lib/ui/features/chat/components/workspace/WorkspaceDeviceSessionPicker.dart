@@ -12,8 +12,6 @@ import 'WorkspaceArtifactOwner.dart';
 import 'WorkspaceArtifactPicker.dart';
 import 'terminal/WorkspaceTerminalSessions.dart';
 
-import 'package:operit_ui/operit_ui.dart' show showOperitDialog;
-
 /// Describes a selection without conflating device ownership with session IDs.
 class WorkspaceDeviceSessionSelection {
   /// Creates a selection for attaching, creating, or closing one owned session.
@@ -37,7 +35,7 @@ Future<WorkspaceDeviceSessionSelection?> showWorkspaceDeviceSessionPicker(
   GeneratedCoreProxyClients clients = const GeneratedCoreProxyClients(
     ProxyCoreRuntimeBridge(),
   ),
-}) => showOperitDialog<WorkspaceDeviceSessionSelection>(
+}) => showDialog<WorkspaceDeviceSessionSelection>(
   context: context,
   builder: (context) =>
       _DeviceSessionPicker(terminal: terminal, clients: clients),

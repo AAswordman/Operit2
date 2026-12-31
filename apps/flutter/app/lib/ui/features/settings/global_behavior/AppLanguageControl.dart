@@ -1,8 +1,7 @@
 // ignore_for_file: file_names
 
 import 'package:flutter/material.dart';
-import 'package:operit_ui/operit_ui.dart'
-    show OperitFontWeight, showOperitDialog;
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../../../../data/preferences/UserPreferencesManager.dart';
 import 'package:operit2/l10n/AppLocalization.dart';
@@ -35,7 +34,7 @@ class _AppLanguageControlState extends State<AppLanguageControl> {
   Future<void> _chooseLanguage() async {
     final l10n = context.l10n;
     final current = UserPreferencesManager.appLanguage.value;
-    final selected = await showOperitDialog<AppLanguage>(
+    final selected = await showDialog<AppLanguage>(
       context: context,
       builder: (dialogContext) => OperitDialogScaffold(
         title: l10n.settingsAppLanguageTitle,

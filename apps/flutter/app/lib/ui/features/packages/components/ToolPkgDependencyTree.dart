@@ -4,8 +4,7 @@ import 'package:operit2/l10n/AppLocalization.dart';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
-import 'package:operit_ui/operit_ui.dart'
-    show OperitFontWeight, showOperitModalBottomSheet;
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
 import '../model/ToolPkgDependencyGraph.dart';
@@ -235,7 +234,7 @@ class _DependencyTreeRow extends StatelessWidget {
   ].join(' · ');
 
   void _showInfo(BuildContext context) {
-    showOperitModalBottomSheet<void>(
+    showModalBottomSheet<void>(
       context: context,
       showDragHandle: true,
       builder: (context) => SafeArea(

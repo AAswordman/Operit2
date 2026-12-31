@@ -10,8 +10,6 @@ import 'package:operit2/l10n/AppLocalization.dart';
 
 import 'WorkspaceDocumentPreviewParsers.dart';
 
-import 'package:operit_ui/operit_ui.dart' show showOperitDialog;
-
 typedef _Sheet = ({List<List<String>> rows, int columns});
 
 /// Measure the sheet in the same worker that decodes the file.
@@ -212,7 +210,7 @@ class _GridState extends State<_Grid> {
   /// Edit the substring constraint for one field.
   Future<void> _filter(int col) async {
     var value = _filters[col] ?? '';
-    final result = await showOperitDialog<String>(
+    final result = await showDialog<String>(
       context: context,
       builder: (context) => AlertDialog(
         title: Text('${_columnName(col)}  ${_value(0, col)}'),

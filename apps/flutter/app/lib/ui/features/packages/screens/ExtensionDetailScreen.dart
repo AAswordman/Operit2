@@ -6,8 +6,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:operit2/ui/common/OperitPopupAnimation.dart';
-import 'package:operit_ui/operit_ui.dart'
-    show OperitFontWeight, showOperitDialog;
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../../../../core/bridge/ProxyCoreRuntimeBridge.dart';
 import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
@@ -785,7 +784,7 @@ class _ExtensionDetailScreenState extends State<ExtensionDetailScreen>
                 ),
                 FilledButton.icon(
                   onPressed: enabled
-                      ? () => showOperitDialog<void>(
+                      ? () => showDialog<void>(
                           context: context,
                           builder: (context) =>
                               A2ATaskDialog(clients: _clients, id: widget.id),
@@ -823,7 +822,7 @@ class _ExtensionDetailScreenState extends State<ExtensionDetailScreen>
   }
 
   Future<void> _editA2A(_A2ADetails data) async {
-    final saved = await showOperitDialog<bool>(
+    final saved = await showDialog<bool>(
       context: context,
       builder: (context) => A2AImportDialog(
         clients: _clients,
@@ -1023,7 +1022,7 @@ class _ExtensionDetailScreenState extends State<ExtensionDetailScreen>
 
   /// Opens the subpackage dialog that explains what the child contributes.
   void _openSubpackageDialog(core_proxy.ToolPkgSubpackageInfo subpackage) {
-    showOperitDialog<void>(
+    showDialog<void>(
       context: context,
       builder: (context) =>
           ToolPkgSubpackageDialog(clients: _clients, subpackage: subpackage),
@@ -1063,10 +1062,9 @@ class _ExtensionDetailScreenState extends State<ExtensionDetailScreen>
           );
       if (!success) {
         throw StateError(
-          AppLocalizationContext.current
-              .uiExtensionDetailScreenSetSubpackageEnabled(
-                (subpackage.packageName).toString(),
-              ),
+          AppLocalizationContext.current.uiExtensionDetailScreenSetSubpackageEnabled(
+            (subpackage.packageName).toString(),
+          ),
         );
       }
       await _loadDetails();
@@ -1089,7 +1087,7 @@ class _ExtensionDetailScreenState extends State<ExtensionDetailScreen>
       _openUi(runtime, routes.single.routeId);
       return;
     }
-    final selected = await showOperitDialog<String>(
+    final selected = await showDialog<String>(
       context: context,
       builder: (context) => SimpleDialog(
         title: Text(context.l10n.uiExtensionDetailScreenTitle11),
@@ -1270,7 +1268,7 @@ class _ExtensionDetailScreenState extends State<ExtensionDetailScreen>
     core_proxy.ToolPackage package,
     core_proxy.PackageTool tool,
   ) {
-    showOperitDialog<void>(
+    showDialog<void>(
       context: context,
       builder: (context) => PackageToolRunDialog(
         packageName: package.name,
@@ -1579,7 +1577,7 @@ class _ExtensionDetailScreenState extends State<ExtensionDetailScreen>
     core_proxy.ExtensionCatalogEntry entry,
     _McpDetails details,
   ) {
-    showOperitDialog<void>(
+    showDialog<void>(
       context: context,
       builder: (context) => MCPMetadataEditDialog(
         serverId: entry.id,
@@ -1591,7 +1589,7 @@ class _ExtensionDetailScreenState extends State<ExtensionDetailScreen>
   }
 
   void _editMcpConfig(core_proxy.ServerConfig server) {
-    showOperitDialog<void>(
+    showDialog<void>(
       context: context,
       builder: (context) => MCPConfigEditDialog(
         serverId: widget.id,
@@ -1603,7 +1601,7 @@ class _ExtensionDetailScreenState extends State<ExtensionDetailScreen>
   }
 
   void _runMcpTool(String serverId, core_proxy.CachedToolInfo tool) {
-    showOperitDialog<void>(
+    showDialog<void>(
       context: context,
       builder: (context) =>
           MCPToolRunDialog(serverId: serverId, tool: tool, clients: _clients),
@@ -1734,7 +1732,7 @@ class _ExtensionDetailScreenState extends State<ExtensionDetailScreen>
   }
 
   Future<void> _confirmRemoval(core_proxy.ExtensionCatalogEntry entry) async {
-    final confirmed = await showOperitDialog<bool>(
+    final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
         content: Text(_removeMessage(entry)),

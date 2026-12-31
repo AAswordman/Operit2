@@ -1,9 +1,7 @@
 // ignore_for_file: file_names
 
 import 'package:flutter/material.dart';
-import 'package:flutter_miuix/miuix.dart';
-import 'package:operit_ui/operit_ui.dart'
-    show OperitFontWeight, ThemeUiEngineScope;
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 class OperitDialogScaffold extends StatelessWidget {
   /// Creates the shared dialog shell with bounded or expanding content.
@@ -46,115 +44,6 @@ class OperitDialogScaffold extends StatelessWidget {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
     final dialogTheme = DialogTheme.of(context);
-    if (ThemeUiEngineScope.isMiuixOf(context)) {
-      final colors = MiuixTheme.of(context).colors;
-      return Dialog(
-        backgroundColor: Colors.transparent,
-        surfaceTintColor: Colors.transparent,
-        elevation: 0,
-        insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
-        constraints: BoxConstraints(maxWidth: maxWidth),
-        child: ConstrainedBox(
-          constraints: BoxConstraints(
-            maxWidth: maxWidth,
-            maxHeight: maxHeight ?? double.infinity,
-          ),
-          child: MiuixSurface(
-            color: colors.background,
-            cornerRadius: 32,
-            border: Border.all(
-              color: colors.dividerLine.withValues(alpha: 0.55),
-            ),
-            shadowElevation: 24,
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(32),
-              child: Column(
-                mainAxisSize: maxHeight == null || !expandContent
-                    ? MainAxisSize.min
-                    : MainAxisSize.max,
-                children: <Widget>[
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(24, 22, 12, 12),
-                    child: Row(
-                      children: <Widget>[
-                        if (icon != null) ...<Widget>[
-                          MiuixSurface(
-                            cornerRadius: 10,
-                            color: colors.primaryContainer,
-                            child: SizedBox(
-                              width: 32,
-                              height: 32,
-                              child: Center(
-                                child: IconTheme.merge(
-                                  data: IconThemeData(
-                                    color: colors.primary,
-                                    size: 18,
-                                  ),
-                                  child: icon!,
-                                ),
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 12),
-                        ],
-                        Expanded(
-                          child: MiuixText(
-                            title,
-                            color: colors.onBackground,
-                            fontSize: 20,
-                            fontWeight: OperitFontWeight.bold,
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ),
-                        for (final action in titleActions) action,
-                        if (showCloseButton)
-                          MiuixGlassIconButton(
-                            onPressed: closeButtonEnabled
-                                ? onClose ??
-                                      () => Navigator.of(context).maybePop()
-                                : null,
-                            inheritTopBarMaterial: false,
-                            size: 36,
-                            tooltip: MaterialLocalizations.of(
-                              context,
-                            ).closeButtonTooltip,
-                            semanticLabel: MaterialLocalizations.of(
-                              context,
-                            ).closeButtonTooltip,
-                            child: MiuixIcon(
-                              vector: MiuixIcons.os4.close,
-                              size: 18,
-                              tint: colors.onSurface,
-                            ),
-                          ),
-                      ],
-                    ),
-                  ),
-                  Flexible(
-                    fit: maxHeight != null && expandContent
-                        ? FlexFit.tight
-                        : FlexFit.loose,
-                    child: maxHeight == null
-                        ? SingleChildScrollView(
-                            primary: false,
-                            padding: contentPadding,
-                            child: child,
-                          )
-                        : Padding(padding: contentPadding, child: child),
-                  ),
-                  if (actions.isNotEmpty)
-                    OperitDialogActionBar(
-                      padding: actionsPadding,
-                      children: actions,
-                    ),
-                ],
-              ),
-            ),
-          ),
-        ),
-      );
-    }
     final shape =
         dialogTheme.shape ??
         RoundedRectangleBorder(borderRadius: BorderRadius.circular(20));

@@ -6,8 +6,7 @@ import 'package:flutter/foundation.dart' show mapEquals;
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:xml/xml.dart' as xml;
-import 'package:operit_ui/operit_ui.dart'
-    show OperitFontWeight, showOperitDialog;
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../../../../../core/bridge/ProxyCoreRuntimeBridge.dart';
 import '../../../../../core/logging/ClientLogger.dart';
@@ -1930,7 +1929,7 @@ Future<void> _openSearchSource(String url) async {
 
 /// Shows the detail dialog for a selected search source.
 void _showSearchSourceDetailDialog(BuildContext context, _SearchSource source) {
-  showOperitDialog<void>(
+  showDialog<void>(
     context: context,
     builder: (dialogContext) {
       return _SearchSourceDetailDialog(
@@ -2043,10 +2042,7 @@ class _StatusCard extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.center,
         children: <Widget>[
           Expanded(
-            child:
-                text.contains(
-                  RegExp(r'[\[!*`_~#>|$\n]|https?://|^\s*(?:[-+]|\d+\.)\s'),
-                )
+            child: text.contains(RegExp(r'[\[!*`_~#>|$\n]|https?://|^\s*(?:[-+]|\d+\.)\s'))
                 ? StreamMarkdownRenderer(
                     content: text,
                     isStreaming: false,
@@ -2057,9 +2053,7 @@ class _StatusCard extends StatelessWidget {
                   )
                 : Text(
                     text,
-                    style: Theme.of(
-                      context,
-                    ).textTheme.bodySmall?.copyWith(color: textColor),
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(color: textColor),
                   ),
           ),
           if (isStreaming)
@@ -2135,7 +2129,7 @@ class _WarningStatusRow extends StatelessWidget {
         color: Colors.transparent,
         child: InkWell(
           onTap: () {
-            showOperitDialog<void>(
+            showDialog<void>(
               context: context,
               builder: (dialogContext) {
                 return ContentDetailDialog(

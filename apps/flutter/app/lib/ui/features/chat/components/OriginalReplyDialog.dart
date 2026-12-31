@@ -6,8 +6,6 @@ import 'package:operit2/l10n/AppLocalization.dart';
 import '../../../theme/OperitTheme.dart';
 import '../viewmodel/ChatViewModel.dart';
 
-import 'package:operit_ui/operit_ui.dart' show showOperitDialog;
-
 /// Shows the stored reply and tool protocol as selectable, read-only source.
 Future<void> showOriginalReplyDialog(
   BuildContext context,
@@ -18,7 +16,7 @@ Future<void> showOriginalReplyDialog(
   final source = message.assistantReplySource(
     showThinkingProcess: snapshot.showThinkingProcess,
   );
-  return showOperitDialog<void>(
+  return showDialog<void>(
     context: context,
     builder: (context) => AlertDialog(
       title: Text(l10n.chatViewOriginalReply),

@@ -4,8 +4,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
-import 'package:operit_ui/operit_ui.dart'
-    show OperitFontWeight, showOperitDialog;
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../../../core/bridge/ProxyCoreRuntimeBridge.dart';
 import '../../../core/logging/ClientLogger.dart';
@@ -460,7 +459,10 @@ class _PluginLoadingRow extends StatelessWidget {
       'loading' => SizedBox(
         width: 22,
         height: 22,
-        child: M3LoadingIndicator(strokeWidth: 2, color: colorScheme.primary),
+        child: M3LoadingIndicator(
+          strokeWidth: 2,
+          color: colorScheme.primary,
+        ),
       ),
       'success' => Icon(
         Icons.check_circle,
@@ -499,7 +501,7 @@ class _PluginLoadingRow extends StatelessWidget {
   void _showLogs(BuildContext context) {
     final l10n = context.l10n;
     unawaited(
-      showOperitDialog<void>(
+      showDialog<void>(
         context: context,
         builder: (dialogContext) {
           return AlertDialog(

@@ -2,8 +2,7 @@
 
 import 'dart:async';
 import 'package:flutter/material.dart';
-import 'package:operit_ui/operit_ui.dart'
-    show OperitFontWeight, showOperitDialog;
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../../../common/components/PageActivityMixin.dart';
 
@@ -732,7 +731,7 @@ class _RuntimeSettingsPanelState extends State<RuntimeSettingsPanel>
     required List<String> capabilityLabels,
   }) async {
     final l10n = context.l10n;
-    await showOperitDialog<void>(
+    await showDialog<void>(
       context: context,
       builder: (dialogContext) {
         final scheme = Theme.of(dialogContext).colorScheme;
@@ -955,7 +954,7 @@ class _RuntimeSettingsPanelState extends State<RuntimeSettingsPanel>
     if (roles.isEmpty) {
       return;
     }
-    final roleId = await showOperitDialog<String>(
+    final roleId = await showDialog<String>(
       context: context,
       builder: (dialogContext) => SimpleDialog(
         title: Text(l10n.settingsRuntimeControlAssignIdentity),
@@ -1034,7 +1033,7 @@ class _RuntimeSettingsPanelState extends State<RuntimeSettingsPanel>
       return;
     }
     final l10n = context.l10n;
-    final confirmed = await showOperitDialog<bool>(
+    final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
         title: Text(l10n.settingsRuntimeRemovedFromSpaceTitle),
@@ -1113,7 +1112,7 @@ class _RuntimeSettingsPanelState extends State<RuntimeSettingsPanel>
   Future<void> _editTransactionRetention(String spaceId, String value) async {
     final l10n = context.l10n;
     final form = GlobalKey<FormState>();
-    final days = await showOperitDialog<int>(
+    final days = await showDialog<int>(
       context: context,
       builder: (dialogContext) => AlertDialog(
         title: Text(l10n.settingsRuntimeTransactionRetention),
@@ -1187,7 +1186,7 @@ class _RuntimeSettingsPanelState extends State<RuntimeSettingsPanel>
   Future<void> _replaceNodeIdentity() async {
     if (_busy) return;
     final l10n = context.l10n;
-    final confirmed = await showOperitDialog<bool>(
+    final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
         title: Text(l10n.settingsRuntimeReplaceNodeIdentity),
@@ -1254,7 +1253,7 @@ class _RuntimeSettingsPanelState extends State<RuntimeSettingsPanel>
   /// Leaves the shared device space after an explicit user confirmation.
   Future<void> _leaveCurrentDeviceSpace() async {
     final l10n = context.l10n;
-    final confirmed = await showOperitDialog<bool>(
+    final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
         title: Text(l10n.settingsRuntimeLeaveSpaceTitle),
@@ -1344,7 +1343,7 @@ class _RuntimeSettingsPanelState extends State<RuntimeSettingsPanel>
     AppLocalizations l10n,
   ) async {
     final controller = TextEditingController();
-    final endpoint = await showOperitDialog<String>(
+    final endpoint = await showDialog<String>(
       context: context,
       builder: (dialogContext) => AlertDialog(
         title: Text(l10n.deviceSpaceUpdateEndpoint),
@@ -1981,7 +1980,7 @@ class _RenameDialog extends StatefulWidget {
     required String initialName,
     required String? deviceId,
   }) {
-    return showOperitDialog<String>(
+    return showDialog<String>(
       context: context,
       builder: (_) =>
           _RenameDialog(initialName: initialName, deviceId: deviceId),

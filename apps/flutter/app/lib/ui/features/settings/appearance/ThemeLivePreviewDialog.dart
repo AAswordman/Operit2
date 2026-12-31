@@ -39,7 +39,7 @@ class ThemeLivePreviewDialog extends StatefulWidget {
     bool isActive = false,
     String? applyLabel,
   }) {
-    return showOperitDialog<bool>(
+    return showDialog<bool>(
       context: context,
       builder: (context) => ThemeLivePreviewDialog(
         title: title,
@@ -421,26 +421,6 @@ class ThemePreviewWindowFrame extends StatelessWidget {
     final snapshot = OperitTheme.of(context).themePreferenceSnapshot;
     if (brightnessOverride == null) {
       return _buildScoped(context, snapshot);
-    }
-    if (snapshot.usesMiuixEngine) {
-      final scheme = operitColorScheme(brightnessOverride!, snapshot);
-      final font = operitThemeFontFamily(snapshot);
-      final fallback = operitThemeFontFamilyFallback(snapshot);
-      return OperitMiuixTheme(
-        colorScheme: scheme,
-        themePreferenceSnapshot: snapshot,
-        fontFamily: font,
-        fontFamilyFallback: fallback,
-        child: Theme(
-          data: buildOperitMiuixCompatibilityThemeData(
-            scheme,
-            snapshot,
-            fontFamily: font,
-            fontFamilyFallback: fallback,
-          ),
-          child: Builder(builder: (context) => _buildScoped(context, snapshot)),
-        ),
-      );
     }
     final overrideTheme = buildOperitThemeData(
       operitColorScheme(brightnessOverride!, snapshot),

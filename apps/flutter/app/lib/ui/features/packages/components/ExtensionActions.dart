@@ -5,8 +5,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:operit2/ui/common/OperitPopupAnimation.dart';
-import 'package:operit_ui/operit_ui.dart'
-    show OperitFontWeight, showOperitModalBottomSheet;
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
 import 'package:operit2/l10n/AppLocalization.dart';
@@ -75,7 +74,7 @@ Future<void> showExtensionQuickActions(
     );
   } else {
     unawaited(HapticFeedback.selectionClick());
-    action = await showOperitModalBottomSheet<_QuickAction>(
+    action = await showModalBottomSheet<_QuickAction>(
       context: context,
       showDragHandle: true,
       constraints: const BoxConstraints(maxWidth: 560),

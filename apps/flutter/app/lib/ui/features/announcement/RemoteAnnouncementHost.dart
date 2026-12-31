@@ -9,8 +9,6 @@ import '../../../core/logging/ClientLogger.dart';
 import '../../../core/proxy/generated/CoreProxyClients.g.dart';
 import '../../../core/proxy/generated/CoreProxyModels.g.dart';
 
-import 'package:operit_ui/operit_ui.dart' show showOperitDialog;
-
 /// Shows an announcement that was fetched on an earlier launch.
 class RemoteAnnouncementHost extends StatefulWidget {
   /// Creates the announcement owner for the main application screen.
@@ -51,7 +49,7 @@ class _RemoteAnnouncementHostState extends State<RemoteAnnouncementHost> {
       final announcement = await _clients.servicesRemoteAnnouncementService
           .fetchDisplayableAnnouncement();
       if (!mounted || announcement == null) return;
-      await showOperitDialog<void>(
+      await showDialog<void>(
         context: context,
         barrierDismissible: false,
         builder: (context) => RemoteAnnouncementDialog(

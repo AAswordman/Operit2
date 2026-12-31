@@ -24,8 +24,7 @@ import 'package:operit_ui/operit_ui.dart'
         decodeThemeImageBytes,
         themeImageFittedSize,
         themeImageMaxDimension,
-        themeImageMaxPixels,
-        showOperitDialog;
+        themeImageMaxPixels;
 
 import '../../../../core/bridge/ProxyCoreRuntimeBridge.dart';
 import '../../../../core/host/AppToastController.dart';
@@ -89,9 +88,7 @@ class AppearanceSettingsPanel extends StatelessWidget {
       clients: clients,
       onAppearanceChanged: OperitTheme.of(context).reloadTheme,
       onEdit: (name) {
-        final profile = ToolPkgChatUiCatalog(
-          clients: clients,
-        ).loadContext(chatId: null);
+        final profile = ToolPkgChatUiCatalog(clients: clients).loadContext(chatId: null);
         final assets = ThemeAssetStore(
           runtimeStorage: clients.repositoryRuntimeStorageRepository,
         );
@@ -264,7 +261,7 @@ class _AppearanceThemeEditorState extends State<_AppearanceThemeEditor>
   ) async {
     final l10n = context.l10n;
 
-    final confirmed = await showOperitDialog<bool>(
+    final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => OperitDialogScaffold(
         title: l10n.settingsAppearanceResetTheme,
@@ -1344,9 +1341,8 @@ class _AppearanceThemeEditorState extends State<_AppearanceThemeEditor>
                             format: (value) => '${value.round()} dp',
                             preview: (value) => themeController
                                 .previewThemeSettings(userAvatarSize: value),
-                            save: (value) => themeController.saveThemeSettings(
-                              userAvatarSize: value,
-                            ),
+                            save: (value) => themeController
+                                .saveThemeSettings(userAvatarSize: value),
                           ),
                           Container(height: 0.8, color: satin.trackBorder),
                           layoutSlider(
@@ -1361,9 +1357,8 @@ class _AppearanceThemeEditorState extends State<_AppearanceThemeEditor>
                             format: (value) => '${value.round()} dp',
                             preview: (value) => themeController
                                 .previewThemeSettings(aiAvatarSize: value),
-                            save: (value) => themeController.saveThemeSettings(
-                              aiAvatarSize: value,
-                            ),
+                            save: (value) => themeController
+                                .saveThemeSettings(aiAvatarSize: value),
                           ),
                         ],
                       ),
@@ -2586,9 +2581,12 @@ String _appearanceSettingsTabLabel(
   _AppearanceSettingsTab tab,
 ) {
   return switch (tab) {
-    _AppearanceSettingsTab.theme => l10n.uiAppearanceSettingsPanelMessage,
-    _AppearanceSettingsTab.background => l10n.uiAppearanceSettingsPanelMessage2,
-    _AppearanceSettingsTab.typography => l10n.uiAppearanceSettingsPanelMessage3,
+    _AppearanceSettingsTab.theme =>
+      l10n.uiAppearanceSettingsPanelMessage,
+    _AppearanceSettingsTab.background =>
+      l10n.uiAppearanceSettingsPanelMessage2,
+    _AppearanceSettingsTab.typography =>
+      l10n.uiAppearanceSettingsPanelMessage3,
     _AppearanceSettingsTab.interaction =>
       l10n.uiAppearanceSettingsPanelMessage4,
   };
@@ -3070,17 +3068,14 @@ Future<Uint8List?> _showThemeImageCropDialog(
   required double aspectRatio,
 }) async {
   final sourceImage = await decodeThemeImageBytes(
-    'crop.png',
-    bytes,
-    allowOversized: true,
-    targetSize:
-        MediaQuery.sizeOf(context) * MediaQuery.devicePixelRatioOf(context),
+    'crop.png', bytes, allowOversized: true,
+    targetSize: MediaQuery.sizeOf(context) * MediaQuery.devicePixelRatioOf(context),
   );
   if (!context.mounted) {
     sourceImage.dispose();
     return null;
   }
-  return showOperitDialog<Uint8List>(
+  return showDialog<Uint8List>(
     context: context,
     builder: (dialogContext) {
       return _ThemeImageCropDialog(
@@ -4090,7 +4085,7 @@ Future<void> _showBubbleImageAdjustDialog(
             ? colorScheme.onPrimaryContainer
             : colorScheme.onSurface
       : Color(previewTextColorValue);
-  final result = await showOperitDialog<BubbleImageStyle>(
+  final result = await showDialog<BubbleImageStyle>(
     context: context,
     useSafeArea: false,
     builder: (dialogContext) {
@@ -4237,7 +4232,9 @@ class _FontSlotSectionState extends State<_FontSlotSection> {
     return switch (fontType) {
       UserPreferencesManager.FONT_TYPE_DEVICE => _FontSourceKind.device,
       UserPreferencesManager.FONT_TYPE_FILE => _FontSourceKind.file,
-      _ when systemDefaultName != null && systemFontName == systemDefaultName =>
+      _
+          when systemDefaultName != null &&
+              systemFontName == systemDefaultName =>
         _FontSourceKind.systemDefault,
       _ => _FontSourceKind.system,
     };
@@ -4830,16 +4827,12 @@ class _FontSlotSectionState extends State<_FontSlotSection> {
                       'bubbleAiUseCustomFont': true,
                       if (userActive) ...{
                         'bubbleAiFontType': snapshot.bubbleUserFontType,
-                        'bubbleAiSystemFontName':
-                            snapshot.bubbleUserSystemFontName,
-                        'bubbleAiCustomFontPath':
-                            snapshot.bubbleUserCustomFontPath,
+                        'bubbleAiSystemFontName': snapshot.bubbleUserSystemFontName,
+                        'bubbleAiCustomFontPath': snapshot.bubbleUserCustomFontPath,
                       } else ...{
                         'bubbleUserFontType': snapshot.bubbleAiFontType,
-                        'bubbleUserSystemFontName':
-                            snapshot.bubbleAiSystemFontName,
-                        'bubbleUserCustomFontPath':
-                            snapshot.bubbleAiCustomFontPath,
+                        'bubbleUserSystemFontName': snapshot.bubbleAiSystemFontName,
+                        'bubbleUserCustomFontPath': snapshot.bubbleAiCustomFontPath,
                       },
                     }),
                   );
@@ -5287,8 +5280,7 @@ String _fileNameOrNoneLabel(
   ThemePreferenceSnapshot snapshot,
 ) {
   final scheme = Theme.of(context).colorScheme;
-  final useSeeds =
-      snapshot.useCustomColors && snapshot.themePaletteJson == null;
+  final useSeeds = snapshot.useCustomColors && snapshot.themePaletteJson == null;
   return (
     primary: useSeeds && snapshot.customPrimaryColor != null
         ? Color(snapshot.customPrimaryColor!)
@@ -5768,11 +5760,13 @@ class _MiniStyleGlyphPainter extends CustomPainter {
 }
 
 class _InputStyleSelector extends StatelessWidget {
-  const _InputStyleSelector({required this.value, required this.onChanged});
+  const _InputStyleSelector({
+    required this.value,
+    required this.onChanged,
+  });
 
   final String value;
   final ValueChanged<String> onChanged;
-
   /// Builds the segmented control for input style choices.
   @override
   Widget build(BuildContext context) {
@@ -6164,8 +6158,7 @@ class _InlineThemeColorDrawer extends StatelessWidget {
       title: l10n.settingsAppearanceSecondaryColor,
       initialColor: secondaryColor,
     );
-    if (picked == null || picked.toARGB32() == secondaryColor.toARGB32())
-      return;
+    if (picked == null || picked.toARGB32() == secondaryColor.toARGB32()) return;
     await themeController.saveThemeSettings(
       useCustomColors: true,
       customPrimaryColor: primaryColor.toARGB32(),
@@ -6544,7 +6537,7 @@ Future<Color?> _showSingleColorPickerDialog(
   BuildContext context, {
   required String title,
   required Color initialColor,
-}) => showOperitDialog<Color>(
+}) => showDialog<Color>(
   context: context,
   builder: (_) => _ColorPickerDialog(title: title, initialColor: initialColor),
 );

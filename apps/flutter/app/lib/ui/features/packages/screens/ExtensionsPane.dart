@@ -2,8 +2,7 @@ import 'package:operit2/l10n/AppLocalization.dart';
 // ignore_for_file: file_names
 
 import 'package:flutter/material.dart';
-import 'package:operit_ui/operit_ui.dart'
-    show OperitFontWeight, showOperitModalBottomSheet;
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
 import '../../settings/components/SettingsControlStyles.dart';
@@ -442,7 +441,7 @@ class _ExtensionsPaneState extends State<ExtensionsPane> {
   }
 
   Future<void> _showDiagnostics() {
-    return showOperitModalBottomSheet<void>(
+    return showModalBottomSheet<void>(
       context: context,
       showDragHandle: true,
       isScrollControlled: true,

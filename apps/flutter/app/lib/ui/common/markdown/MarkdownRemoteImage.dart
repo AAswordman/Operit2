@@ -21,8 +21,6 @@ import 'MarkdownFileScope.dart';
 import 'MarkdownLink.dart';
 import '../components/M3LoadingIndicator.dart';
 
-import 'package:operit_ui/operit_ui.dart' show showOperitDialog;
-
 class MarkdownRemoteImage extends StatelessWidget {
   /// Creates a Markdown image backed by the runtime file or HTTP service.
   const MarkdownRemoteImage({
@@ -153,7 +151,7 @@ class MarkdownRemoteImage extends StatelessWidget {
         return MessagePressShieldRegion(
           child: GestureDetector(
             behavior: HitTestBehavior.opaque,
-            onTap: () => showOperitDialog<void>(
+            onTap: () => showDialog<void>(
               context: context,
               useSafeArea: false,
               builder: (_) => scope == null

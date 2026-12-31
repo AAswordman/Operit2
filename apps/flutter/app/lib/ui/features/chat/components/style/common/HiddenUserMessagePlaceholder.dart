@@ -6,8 +6,6 @@ import 'package:operit2/l10n/AppLocalization.dart';
 import '../../../viewmodel/ChatViewModel.dart';
 import 'ChatTimelineMarker.dart';
 
-import 'package:operit_ui/operit_ui.dart' show showOperitDialog;
-
 /// Displays an automatic user turn without rendering its source or attachments.
 class HiddenUserMessagePlaceholder extends StatelessWidget {
   /// Creates the shared placeholder with optional source inspection.
@@ -39,7 +37,7 @@ class HiddenUserMessagePlaceholder extends StatelessWidget {
   /// Opens the complete stored source without interpreting embedded markup.
   Future<void> _showSource(BuildContext context) {
     final l10n = context.l10n;
-    return showOperitDialog<void>(
+    return showDialog<void>(
       context: context,
       builder: (context) => AlertDialog(
         title: Text(l10n.hiddenUserMessage),

@@ -4,8 +4,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
-import 'package:operit_ui/operit_ui.dart'
-    show OperitFontWeight, showOperitDialog;
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as generated;
@@ -351,7 +350,7 @@ class _NetworkControlPanelState extends State<NetworkControlPanel> {
     generated.NetworkControlRole role,
     AppLocalizations l10n,
   ) async {
-    final confirmed = await showOperitDialog<bool>(
+    final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
         title: Text(
@@ -562,7 +561,7 @@ class _NetworkControlPanelState extends State<NetworkControlPanel> {
       return id;
     }
 
-    await showOperitDialog<void>(
+    await showDialog<void>(
       context: context,
       builder: (context) => AlertDialog(
         title: Text(summary.action),
@@ -852,7 +851,7 @@ class _IdentityEditor extends StatefulWidget {
     String? initialName,
     List<String>? initialCapabilities,
   }) {
-    return showOperitDialog<_IdentityDefinition>(
+    return showDialog<_IdentityDefinition>(
       context: context,
       builder: (_) => _IdentityEditor(
         title: title,

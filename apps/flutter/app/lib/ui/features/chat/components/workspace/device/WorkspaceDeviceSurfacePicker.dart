@@ -8,8 +8,6 @@ import 'package:operit2/core/proxy/generated/CoreProxyModels.g.dart';
 import '../WorkspaceArtifactOwner.dart';
 import '../WorkspaceArtifactPicker.dart';
 
-import 'package:operit_ui/operit_ui.dart' show showOperitDialog;
-
 const _coreClients = GeneratedCoreProxyClients(ProxyCoreRuntimeBridge());
 
 /// Distinguishes display targets from native windows in the shared surface inventory.
@@ -40,7 +38,7 @@ class WorkspaceDeviceSurfaceSelection {
 Future<WorkspaceDeviceSurfaceSelection?> showWorkspaceDeviceSurfacePicker(
   BuildContext context, {
   GeneratedCoreProxyClients clients = _coreClients,
-}) => showOperitDialog<WorkspaceDeviceSurfaceSelection>(
+}) => showDialog<WorkspaceDeviceSurfaceSelection>(
   context: context,
   builder: (_) => _DeviceSurfacePicker(clients: clients),
 );
@@ -51,7 +49,7 @@ Future<RuntimeDeviceSurface?> showWorkspaceDeviceWindowPicker(
   required String? nodeId,
   required String? windowId,
   GeneratedCoreProxyClients clients = _coreClients,
-}) => showOperitDialog<RuntimeDeviceSurface>(
+}) => showDialog<RuntimeDeviceSurface>(
   context: context,
   builder: (_) =>
       _DeviceWindowPicker(clients: clients, nodeId: nodeId, windowId: windowId),
@@ -63,7 +61,7 @@ Future<RuntimeDeviceSurface?> showWorkspaceDeviceScreenPicker(
   required String? nodeId,
   required String? windowId,
   GeneratedCoreProxyClients clients = _coreClients,
-}) => showOperitDialog<RuntimeDeviceSurface>(
+}) => showDialog<RuntimeDeviceSurface>(
   context: context,
   builder: (_) => _DeviceWindowPicker(
     clients: clients,

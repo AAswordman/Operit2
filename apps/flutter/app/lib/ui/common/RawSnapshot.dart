@@ -4,8 +4,6 @@ import 'package:file_selector_platform_interface/file_selector_platform_interfac
 import 'package:flutter/material.dart';
 import 'package:operit2/l10n/AppLocalization.dart';
 
-import 'package:operit_ui/operit_ui.dart' show showOperitDialog;
-
 const XTypeGroup rawSnapshotFileTypeGroup = XTypeGroup(
   label: 'Operit snapshot',
   extensions: <String>['opsnapshot', 'zip'],
@@ -23,7 +21,7 @@ Future<bool?> confirmRawSnapshotRestore({
   String? identity,
 }) {
   final l = context.l10n;
-  return showOperitDialog<bool>(
+  return showDialog<bool>(
     context: context,
     builder: (context) => AlertDialog(
       title: Text(l.settingsDataSnapshotRestoreConfirmTitle),

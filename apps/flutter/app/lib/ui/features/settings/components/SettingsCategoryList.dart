@@ -1,7 +1,6 @@
 // ignore_for_file: file_names
 
 import 'package:flutter/material.dart';
-import 'package:flutter_miuix/miuix.dart';
 import 'package:operit_ui/operit_ui.dart';
 
 import 'package:operit2/l10n/AppLocalization.dart';
@@ -55,40 +54,6 @@ class SettingsCategoryList extends StatelessWidget {
       ),
     ];
     final theme = Theme.of(context);
-    if (ThemeUiEngineScope.isMiuixOf(context)) {
-      Widget tile(SettingsCategory category) => SettingsCategoryTile(
-        spec: SettingsCategorySpec.of(category, l10n),
-        selected: selectedCategory == category,
-        prominent: category == SettingsCategory.accessLinks,
-        onTap: () => onCategorySelected(category),
-      );
-      final colors = MiuixTheme.of(context).colors;
-      return ListView(
-        padding: const EdgeInsets.fromLTRB(14, 12, 14, 24),
-        children: [
-          tile(SettingsCategory.accessLinks),
-          for (final group in groups) ...[
-            Padding(
-              padding: const EdgeInsets.fromLTRB(14, 18, 14, 8),
-              child: MiuixText(
-                group.title,
-                style: MiuixTheme.of(context).textStyles.footnote1,
-                color: colors.onSurfaceSecondary,
-              ),
-            ),
-            MiuixSurface(
-              color: colors.surfaceContainer,
-              cornerRadius: 24,
-              child: Column(
-                children: [
-                  for (final category in group.categories) tile(category),
-                ],
-              ),
-            ),
-          ],
-        ],
-      );
-    }
     return ThemeGlassSurfaceGroup(
       child: ListView(
         padding: const EdgeInsets.fromLTRB(10, 10, 10, 16),
@@ -155,62 +120,6 @@ class SettingsCategoryTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
-    if (ThemeUiEngineScope.isMiuixOf(context)) {
-      final colors = MiuixTheme.of(context).colors;
-      return Semantics(
-        selected: selected,
-        child: MiuixPressable(
-          onPressed: onTap,
-          feedbackType: MiuixPressFeedbackType.sink,
-          sinkAmount: 0.975,
-          borderRadius: BorderRadius.circular(22),
-          child: MiuixSurface(
-            cornerRadius: 22,
-            color: selected
-                ? colors.primaryContainer
-                : prominent
-                ? colors.surfaceContainerHigh
-                : Colors.transparent,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
-              child: Row(
-                children: [
-                  MiuixIcon(icon: spec.icon, size: 22, tint: colors.primary),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        MiuixText(
-                          spec.title,
-                          color: selected
-                              ? colors.onPrimaryContainer
-                              : colors.onSurface,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                        MiuixText(
-                          spec.subtitle,
-                          style: MiuixTheme.of(context).textStyles.footnote1,
-                          color: colors.onSurfaceSecondary,
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ],
-                    ),
-                  ),
-                  MiuixIcon(
-                    vector: MiuixIcons.os4.chevronForward,
-                    size: 16,
-                    tint: colors.onSurfaceSecondary,
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-      );
-    }
     final background = selected
         ? colorScheme.secondaryContainer
         : colorScheme.surfaceContainerHighest.withValues(alpha: 0.34);

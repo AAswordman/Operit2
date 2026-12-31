@@ -7,8 +7,6 @@ import 'package:xml/xml.dart';
 import '../../../../common/interactions/MessagePressShield.dart';
 import '../../../../common/markdown/MarkdownImagePreview.dart';
 
-import 'package:operit_ui/operit_ui.dart' show showOperitDialog;
-
 /// Renders a complete SVG message tag without interpreting its body as Markdown.
 class SvgTagRenderer extends StatelessWidget {
   /// Creates a vector diagram that can be opened in the image preview.
@@ -49,7 +47,7 @@ class SvgTagRenderer extends StatelessWidget {
         child: MessagePressShieldRegion(
           child: GestureDetector(
             behavior: HitTestBehavior.opaque,
-            onTap: () => showOperitDialog<void>(
+            onTap: () => showDialog<void>(
               context: context,
               useSafeArea: false,
               builder: (_) =>

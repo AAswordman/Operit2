@@ -5,8 +5,7 @@ import 'dart:async';
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 import 'package:operit2/ui/common/OperitPopupAnimation.dart';
-import 'package:operit_ui/operit_ui.dart'
-    show OperitFontWeight, showOperitDialog;
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../../../../core/bridge/ProxyCoreRuntimeBridge.dart';
 import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
@@ -369,7 +368,7 @@ class _UserProfileSettingsPanelState extends State<UserProfileSettingsPanel> {
   /// Confirms and activates another identity through the bootstrap manager.
   Future<void> _switchIdentity(RuntimeIdentity identity) async {
     final l10n = context.l10n;
-    final confirmed = await showOperitDialog<bool>(
+    final confirmed = await showDialog<bool>(
       context: context,
       useRootNavigator: true,
       builder: (context) => AlertDialog(
@@ -404,7 +403,7 @@ class _UserProfileSettingsPanelState extends State<UserProfileSettingsPanel> {
   /// Confirms removal of an inactive identity from this installation.
   Future<void> _deleteIdentity(RuntimeIdentity identity) async {
     final l10n = context.l10n;
-    final confirmed = await showOperitDialog<bool>(
+    final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
         icon: Icon(
@@ -670,7 +669,7 @@ class _IdentityNameDialog extends StatefulWidget {
     required String label,
     required String initialName,
   }) {
-    return showOperitDialog<String>(
+    return showDialog<String>(
       context: context,
       useRootNavigator: true,
       builder: (context) => _IdentityNameDialog(

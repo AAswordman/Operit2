@@ -11,7 +11,6 @@ dependencies:
   flutter:
     sdk: flutter
   flutter_svg: ^2.3.0
-  flutter_miuix: ^1.4.0
   liquid_glass_widgets:
     path: ../../thirdparty/liquid_glass_widgets
 
@@ -32,7 +31,3 @@ flutter:
     - assets/fonts/
     - assets/licenses/
     - assets/licenses/liquid/
-
-dependency_overrides:
-  dynamic_color:
-    path: ../../thirdparty/dynamic_color

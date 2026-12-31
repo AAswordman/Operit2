@@ -16,8 +16,7 @@ import '../components/EmptyState.dart';
 import '../market/ArtifactPublishLogo.dart';
 import '../market/ArtifactMarketSupport.dart';
 import 'package:operit2/l10n/AppLocalization.dart';
-import 'package:operit_ui/operit_ui.dart'
-    show OperitFontWeight, showOperitDialog;
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 import '../../../common/components/M3LoadingIndicator.dart';
 
 const String _forgeRepoName = 'OperitForge';
@@ -299,7 +298,7 @@ class _ArtifactPublishScreenState extends State<ArtifactPublishScreen> {
         _publishing = false;
         _progressMessage = null;
       });
-      await showOperitDialog<void>(
+      await showDialog<void>(
         context: context,
         builder: (context) => AlertDialog(
           icon: const Icon(Icons.check_circle_outline),
@@ -328,7 +327,7 @@ class _ArtifactPublishScreenState extends State<ArtifactPublishScreen> {
         _publishing = false;
         _progressMessage = null;
       });
-      final confirmed = await showOperitDialog<bool>(
+      final confirmed = await showDialog<bool>(
         context: context,
         builder: (context) => AlertDialog(
           icon: const Icon(Icons.store_outlined),
@@ -409,7 +408,7 @@ class _ArtifactPublishScreenState extends State<ArtifactPublishScreen> {
         _pendingMarketRegistration = null;
         _progressMessage = null;
       });
-      await showOperitDialog<void>(
+      await showDialog<void>(
         context: context,
         builder: (context) => AlertDialog(
           icon: const Icon(Icons.check_circle_outline),

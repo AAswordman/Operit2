@@ -65,8 +65,6 @@ import '../viewmodel/ChatReplyReceipts.dart';
 import '../viewmodel/ChatViewModel.dart';
 import '../../../common/components/M3LoadingIndicator.dart';
 
-import 'package:operit_ui/operit_ui.dart' show showOperitDialog;
-
 const String _packageAttachmentPrefix = 'package_attach:';
 const String _workspaceMentionAttachmentPrefix = 'workspace_mention:';
 
@@ -339,10 +337,7 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
   // Share one row budget across complete display windows. Never retain a
   // controller, subscription or widget for an inactive conversation.
   final _transcripts =
-      <
-        String,
-        ({List<ChatUiMessage> rows, String? directory, String? avatar})
-      >{};
+      <String, ({List<ChatUiMessage> rows, String? directory, String? avatar})>{};
   Set<String> _streamingChats = const {};
   final _liveReplySnapshots = LiveReplySnapshots();
   StreamSubscription<List<String>>? _activeReplies;
@@ -512,16 +507,17 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
       _workspaceSession.onOpenRequested = _openWorkspace;
     }
     _watchChatFlows();
-    _activeReplies = _viewModel.chatCore.activeStreamingChatIdsFlow().listen((
-      ids,
-    ) {
-      final active = ids.toSet();
-      for (final id in _streamingChats.difference(active)) {
-        unawaited(_refreshFinishedTranscript(id));
-      }
-      _streamingChats = active;
-      _liveReplySnapshots.retainActive(ids);
-    }, onError: (Object error) => _liveReplySnapshots.clear());
+    _activeReplies = _viewModel.chatCore.activeStreamingChatIdsFlow().listen(
+      (ids) {
+        final active = ids.toSet();
+        for (final id in _streamingChats.difference(active)) {
+          unawaited(_refreshFinishedTranscript(id));
+        }
+        _streamingChats = active;
+        _liveReplySnapshots.retainActive(ids);
+      },
+      onError: (Object error) => _liveReplySnapshots.clear(),
+    );
     _watchToastEvent();
     _workspacesSubscription = _viewModel
         .clients
@@ -1196,10 +1192,7 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
         stackTrace: stackTrace,
       );
       if (mounted) {
-        _showLocalToast(
-          chatCompactionFailure(context.l10n, error),
-          chatId: chatId,
-        );
+        _showLocalToast(chatCompactionFailure(context.l10n, error), chatId: chatId);
       }
     }
   }
@@ -1311,7 +1304,7 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
       280.0,
       440.0,
     );
-    return showOperitDialog<void>(
+    return showDialog<void>(
       context: context,
       builder: (dialogContext) => Dialog(
         backgroundColor: Colors.transparent,
@@ -1389,7 +1382,7 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
     required String content,
   }) {
     final l10n = context.l10n;
-    return showOperitDialog<void>(
+    return showDialog<void>(
       context: context,
       builder: (dialogContext) => AlertDialog(
         title: Text(title),
@@ -2283,7 +2276,7 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
   }
 
   void _previewAttachment(AttachmentInfo attachment) {
-    showOperitDialog<void>(
+    showDialog<void>(
       context: context,
       barrierColor: Colors.transparent,
       builder: (dialogContext) => AttachmentViewerDialog(
@@ -2712,7 +2705,6 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
         _observeWindow(request.chatId);
       }
     }
-
     if (saved == null) {
       scheduleMicrotask(observeSelection);
       _scheduleChatSwitchLoading(request);
@@ -2964,7 +2956,8 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
       _enqueueDraftToPendingQueue();
       return;
     }
-    if (busyMode == _BusyDraftSendMode.guide && _replyToMessage != null) {
+    if (busyMode == _BusyDraftSendMode.guide &&
+        _replyToMessage != null) {
       _showLocalToast(AppLocalizationContext.current.chatGuidanceRemoveReply);
       return;
     }
@@ -3040,9 +3033,7 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
         fromQueue: false,
       );
       _clearSubmittedDraft(chatId, submittedText);
-      if (mounted &&
-          _currentChatId == chatId &&
-          submittedAttachments.isNotEmpty) {
+      if (mounted && _currentChatId == chatId && submittedAttachments.isNotEmpty) {
         await _refreshAttachments();
       }
       if (mounted && _currentChatId == chatId) {
@@ -3341,7 +3332,7 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
     if (chatId == null) {
       return;
     }
-    showOperitDialog<void>(
+    showDialog<void>(
       context: context,
       builder: (context) {
         return MessageEditorDialog(
@@ -3561,7 +3552,7 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
         return;
       }
       _fileSyncPromptedChats.add(chatId);
-      final accepted = await showOperitDialog<bool>(
+      final accepted = await showDialog<bool>(
         context: context,
         builder: (_) => ChatFileDownloadDialog(
           downloadBytes: summary.downloadBytes,
@@ -3883,9 +3874,7 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
                 window,
           ],
           loading: data.loading,
-          onCancelSyncSend: data.waitingForChatSync
-              ? _cancelChatSyncWait
-              : null,
+          onCancelSyncSend: data.waitingForChatSync ? _cancelChatSyncWait : null,
           errorMessage: data.errorMessage,
           messageController: _messageController,
           inputFocusNode: _inputFocusNode,

@@ -6,8 +6,7 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:operit_folder_access/operit_folder_access.dart';
-import 'package:operit_ui/operit_ui.dart'
-    show ThemeSurfaceRegion, showOperitDialog;
+import 'package:operit_ui/operit_ui.dart' show ThemeSurfaceRegion;
 import 'package:operit2/core/browser/BrowserSessions.dart';
 import 'package:operit2/core/bridge/ProxyCoreRuntimeBridge.dart';
 import 'package:operit2/core/host/AppToastController.dart';
@@ -1393,17 +1392,14 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
   Widget _buildTabContent(WorkspaceTab tab, {int paneIndex = 0}) {
     return WorkspaceTabContent(
       tab: tab,
-      pluginHostState: tab.kind != WorkspaceTabKind.plugin
-          ? const {}
-          : {
-              ..._session.pluginHostState,
-              'workspaceId':
-                  _workspaceOverviewChatScope?.chats.firstOrNull?.workspaceId,
-              'workspaceFolders': [
-                for (final folder in _workspaceOverviewMountedFolders)
-                  {'name': folder.name, 'path': folder.path},
-              ],
-            },
+      pluginHostState: tab.kind != WorkspaceTabKind.plugin ? const {} : {
+        ..._session.pluginHostState,
+        'workspaceId': _workspaceOverviewChatScope?.chats.firstOrNull?.workspaceId,
+        'workspaceFolders': [
+          for (final folder in _workspaceOverviewMountedFolders)
+            {'name': folder.name, 'path': folder.path},
+        ],
+      },
       workspacePath: widget.workspacePath,
       fileDirectory: widget.fileDirectory,
       workspaceUsage: _workspaceOverviewUsage(),
@@ -1627,7 +1623,7 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
   Future<core_proxy.RuntimeTerminalTypeInfo?> _selectTerminalType(
     core_proxy.RuntimeTerminalInfo terminalInfo,
   ) {
-    return showOperitDialog<core_proxy.RuntimeTerminalTypeInfo>(
+    return showDialog<core_proxy.RuntimeTerminalTypeInfo>(
       context: context,
       builder: (context) {
         final l10n = context.l10n;
@@ -1916,7 +1912,7 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
   /// Shows the workspace creation dialog without opening a setup tab.
   void _showCreateWorkspaceDialog() {
     final chatId = widget.currentChatId;
-    showOperitDialog<void>(
+    showDialog<void>(
       context: context,
       builder: (dialogContext) => WorkspaceCreateDialog(
         onCreateWorkspace: (name) {
@@ -1939,7 +1935,7 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
     final onUnbindWorkspace = widget.onUnbindWorkspace;
     _workspaceUnbindDialogOpen = true;
     try {
-      await showOperitDialog<void>(
+      await showDialog<void>(
         context: context,
         barrierDismissible: false,
         builder: (context) => WorkspaceUnbindDialog(
@@ -1972,7 +1968,7 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
       return file == path || file?.startsWith('$path/') == true;
     }
 
-    await showOperitDialog<void>(
+    await showDialog<void>(
       context: context,
       barrierDismissible: false,
       builder: (context) => WorkspaceUnbindDialog(
@@ -2279,7 +2275,7 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
           .workspaceService()
           .listWorkspaces();
       if (!mounted || widget.currentChatId != chatId) return;
-      final id = await showOperitDialog<String>(
+      final id = await showDialog<String>(
         context: context,
         builder: (dialogContext) => WorkspacePickerDialog(
           workspaces: workspaces,
@@ -2330,7 +2326,7 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
         );
         return;
       }
-      final shared = await showOperitDialog<bool>(
+      final shared = await showDialog<bool>(
         context: context,
         builder: (dialogContext) => SimpleDialog(
           title: Text(dialogContext.l10n.workspaceCreateInternal),
@@ -2669,7 +2665,7 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
 
   Future<bool> _confirmDiscardPluginFile() async {
     final l10n = context.l10n;
-    return await showOperitDialog<bool>(
+    return await showDialog<bool>(
           context: context,
           builder: (dialogContext) => AlertDialog(
             title: Text(l10n.workspaceUnsavedChangesTitle),

@@ -7,8 +7,7 @@ import 'dart:ui' show lerpDouble;
 import 'package:flutter/material.dart';
 import 'package:operit2/ui/common/markdown/MarkdownCodeTypeface.dart';
 import 'package:flutter/services.dart';
-import 'package:operit_ui/operit_ui.dart'
-    show OperitFontWeight, showOperitDialog;
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../../../core/bridge/ProxyCoreRuntimeBridge.dart';
 import '../../../core/logging/ClientLogger.dart';
@@ -855,8 +854,7 @@ class _AiSetupGuidePageState extends State<_AiSetupGuidePage>
       );
       await modelManager.updateProviderProfile(
         provider: core_proxy.ProviderProfile(
-          anthropicPromptCachePolicy:
-              core_proxy.AnthropicPromptCachePolicy.fiveMinutes,
+          anthropicPromptCachePolicy: core_proxy.AnthropicPromptCachePolicy.fiveMinutes,
           id: provider.id,
           name: catalog.displayName.trim(),
           providerTypeId: catalog.providerTypeId,
@@ -2507,7 +2505,7 @@ class _AiSetupModelPage extends StatelessWidget {
     }
     final selectedEndpoint = endpointController.text.trim();
     final l10n = context.l10n;
-    await showOperitDialog<void>(
+    await showDialog<void>(
       context: context,
       builder: (dialogContext) {
         return AlertDialog(

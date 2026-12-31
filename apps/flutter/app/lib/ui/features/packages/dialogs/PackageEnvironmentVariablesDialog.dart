@@ -3,8 +3,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:operit_ui/operit_ui.dart'
-    show OperitFontWeight, showOperitDialog;
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
@@ -41,7 +40,7 @@ class PackageEnvironmentVariablesDialog extends StatefulWidget {
     core_proxy.ToolPackage? package,
     String? focusVariable,
   }) {
-    return showOperitDialog<void>(
+    return showDialog<void>(
       context: context,
       barrierDismissible: false,
       builder: (context) => PackageEnvironmentVariablesDialog(

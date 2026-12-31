@@ -7,8 +7,7 @@ import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:operit2/ui/common/OperitPopupAnimation.dart';
-import 'package:operit_ui/operit_ui.dart'
-    show OperitFontWeight, showOperitDialog, showOperitModalBottomSheet;
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../../../../core/bridge/ProxyCoreRuntimeBridge.dart';
 import '../../../../core/host/AppToastController.dart';
@@ -437,7 +436,7 @@ class _PackageManagerScreenState extends State<PackageManagerScreen>
   }
 
   Future<void> _showAddSheet() async {
-    final action = await showOperitModalBottomSheet<_AddAction>(
+    final action = await showModalBottomSheet<_AddAction>(
       context: context,
       showDragHandle: true,
       isScrollControlled: true,
@@ -464,7 +463,7 @@ class _PackageManagerScreenState extends State<PackageManagerScreen>
       case _AddAction.mcp:
         await _showMcpImportDialog();
       case _AddAction.a2a:
-        final added = await showOperitDialog<bool>(
+        final added = await showDialog<bool>(
           context: context,
           builder: (context) => A2AImportDialog(clients: widget.clients),
         );
@@ -494,7 +493,7 @@ class _PackageManagerScreenState extends State<PackageManagerScreen>
   }
 
   Future<void> _showMcpImportDialog() async {
-    final result = await showOperitDialog<MCPImportResult>(
+    final result = await showDialog<MCPImportResult>(
       context: context,
       builder: (context) => MCPImportDialog(clients: widget.clients),
     );
@@ -504,7 +503,7 @@ class _PackageManagerScreenState extends State<PackageManagerScreen>
   }
 
   Future<void> _showSkillImportDialog() async {
-    final result = await showOperitDialog<SkillImportResult>(
+    final result = await showDialog<SkillImportResult>(
       context: context,
       builder: (context) => SkillImportDialog(clients: widget.clients),
     );

@@ -70,29 +70,14 @@ class SidebarMoreMenuButton<T> extends StatelessWidget {
             }
             if (context.mounted && result != null) onSelected(result);
           },
-          child:
-              child ??
-              ThemeHistoryMoreGlyph(color: color, side: side, compact: compact),
+          child: child ?? ThemeHistoryMoreGlyph(color: color, side: side, compact: compact),
         ),
       ),
     );
   }
 }
 
-Future<T?> _openMoreMenu<T>(
-  BuildContext context,
-  Rect anchor,
-  List<SidebarMenuAction<T>> actions,
-) {
-  if (ThemeUiEngineScope.isMiuixOf(context)) {
-    return showOperitPopupMenu<T>(
-      context,
-      anchor: anchor,
-      useRootNavigator: true,
-      constraints: const BoxConstraints(minWidth: 192, maxWidth: 280),
-      items: buildSidebarMenuItems(context, actions),
-    );
-  }
+Future<T?> _openMoreMenu<T>(BuildContext context, Rect anchor, List<SidebarMenuAction<T>> actions) {
   final key = GlobalKey<InputMenuPopupTransitionState>();
   var closing = false;
   return showGeneralDialog<T>(
@@ -104,81 +89,49 @@ Future<T?> _openMoreMenu<T>(
         if (closing) return;
         closing = true;
         await key.currentState?.dismiss();
-        if (ctx.mounted && ModalRoute.of(ctx)?.isCurrent == true)
-          Navigator.pop(ctx, value);
+        if (ctx.mounted && ModalRoute.of(ctx)?.isCurrent == true) Navigator.pop(ctx, value);
       }
-
       final media = MediaQuery.of(ctx);
       final colors = Theme.of(ctx).colorScheme;
       final below = anchor.center.dy < media.size.height / 2;
-      final left = (anchor.right - 156)
-          .clamp(4.0, (media.size.width - 160).clamp(4.0, double.infinity))
-          .toDouble();
+      final left = (anchor.right - 156).clamp(4.0, (media.size.width - 160).clamp(4.0, double.infinity)).toDouble();
       final top = below ? anchor.bottom : media.padding.top + 4;
-      final bottom = below
-          ? media.padding.bottom + 4
-          : media.size.height - anchor.top;
-      return Stack(
-        children: [
-          Positioned.fill(
-            child: GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTap: () => close(),
-            ),
-          ),
-          Positioned(
-            left: left,
-            width: 156,
-            top: top,
-            bottom: bottom,
-            child: Align(
+      final bottom = below ? media.padding.bottom + 4 : media.size.height - anchor.top;
+      return Stack(children: [
+        Positioned.fill(child: GestureDetector(behavior: HitTestBehavior.opaque, onTap: () => close())),
+        Positioned(
+          left: left, width: 156, top: top, bottom: bottom,
+          child: Align(
+            alignment: below ? Alignment.topRight : Alignment.bottomRight,
+            child: InputMenuPopupTransition(
+              key: key, targetRect: anchor, popupLeft: left, popupWidth: 156,
+              opensBelowAnchor: below,
               alignment: below ? Alignment.topRight : Alignment.bottomRight,
-              child: InputMenuPopupTransition(
-                key: key,
-                targetRect: anchor,
-                popupLeft: left,
-                popupWidth: 156,
-                opensBelowAnchor: below,
-                alignment: below ? Alignment.topRight : Alignment.bottomRight,
-                child: Material(
-                  color: Color.alphaBlend(
-                    colors.surfaceContainerHighest.withValues(alpha: 0.75),
-                    colors.surface,
-                  ),
-                  elevation: 6,
-                  borderRadius: BorderRadius.circular(10),
-                  clipBehavior: Clip.antiAlias,
-                  child: SingleChildScrollView(
-                    padding: const EdgeInsets.all(4),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        for (final item in buildSidebarMenuItems(ctx, actions))
-                          if (item is PopupMenuItem<T>)
-                            InkWell(
-                              onTap: item.enabled
-                                  ? () => close(item.value)
-                                  : null,
-                              child: Container(
-                                alignment: Alignment.centerLeft,
-                                height: 32,
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 10,
-                                ),
-                                child: item.child,
-                              ),
-                            )
-                          else
-                            const Divider(height: 8),
-                      ],
-                    ),
-                  ),
+              child: Material(
+                color: Color.alphaBlend(colors.surfaceContainerHighest.withValues(alpha: 0.75), colors.surface),
+                elevation: 6, borderRadius: BorderRadius.circular(10), clipBehavior: Clip.antiAlias,
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.all(4),
+                  child: Column(mainAxisSize: MainAxisSize.min, children: [
+                    for (final item in buildSidebarMenuItems(ctx, actions))
+                      if (item is PopupMenuItem<T>)
+                        InkWell(
+                          onTap: item.enabled ? () => close(item.value) : null,
+                          child: Container(
+                            alignment: Alignment.centerLeft, height: 32,
+                            padding: const EdgeInsets.symmetric(horizontal: 10),
+                            child: item.child,
+                          ),
+                        )
+                      else
+                        const Divider(height: 8),
+                  ]),
                 ),
               ),
             ),
           ),
-        ],
-      );
+        ),
+      ]);
     },
   );
 }
@@ -215,7 +168,7 @@ List<PopupMenuEntry<T>> buildSidebarMenuItems<T>(
       PopupMenuItem<T>(
         value: action.value,
         enabled: action.enabled,
-        height: ThemeUiEngineScope.isMiuixOf(context) ? 44 : 32,
+        height: 32,
         padding: const EdgeInsets.symmetric(horizontal: 10),
         child: Tooltip(
           message: action.tooltip ?? '',

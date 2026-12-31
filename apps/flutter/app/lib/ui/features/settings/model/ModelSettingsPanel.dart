@@ -7,7 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:operit2/ui/common/OperitPopupAnimation.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:operit_ui/operit_ui.dart'
-    show OperitFontWeight, ThemeComposerPopupSurface, showOperitDialog;
+    show OperitFontWeight, ThemeComposerPopupSurface;
 
 import '../../../../core/bridge/ProxyCoreRuntimeBridge.dart';
 import '../../../../core/link/CoreLinkProtocol.dart';
@@ -851,10 +851,7 @@ core_proxy.ApiProviderType _apiProviderTypeForId(String id) =>
     : core_proxy.ApiProviderType.fromJson(id);
 
 class _RequestCompressionSelector extends StatelessWidget {
-  const _RequestCompressionSelector({
-    required this.gzip,
-    required this.onChanged,
-  });
+  const _RequestCompressionSelector({required this.gzip, required this.onChanged});
 
   final bool gzip;
   final ValueChanged<bool> onChanged;
@@ -1850,16 +1847,12 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
   }
 
   /// Collects the same settings for credential tests and saved profiles.
-  core_proxy.ProviderHttpOptions get _httpOptions =>
-      core_proxy.ProviderHttpOptions(
-        gzipRequestBody: _gzipRequestBody,
-        connectTimeoutSeconds: int.parse(_connectTimeout.text, radix: 10),
-        readTimeoutSeconds: int.parse(_readTimeout.text, radix: 10),
-        firstOutputTimeoutSeconds: int.tryParse(
-          _firstOutputTimeout.text,
-          radix: 10,
-        ),
-      );
+  core_proxy.ProviderHttpOptions get _httpOptions => core_proxy.ProviderHttpOptions(
+    gzipRequestBody: _gzipRequestBody,
+    connectTimeoutSeconds: int.parse(_connectTimeout.text, radix: 10),
+    readTimeoutSeconds: int.parse(_readTimeout.text, radix: 10),
+    firstOutputTimeoutSeconds: int.tryParse(_firstOutputTimeout.text, radix: 10),
+  );
 
   core_proxy.ProviderProfile _buildDraftProfile({
     required String id,
@@ -2755,24 +2748,18 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
                                         final uri = Uri.tryParse(
                                           value.text.trim(),
                                         );
-                                        final isOfficial =
-                                            uri != null &&
+                                        final isOfficial = uri != null &&
                                             uri.scheme == 'https' &&
-                                            uri.host ==
-                                                schedule?.endpointHost &&
+                                            uri.host == schedule?.endpointHost &&
                                             uri.port == 443 &&
                                             uri.userInfo.isEmpty;
                                         return ProviderBillingEditor(
-                                          priceRateController:
-                                              _priceRateController,
+                                          priceRateController: _priceRateController,
                                           rateWindows: _rateWindows,
-                                          officialSchedule: isOfficial
-                                              ? schedule
-                                              : null,
+                                          officialSchedule:
+                                              isOfficial ? schedule : null,
                                           onRateWindowsChanged: (windows) =>
-                                              setState(
-                                                () => _rateWindows = windows,
-                                              ),
+                                              setState(() => _rateWindows = windows),
                                         );
                                       },
                                     ),
@@ -2785,9 +2772,7 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
                                       ),
                                     ),
                                     const SizedBox(height: 12),
-                                    if (!_isLocalProvider &&
-                                        selectedCatalog.pluginPackageName ==
-                                            null) ...[
+                                    if (!_isLocalProvider && selectedCatalog.pluginPackageName == null) ...[
                                       _RequestCompressionSelector(
                                         gzip: _gzipRequestBody,
                                         onChanged: (value) => setState(
@@ -2800,8 +2785,7 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
                                           Expanded(
                                             child: _DialogTextField(
                                               controller: _connectTimeout,
-                                              label: l10n
-                                                  .settingsModelConnectTimeout,
+                                              label: l10n.settingsModelConnectTimeout,
                                               numberOnly: true,
                                               validator: _validateTimeout,
                                             ),
@@ -2810,8 +2794,7 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
                                           Expanded(
                                             child: _DialogTextField(
                                               controller: _readTimeout,
-                                              label:
-                                                  l10n.settingsModelReadTimeout,
+                                              label: l10n.settingsModelReadTimeout,
                                               numberOnly: true,
                                               validator: _validateTimeout,
                                             ),
@@ -2821,10 +2804,8 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
                                       const SizedBox(height: 12),
                                       _DialogTextField(
                                         controller: _firstOutputTimeout,
-                                        label: l10n
-                                            .settingsModelFirstOutputTimeout,
-                                        helperText: l10n
-                                            .settingsModelFirstOutputTimeoutDefault,
+                                        label: l10n.settingsModelFirstOutputTimeout,
+                                        helperText: l10n.settingsModelFirstOutputTimeoutDefault,
                                         keyboardType: TextInputType.number,
                                         validator: _validateFirstOutputTimeout,
                                       ),
@@ -2961,7 +2942,7 @@ class _AvailableModelDialog extends StatefulWidget {
     required String providerName,
     required Future<_AvailableModelsReload> Function() onRetryCatalog,
   }) {
-    return showOperitDialog<_AvailableModelSelection>(
+    return showDialog<_AvailableModelSelection>(
       context: context,
       builder: (context) => FutureBuilder<_AvailableModelsReload>(
         future: initialLoad,
@@ -4002,7 +3983,7 @@ class _TextInputDialog extends StatefulWidget {
     required String label,
     String? Function(String? value)? validator,
   }) {
-    return showOperitDialog<String>(
+    return showDialog<String>(
       context: context,
       builder: (context) =>
           _TextInputDialog(title: title, label: label, validator: validator),
@@ -4182,9 +4163,7 @@ class _ProviderCard extends StatelessWidget {
                         ),
                         const SizedBox(width: 8),
                         if (chatProvider)
-                          SettingsActivePill(
-                            label: l10n.settingsModelCurrentMain,
-                          )
+                          SettingsActivePill(label: l10n.settingsModelCurrentMain)
                         else
                           Icon(
                             Icons.chevron_right,
@@ -4223,8 +4202,7 @@ class _ProviderCard extends StatelessWidget {
                             if (contextLabel != null)
                               _ProviderInfoBadge(label: contextLabel),
                             if (quotaSnapshot case final snapshot?
-                                when snapshot.status ==
-                                    core_proxy.QuotaProbeStatus.ok)
+                                when snapshot.status == core_proxy.QuotaProbeStatus.ok)
                               ProviderBalancePill(snapshot: snapshot),
                           ],
                         ),
@@ -5258,8 +5236,7 @@ class _ProviderDetailScreenState extends State<_ProviderDetailScreen>
     final mediaQuery = MediaQuery.of(buttonContext);
     final direction = Directionality.of(buttonContext);
     final desiredHeight =
-        8.0 +
-        actions.length * 32.0 +
+        8.0 + actions.length * 32.0 +
         actions.where((action) => action.dividerBefore).length * 8.0;
     final aboveSpace = targetRect.top - mediaQuery.padding.top - 8;
     final belowSpace =
@@ -5268,16 +5245,13 @@ class _ProviderDetailScreenState extends State<_ProviderDetailScreen>
     final availableHeight = (opensBelow ? belowSpace : aboveSpace)
         .clamp(80.0, double.infinity)
         .toDouble();
-    final popupHeight = desiredHeight < availableHeight
-        ? desiredHeight
-        : availableHeight;
-    final popupWidth =
-        (overlaySize.width -
-                mediaQuery.padding.left -
-                mediaQuery.padding.right -
-                24)
-            .clamp(138.0, 210.0)
-            .toDouble();
+    final popupHeight =
+        desiredHeight < availableHeight ? desiredHeight : availableHeight;
+    final popupWidth = (overlaySize.width - mediaQuery.padding.left -
+            mediaQuery.padding.right -
+            24)
+        .clamp(138.0, 210.0)
+        .toDouble();
     final horizontalStart = 12.0 + mediaQuery.padding.left;
     final horizontalEnd = 12.0 + mediaQuery.padding.right;
     final desiredLeft = direction == TextDirection.ltr
@@ -6041,7 +6015,7 @@ Future<bool?> _confirmDeleteModels(
   int count,
   Set<String> kept,
 ) {
-  return showOperitDialog<bool>(
+  return showDialog<bool>(
     context: context,
     builder: (context) {
       final l10n = context.l10n;
@@ -8418,7 +8392,7 @@ class _ThinkingDescribeDialog extends StatefulWidget {
     required BuildContext context,
     required core_proxy.ModelThinkingSpec initial,
   }) {
-    return showOperitDialog<core_proxy.ModelThinkingSpec>(
+    return showDialog<core_proxy.ModelThinkingSpec>(
       context: context,
       builder: (context) => _ThinkingDescribeDialog(initial: initial),
     );
@@ -9604,7 +9578,7 @@ class _FunctionModelSelectorDialog extends StatefulWidget {
     required core_proxy.FunctionModelBinding chatBinding,
     required bool followsChat,
   }) {
-    return showOperitDialog<_FunctionModelSelectionResult>(
+    return showDialog<_FunctionModelSelectionResult>(
       context: context,
       builder: (context) => _FunctionModelSelectorDialog(
         clients: clients,
@@ -9983,7 +9957,7 @@ class _ProviderConfigErrorDialog extends StatelessWidget {
     required String title,
     required String message,
   }) {
-    return showOperitDialog<void>(
+    return showDialog<void>(
       context: context,
       builder: (context) =>
           _ProviderConfigErrorDialog(title: title, message: message),
@@ -10032,7 +10006,7 @@ class _AddProviderModelErrorDialog extends StatelessWidget {
     bool showCustomAction = false,
     String? title,
   }) {
-    return showOperitDialog<_AddProviderModelErrorAction>(
+    return showDialog<_AddProviderModelErrorAction>(
       context: context,
       builder: (context) => _AddProviderModelErrorDialog(
         errorDetails: errorDetails,
@@ -10106,7 +10080,7 @@ Future<void> _showDeleteBlocked(
   final names = functions
       .map((type) => _functionTypeTitle(l10n, type))
       .join(' · ');
-  return showOperitDialog<void>(
+  return showDialog<void>(
     context: context,
     builder: (context) => AlertDialog(
       title: Text(l10n.delete),
@@ -10135,7 +10109,7 @@ class _DeleteProviderConfirmDialog extends StatelessWidget {
     required String providerName,
     required int modelCount,
   }) {
-    return showOperitDialog<bool>(
+    return showDialog<bool>(
       context: context,
       builder: (context) => _DeleteProviderConfirmDialog(
         providerName: providerName,

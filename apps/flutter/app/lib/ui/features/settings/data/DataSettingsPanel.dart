@@ -9,8 +9,7 @@ import 'package:file_selector_platform_interface/file_selector_platform_interfac
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:operit_ui/operit_ui.dart'
-    show OperitFontWeight, showOperitDialog;
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../../../../core/backup/ChatBackupService.dart';
 import '../../../../core/bridge/ProxyCoreRuntimeBridge.dart';
@@ -291,7 +290,7 @@ class _DataSettingsPanelState extends State<DataSettingsPanel> {
           return;
         }
         final choice = await _reviewTransfer<String>(
-          () => showOperitDialog<String>(
+          () => showDialog<String>(
             context: context,
             builder: (context) => SimpleDialog(
               title: Text(l10n.settingsDataRepairOwner),
@@ -414,7 +413,7 @@ class _DataSettingsPanelState extends State<DataSettingsPanel> {
         final key = GlobalKey<Operit1SnapshotImportFlowState>();
         var busy = false;
         var ready = false;
-        await showOperitDialog<void>(
+        await showDialog<void>(
           context: context,
           barrierDismissible: false,
           builder: (dialogContext) => StatefulBuilder(
@@ -1566,7 +1565,7 @@ class _StorageLocationConfirmDialog extends StatelessWidget {
     required BuildContext context,
     required RuntimeStoragePaths paths,
   }) {
-    return showOperitDialog<bool>(
+    return showDialog<bool>(
       context: context,
       builder: (context) => _StorageLocationConfirmDialog(paths: paths),
     );
@@ -1620,7 +1619,7 @@ class _StorageLocationEditDialog extends StatefulWidget {
     required BuildContext context,
     required RuntimeStoragePaths initialPaths,
   }) {
-    return showOperitDialog<RuntimeStoragePaths>(
+    return showDialog<RuntimeStoragePaths>(
       context: context,
       builder: (context) =>
           _StorageLocationEditDialog(initialPaths: initialPaths),
@@ -1800,7 +1799,7 @@ class _SnapshotDeviceMismatchDialog extends StatelessWidget {
     required String sourceNodeId,
     required String currentNodeId,
   }) {
-    return showOperitDialog<_SnapshotIdentityChoice>(
+    return showDialog<_SnapshotIdentityChoice>(
       context: context,
       builder: (context) => _SnapshotDeviceMismatchDialog(
         sourceNodeId: sourceNodeId,

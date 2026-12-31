@@ -16,9 +16,6 @@ import 'DeviceSurfaceGeometry.dart';
 import 'DeviceSurfaceKeyboard.dart';
 import 'WorkspaceDeviceSurfacePicker.dart';
 
-import 'package:operit_ui/operit_ui.dart'
-    show ThemeUiEngineScope, showOperitDialog, showOperitModalBottomSheet;
-
 part 'DeviceSurfaceControls.dart';
 
 /// Presents an existing desktop/window artifact without acquiring its source lifetime.
@@ -827,7 +824,7 @@ class _DeviceSurfaceViewerState extends State<_DeviceSurfaceViewer>
   Future<void> _settings() async {
     controller.releaseInput();
     final previousWidth = controller.maxWidth;
-    await showOperitDialog<void>(
+    await showDialog<void>(
       context: context,
       builder: (context) => StatefulBuilder(
         builder: (context, update) => AlertDialog(
@@ -975,7 +972,7 @@ class _DeviceSurfaceViewerState extends State<_DeviceSurfaceViewer>
       'Cmd+C': [227, 6],
       'Cmd+V': [227, 25],
     };
-    await showOperitModalBottomSheet<void>(
+    await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       showDragHandle: true,

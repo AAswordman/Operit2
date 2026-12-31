@@ -5,8 +5,7 @@ import 'dart:math' as math;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:operit_ui/operit_ui.dart'
-    show OperitFontWeight, showOperitDialog;
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import 'package:operit2/l10n/AppLocalization.dart';
 import '../../../../common/components/M3LoadingIndicator.dart';
@@ -466,7 +465,7 @@ class _WorkspaceFileTreeState extends State<WorkspaceFileTree> {
       return;
     }
     final generation = _generation;
-    final name = await showOperitDialog<String>(
+    final name = await showDialog<String>(
       context: context,
       useRootNavigator: false,
       builder: (_) => WorkspaceFileRenameDialog(
@@ -498,7 +497,7 @@ class _WorkspaceFileTreeState extends State<WorkspaceFileTree> {
   /// Renames an entry within its current parent directory.
   Future<void> _rename(WorkspaceFileEntry entry) async {
     final generation = _generation;
-    final name = await showOperitDialog<String>(
+    final name = await showDialog<String>(
       context: context,
       useRootNavigator: false,
       builder: (_) => WorkspaceFileRenameDialog(entry: entry),
@@ -520,7 +519,7 @@ class _WorkspaceFileTreeState extends State<WorkspaceFileTree> {
     final generation = _generation;
     if (entry.isDirectory) {
       final l10n = context.l10n;
-      final confirmed = await showOperitDialog<bool>(
+      final confirmed = await showDialog<bool>(
         context: context,
         useRootNavigator: false,
         builder: (context) => AlertDialog(
@@ -920,7 +919,9 @@ class _WorkspaceFileTreeState extends State<WorkspaceFileTree> {
                               else if (loading)
                                 const SizedBox.square(
                                   dimension: 14,
-                                  child: M3LoadingIndicator(strokeWidth: 1.5),
+                                  child: M3LoadingIndicator(
+                                    strokeWidth: 1.5,
+                                  ),
                                 )
                               else
                                 Icon(
@@ -933,9 +934,7 @@ class _WorkspaceFileTreeState extends State<WorkspaceFileTree> {
                                       : colors.onSurfaceVariant,
                                 ),
                               const SizedBox(width: 6),
-                              if (entry == null &&
-                                  !loading &&
-                                  error != null) ...[
+                              if (entry == null && !loading && error != null) ...[
                                 Text(
                                   l10n.retry,
                                   style: Theme.of(context).textTheme.bodySmall

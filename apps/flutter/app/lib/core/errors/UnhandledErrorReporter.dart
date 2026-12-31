@@ -5,8 +5,6 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-import 'package:operit_ui/operit_ui.dart' show showOperitDialog;
-
 /// Describes an unhandled error without ending the application session.
 class UnhandledErrorReport {
   /// Creates a diagnostic report for an unhandled application error.
@@ -120,7 +118,7 @@ class _UnhandledErrorHostState extends State<UnhandledErrorHost> {
     final report = UnhandledErrorReporter.pendingError.value;
     try {
       if (report != null) {
-        await showOperitDialog<void>(
+        await showDialog<void>(
           context: context,
           builder: (context) => UnhandledErrorDialog(report: report),
         );

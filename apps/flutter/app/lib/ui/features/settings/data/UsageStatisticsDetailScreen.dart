@@ -8,8 +8,7 @@ import 'package:file_selector_platform_interface/file_selector_platform_interfac
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:operit2/ui/common/OperitPopupAnimation.dart';
-import 'package:operit_ui/operit_ui.dart'
-    show OperitFontWeight, showOperitDialog;
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../../../../core/bridge/ProxyCoreRuntimeBridge.dart';
 import '../../../../core/host/FileSaveService.dart';
@@ -220,7 +219,7 @@ class _UsageStatisticsDetailScreenState
     final l10n = context.l10n;
     var selectedScope = core_proxy.UsageResetScope.localOnly;
 
-    final scope = await showOperitDialog<core_proxy.UsageResetScope>(
+    final scope = await showDialog<core_proxy.UsageResetScope>(
       context: context,
       builder: (dialogContext) => StatefulBuilder(
         builder: (context, setDialogState) => AlertDialog(
@@ -297,7 +296,7 @@ class _UsageStatisticsDetailScreenState
           ).subtract(const Duration(days: 6)),
           end: DateTime(now.year, now.month, now.day),
         );
-    final selection = await showOperitDialog<_DateRangeSelection>(
+    final selection = await showDialog<_DateRangeSelection>(
       context: context,
       builder: (_) => _DateRangePickerDialog(
         selectedRange: _selectedDateRange,
@@ -1063,20 +1062,20 @@ class _UsageStatisticsViewData {
       }
       inputTokens += record.inputTokens;
       outputTokens += record.outputTokens;
-      outputTokensWithoutReasoning += math
-          .max(0, record.outputTokens - record.reasoningTokens)
-          .toInt();
-      cachedInputTokens += record.cachedInputTokens
-          .clamp(0, record.inputTokens)
-          .toInt();
+      outputTokensWithoutReasoning += math.max(
+        0,
+        record.outputTokens - record.reasoningTokens,
+      ).toInt();
+      cachedInputTokens += record.cachedInputTokens.clamp(
+        0,
+        record.inputTokens,
+      ).toInt();
       cacheWriteTokens += record.cacheWriteTokens;
       if (record.reportedUsage?.cacheWriteSeparateBilling == true) {
-        separatelyBilledCacheWriteTokens += record.cacheWriteTokens
-            .clamp(
-              0,
-              math.max(0, record.inputTokens - record.cachedInputTokens),
-            )
-            .toInt();
+        separatelyBilledCacheWriteTokens += record.cacheWriteTokens.clamp(
+          0,
+          math.max(0, record.inputTokens - record.cachedInputTokens),
+        ).toInt();
       }
       reasoningTokens += record.reasoningTokens;
       if (record.waitDurationMs > 0) {

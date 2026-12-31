@@ -3,8 +3,7 @@
 import 'package:flutter/material.dart';
 import 'package:operit2/ui/common/markdown/MarkdownCodeTypeface.dart';
 import 'package:operit2/l10n/AppLocalization.dart';
-import 'package:operit_ui/operit_ui.dart'
-    show OperitFontWeight, showOperitDialog;
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../../../common/components/OperitDialog.dart';
 
@@ -340,7 +339,7 @@ class _VisualEditor extends StatelessWidget {
     int? index,
     _ParsedMessagePart part,
   ) async {
-    final updated = await showOperitDialog<_ParsedMessagePart>(
+    final updated = await showDialog<_ParsedMessagePart>(
       context: context,
       builder: (context) => _TagEditorDialog(part: part),
     );

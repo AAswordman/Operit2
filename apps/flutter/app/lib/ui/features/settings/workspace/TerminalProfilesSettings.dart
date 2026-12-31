@@ -4,8 +4,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
-import 'package:operit_ui/operit_ui.dart'
-    show OperitFontWeight, showOperitDialog;
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 import 'package:flutter/services.dart';
 
 import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
@@ -153,7 +152,7 @@ class _TerminalProfilesSettingsState extends State<TerminalProfilesSettings>
     final l10n = context.l10n;
     final profiles = _instanceProfiles(instance);
     final isDefault = instance.profileIds.contains(_settings?.defaultProfileId);
-    final confirmed = await showOperitDialog<bool>(
+    final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
         title: Text(l10n.terminalDistributionUninstall),
@@ -208,7 +207,7 @@ class _TerminalProfilesSettingsState extends State<TerminalProfilesSettings>
   /// Clears resumable download files only after explaining that future downloads start again.
   Future<void> _clearCache() async {
     final l10n = context.l10n;
-    final confirmed = await showOperitDialog<bool>(
+    final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
         title: Text(l10n.terminalDistributionClearCache),
@@ -385,7 +384,7 @@ class _TerminalProfilesSettingsState extends State<TerminalProfilesSettings>
     final l10n = context.l10n;
     final form = GlobalKey<FormState>();
     var instanceName = distribution.name;
-    final name = await showOperitDialog<String>(
+    final name = await showDialog<String>(
       context: context,
       builder: (context) => AlertDialog(
         title: Text(distribution.name),
@@ -529,7 +528,7 @@ class _TerminalProfilesSettingsState extends State<TerminalProfilesSettings>
       final support = await widget.clients.servicesRuntimeTerminalService
           .terminalProfileSupport();
       if (!mounted) return;
-      final profile = await showOperitDialog<TerminalProfile>(
+      final profile = await showDialog<TerminalProfile>(
         context: context,
         builder: (context) =>
             _TerminalProfileDialog(profile: existing, support: support),
@@ -561,7 +560,7 @@ class _TerminalProfilesSettingsState extends State<TerminalProfilesSettings>
   /// Deletes a non-default profile after explaining that its running sessions stay open.
   Future<void> _delete(TerminalProfile profile) async {
     final l10n = context.l10n;
-    final confirmed = await showOperitDialog<bool>(
+    final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
         title: Text(l10n.terminalProfileDelete),
@@ -948,7 +947,7 @@ class _TerminalProfilesSettingsState extends State<TerminalProfilesSettings>
           const SizedBox(height: 4),
           TextButton(
             style: SettingsControlStyles.sectionTextButton(),
-            onPressed: () => showOperitDialog<void>(
+            onPressed: () => showDialog<void>(
               context: context,
               builder: (context) => AlertDialog(
                 title: Text(l10n.terminalInstallFailed),
@@ -1995,9 +1994,7 @@ class _TerminalProfileDialogState extends State<_TerminalProfileDialog> {
                   contentPadding: EdgeInsets.zero,
                   title: Text(l10n.terminalMtExtension),
                   subtitle: Text(
-                    _mtAvailable
-                        ? l10n.terminalMtDetected
-                        : l10n.terminalMtMissing,
+                    _mtAvailable ? l10n.terminalMtDetected : l10n.terminalMtMissing,
                   ),
                   value: _mtEnabled,
                   onChanged: _mtAvailable || _mtEnabled

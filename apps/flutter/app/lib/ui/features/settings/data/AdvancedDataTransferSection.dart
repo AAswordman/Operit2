@@ -198,7 +198,7 @@ extension _AdvancedDataTransferSection on _DataSettingsPanelState {
           _ => throw StateError('Unexpected Operit JSON kind: ${preview.kind}'),
         };
         final confirmed = await _reviewTransfer(
-          () => showOperitDialog<bool>(
+          () => showDialog<bool>(
             context: context,
             builder: (dialogContext) => AlertDialog(
               scrollable: true,

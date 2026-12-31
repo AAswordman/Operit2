@@ -7,14 +7,12 @@ import '../../../../viewmodel/ChatViewModel.dart';
 import 'MentionPackageOptions.dart';
 import '../../../../../../common/components/M3LoadingIndicator.dart';
 
-import 'package:operit_ui/operit_ui.dart' show showOperitDialog;
-
 /// Opens the shared attachment selector listing only enabled packages, skills, and MCP servers.
 Future<String?> showAttachmentPackageSelectorDialog({
   required BuildContext context,
   required ChatViewModel viewModel,
 }) {
-  return showOperitDialog<String>(
+  return showDialog<String>(
     context: context,
     builder: (context) =>
         _AttachmentPackageSelectorDialog(viewModel: viewModel),

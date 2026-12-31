@@ -13,8 +13,6 @@ import '../components/EmptyState.dart';
 import '../market/ArtifactMarketSupport.dart';
 import 'package:operit2/l10n/AppLocalization.dart';
 
-import 'package:operit_ui/operit_ui.dart' show showOperitDialog;
-
 class RepoMarketPublishContext {
   const RepoMarketPublishContext({
     required this.entry,
@@ -252,7 +250,7 @@ class _RepoMarketPublishScreenState extends State<RepoMarketPublishScreen> {
       if (!mounted) {
         return;
       }
-      await showOperitDialog<void>(
+      await showDialog<void>(
         context: context,
         builder: (context) => AlertDialog(
           title: Text(

@@ -5,8 +5,7 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:operit2/ui/common/OperitPopupAnimation.dart';
-import 'package:operit_ui/operit_ui.dart'
-    show OperitFontWeight, showOperitDialog;
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../../../../core/bridge/ProxyCoreRuntimeBridge.dart';
 import '../../../../core/link/CoreLinkProtocol.dart';
@@ -90,8 +89,7 @@ class _TtsProviderSectionState extends State<TtsProviderSection> {
     final catalog = await ttsManager.getProviderCatalogEntries();
     final ttsProviderCatalogEntries = [
       for (final entry in catalog)
-        if (host.systemTtsPlaybackHost ||
-            !_isSystemProviderType(entry.providerTypeId))
+        if (host.systemTtsPlaybackHost || !_isSystemProviderType(entry.providerTypeId))
           entry,
     ];
     if (ttsProviderCatalogEntries.isEmpty) {
@@ -101,8 +99,7 @@ class _TtsProviderSectionState extends State<TtsProviderSection> {
     return _TtsSectionData(
       configs: [
         for (final config in ttsConfigs)
-          if (host.systemTtsPlaybackHost ||
-              !_isSystemProviderType(config.providerType))
+          if (host.systemTtsPlaybackHost || !_isSystemProviderType(config.providerType))
             config,
       ],
       providerCatalogEntries: ttsProviderCatalogEntries,

@@ -5,11 +5,9 @@ import 'package:operit2/core/proxy/generated/CoreProxyModels.g.dart'
     show ShadowedExtension;
 import 'package:operit2/l10n/AppLocalization.dart';
 
-import 'package:operit_ui/operit_ui.dart' show showOperitDialog;
-
 /// Asks where a new extension should live and explains shared configuration.
 Future<String?> chooseExtensionScope(BuildContext context) =>
-    showOperitDialog<String>(
+    showDialog<String>(
       context: context,
       builder: (context) => SimpleDialog(
         title: Text(context.l10n.extensionScopeChoose),
@@ -44,7 +42,7 @@ Future<List<ShadowedExtension>?> confirmLocalCopyRemoval(
   if (copies.length == 1) {
     selected.add(copies.single);
   } else {
-    final proceed = await showOperitDialog<bool>(
+    final proceed = await showDialog<bool>(
       context: context,
       builder: (context) => StatefulBuilder(
         builder: (context, update) => AlertDialog(
@@ -100,7 +98,7 @@ Future<List<ShadowedExtension>?> confirmLocalCopyRemoval(
     );
     if (proceed != true || !context.mounted) return null;
   }
-  return showOperitDialog<List<ShadowedExtension>>(
+  return showDialog<List<ShadowedExtension>>(
     context: context,
     builder: (context) => AlertDialog(
       scrollable: true,

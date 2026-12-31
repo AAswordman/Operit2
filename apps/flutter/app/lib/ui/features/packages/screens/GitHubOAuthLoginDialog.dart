@@ -6,8 +6,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:webview_all/webview_all.dart';
-import 'package:operit_ui/operit_ui.dart'
-    show OperitFontWeight, showOperitDialog;
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart';
@@ -24,14 +23,14 @@ Future<void> showGitHubOAuthLoginDialog({
   required GeneratedCoreProxyClients clients,
   required Future<void> Function() onLoginCompleted,
 }) async {
-  final mode = await showOperitDialog<GitHubOAuthLoginMode>(
+  final mode = await showDialog<GitHubOAuthLoginMode>(
     context: context,
     builder: (_) => const _GitHubOAuthLoginMethodDialog(),
   );
   if (mode == null || !context.mounted) {
     return;
   }
-  await showOperitDialog<void>(
+  await showDialog<void>(
     context: context,
     barrierDismissible: false,
     builder: (_) => GitHubOAuthLoginDialog(

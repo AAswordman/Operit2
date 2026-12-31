@@ -7,8 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:operit2/l10n/AppLocalization.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
-import 'package:operit_ui/operit_ui.dart'
-    show OperitFontWeight, showOperitDialog;
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../../../../core/application/OperitBuildIdentity.dart';
 import '../../../../core/update/AppUpdateController.dart';
@@ -1893,11 +1892,7 @@ class _SupportSection extends StatelessWidget {
         title: 'Bilibili',
         detail: 'UID 399922717',
         url: 'https://space.bilibili.com/399922717',
-        icon: Icon(
-          Icons.smart_display_outlined,
-          size: 16,
-          color: scheme.primary,
-        ),
+        icon: Icon(Icons.smart_display_outlined, size: 16, color: scheme.primary),
       ),
       (
         title: 'X',
@@ -2170,7 +2165,7 @@ Future<void> _launchExternalUri(BuildContext context, Uri uri) async {
 /// Opens the bundled component license list.
 Future<void> _showOpenSourceLicenses(BuildContext context) {
   final l10n = context.l10n;
-  return showOperitDialog<void>(
+  return showDialog<void>(
     context: context,
     builder: (dialogContext) {
       final theme = Theme.of(dialogContext);
