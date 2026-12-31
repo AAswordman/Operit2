@@ -194,6 +194,23 @@ pub struct TokenStatsModel {
     pub pricePerRequest: Option<f64>,
 }
 
+/// Compact inputs for calendar totals and model pricing in the viewer's time zone.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[allow(non_snake_case)]
+pub struct UsageCalendarBucket {
+    pub createdAtMs: i64,
+    pub originNodeId: String,
+    pub provider: String,
+    pub modelName: String,
+    pub currency: String,
+    pub estimatedCost: f64,
+    pub requestCount: i64,
+    pub inputTokens: i64,
+    pub outputTokens: i64,
+    pub cachedInputTokens: i64,
+    pub cacheWriteTokens: i64,
+}
+
 pub struct UsageStatisticsStore {
     storage: Arc<dyn RuntimeStorageHost>,
     sqlite: Arc<dyn RuntimeSqliteHost>,
@@ -213,6 +230,54 @@ impl UsageStatisticsStore {
     #[allow(non_snake_case)]
     /// Reads all recorded provider model requests ordered by creation time.
     pub async fn getAllRequestRecords(&self) -> Result<Vec<UsageRequestRecord>, String> {
+        self.getRequestRecordsInRange(i64::MIN, i64::MAX).await
+    }
+
+    /// Counts the ledger without decoding request payloads.
+    #[allow(non_snake_case)]
+    pub async fn getRequestRecordCount(&self) -> Result<i64, String> {
+        let rows = self.database().await?.store()
+            .queryRows("SELECT COUNT(*) AS total FROM usage_request_records", sqliteParams![])
+            .await.map_err(|error| error.to_string())?;
+        rows[0].get("total").map_err(|error| error.to_string())
+    }
+
+    /// Quarter-hour buckets preserve local midnight across modern UTC offsets.
+    /// Clamp cache counters per request before summing, keeping partial rate coverage distinct.
+    #[allow(non_snake_case)]
+    pub async fn getUsageCalendarBuckets(&self) -> Result<Vec<UsageCalendarBucket>, String> {
+        let rows = self.database().await?.store().queryRows(r#"
+            WITH requests AS (
+                SELECT createdAtMs, originNodeId, provider, modelName, currency, estimatedCost,
+                    inputTokens, outputTokens, MIN(inputTokens, MAX(0, cachedInputTokens)) AS hits,
+                    CASE WHEN TRIM(currency) = '' AND json_extract(reportedUsage, '$.cacheWriteSeparateBilling')
+                         THEN MIN(MAX(0, inputTokens - MAX(0, cachedInputTokens)), MAX(0, cacheWriteTokens))
+                         ELSE 0 END AS writes
+                FROM usage_request_records
+            )
+            SELECT MIN(createdAtMs) AS firstMs, originNodeId, provider, modelName, currency,
+                SUM(MAX(0.0, estimatedCost)) AS cost, COUNT(*) AS requests,
+                SUM(inputTokens) AS inputs, SUM(outputTokens) AS outputs,
+                SUM(hits) AS cached, SUM(writes) AS written
+            FROM requests
+            GROUP BY createdAtMs / 900000, originNodeId, provider, modelName, currency,
+                inputTokens > hits + writes, hits > 0, outputTokens > 0
+        "#, sqliteParams![]).await.map_err(|error| error.to_string())?;
+        rows.into_iter().map(|row| -> Result<_, SqliteStoreError> {
+            Ok(UsageCalendarBucket {
+                createdAtMs: row.get("firstMs")?, originNodeId: row.get("originNodeId")?,
+                provider: row.get("provider")?, modelName: row.get("modelName")?,
+                currency: row.get("currency")?, estimatedCost: row.get("cost")?,
+                requestCount: row.get("requests")?, inputTokens: row.get("inputs")?,
+                outputTokens: row.get("outputs")?, cachedInputTokens: row.get("cached")?,
+                cacheWriteTokens: row.get("written")?,
+            })
+        }).collect::<Result<Vec<_>, _>>().map_err(|error| error.to_string())
+    }
+
+    /// Reads the inclusive report window using the creation time index.
+    #[allow(non_snake_case)]
+    pub async fn getRequestRecordsInRange(&self, startMs: i64, endMs: i64) -> Result<Vec<UsageRequestRecord>, String> {
         let database = self.database().await?;
         database
             .store()
@@ -225,9 +290,10 @@ impl UsageStatisticsStore {
                     originNodeId, providerId, keyId, keyFingerprint,
                     estimatedCost, currency, stream, reportedUsage
                 FROM usage_request_records
+                WHERE createdAtMs BETWEEN ?1 AND ?2
                 ORDER BY createdAtMs ASC, id ASC
                 "#,
-                sqliteParams![],
+                sqliteParams![startMs, endMs],
             ).await
             .map_err(|error| error.to_string())?
             .into_iter()
@@ -1031,6 +1097,12 @@ mod tests {
             // Synced telemetry is queried even when it has no corresponding local token ledger row.
             insertOrReplaceRequestRecord(&db, &record, false).await.unwrap();
         }
+        let window = store.getRequestRecordsInRange(5, 10).await.unwrap();
+        assert_eq!(window.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["other-chat", "earlier-a", "earlier-b"]);
+        assert_eq!(store.getRequestRecordCount().await.unwrap(), 6);
+        let calendar = store.getUsageCalendarBuckets().await.unwrap();
+        assert_eq!(calendar.len(), 1);
+        assert_eq!((calendar[0].requestCount, calendar[0].inputTokens), (6, 600));
         let records = store.getRequestRecordsByChat("chat-1").await.unwrap();
         assert_eq!(
             records.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
