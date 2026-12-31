@@ -23,7 +23,8 @@ fn file_bytes(root: &Path) -> Result<u64, String> {
 
 /// Removes only expired, finalized identity publications under the normal or maintenance lease.
 pub fn cleanup_expired_copies(default_runtime: &Path) -> Result<(), String> {
-    let catalog = application_root(default_runtime)?.join("data-rescue");
+    let application = application_root(default_runtime)?;
+    let catalog = application.join("data-rescue");
     reject_symlink(&catalog)?;
     if !catalog.try_exists().map_err(text)?
         || catalog.join("commit.json").try_exists().map_err(text)?
@@ -41,9 +42,9 @@ pub fn cleanup_expired_copies(default_runtime: &Path) -> Result<(), String> {
         if !dir.is_dir() {
             continue;
         }
-        for (name, phase, prefix) in [
-            ("completed.json", "published", ".operit-retained"),
-            ("aborted.json", "reverted", ".operit-rescue"),
+        for (name, phase) in [
+            ("completed.json", "published"),
+            ("aborted.json", "reverted"),
         ] {
             let record = dir.join(name);
             reject_symlink(&record)?;
@@ -80,18 +81,20 @@ pub fn cleanup_expired_copies(default_runtime: &Path) -> Result<(), String> {
             {
                 continue;
             }
-            let parent = selection.runtime.parent().ok_or("Missing runtime parent")?;
-            if plan.retained != parent.join(format!(".operit-retained-{id}-runtime"))
-                || plan.staged != parent.join(format!(".operit-rescue-{id}-runtime"))
-            {
+            if plan.checked_role(&application, &id)? != "runtime" {
                 continue;
             }
-            let path = parent.join(format!("{prefix}-{id}-runtime"));
-            reject_symlink(&path)?;
+            let path = if phase == "published" {
+                &plan.retained
+            } else {
+                &plan.staged
+            };
             if path.try_exists().map_err(text)? {
                 fs::remove_dir_all(path).map_err(text)?;
             }
             fs::remove_file(record).map_err(text)?;
+            plan.prune_empty();
+            let _ = fs::remove_dir(&dir);
         }
     }
     Ok(())

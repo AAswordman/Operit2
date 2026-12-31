@@ -310,7 +310,9 @@ fn legacy_extra_file_resume_preserves_local_data() {
         let mut storage_nodes = Vec::new();
         let mut verified_files = Vec::new();
         for (role, root) in NativeRescueHost::publication_targets(&host.application, &host.roots, true).unwrap() {
-            let plan = host.publication(&id, &role, root).unwrap();
+            let mut plan = host.publication(&id, &role, root).unwrap();
+            plan.staged = target.0.join(format!(".operit-rescue-{id}-{role}"));
+            plan.retained = target.0.join(format!(".operit-retained-{id}-{role}"));
             fs::create_dir_all(&plan.staged).unwrap();
             if role == "application-other" {
                 let folder = plan.staged.join("profileInstalled");
@@ -322,6 +324,9 @@ fn legacy_extra_file_resume_preserves_local_data() {
             publications.push(plan);
         }
         let mut extra = host.publication(&id, "application-profileInstalled", target.0.join("profileInstalled")).unwrap();
+        // This interrupted application-wide import predates per-import directories.
+        extra.staged = target.0.join(format!(".operit-rescue-{id}-application-profileInstalled"));
+        extra.retained = target.0.join(format!(".operit-retained-{id}-application-profileInstalled"));
         fs::write(&extra.staged, b"foreign").unwrap();
         collect_files(&extra.staged, "application/profileInstalled", &mut verified_files, &mut storage_nodes, &host).unwrap();
         verified_files.last_mut().unwrap().sha256 = format!("{:x}", Sha256::digest(b"foreign"));
@@ -1610,6 +1615,9 @@ fn assert_copy_retention(fixture: &Fixture, name: &str) {
         .map(|entry| entry.unwrap().path().join(name)).find(|path| path.is_file()).unwrap();
     let journal: Journal = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
     let plan = &journal.publications[0];
+    let dir = record.parent().unwrap();
+    assert_eq!(plan.staged, dir.join("staged/runtime"));
+    assert_eq!(plan.retained, dir.join("retained/runtime"));
     let path = if name == "completed.json" { &plan.retained } else { &plan.staged };
     cleanup_expired_copies(&runtime).unwrap();
     assert!(path.is_dir());
@@ -1617,6 +1625,7 @@ fn assert_copy_retention(fixture: &Fixture, name: &str) {
     cleanup_expired_copies(&runtime).unwrap();
     assert!(!path.exists());
     assert!(!record.exists());
+    assert!(!dir.exists());
 }
 
 /// Checks that pending copies stay protected and aborted imports can be reclaimed.
