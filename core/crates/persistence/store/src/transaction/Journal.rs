@@ -803,6 +803,13 @@ impl Journal {
         self.0.query("SELECT path,encrypted FROM transaction_files ORDER BY path", vec![])?.iter()
             .map(|row| Ok((row.valueAt(0)?.asString()?, row.valueAt(1)?.asI64()? != 0))).collect()
     }
+    /// A conservative metadata preflight: a recent checkpoint can also select
+    /// the ordinary replay path. The body scan still validates the decision.
+    pub(crate) fn has_preference_after(&mut self, path: &str, cutoff: i64) -> Result<bool, Error> {
+        Ok(!self.0.query("SELECT 1 FROM applied_originals WHERE domain='preferences'
+            AND target=?1 AND business_time>?2 LIMIT 1", vec![text(path), SqliteValue::Integer(cutoff)])?.is_empty())
+    }
+
     /// Time selects candidates only. Pending operations and initialization carriers never expire here.
     pub(crate) fn expired_preference_paths(&mut self, cutoff: i64) -> Result<Vec<String>, Error> {
         self.0.query("SELECT DISTINCT target FROM applied_originals WHERE domain='preferences'

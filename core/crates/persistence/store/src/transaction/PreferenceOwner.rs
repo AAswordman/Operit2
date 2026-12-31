@@ -807,6 +807,50 @@ pub(crate) async fn coverage(store: &PreferencesDataStore) -> Result<BTreeSet<St
         }).await??)
     }).await
 }
+/// A fully expired archive uses the existing materialized snapshot, so retaining
+/// all its decoded payloads until the checkpoint is encoded is unnecessary.
+/// Keep the ordinary replay path for mixed or ambiguous histories, including
+/// duplicate identities, where ordered replay validates the original bodies.
+#[cfg(feature = "sqlite-journal")]
+async fn full_expiry(store: &PreferencesDataStore, paths: &[String], cutoff: i64,
+    covered: &BTreeSet<String>) -> Result<Option<bool>, Error> {
+    let log = journal(store)?;
+    let paths = paths.to_vec();
+    let recent = log.readJournalTask(move |reader| {
+        for path in paths { if reader.has_preference_after(&path, cutoff)? { return Ok(true); } }
+        Ok(false)
+    }).await?;
+    if recent { return Ok(None); }
+    let covered = covered.clone();
+    // Decode every original, even after an uncovered identity or a changed
+    // boundary, so malformed archive payloads still fail as before.
+    #[derive(Default)]
+    struct Scan {
+        has_edits: bool,
+        uncovered: bool,
+        recent: bool,
+        ambiguous: bool,
+        ids: BTreeSet<String>,
+        sequences: BTreeSet<(String, i64)>,
+    }
+    let scan = log.foldArchivedPreferenceOriginals(
+        &store.storagePath, true, Scan::default(),
+        move |scan, operation| {
+            scan.uncovered |= !covered.contains(&operation.opId);
+            if operation.operation != "initialize" {
+                scan.has_edits = true;
+                scan.recent |= Revision::fromOperation(&operation).createdAt > cutoff;
+                scan.ambiguous |= !scan.ids.insert(operation.opId);
+                scan.ambiguous |= !scan.sequences.insert((operation.originDeviceId, operation.sequence));
+            }
+            Ok(())
+        },
+    ).await?;
+    if scan.uncovered { return Ok(Some(false)); }
+    if scan.recent || scan.ambiguous { return Ok(None); }
+    Ok(Some(scan.has_edits))
+}
+
 /// Checkpoint only the expired prefix. A live suffix must reproduce the full committed state.
 #[cfg(feature = "sqlite-journal")]
 pub(crate) async fn seal_expired(store: &PreferencesDataStore, cutoff: i64) -> Result<bool, Error> {
@@ -830,13 +874,20 @@ pub(crate) async fn seal_expired(store: &PreferencesDataStore, cutoff: i64) -> R
         current.data.values = business_values(&base);
         let generation = current.generation;
         if has_unapplied_history(store).await? { return Ok(false); }
-        let history = log.archivedPreferenceHistory(&store.storagePath).await?;
+        let fully_expired = match full_expiry(store, &paths, cutoff, &current.covered).await? {
+            Some(false) => return Ok(false),
+            Some(true) => true,
+            None => false,
+        };
+        // No retained bodies are needed when the complete committed snapshot
+        // already represents the entire expired archive.
+        let history = if fully_expired { Vec::new() } else { log.archivedPreferenceHistory(&store.storagePath).await? };
         if history.iter().any(|op| !current.covered.contains(&op.opId)) { return Ok(false); }
         let ordered = super::ordered(history.iter().filter(|op| op.operation != "initialize"),
             |op| &op.opId, |op| Revision::fromOperation(op)).map_err(Error::Message)?;
         let count = ordered.iter().take_while(|op| Revision::fromOperation(op).createdAt <= cutoff).count();
-        if count == 0 { return Ok(false); }
-        let baseline = if count == ordered.len() {
+        if !fully_expired && count == 0 { return Ok(false); }
+        let baseline = if fully_expired || count == ordered.len() {
             current
         } else {
             // Only split native edits. A migration, catalog projection or alias can depend on the
