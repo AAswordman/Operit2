@@ -638,6 +638,7 @@ struct LegacyImport {
 
 #[derive(Default)]
 pub(crate) struct SyncOperationStoreSharedState {
+    #[cfg(feature = "full")]
     pub(crate) bindings: arc_swap::ArcSwapOption<BTreeMap<String, Arc<crate::CoreNodeBindingStore::CoreNodeBindingCommit>>>,
     #[cfg(feature = "full")]
     lastBlobCollection: [arc_swap::ArcSwapOption<i64>; 2],
@@ -2150,11 +2151,13 @@ impl SyncOperationStore {
         state.preferenceEncryption.store(None);
         state.entityVersionsReady.store(false, Ordering::Release);
         controlModelSlot(&self.storageHost, &self.rootPath).rcu(|model| model.invalidated());
+        #[cfg(feature = "full")]
         let reload = state.bindings.swap(None).is_some();
         state.clock.store(None);
         state.exportFloors.store(None);
         state.clock.store(Some(Arc::new(self.readJson(&self.clockPath()).map_err(|e| e.to_string())?)));
         state.exportFloors.store(Some(Arc::new(self.readJson(&self.exportFloorsPath()).map_err(|e| e.to_string())?)));
+        #[cfg(feature = "full")]
         if reload {
             let mut slot = self.initializeJournal(slot).await.map_err(|e| e.to_string())?;
             let store = self.clone();
