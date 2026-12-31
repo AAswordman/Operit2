@@ -105,7 +105,11 @@ class ThemeTopBarChrome extends StatelessWidget {
   Widget build(BuildContext context) {
     final navIcon = navigationIcon;
     final navigationIconWidget = navIcon != null
-        ? Icon(navIcon, color: contentForeground)
+        ? Icon(
+            navIcon,
+            color: contentForeground,
+            semanticLabel: navigationTooltip,
+          )
         : null;
     return ThemeGlassSurface(
       color: contentColor,
