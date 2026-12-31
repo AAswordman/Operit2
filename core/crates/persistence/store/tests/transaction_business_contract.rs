@@ -1700,3 +1700,119 @@ async fn local_nested_updates_and_increments_retire_only_after_all_atomic_effect
         assert!(receipt.containsSequence(&original.originDeviceId, original.sequence));
     }
 }
+
+/// Uses the same catalog contract as model configurations, with synthetic data.
+fn model_catalog_schema() -> PreferenceMergeSchema {
+    use operit_host_api::PluginStorage::StoragePreferencesMergeCatalog;
+    PreferenceMergeSchema { stores: vec![PreferenceMergeStore {
+        path: operit_util::RuntimeStorageLayout::MODEL_CONFIGS_PREFERENCES_PATH.into(),
+        encrypted: false,
+        open: |host, path| PreferencesDataStore::newWithStorage(host, path),
+        merge: StoragePreferencesMergeDescriptor { version: 1,
+            catalog: Some(StoragePreferencesMergeCatalog {
+                key_prefix: "provider_".into(), key_suffix: "".into(),
+                identity_field: "id".into(), name_field: "name".into(),
+                ignored_fields: vec!["createdAt".into(), "updatedAt".into()],
+                retired_keys: vec!["provider_list".into()],
+            }),
+            references: vec![], projection: None },
+    }] }
+}
+
+async fn assert_catalog_archive_retention(count: u32, models: u32) {
+    let fixture = Fixture::new();
+    let declaration = model_catalog_schema();
+    let owner = &declaration.stores[0];
+    let path = owner.path.as_str();
+    let store = (owner.open)(fixture.host.clone(), path);
+    let key = stringPreferencesKey("provider_diagnostic");
+    let started = std::time::Instant::now();
+    let provider = |revision: u32| json!({"id":"diagnostic", "name":"Fixture provider", "models": (0..models).map(|index| json!({
+        "id":format!("model-{index}"), "name":format!("Model {index}"), "description":format!("{revision:04}-{index:04}-{}", "x".repeat(290)),
+        "capabilitiesOverride":{"toolCall":true,"directImage":false}, "parameters":{"temperature":0.7},
+    })).collect::<Vec<_>>() });
+    let db_path = fixture.root.join("runtime/sync/transactions.sqlite");
+    // Build each immutable original through the real preference write path.
+    for revision in 0..count {
+        store.edit(|p| p.set(&key, provider(revision))).await.unwrap();
+    }
+    let counts = || {
+        let db = rusqlite::Connection::open_with_flags(&db_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        let result = db.query_row("SELECT count(*),COALESCE(sum(length(original)),0) FROM originals WHERE target=?1 AND domain='preferences'", [path], |r| Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?))).unwrap();
+        let integrity: String = db.query_row("PRAGMA quick_check", [], |r| r.get(0)).unwrap();
+        assert_eq!(integrity,"ok");
+        result
+    };
+    let hwm = || std::fs::read_to_string("/proc/self/status").unwrap_or_default().lines().filter(|line| line.starts_with("VmHWM:") || line.starts_with("VmRSS:")).collect::<Vec<_>>().join(", ");
+    let before = counts();
+    let before_receipt = fixture.journal().receipt().await.unwrap();
+    let before_snapshot = store.syncSnapshot().await.unwrap();
+    assert_eq!(before_snapshot.data.values["provider_diagnostic"], provider(count-1));
+    assert_eq!(before.0, i64::from(count));
+    assert_eq!(before_snapshot.covered.len(), count as usize);
+    eprintln!("catalog archive before {before:?}, {} (write {:?})", hwm(), started.elapsed());
+    let reopened = fixture.reopen();
+    let current = (owner.open)(reopened.clone(), path);
+    assert_eq!(current.data().await.unwrap().get(&key),Some(&provider(count-1)));
+    assert_eq!(PreferenceMerge::seal_expired_transactions(reopened.clone(), &declaration, 0, &Default::default()).await.unwrap(),0);
+    assert_eq!(counts(),before);
+    let start = std::time::Instant::now();
+    let sealed = PreferenceMerge::seal_expired_transactions(reopened.clone(), &declaration, i64::MAX, &Default::default()).await.unwrap();
+    let after = counts();
+    eprintln!("catalog archive after {after:?}, {} (seal {:?})", hwm(), start.elapsed());
+    assert_eq!(sealed,1);
+    assert_eq!(after.0,1);
+    let post = current.syncSnapshot().await.unwrap();
+    assert_eq!(before_snapshot.data,post.data);
+    assert!(before_snapshot.covered.is_subset(&post.covered));
+    let journal = SyncOperationStore::new(reopened,"runtime/sync");
+    assert!(journal.operationsSince(&before_receipt, &[], usize::MAX).await.unwrap().is_empty());
+    let peer = Fixture::new();
+    let page = journal.operationsSince(&SyncReceipt::default(), &[], usize::MAX).await.unwrap();
+    assert_eq!(page.len(),1);
+    let checkpoint = Transaction::compaction::Initialization::decode(&page[0]).unwrap().unwrap();
+    assert!(before_snapshot.covered.is_subset(&checkpoint.covered));
+    PreferenceMerge::applyOperations(peer.host.clone(), &declaration, &[], &page, |_,_|true).await.unwrap();
+    PreferenceMerge::applyOperations(peer.host.clone(), &declaration, &[], &page, |_,_|true).await.unwrap();
+    let peer_store = (owner.open)(peer.reopen(), path);
+    assert_eq!(peer_store.data().await.unwrap().get(&key),Some(&provider(count-1)));
+    assert!(journal.operationsSince(&peer.journal().receipt().await.unwrap(), &[], usize::MAX).await.unwrap().is_empty());
+    assert_eq!(PreferenceMerge::seal_expired_transactions(fixture.host.clone(), &declaration, i64::MAX, &Default::default()).await.unwrap(),0);
+}
+
+#[tokio::test]
+async fn fully_expired_catalog_history_preserves_snapshot_and_receipt() {
+    assert_catalog_archive_retention(8, 32).await;
+}
+
+/// Opt-in stress test for large preference archives; run alone to compare peak RSS.
+#[tokio::test]
+#[ignore = "large native SQLite fixture for memory diagnostics"]
+async fn fully_expired_large_catalog_history_memory() {
+    assert_catalog_archive_retention(220, 900).await;
+}
+
+/// The full-expiry path must still decode all archived bodies before sealing.
+#[tokio::test]
+async fn full_expiry_rejects_a_malformed_archived_original() {
+    let fixture = Fixture::new();
+    let declaration = model_catalog_schema();
+    let owner = &declaration.stores[0];
+    let path = owner.path.as_str();
+    let store = (owner.open)(fixture.host.clone(), path);
+    let key = stringPreferencesKey("provider_test");
+    for name in ["old", "new"] {
+        store.edit(|p| p.set(&key, json!({"id":"test","name":name}))).await.unwrap();
+    }
+    let receipt = fixture.journal().receipt().await.unwrap();
+    let snapshot = store.syncSnapshot().await.unwrap();
+    let db = rusqlite::Connection::open(fixture.root.join("runtime/sync/transactions.sqlite")).unwrap();
+    // Inject damage only into this isolated fixture, not into production data.
+    assert_eq!(db.execute("UPDATE originals SET original='{' WHERE rowid=(SELECT rowid FROM originals WHERE target=?1 ORDER BY sequence LIMIT 1)", [path]).unwrap(), 1);
+    let before = fixture.host.readBytes(path).unwrap();
+    assert!(PreferenceMerge::seal_expired_transactions(fixture.host.clone(), &declaration, i64::MAX, &Default::default()).await.is_err());
+    assert_eq!(db.query_row("SELECT count(*) FROM originals WHERE target=?1", [path], |r| r.get::<_, i64>(0)).unwrap(), 2);
+    assert_eq!(fixture.journal().receipt().await.unwrap(),receipt);
+    assert_eq!(fixture.host.readBytes(path).unwrap(),before);
+    assert_eq!(store.data().await.unwrap().get(&key),snapshot.data.values.get("provider_test"));
+}
