@@ -228,11 +228,20 @@ export class DatabaseCharacterRepository implements CharacterRepositoryOwner {
 
   /** Reads one character by its exact document identity. */
   getCharacter(id: string): Promise<Card> {
-    requireId(id, "角色卡标识");
+    return this.getCharacters([id]).then(cards => cards[0]);
+  }
+
+  /** Reads exact character documents from one immutable native preference snapshot. */
+  getCharacters(ids: readonly string[]): Promise<Card[]> {
+    for (const id of ids) requireId(id, "角色卡标识");
+    if (ids.length === 0) return Promise.resolve([]);
     return this.readConsistent(async () => {
-      const value = document<Card>(await this.storage.configuration.cards.data(), id);
-      if (value === undefined) throw new Error("Character not found: " + id);
-      return readCharacter(value, id);
+      const preferences = await this.storage.configuration.cards.data();
+      return ids.map(id => {
+        const value = document<Card>(preferences, id);
+        if (value === undefined) throw new Error("Character not found: " + id);
+        return readCharacter(value, id);
+      });
     });
   }
 

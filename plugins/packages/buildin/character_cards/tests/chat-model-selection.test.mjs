@@ -81,3 +81,55 @@ test("unbound and unavailable role bindings behave as model-only without rewriti
     assert.deepEqual(await runtime.binding(), before);
   }
 });
+
+/** The native preferences API returns a complete immutable collection, not one role per request. */
+test("group model presentation reads all selected roles from one collection snapshot", async t => {
+  const runtime = await selectorEnvironment(t);
+  const { models } = await runtime.tools.Models.listSummaries();
+  const global = { providerId: models[0].providerId, modelId: models[0].modelId };
+  const fixed = { providerId: "fixed-provider", modelId: "fixed-model" };
+  const cards = [];
+  for (let i = 0; i < 12; i++) {
+    const values = { name: "Role " + i };
+    if (i % 2 === 0) Object.assign(values, { chatModelBindingMode: "FIXED_MODEL", chatProviderId: fixed.providerId, chatModelId: fixed.modelId });
+    cards.push(await runtime.api("character.create", { values }));
+  }
+  // Keep the other role in the same native preference collection, but outside this group's selection.
+  await runtime.api("character.create", { values: { name: "Unrelated role" } });
+  const group = await runtime.api("group.create", { values: { name: "Large group", members: cards.map((card, i) => ({ characterCardId: card.id, orderIndex: cards.length - i })) } });
+  await runtime.api("chat.configuration.binding.write", { chatId: "selector-chat", selection: "group:" + group.id });
+  const selection = () => runtime.api("chat.model.selection", { chatId: "selector-chat", defaultModelBinding: global });
+  const countReads = name => runtime.disk.calls.filter(call => call.method === "storage.preferences.data" && call.args[0].endsWith("/" + name + ".preferences.json")).length;
+  runtime.disk.clearCalls();
+  const result = plain(await selection());
+  const expected = cards.map((card, i) => ({ id: card.id, name: card.name, binding: i % 2 === 0 ? fixed : global, followsGlobal: i % 2 !== 0 })).reverse();
+  assert.deepEqual(result.participants, expected);
+  // One cards read belongs to binding validation; one is the actual model projection.
+  assert.equal(countReads("cards"), 2, "group model projection must not reload the full card collection for each member");
+  assert.equal(countReads("groups"), 2);
+
+  // A fresh request must never use a retained snapshot after a role changes.
+  await runtime.api("character.update", { id: cards[0].id, changes: { name: "Renamed role", chatModelBindingMode: "FOLLOW_GLOBAL", chatProviderId: null, chatModelId: null } });
+  runtime.disk.clearCalls();
+  expected[expected.length - 1] = { id: cards[0].id, name: "Renamed role", binding: global, followsGlobal: true };
+  assert.deepEqual(plain(await selection()).participants, expected);
+  assert.equal(countReads("cards"), 2);
+});
+
+/** A new-chat draft resolves its own selected group without consulting any chat binding. */
+test("draft group model presentation reads the role collection once", async t => {
+  const runtime = await selectorEnvironment(t);
+  const { models } = await runtime.tools.Models.listSummaries();
+  const global = { providerId: models[0].providerId, modelId: models[0].modelId };
+  const cards = [];
+  for (let i = 0; i < 8; i++) cards.push(await runtime.api("character.create", { values: { name: "Draft role " + i } }));
+  const group = await runtime.api("group.create", { values: { name: "Draft group", members: cards.map((card, i) => ({ characterCardId: card.id, orderIndex: i })) } });
+  await runtime.api("activePrompt.setGroup", { id: group.id });
+  runtime.disk.clearCalls();
+  const result = plain(await runtime.api("chat.model.selection", { chatId: null, defaultModelBinding: global }));
+  assert.deepEqual(result.participants, cards.map(card => ({ id: card.id, name: card.name, binding: global, followsGlobal: true })));
+  const reads = runtime.disk.calls.filter(call => call.method === "storage.preferences.data").map(call => call.args[0].split("/").pop());
+  assert.equal(reads.filter(file => file === "cards.preferences.json").length, 1);
+  assert.equal(reads.filter(file => file === "groups.preferences.json").length, 1);
+  assert.equal(reads.filter(file => file === "chats.preferences.json").length, 0);
+});

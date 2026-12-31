@@ -19,6 +19,8 @@ import { groupAvatarUri } from "./group-avatar-image";
 export { connectDirectorySources } from "./repository-runtime";
 
 export interface CharacterCardsService extends ChatConfigurationService {
+  /** Reads the requested role records together without retaining a snapshot between requests. */
+  getCharacters(ids: readonly string[]): Promise<import("./model").Card[]>;
   /** Activates the opened chat's persisted selection through the shared configuration application queue. */
   activateChatSelection(chatId: string): Promise<void>;
   readGlobalMemoryPreferences(): Promise<
@@ -139,6 +141,8 @@ export function createCharacterCardsService(
     },
     /** Reads only the selected character and its owned relations. */
     getCharacter: (id) => owner.getCharacter(id),
+    /** Reads selected roles from the same authoritative collection snapshot. */
+    getCharacters: (ids) => owner.getCharacters(ids),
     /** Reads only the selected group and its saved membership. */
     getGroup: (id) => owner.getGroup(id),
     /** Reads only one referenced prompt tag. */
