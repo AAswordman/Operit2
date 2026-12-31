@@ -60,6 +60,12 @@ reserved sequence floor before allocating any new transaction IDs.
 extensions, MCP configuration, caches, logs, exports, and the SQLite database
 path. Workspace directories are rooted at `workspaces/` beside `runtime/`.
 
+Background discovery visits opened roots first, then dirty roots, the selected
+idle subscribed root, and finally the selected cold root. Within each priority
+it uses stable path order, independently of host directory enumeration.
+Subscription rotation, the discovery batch limit, and pending-write intent
+remain unchanged.
+
 ## ObjectBox Synchronization
 
 `ObjectBoxStore.rs` owns both entity persistence and typed sync replay. Register

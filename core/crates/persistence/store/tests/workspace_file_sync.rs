@@ -513,6 +513,7 @@ struct CountingHost {
     failFlush: std::sync::atomic::AtomicBool,
     batchFlushes: AtomicUsize,
     directoryListings: std::sync::Mutex<Vec<String>>,
+    orderedRootListings: std::sync::atomic::AtomicBool,
     removeBeforeMetadata: std::sync::Mutex<Option<String>>,
     deniedReads: std::sync::Mutex<std::collections::BTreeSet<String>>,
     deniedExists: std::sync::Mutex<std::collections::BTreeSet<String>>,
@@ -601,7 +602,11 @@ impl RuntimeStorageHost for CountingHost {
             return Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied).into());
         }
         self.directoryListings.lock().unwrap().push(prefix.to_string());
-        self.inner.list(prefix)
+        let mut entries = self.inner.list(prefix)?;
+        if prefix == "workspaces" && self.orderedRootListings.load(Ordering::SeqCst) {
+            entries.sort_by(|a, b| a.path.cmp(&b.path));
+        }
+        Ok(entries)
     }
 }
 
@@ -617,7 +622,7 @@ impl CountedNode {
     /// Reuses the native node fixture while instrumenting only workspace content reads.
     fn new() -> Self {
         let node = Node::new();
-        let host = Arc::new(CountingHost { inner: node.host.clone(), workspaceReads: AtomicUsize::new(0), subscriptionReads: AtomicUsize::new(0), subscriptionChecks: AtomicUsize::new(0), policyChecks: AtomicUsize::new(0), ignoreChecks: AtomicUsize::new(0), inventoryWrites: AtomicUsize::new(0), failInventoryAt: AtomicUsize::new(0), failFlush: Default::default(), batchFlushes: AtomicUsize::new(0), directoryListings: Default::default(), removeBeforeMetadata: Default::default(), deniedReads: Default::default(), deniedExists: Default::default(), deniedListings: Default::default() });
+        let host = Arc::new(CountingHost { inner: node.host.clone(), workspaceReads: AtomicUsize::new(0), subscriptionReads: AtomicUsize::new(0), subscriptionChecks: AtomicUsize::new(0), policyChecks: AtomicUsize::new(0), ignoreChecks: AtomicUsize::new(0), inventoryWrites: AtomicUsize::new(0), failInventoryAt: AtomicUsize::new(0), failFlush: Default::default(), batchFlushes: AtomicUsize::new(0), directoryListings: Default::default(), orderedRootListings: Default::default(), removeBeforeMetadata: Default::default(), deniedReads: Default::default(), deniedExists: Default::default(), deniedListings: Default::default() });
         let journal = SyncOperationStore::new(host.clone(), SYNC);
         Self { host, _node: node, _journal: journal }
     }
@@ -1792,6 +1797,34 @@ async fn background_discovery_prioritizes_opened_and_rotates_idle_roots() {
         assert_eq!(roots, expected);
     }
     assert!(!store.subscribedRoots().unwrap().contains("workspaces/opened"));
+}
+
+/// A large idle tree cannot consume the first discovery batch ahead of active work.
+#[tokio::test]
+async fn background_discovery_visits_dirty_and_subscribed_roots_before_cold_trees() {
+    let node = CountedNode::new();
+    node.host.orderedRootListings.store(true, Ordering::SeqCst);
+    let store = node.workspace();
+    for root in ["a-cold", "b-subscribed", "c-dirty", "z-opened"] {
+        node.host.writeBytes(&format!("workspaces/{root}/.operit/sync.json"), b"{}").unwrap();
+    }
+    for index in 0..24 {
+        node.host.writeBytes(&format!("workspaces/a-cold/dir{index}/file.txt"), b"cold").unwrap();
+    }
+    store.inventory().await.subscribe(&["workspaces/b-subscribed".into()]).unwrap();
+    store.inventory().await.prepareDownload(&["workspaces/z-opened".into()]).await.unwrap();
+    let dirty = "workspaces/c-dirty/new.txt";
+    store.inventory().await.trackPaths(&[dirty], || node.host.writeBytes(dirty, b"unsynced").map_err(|e| e.to_string())).await.unwrap();
+    node.host.directoryListings.lock().unwrap().clear();
+    let mut pending = None;
+    assert!(store.inventory().await.scanDueBatch(&mut pending).await.unwrap().is_none(), "the cold root needs more than one bounded discovery batch");
+    let roots = node.host.directoryListings.lock().unwrap().iter()
+        .filter_map(|path| path.strip_prefix("workspaces/")).filter(|path| !path.contains('/'))
+        .map(str::to_owned).collect::<Vec<_>>();
+    assert_eq!(roots, ["z-opened", "c-dirty", "b-subscribed", "a-cold"]);
+    while store.inventory().await.scanDueBatch(&mut pending).await.unwrap().is_none() {}
+    assert!(node._node.ops().await.iter().any(|op| op.entityId == dirty && op.operation == "upsert"));
+    assert!(!node.host.exists("runtime/sync/workspace_dirty.json").unwrap());
 }
 
 /// A second handle yields until the first inventory releases its reservation.

@@ -81,6 +81,14 @@ impl ScanSchedule {
         Some(next.clone())
     }
 
+    /// Keep the selection and traversal order aligned: opened, dirty, subscribed, cold.
+    fn priority(root: &str, subscribed: &BTreeSet<String>, opened: &BTreeSet<String>, dirty: &BTreeSet<String>) -> u8 {
+        if opened.contains(root) { 0 }
+        else if isSkipped(root, dirty) || dirty.range(format!("{root}/")..format!("{root}0")).next().is_some() { 1 }
+        else if subscribed.contains(root) { 2 }
+        else { 3 }
+    }
+
     /// Check active and dirty roots first. Rotate idle subscriptions independently
     /// of the low-frequency search for locally created, unsubscribed files.
     fn select(&mut self, local: BTreeSet<String>, subscribed: &BTreeSet<String>, opened: &BTreeSet<String>,
@@ -89,13 +97,10 @@ impl ScanSchedule {
         let mut idle = BTreeSet::new();
         let mut unsubscribed = BTreeSet::new();
         for root in local {
-            if opened.contains(&root) || isSkipped(&root, dirty)
-                || dirty.range(format!("{root}/")..format!("{root}0")).next().is_some() {
-                selected.insert(root);
-            } else if subscribed.contains(&root) {
-                idle.insert(root);
-            } else {
-                unsubscribed.insert(root);
+            match Self::priority(&root, subscribed, opened, dirty) {
+                0 | 1 => { selected.insert(root); }
+                2 => { idle.insert(root); }
+                _ => { unsubscribed.insert(root); }
             }
         }
         if let Some(root) = Self::rotate(&idle, &mut self.subscribedCursor) { selected.insert(root); }
@@ -835,6 +840,7 @@ impl WorkspaceInventory {
             for path in state.files.keys().chain(state.references.keys()) {
                 known.insert(managedDirectory(path)?);
             }
+            let background = matches!(&scope, ScanScope::Background(_));
             let selected = match scope {
                 ScanScope::Background(schedule) => {
                     let mut local = known.clone();
@@ -862,7 +868,14 @@ impl WorkspaceInventory {
             };
             skipped.paths.extend(known.difference(&selected).cloned());
             roots.retain(|root| selected.contains(root));
-            roots.sort_by_key(|root| !opened.contains(root));
+            if background {
+                let subscribed = batch.subscriptions.as_ref().expect("subscriptions were loaded with scan roots");
+                // A bounded discovery batch may yield mid-tree. Do not let the platform's
+                // directory enumeration order put a large cold tree ahead of urgent roots.
+                roots.sort_by_cached_key(|root| (ScanSchedule::priority(root, subscribed, &opened, &dirty), root.clone()));
+            } else {
+                roots.sort_by_key(|root| !opened.contains(root));
+            }
         }
         roots.reverse();
         Ok(Some(WorkspaceScan {
