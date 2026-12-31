@@ -1105,6 +1105,13 @@ impl WorkspaceInventory {
         for (path, next) in state.deferred.clone() {
             if !FileUtils::isPortableFilePath(&path) || isSkipped(&path, dirty) { continue; }
             if self.lock.revision.load(Ordering::Acquire) != revision { return Ok(()); }
+            // Once this batch has read consent, unopened roots need no Host
+            // destination inspection. Leave invalid managed paths to the
+            // normal inspection path so its validation errors are preserved.
+            if batch.subscriptions.as_ref().is_some_and(|roots|
+                managedDirectory(&path).is_ok_and(|root| !roots.contains(&root))) {
+                continue;
+            }
             let _activity = self.activeFile(|| WorkspaceFileActivity::Applying(path.clone()));
             if let Some(destination) = self.inspectPendingDestination(state, &path, next.as_ref(), batch, skipped).await?? {
                 let content = match &next {
