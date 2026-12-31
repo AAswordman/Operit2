@@ -1,3 +1,5 @@
+import 'dart:ui' as ui;
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:operit2/core/proxy/generated/CoreProxyModels.g.dart' as models;
@@ -107,6 +109,109 @@ void main() {
           find.textContaining('23 ms', findRichText: true),
           findsOneWidget,
         );
+        expect(tester.takeException(), isNull);
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
+
+    testWidgets(
+      'graph has named device and close actions without a background focus at $width',
+      (tester) async {
+        tester.view.physicalSize = Size(width, 1400);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final graph = topology(
+          models.RuntimeDeviceSpaceConnectionStatus.online,
+        );
+        await tester.pumpWidget(
+          MaterialApp(
+            locale: const Locale('zh'),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: MediaQuery(
+                data: MediaQueryData(
+                  size: Size(width, 1400),
+                  disableAnimations: true,
+                ),
+                child: DeviceSpaceGraph(
+                  topology: graph,
+                  busy: false,
+                  onDisconnectDevice: (_) async => graph,
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        final remote = find.semantics.byPredicate(
+          (node) => node.label.startsWith('服务器,'),
+        );
+        final current = find.semantics.byPredicate(
+          (node) => node.label.startsWith('当前设备 · 本机,'),
+        );
+        final closeLabel = MaterialLocalizations.of(
+          tester.element(find.byType(DeviceSpaceGraph)),
+        ).closeButtonTooltip;
+        final close = find.semantics.byLabel(closeLabel);
+
+        void expectDeviceActionsOnly() {
+          final actions = find.semantics
+              .byPredicate(
+                (node) =>
+                    node.getSemanticsData().hasAction(ui.SemanticsAction.tap),
+              )
+              .evaluate()
+              .toList();
+          expect(
+            actions.map((node) => node.id),
+            unorderedEquals([
+              current.evaluate().single.id,
+              remote.evaluate().single.id,
+            ]),
+          );
+        }
+
+        Future<void> closeDetails() async {
+          final data = close.evaluate().single.getSemanticsData();
+          expect(data.label, closeLabel);
+          expect(data.flagsCollection.isButton, isTrue);
+          expect(data.hasAction(ui.SemanticsAction.tap), isTrue);
+          expect(data.tooltip, isEmpty);
+          tester.semantics.tap(close);
+          await tester.pump();
+          expect(close.evaluate(), isEmpty);
+          expectDeviceActionsOnly();
+        }
+
+        expectDeviceActionsOnly();
+        expect(current.evaluate().single.hint, '点击回到关系');
+        tester.semantics.tap(remote);
+        await tester.pump();
+        await closeDetails();
+
+        tester.semantics.tap(current);
+        await tester.pump();
+        expect(current.evaluate().single.hint, '点击展开拓扑');
+        await closeDetails();
+
+        tester.semantics.tap(remote);
+        await tester.pump();
+        expect(close.evaluate().length, 1);
+        final background = find.byWidgetPredicate(
+          (widget) =>
+              widget is CustomPaint &&
+              widget.painter.runtimeType.toString() == '_GraphPainter',
+        );
+        await tester.tapAt(
+          tester.getRect(background).topLeft + const Offset(8, 8),
+        );
+        await tester.pump();
+        expect(close.evaluate(), isEmpty);
+        expectDeviceActionsOnly();
         expect(tester.takeException(), isNull);
         await tester.pumpWidget(const SizedBox.shrink());
       },
