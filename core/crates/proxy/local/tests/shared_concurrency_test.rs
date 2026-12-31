@@ -436,8 +436,8 @@ async fn reset_transactions_preserves_plugin_definitions_and_replay() {
             assert!(result["owners"].as_u64().unwrap() >= 2);
             let exported = PluginStorage::operationsSince(storage.clone(), &SyncClock::empty(), &[], 100).await.unwrap();
             assert_eq!(exported.len(), captured.len());
-            for operation in &exported {
-                let initialization = operit_store::Transaction::compaction::Initialization::decode(operation).unwrap().unwrap();
+            for operation in exported {
+                let initialization = operit_store::Transaction::compaction::Initialization::decode(&operation).unwrap().unwrap();
                 let (_, data, definition) = captured.iter().find(|(path,_,_)|path == &initialization.data.owner.path).unwrap();
                 assert_eq!(&initialization.data, data);
                 assert_eq!(initialization.definition.as_ref(), Some(definition));
