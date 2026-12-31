@@ -170,12 +170,12 @@ fn recordImportedReset(payload: &mut ChatSyncPayload, id: &str) {
 
 impl SqlChatSyncStore {
     /// Reads the complete map from one exact persisted row without accepting missing records.
-    pub fn readPluginExtensions(
+    pub async fn readPluginExtensions(
         &self,
         target: &PluginExtensionTarget,
     ) -> Result<BTreeMap<String, Value>, SqlChatSyncStoreError> {
         let (select, _, params) = extensionStatements(target)?;
-        let row = self.store.queryOne(select, params)?.ok_or_else(|| {
+        let row = self.store.queryOne(select, params).await?.ok_or_else(|| {
             SqliteStoreError::Message(format!(
                 "Plugin extension record does not exist: {target:?}"
             ))
@@ -212,7 +212,7 @@ impl SqlChatSyncStore {
     }
 
     /// Mutates exactly one authenticated namespace and records its full persisted state in the same transaction.
-    pub fn mutatePluginExtension(
+    pub async fn mutatePluginExtension(
         &self,
         owner: &str,
         target: &PluginExtensionTarget,
@@ -244,18 +244,18 @@ impl SqlChatSyncStore {
                 PluginExtensionTarget::Message { chatId, messageTimestamp, .. } =>
                     payloadInTransaction(transaction, chatId, Some(*messageTimestamp))?,
             };
-            recordInTransaction(transaction, &self.originDeviceId, payload, createdAt)?;
+            recordInTransaction(transaction, &self.syncOperationStore.sqlOrigin(), payload, createdAt)?;
             Ok(true)
-        })?;
+        }).await?;
         if changed {
-            self.store.notifyInvalidated()?;
+            self.store.notifyInvalidated().await?;
             publishSyncMutation();
         }
         Ok(changed)
     }
 
     /// Commits a validated chat draft, its initial messages or exact branch clone, and sync state atomically.
-    pub fn commitChatDraft(
+    pub async fn commitChatDraft(
         &self,
         draft: &ChatHistory,
         source: Option<(&str, Option<i64>)>,
@@ -263,8 +263,12 @@ impl SqlChatSyncStore {
         let chat = ChatEntity::fromChatHistory(draft);
         let params = chatInsertParams(&chat)?;
         let createdAt = currentTimeMillis()?;
-        self.store.transaction(|transaction| {
-            requireLiveChatId(transaction, &draft.id)?;
+        let chatId = chat.id;
+        let messages = draft.messages.clone();
+        let source = source.map(|(id, timestamp)| (id.to_owned(), timestamp));
+        let originDeviceId = self.syncOperationStore.sqlOrigin();
+        self.store.runTransactionWithCommit(move |transaction| {
+            requireLiveChatId(transaction, &chatId)?;
             transaction.execute(chatInsertSql(), params)?;
             if let Some((sourceChatId, throughTimestamp)) = source {
                 if transaction.queryOne("SELECT id FROM chats WHERE id = ?1", sqliteParams![sourceChatId])?.is_none() {
@@ -275,31 +279,31 @@ impl SqlChatSyncStore {
                         return Err(SqliteStoreError::Message(format!("Branch source message does not exist: {sourceChatId}:{timestamp}")));
                     }
                 }
-                transaction.execute("INSERT INTO messages (chatId, sender, timestamp, orderIndex, roleName, selectedVariantIndex, provider, modelName, inputTokens, outputTokens, cachedInputTokens, sentAt, outputDurationMs, waitDurationMs, completedAt, completedExecutionGeneration, displayMode, isFavorite, pluginExtensions) SELECT ?2, sender, timestamp, orderIndex, roleName, selectedVariantIndex, provider, modelName, inputTokens, outputTokens, cachedInputTokens, sentAt, outputDurationMs, waitDurationMs, completedAt, completedExecutionGeneration, displayMode, isFavorite, pluginExtensions FROM messages WHERE chatId = ?1 AND (?3 IS NULL OR timestamp <= ?3)", sqliteParams![sourceChatId, draft.id, throughTimestamp])?;
-                transaction.execute("INSERT INTO message_variants (chatId, messageTimestamp, variantIndex, roleName, provider, modelName, inputTokens, outputTokens, cachedInputTokens, sentAt, outputDurationMs, waitDurationMs, completedAt, pluginExtensions) SELECT ?2, messageTimestamp, variantIndex, roleName, provider, modelName, inputTokens, outputTokens, cachedInputTokens, sentAt, outputDurationMs, waitDurationMs, completedAt, pluginExtensions FROM message_variants WHERE chatId = ?1 AND (?3 IS NULL OR messageTimestamp <= ?3)", sqliteParams![sourceChatId, draft.id, throughTimestamp])?;
-                transaction.execute("INSERT INTO message_parts (chatId, messageTimestamp, variantIndex, partId, sequence, kind, content, toolCallId, toolName, attributesJson, argumentsJson, providerDataJson, incomplete) SELECT ?2, messageTimestamp, variantIndex, partId, sequence, kind, content, toolCallId, toolName, attributesJson, argumentsJson, providerDataJson, incomplete FROM message_parts WHERE chatId = ?1 AND (?3 IS NULL OR messageTimestamp <= ?3)", sqliteParams![sourceChatId, draft.id, throughTimestamp])?;
+                transaction.execute("INSERT INTO messages (chatId, sender, timestamp, orderIndex, roleName, selectedVariantIndex, provider, modelName, inputTokens, outputTokens, cachedInputTokens, sentAt, outputDurationMs, waitDurationMs, completedAt, completedExecutionGeneration, displayMode, isFavorite, pluginExtensions) SELECT ?2, sender, timestamp, orderIndex, roleName, selectedVariantIndex, provider, modelName, inputTokens, outputTokens, cachedInputTokens, sentAt, outputDurationMs, waitDurationMs, completedAt, completedExecutionGeneration, displayMode, isFavorite, pluginExtensions FROM messages WHERE chatId = ?1 AND (?3 IS NULL OR timestamp <= ?3)", sqliteParams![sourceChatId, chatId, throughTimestamp])?;
+                transaction.execute("INSERT INTO message_variants (chatId, messageTimestamp, variantIndex, roleName, provider, modelName, inputTokens, outputTokens, cachedInputTokens, sentAt, outputDurationMs, waitDurationMs, completedAt, pluginExtensions) SELECT ?2, messageTimestamp, variantIndex, roleName, provider, modelName, inputTokens, outputTokens, cachedInputTokens, sentAt, outputDurationMs, waitDurationMs, completedAt, pluginExtensions FROM message_variants WHERE chatId = ?1 AND (?3 IS NULL OR messageTimestamp <= ?3)", sqliteParams![sourceChatId, chatId, throughTimestamp])?;
+                transaction.execute("INSERT INTO message_parts (chatId, messageTimestamp, variantIndex, partId, sequence, kind, content, toolCallId, toolName, attributesJson, argumentsJson, providerDataJson, incomplete) SELECT ?2, messageTimestamp, variantIndex, partId, sequence, kind, content, toolCallId, toolName, attributesJson, argumentsJson, providerDataJson, incomplete FROM message_parts WHERE chatId = ?1 AND (?3 IS NULL OR messageTimestamp <= ?3)", sqliteParams![sourceChatId, chatId, throughTimestamp])?;
             }
-            for (index, message) in draft.messages.iter().enumerate() {
+            for (index, mut message) in messages.into_iter().enumerate() {
                 if message.selectedVariantIndex != 0 {
                     return Err(SqliteStoreError::Message("Initial draft messages must be explicit base revisions".to_string()));
                 }
-                let entity = MessageEntity::fromChatMessage(draft.id.clone(), message.clone(), index as i32, 0);
+                let parts = std::mem::take(&mut message.parts);
+                let entity = MessageEntity::fromChatMessage(chatId.clone(), message, index as i32, 0);
                 transaction.execute(insertMessageSql(false), insertMessageParams(&entity, false)?)?;
-                for part in &message.parts {
-                    let part = MessagePartEntity::fromMessagePart(draft.id.clone(), message.timestamp, 0, part.clone());
+                for part in parts {
+                    let part = MessagePartEntity::fromMessagePart(chatId.clone(), entity.timestamp, 0, part);
                     transaction.execute("INSERT INTO message_parts (chatId, messageTimestamp, variantIndex, partId, sequence, kind, content, toolCallId, toolName, attributesJson, argumentsJson, providerDataJson, incomplete) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)", partParams(&part)?)?;
                 }
             }
-            let payload = payloadInTransaction(transaction, &draft.id, None)?;
-            recordInTransaction(transaction, &self.originDeviceId, payload, createdAt)
-        })?;
-        self.store.notifyInvalidated()?;
-        publishSyncMutation();
+            let payload = payloadInTransaction(transaction, &chatId, None)?;
+            recordInTransaction(transaction, &originDeviceId, payload, createdAt)?;
+            Ok(((), true))
+        }, Self::notifySyncMutation).await?;
         Ok(())
     }
 
     /// Commit all batches atomically. Only the first replacement operation clears old revisions.
-    pub(crate) fn commitImportedChatMessageBatches(
+    pub(crate) async fn commitImportedChatMessageBatches(
         &self,
         chat: &ChatEntity,
         replace: bool,
@@ -329,10 +333,10 @@ impl SqlChatSyncStore {
                 )?;
                 // Each batch can replay independently even when its peers arrive out of order.
                 payload.chatRows.push(chat.clone());
-                recordInTransaction(transaction, &self.originDeviceId, payload, createdAt)
+                recordInTransaction(transaction, &self.syncOperationStore.sqlOrigin(), payload, createdAt)
             })
-        })?;
-        if let Err(error) = self.store.notifyInvalidated() {
+        }).await?;
+        if let Err(error) = self.store.notifyInvalidated().await {
             operit_util::AppLogger::AppLogger::e(
                 "SqlChatSyncStore", &format!("Imported chat committed, but invalidation failed: {error}"),
             );
@@ -342,7 +346,7 @@ impl SqlChatSyncStore {
     }
 
     /// Imports complete chat and independent revision records in one transaction without a metadata side table.
-    pub fn commitImportedChatRecords(
+    pub async fn commitImportedChatRecords(
         &self,
         chat: ChatEntity,
         messages: Vec<MessageEntity>,
@@ -352,15 +356,15 @@ impl SqlChatSyncStore {
         crate::PluginExtensions::validatePluginExtensions(&chat.pluginExtensions)?;
         validateImportedMessageRows(&chat, &messages, &variants)?;
         let createdAt = currentTimeMillis()?;
-        self.store.transaction(|transaction| {
+        let originDeviceId = self.syncOperationStore.sqlOrigin();
+        self.store.runTransactionWithCommit(move |transaction| {
             replaceImportedChat(transaction, &chat)?;
             writeImportedMessageRows(transaction, &messages, &variants, &parts)?;
             let mut payload = payloadInTransaction(transaction, &chat.id, None)?;
             recordImportedReset(&mut payload, &chat.id);
-            recordInTransaction(transaction, &self.originDeviceId, payload, createdAt)
-        })?;
-        self.store.notifyInvalidated()?;
-        publishSyncMutation();
+            recordInTransaction(transaction, &originDeviceId, payload, createdAt)?;
+            Ok(((), true))
+        }, Self::notifySyncMutation).await?;
         Ok(())
     }
 }

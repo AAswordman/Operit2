@@ -12,8 +12,6 @@ pub type TermuxLauncher = Arc<dyn Fn(Value) -> operit_host_api::HostOperationFut
 
 pub(crate) struct TermuxControl {
     socket: TcpStream,
-    exit: [u8; 4],
-    received: usize,
 }
 
 impl TermuxControl {
@@ -32,20 +30,6 @@ impl TermuxControl {
         }
         Ok(())
     }
-
-    /// Reads the actual shell exit status without blocking the terminal output pump.
-    pub(crate) fn pollExit(&mut self) -> HostResult<Option<i32>> {
-        while self.received < self.exit.len() {
-            match self.socket.read(&mut self.exit[self.received..]) {
-                Ok(0) => return Err(HostError::new("Termux disconnected before reporting its exit status")),
-                Ok(count) => self.received += count,
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => return Ok(None),
-                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-                Err(error) => return Err(error.into()),
-            }
-        }
-        Ok(Some(i32::from_be_bytes(self.exit)))
-    }
 }
 
 #[cfg(target_os = "android")]
@@ -57,9 +41,9 @@ pub(crate) fn start(
     rows: u16,
     cols: u16,
     command: Option<&str>,
-) -> HostResult<(TermuxControl, i32, i32)> {
+) -> HostResult<(TermuxControl, i32, i32, std::fs::File)> {
     use std::net::{Ipv4Addr, TcpListener};
-    use std::os::fd::{AsRawFd, IntoRawFd};
+    use std::os::fd::{AsRawFd, IntoRawFd, OwnedFd};
     use std::os::unix::net::UnixStream;
     use operit_host_api::HostRuntimeTaskSchedulerHost;
     use std::time::{Duration, Instant};
@@ -140,11 +124,8 @@ pub(crate) fn start(
     let control = control.expect("authenticated control socket");
     control.set_nonblocking(true)?;
     let writer = data.try_clone()?;
-    Ok((TermuxControl {
-        socket: control,
-        exit: [0; 4],
-        received: 0,
-    }, data.into_raw_fd(), writer.into_raw_fd()))
+    let exit = std::fs::File::from(OwnedFd::from(control.try_clone()?));
+    Ok((TermuxControl { socket: control }, data.into_raw_fd(), writer.into_raw_fd(), exit))
 }
 
 #[cfg(target_os = "android")]
@@ -155,6 +136,6 @@ fn termuxStartupTimeout() -> HostError {
 
 #[cfg(not(target_os = "android"))]
 /// Rejects Termux launches outside the Android target.
-pub(crate) fn start(_: &TermuxLauncher, _: &str, _: &str, _: u16, _: u16, _: Option<&str>) -> HostResult<(TermuxControl, i32, i32)> {
+pub(crate) fn start(_: &TermuxLauncher, _: &str, _: &str, _: u16, _: u16, _: Option<&str>) -> HostResult<(TermuxControl, i32, i32, std::fs::File)> {
     Err(HostError::new("Termux is only available on Android"))
 }

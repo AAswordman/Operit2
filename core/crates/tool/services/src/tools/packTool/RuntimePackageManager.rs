@@ -151,7 +151,7 @@ struct RuntimeToolPkgExecutionEngineFactory {
 impl ToolPkgExecutionEngineFactory for RuntimeToolPkgExecutionEngineFactory {
     /// Creates one JavaScript engine without a ToolPkg package environment.
     #[allow(non_snake_case)]
-    fn createExecutionEngine(&self) -> Result<Arc<dyn JsExecutionEngine>, String> {
+    fn createExecutionEngine(&self) -> operit_plugin_sdk::javascript::JsExecutionCompletion<Result<Arc<dyn JsExecutionEngine>, String>> {
         self.jsExecutionProvider
             .create_execution_engine(Arc::new(self.toolHandler.clone()))
     }
@@ -161,7 +161,7 @@ impl ToolPkgExecutionEngineFactory for RuntimeToolPkgExecutionEngineFactory {
     fn createToolPkgExecutionEngine(
         &self,
         context: ToolPkgExecutionContext,
-    ) -> Result<Arc<dyn JsExecutionEngine>, String> {
+    ) -> operit_plugin_sdk::javascript::JsExecutionCompletion<Result<Arc<dyn JsExecutionEngine>, String>> {
         self.jsExecutionProvider
             .create_toolpkg_execution_engine(Arc::new(self.toolHandler.clone()), context)
     }
@@ -346,20 +346,20 @@ struct PackageScanActivation {
 
 impl PackageScanActivation {
     /// Selects an installed built-in from the scan snapshot; absent owners still honor tombstones.
-    fn acceptsBuiltin(
+    async fn acceptsBuiltin(
         &self,
         id: &str,
         store: &ExtensionStore,
     ) -> Result<bool, String> {
         match self.selection.records.iter().find(|record| record.id == id) {
             Some(record) => Ok(record.sourceName.is_empty() && record.settings["builtin"] == true),
-            None => store.acceptsBuiltinPackage(id),
+            None => store.acceptsBuiltinPackage(id).await,
         }
     }
     /// Reads activation flags once for an entire scan, including the initial cold start.
-    fn read(store: &ExtensionStore) -> Result<Self, String> {
+    async fn read(store: &ExtensionStore) -> Result<Self, String> {
         let mut states = BTreeMap::new();
-        let selection = store.selection("package")?;
+        let selection = store.selection("package").await?;
         for record in &selection.records {
             let enabled: Vec<String> = serde_json::from_value(record.settings["enabledNames"].clone())
                 .map_err(|error| format!("Invalid activation state for {}: {error}", record.id))?;
@@ -471,6 +471,19 @@ impl RuntimePackageManager {
         let _permit = writer.lock().await;
         let mut next = (**manager.load()).clone();
         let result = change(&mut next);
+        manager.store(Arc::new(next));
+        result
+    }
+
+    /// Serializes edits that await storage and publishes the completed registry in one step.
+    pub async fn editAsync<T>(
+        manager: &arc_swap::ArcSwap<Self>,
+        change: impl for<'a> FnOnce(&'a mut Self) -> std::pin::Pin<Box<dyn Future<Output = T> + Send + 'a>>,
+    ) -> T {
+        let writer = manager.load().registryWriter.clone();
+        let _permit = writer.lock().await;
+        let mut next = (**manager.load()).clone();
+        let result = change(&mut next).await;
         manager.store(Arc::new(next));
         result
     }
@@ -715,7 +728,7 @@ impl RuntimePackageManager {
         async move {
             let (runtime, declaration) = prepared?;
             let contextKey = format!("toolpkg_main:{}", runtime.packageName);
-            let (engine, _lease) = manager.leaseToolPkgMainExecutionEngine(&runtime.packageName)?;
+            let (engine, _lease) = manager.leaseToolPkgMainExecutionEngine(&runtime.packageName).await?;
             let script = reader.mainScript(&runtime).await?;
             if !manager
                 .findToolPkgExecutionEngine(&contextKey, &runtime.packageName)
@@ -836,7 +849,7 @@ impl RuntimePackageManager {
             .ok_or_else(|| format!("ToolPkg container not found: {packageName}"))?;
         if !self
             .toolPkgManager()
-            .isEnabledToolPkgContainer(&runtime.packageName, &self.getEnabledPackageNames())
+            .isEnabledToolPkgContainer(&runtime.packageName, &self.enabledPackageNamesFromScopes().into_iter().collect::<Vec<_>>())
         {
             return Err(format!(
                 "ToolPkg public API owner is disabled: {packageName}"
@@ -903,13 +916,13 @@ impl RuntimePackageManager {
 
     #[allow(non_snake_case)]
     /// Returns the ToolPkg execution engine for one explicitly owned context.
-    pub fn getToolPkgExecutionEngine(
+    pub async fn getToolPkgExecutionEngine(
         &self,
         contextKey: &str,
         containerPackageName: &str,
     ) -> Result<Arc<dyn JsExecutionEngine>, String> {
         self.toolPkgManager()
-            .getToolPkgExecutionEngine(contextKey, containerPackageName)
+            .getToolPkgExecutionEngine(contextKey, containerPackageName).await
     }
 
     /// Captures session state and loads resources after releasing the package manager lock.
@@ -1014,9 +1027,9 @@ impl RuntimePackageManager {
     }
 
     /// Verifies installation seals at package mutation boundaries.
-    fn isInstalledMarketToolPkg(&self, file: &Path) -> Result<bool, String> {
+    async fn isInstalledMarketToolPkg(&self, file: &Path) -> Result<bool, String> {
         let root = self.storePaths.runtime_storage_key(file)?;
-        let records = self.extensionStore().activeRecords("package")?;
+        let records = self.extensionStore().activeRecords("package").await?;
         let record = records.iter().find(|record| {
             ExtensionStore::root("package", &record.scope)
                 .is_ok_and(|directory| format!("{directory}/{}", record.sourceName) == root)
@@ -1027,7 +1040,7 @@ impl RuntimePackageManager {
                     .as_str()
                     .ok_or("Registered installation seal is missing")?,
             )?,
-            None => marketToolPkgInstallationId(&self.dataStore)?,
+            None => marketToolPkgInstallationId(&self.dataStore).await?,
         };
         let bytes = self
             .filesystem
@@ -1156,7 +1169,18 @@ impl RuntimePackageManager {
     #[allow(non_snake_case)]
     /// Activates a package and returns its system prompt contribution.
     #[operit_route_macros::operit_plugin_sdk_expose]
-    pub fn usePackage(&mut self, packageName: &str) -> String {
+    pub fn usePackage(&self, packageName: &str) -> impl Future<Output = String> + 'static {
+        let manager = self.toolHandler.getOrCreatePackageManager();
+        let packageName = packageName.to_owned();
+        async move {
+            Self::editAsync(&manager, |owner| {
+                Box::pin(async move { owner.usePackageInternal(&packageName).await })
+            }).await
+        }
+    }
+
+    /// Activates a package while the registry writer is held.
+    pub(crate) async fn usePackageInternal(&mut self, packageName: &str) -> String {
         let normalizedPackageName = self.normalizePackageName(packageName);
 
         if self.isToolPkgContainer(&normalizedPackageName) {
@@ -1166,7 +1190,7 @@ impl RuntimePackageManager {
             );
         }
 
-        if self.isPackageEnabled(&normalizedPackageName) {
+        if self.isPackageEnabledInternal(&normalizedPackageName).await {
             let Some(toolPackage) = self
                 .availablePackages()
                 .get(&normalizedPackageName)
@@ -1182,22 +1206,23 @@ impl RuntimePackageManager {
         let skillManager =
             SkillManager::fromDefaultPaths(self.filesystem(), self.storageHost.clone());
         if skillManager
-            .getAvailableSkills()
+            .getAvailableSkills().await
             .contains_key(&normalizedPackageName)
             && !self
                 .toolHandler
                 .runtimeSupport()
                 .isSkillVisibleToAi(&normalizedPackageName)
+                .await
         {
             return format!("Skill '{}' is set to not show to AI", normalizedPackageName);
         }
 
-        if let Some(skillPrompt) = skillManager.getSkillSystemPrompt(&normalizedPackageName) {
+        if let Some(skillPrompt) = skillManager.getSkillSystemPrompt(&normalizedPackageName).await {
             return skillPrompt;
         }
 
-        if self.isRegisteredMCPServer(&normalizedPackageName) {
-            return self.useMCPServer(&normalizedPackageName);
+        if self.isRegisteredMCPServer(&normalizedPackageName).await {
+            return self.useMCPServerInternal(&normalizedPackageName).await;
         }
 
         format!(
@@ -1209,7 +1234,19 @@ impl RuntimePackageManager {
     #[allow(non_snake_case)]
     /// Executes the built-in package activation tool.
     #[operit_route_macros::operit_plugin_sdk_expose]
-    pub fn executeUsePackageTool(&mut self, toolName: &str, packageName: &str) -> ToolResult {
+    pub fn executeUsePackageTool(&mut self, toolName: &str, packageName: &str) -> impl Future<Output = ToolResult> + 'static {
+        let manager = self.toolHandler.getOrCreatePackageManager();
+        let toolName = toolName.to_owned();
+        let packageName = packageName.to_owned();
+        async move {
+            Self::editAsync(&manager, |owner| {
+                Box::pin(async move { owner.executeUsePackageToolInternal(&toolName, &packageName).await })
+            }).await
+        }
+    }
+
+    /// Executes the activation tool while the registry writer is held.
+    pub(crate) async fn executeUsePackageToolInternal(&mut self, toolName: &str, packageName: &str) -> ToolResult {
         if packageName.trim().is_empty() {
             return ToolResult {
                 toolName: toolName.to_string(),
@@ -1235,12 +1272,13 @@ impl RuntimePackageManager {
         let skillManager =
             SkillManager::fromDefaultPaths(self.filesystem(), self.storageHost.clone());
         if skillManager
-            .getAvailableSkills()
+            .getAvailableSkills().await
             .contains_key(&normalizedPackageName)
             && !self
                 .toolHandler
                 .runtimeSupport()
                 .isSkillVisibleToAi(&normalizedPackageName)
+                .await
         {
             return ToolResult {
                 toolName: toolName.to_string(),
@@ -1256,7 +1294,7 @@ impl RuntimePackageManager {
         ToolResult {
             toolName: toolName.to_string(),
             success: true,
-            result: stringResultData(self.usePackage(&normalizedPackageName)),
+            result: stringResultData(self.usePackageInternal(&normalizedPackageName).await),
             error: None,
         }
     }
@@ -1264,7 +1302,38 @@ impl RuntimePackageManager {
     #[allow(non_snake_case)]
     /// Projects enabled packages from container activation and each child's declared state.
     #[operit_route_macros::operit_plugin_sdk_expose]
-    pub fn getEnabledPackageNames(&self) -> Vec<String> {
+    pub fn getEnabledPackageNames(&self) -> impl Future<Output = Vec<String>> + 'static {
+        let snapshot = self.clone();
+        async move { snapshot.getEnabledPackageNamesInternal().await }
+    }
+
+    /// Reads the enabled projection from this registry snapshot and A2A settings.
+    async fn getEnabledPackageNamesInternal(&self) -> Vec<String> {
+        let mut enabledPackageNames = self.enabledPackageNamesFromScopes();
+        let availablePackages = self.availablePackages();
+        // A2A state can only affect packages already published by reloadA2APackages.
+        if !availablePackages.values().any(is_a2a_package) {
+            return enabledPackageNames.into_iter().collect();
+        }
+        if let Ok(repository) = crate::tools::a2a::A2ARepository::A2ARepository::new(self.context.as_ref().clone()) {
+            if let Ok(records) = repository.records().await {
+                for record in records {
+                    let name = crate::tools::a2a::A2ARepository::package_name(&record.id);
+                    if availablePackages.get(&name).is_some_and(|package| is_a2a_package(package)) {
+                        if repository.config(&record.id).await.is_ok_and(|config| !config.disabled) {
+                            enabledPackageNames.insert(name);
+                        } else {
+                            enabledPackageNames.remove(&name);
+                        }
+                    }
+                }
+            }
+        }
+        enabledPackageNames.into_iter().collect()
+    }
+
+    /// Projects activation from the published ToolPkg ownership settings.
+    fn enabledPackageNamesFromScopes(&self) -> BTreeSet<String> {
         let availablePackages = self.availablePackages();
         let subpackages = self.toolPkgSubpackageByPackageNameInternal();
         let mut enabledPackageNames = self
@@ -1284,30 +1353,12 @@ impl RuntimePackageManager {
                 enabledPackageNames.insert(child.packageName.clone());
             }
         }
-        // A2A state can only affect packages already published by reloadA2APackages.
-        if !availablePackages.values().any(is_a2a_package) {
-            return enabledPackageNames.into_iter().collect();
-        }
-        if let Ok(repository) = crate::tools::a2a::A2ARepository::A2ARepository::new(self.context.as_ref().clone()) {
-            if let Ok(records) = repository.records() {
-                for record in records {
-                    let name = crate::tools::a2a::A2ARepository::package_name(&record.id);
-                    if availablePackages.get(&name).is_some_and(|package| is_a2a_package(package)) {
-                        if repository.config(&record.id).is_ok_and(|config| !config.disabled) {
-                            enabledPackageNames.insert(name);
-                        } else {
-                            enabledPackageNames.remove(&name);
-                        }
-                    }
-                }
-            }
-        }
-        enabledPackageNames.into_iter().collect()
+        enabledPackageNames
     }
 
     #[allow(non_snake_case)]
     pub(crate) fn getEnabledPackageNameSetInternal(&self) -> BTreeSet<String> {
-        let requested = self.getEnabledPackageNames();
+        let requested = self.enabledPackageNamesFromScopes().into_iter().collect::<Vec<_>>();
         let active = self.toolPkgManager().getEnabledToolPkgContainerRuntimes(&requested)
             .into_iter().map(|runtime| runtime.packageName).collect::<BTreeSet<_>>();
         let containers = self.toolPkgManager().getToolPkgContainerRuntimeMap();
@@ -1330,15 +1381,27 @@ impl RuntimePackageManager {
     #[allow(non_snake_case)]
     /// Returns the package's effective state from the shared enabled-package projection.
     #[operit_route_macros::operit_plugin_sdk_expose]
-    pub fn isPackageEnabled(&self, packageName: &str) -> bool {
+    pub fn isPackageEnabled(&self, packageName: &str) -> impl Future<Output = bool> + 'static {
+        let snapshot = self.clone();
+        let packageName = packageName.to_owned();
+        async move { snapshot.isPackageEnabledInternal(&packageName).await }
+    }
+
+    /// Evaluates package enablement against this registry snapshot.
+    async fn isPackageEnabledInternal(&self, packageName: &str) -> bool {
         let name = self.normalizePackageName(packageName);
-        let requested = self.getEnabledPackageNames();
-        if !requested.contains(&name) { return false; }
-        if let Some(child) = self.toolPkgManager().resolveToolPkgSubpackageRuntimeInternal(&name) {
-            return self.toolPkgManager().isEnabledToolPkgContainer(&child.containerPackageName, &requested);
+        let requested = self.getEnabledPackageNamesInternal().await;
+        self.isPackageEnabledIn(&name, &requested)
+    }
+
+    /// Resolves effective activation given the requested package names.
+    fn isPackageEnabledIn(&self, name: &str, requested: &[String]) -> bool {
+        if !requested.iter().any(|requested| requested == name) { return false; }
+        if let Some(child) = self.toolPkgManager().resolveToolPkgSubpackageRuntimeInternal(name) {
+            return self.toolPkgManager().isEnabledToolPkgContainer(&child.containerPackageName, requested);
         }
-        if self.isToolPkgContainer(&name) {
-            return self.toolPkgManager().isEnabledToolPkgContainer(&name, &requested);
+        if self.isToolPkgContainer(name) {
+            return self.toolPkgManager().isEnabledToolPkgContainer(&name, requested);
         }
         true
     }
@@ -1355,111 +1418,9 @@ impl RuntimePackageManager {
     #[operit_route_macros::operit_plugin_sdk_expose]
     pub fn enablePackage(&mut self, packageName: &str) -> impl Future<Output = String> + 'static {
         let manager = self.toolHandler.getOrCreatePackageManager();
-        let prepared = (|| -> Result<(String, Option<String>), String> {
-            let normalizedPackageName = self.normalizePackageName(packageName);
-            if normalizedPackageName.trim().is_empty() {
-                return Err("Package name cannot be empty".to_string());
-            }
-            if self.availablePackages().get(&normalizedPackageName).is_some_and(|package| is_a2a_package(package)) {
-                let id = normalizedPackageName.strip_prefix(crate::tools::a2a::A2ARepository::PACKAGE_PREFIX).expect("A2A package prefix");
-                return Err(match crate::tools::a2a::A2ARepository::A2ARepository::new(self.context.as_ref().clone()).and_then(|repository| repository.set_enabled(id, true)) {
-                    Ok(()) => format!("Enabled A2A package: {normalizedPackageName}"),
-                    Err(error) => error,
-                });
-            }
-
-            if !self
-                .availablePackages()
-                .contains_key(&normalizedPackageName)
-            {
-                return Err(format!(
-                    "Package not found in available packages: {}",
-                    normalizedPackageName
-                ));
-            }
-
-            let mut enabledPackageNames = BTreeSet::from_iter(self.getEnabledPackageNames());
-            let mut subpackageStates = self.getToolPkgSubpackageStatesInternal();
-
-            if self
-                .toolPkgManager()
-                .getToolPkgContainerRuntime(&normalizedPackageName)
-                .is_some()
-            {
-                let containerAlreadyEnabled = enabledPackageNames.contains(&normalizedPackageName);
-                enabledPackageNames.insert(normalizedPackageName.clone());
-                let names = enabledPackageNames.into_iter().collect::<Vec<_>>();
-                if let Err(error) = self.saveEnabledPackageNames(&names) {
-                    return Err(format!(
-                        "Failed to enable ToolPkg container '{}': {}",
-                        normalizedPackageName, error
-                    ));
-                }
-                if let Err(error) = self.removeFromDisabledPackages(&normalizedPackageName) {
-                    return Err(format!(
-                        "Failed to enable ToolPkg container '{}': {}",
-                        normalizedPackageName, error
-                    ));
-                }
-                if containerAlreadyEnabled {
-                    return Err(format!(
-                        "ToolPkg container '{}' is already enabled",
-                        normalizedPackageName
-                    ));
-                }
-                return Ok((format!("Successfully enabled toolpkg container: {}", normalizedPackageName), Some(normalizedPackageName)));
-            }
-
-            if let Some(subpackageRuntime) = self
-                .toolPkgManager()
-                .resolveToolPkgSubpackageRuntimeInternal(&normalizedPackageName)
-            {
-                enabledPackageNames.insert(subpackageRuntime.containerPackageName.clone());
-                subpackageStates.insert(normalizedPackageName.clone(), true);
-                let names = enabledPackageNames.into_iter().collect::<Vec<_>>();
-                if let Err(error) = self.saveEnabledPackageNames(&names) {
-                    return Err(format!(
-                        "Failed to enable ToolPkg subpackage '{}': {}",
-                        normalizedPackageName, error
-                    ));
-                }
-                if let Err(error) = self.saveToolPkgSubpackageStates(&subpackageStates) {
-                    return Err(format!(
-                        "Failed to save ToolPkg subpackage states '{}': {}",
-                        normalizedPackageName, error
-                    ));
-                }
-                if let Err(error) =
-                    self.removeFromDisabledPackages(&subpackageRuntime.containerPackageName)
-                {
-                    return Err(format!(
-                        "Failed to enable ToolPkg subpackage '{}': {}",
-                        normalizedPackageName, error
-                    ));
-                }
-                return Ok((format!("Successfully enabled toolpkg subpackage: {}", normalizedPackageName), Some(subpackageRuntime.containerPackageName)));
-            }
-
-            if enabledPackageNames.contains(&normalizedPackageName) {
-                return Err(format!("Package '{}' is already enabled", normalizedPackageName));
-            }
-            enabledPackageNames.insert(normalizedPackageName.clone());
-            let names = enabledPackageNames.into_iter().collect::<Vec<_>>();
-            if let Err(error) = self.saveEnabledPackageNames(&names) {
-                return Err(format!(
-                    "Failed to enable package '{}': {}",
-                    normalizedPackageName, error
-                ));
-            }
-            if let Err(error) = self.removeFromDisabledPackages(&normalizedPackageName) {
-                return Err(format!(
-                    "Failed to enable package '{}': {}",
-                    normalizedPackageName, error
-                ));
-            }
-            Ok((format!("Successfully enabled package: {}", normalizedPackageName), None))
-        })();
+        let packageName = packageName.to_owned();
         async move {
+            let prepared = Self::editAsync(&manager, |owner| Box::pin(owner.prepareEnablePackage(packageName))).await;
             let (message, container) = match prepared {
                 Ok(prepared) => prepared,
                 Err(message) => return message,
@@ -1472,14 +1433,141 @@ impl RuntimePackageManager {
         }
     }
 
+    /// Updates enablement under the registry writer before scheduling a catalog reload.
+    async fn prepareEnablePackage(&mut self, packageName: String) -> Result<(String, Option<String>), String> {
+        let normalizedPackageName = self.normalizePackageName(&packageName);
+        if normalizedPackageName.trim().is_empty() {
+            return Err("Package name cannot be empty".to_string());
+        }
+        if self.availablePackages().get(&normalizedPackageName).is_some_and(|package| is_a2a_package(package)) {
+            let id = normalizedPackageName.strip_prefix(crate::tools::a2a::A2ARepository::PACKAGE_PREFIX).expect("A2A package prefix");
+            let saved = match crate::tools::a2a::A2ARepository::A2ARepository::new(self.context.as_ref().clone()) {
+                Ok(repository) => repository.set_enabled(id, true).await,
+                Err(error) => Err(error),
+            };
+            return Err(match saved {
+                Ok(()) => format!("Enabled A2A package: {normalizedPackageName}"),
+                Err(error) => error,
+            });
+        }
+
+        if !self
+            .availablePackages()
+            .contains_key(&normalizedPackageName)
+        {
+            return Err(format!(
+                "Package not found in available packages: {}",
+                normalizedPackageName
+            ));
+        }
+
+        let mut enabledPackageNames = BTreeSet::from_iter(self.getEnabledPackageNamesInternal().await);
+        let mut subpackageStates = self.getToolPkgSubpackageStatesInternal();
+
+        if self
+            .toolPkgManager()
+            .getToolPkgContainerRuntime(&normalizedPackageName)
+            .is_some()
+        {
+            let containerAlreadyEnabled = enabledPackageNames.contains(&normalizedPackageName);
+            enabledPackageNames.insert(normalizedPackageName.clone());
+            let names = enabledPackageNames.into_iter().collect::<Vec<_>>();
+            if let Err(error) = self.saveEnabledPackageNames(&names).await {
+                return Err(format!(
+                    "Failed to enable ToolPkg container '{}': {}",
+                    normalizedPackageName, error
+                ));
+            }
+            if let Err(error) = self.removeFromDisabledPackages(&normalizedPackageName).await {
+                return Err(format!(
+                    "Failed to enable ToolPkg container '{}': {}",
+                    normalizedPackageName, error
+                ));
+            }
+            if containerAlreadyEnabled {
+                return Err(format!(
+                    "ToolPkg container '{}' is already enabled",
+                    normalizedPackageName
+                ));
+            }
+            return Ok((format!("Successfully enabled toolpkg container: {}", normalizedPackageName), Some(normalizedPackageName)));
+        }
+
+        if let Some(subpackageRuntime) = self
+            .toolPkgManager()
+            .resolveToolPkgSubpackageRuntimeInternal(&normalizedPackageName)
+        {
+            enabledPackageNames.insert(subpackageRuntime.containerPackageName.clone());
+            subpackageStates.insert(normalizedPackageName.clone(), true);
+            let names = enabledPackageNames.into_iter().collect::<Vec<_>>();
+            if let Err(error) = self.saveEnabledPackageNames(&names).await {
+                return Err(format!(
+                    "Failed to enable ToolPkg subpackage '{}': {}",
+                    normalizedPackageName, error
+                ));
+            }
+            if let Err(error) = self.saveToolPkgSubpackageStates(&subpackageStates).await {
+                return Err(format!(
+                    "Failed to save ToolPkg subpackage states '{}': {}",
+                    normalizedPackageName, error
+                ));
+            }
+            if let Err(error) =
+                self.removeFromDisabledPackages(&subpackageRuntime.containerPackageName).await
+            {
+                return Err(format!(
+                    "Failed to enable ToolPkg subpackage '{}': {}",
+                    normalizedPackageName, error
+                ));
+            }
+            return Ok((format!("Successfully enabled toolpkg subpackage: {}", normalizedPackageName), Some(subpackageRuntime.containerPackageName)));
+        }
+
+        if enabledPackageNames.contains(&normalizedPackageName) {
+            return Err(format!("Package '{}' is already enabled", normalizedPackageName));
+        }
+        enabledPackageNames.insert(normalizedPackageName.clone());
+        let names = enabledPackageNames.into_iter().collect::<Vec<_>>();
+        if let Err(error) = self.saveEnabledPackageNames(&names).await {
+            return Err(format!(
+                "Failed to enable package '{}': {}",
+                normalizedPackageName, error
+            ));
+        }
+        if let Err(error) = self.removeFromDisabledPackages(&normalizedPackageName).await {
+            return Err(format!(
+                "Failed to enable package '{}': {}",
+                normalizedPackageName, error
+            ));
+        }
+        Ok((format!("Successfully enabled package: {}", normalizedPackageName), None))
+
+    }
+
     #[allow(non_snake_case)]
     /// Disables a package and removes its tools from active package state.
     #[operit_route_macros::operit_plugin_sdk_expose]
-    pub fn disablePackage(&mut self, packageName: &str) -> String {
+    pub fn disablePackage(&self, packageName: &str) -> impl Future<Output = String> + 'static {
+        let manager = self.toolHandler.getOrCreatePackageManager();
+        let packageName = packageName.to_owned();
+        async move {
+            Self::editAsync(&manager, |owner| {
+                Box::pin(async move { owner.disablePackageInternal(&packageName).await })
+            })
+            .await
+        }
+    }
+
+    /// Updates stored enablement and unregisters the disabled package tools.
+    async fn disablePackageInternal(&mut self, packageName: &str) -> String {
         let normalizedPackageName = self.normalizePackageName(packageName);
         if self.availablePackages().get(&normalizedPackageName).is_some_and(|package| is_a2a_package(package)) {
             let id = normalizedPackageName.strip_prefix(crate::tools::a2a::A2ARepository::PACKAGE_PREFIX).expect("A2A package prefix");
-            match crate::tools::a2a::A2ARepository::A2ARepository::new(self.context.as_ref().clone()).and_then(|repository| repository.set_enabled(id, false)) {
+            let saved = match crate::tools::a2a::A2ARepository::A2ARepository::new(self.context.as_ref().clone()) {
+                Ok(repository) => repository.set_enabled(id, false).await,
+                Err(error) => Err(error),
+            };
+            match saved {
                 Ok(()) => {
                     self.pluginPackageManager.deactivatePackage(&normalizedPackageName);
                     self.unregisterPackageTools(&normalizedPackageName);
@@ -1488,7 +1576,7 @@ impl RuntimePackageManager {
                 Err(error) => return error,
             }
         }
-        let mut enabledPackageNames = BTreeSet::from_iter(self.getEnabledPackageNames());
+        let mut enabledPackageNames = BTreeSet::from_iter(self.getEnabledPackageNamesInternal().await);
         let mut subpackageStates = self.getToolPkgSubpackageStatesInternal();
         self.pluginPackageManager
             .deactivatePackage(&normalizedPackageName);
@@ -1505,13 +1593,13 @@ impl RuntimePackageManager {
                 self.unregisterPackageTools(&subpackage.packageName);
             }
             let names = enabledPackageNames.into_iter().collect::<Vec<_>>();
-            if let Err(error) = self.saveEnabledPackageNames(&names) {
+            if let Err(error) = self.saveEnabledPackageNames(&names).await {
                 return format!(
                     "Failed to disable ToolPkg container '{}': {}",
                     normalizedPackageName, error
                 );
             }
-            if let Err(error) = self.addToDisabledIfDefaultEnabled(&normalizedPackageName) {
+            if let Err(error) = self.addToDisabledIfDefaultEnabled(&normalizedPackageName).await {
                 return format!(
                     "Failed to disable ToolPkg container '{}': {}",
                     normalizedPackageName, error
@@ -1541,7 +1629,7 @@ impl RuntimePackageManager {
             let packageWasRemoved = enabledPackageNames.remove(&normalizedPackageName);
             subpackageStates.insert(normalizedPackageName.clone(), false);
             self.unregisterPackageTools(&normalizedPackageName);
-            if let Err(error) = self.saveToolPkgSubpackageStates(&subpackageStates) {
+            if let Err(error) = self.saveToolPkgSubpackageStates(&subpackageStates).await {
                 return format!(
                     "Failed to save ToolPkg subpackage states '{}': {}",
                     normalizedPackageName, error
@@ -1562,7 +1650,7 @@ impl RuntimePackageManager {
 
         let packageWasRemoved = enabledPackageNames.remove(&normalizedPackageName);
         self.unregisterPackageTools(&normalizedPackageName);
-        if let Err(error) = self.addToDisabledIfDefaultEnabled(&normalizedPackageName) {
+        if let Err(error) = self.addToDisabledIfDefaultEnabled(&normalizedPackageName).await {
             return format!(
                 "Failed to disable package '{}': {}",
                 normalizedPackageName, error
@@ -1570,7 +1658,7 @@ impl RuntimePackageManager {
         }
         if packageWasRemoved {
             let names = enabledPackageNames.into_iter().collect::<Vec<_>>();
-            if let Err(error) = self.saveEnabledPackageNames(&names) {
+            if let Err(error) = self.saveEnabledPackageNames(&names).await {
                 return format!(
                     "Failed to disable package '{}': {}",
                     normalizedPackageName, error
@@ -1584,11 +1672,27 @@ impl RuntimePackageManager {
 
     #[allow(non_snake_case)]
     /// Removes custom code from built-in identities or deletes the selected package installation.
-    pub fn deletePackage(&mut self, packageName: &str) -> bool {
+    pub fn deletePackage(&self, packageName: &str) -> impl Future<Output = bool> + 'static {
+        let manager = self.toolHandler.getOrCreatePackageManager();
+        let packageName = packageName.to_owned();
+        async move {
+            Self::editAsync(&manager, |owner| {
+                Box::pin(async move { owner.deletePackageInternal(&packageName).await })
+            })
+            .await
+        }
+    }
+
+    /// Removes an installation or restores a built-in package from its default source.
+    async fn deletePackageInternal(&mut self, packageName: &str) -> bool {
         if self.availablePackages().get(packageName).is_some_and(|package| is_a2a_package(package)) {
             let id = packageName.strip_prefix(crate::tools::a2a::A2ARepository::PACKAGE_PREFIX).expect("A2A package prefix");
-            if crate::tools::a2a::A2ARepository::A2ARepository::new(self.context.as_ref().clone()).and_then(|repository| repository.delete(id)).is_err() { return false; }
-            self.reloadA2APackages();
+            let deleted = match crate::tools::a2a::A2ARepository::A2ARepository::new(self.context.as_ref().clone()) {
+                Ok(repository) => repository.delete(id).await,
+                Err(error) => Err(error),
+            };
+            if deleted.is_err() { return false; }
+            self.reloadA2APackagesInternal().await;
             return true;
         }
         let name = match self
@@ -1598,7 +1702,7 @@ impl RuntimePackageManager {
             Some(child) => child.containerPackageName,
             None => self.normalizePackageName(packageName),
         };
-        let record = match self.extensionStore().record("package", &name) {
+        let record = match self.extensionStore().record("package", &name).await {
             Ok(record) => record,
             Err(error) => {
                 self.recordManualToolPkgLoadIssue(
@@ -1612,15 +1716,15 @@ impl RuntimePackageManager {
             }
         };
         if record.settings["customized"] == true {
-            if let Err(error) = self.extensionStore().removePackageCustomization(&name) {
+            if let Err(error) = self.extensionStore().removePackageCustomization(&name).await {
                 self.recordManualToolPkgLoadIssue(&name, Some(&name), "delete_failed", &error, "package");
                 return false;
             }
             self.loadAvailablePackages();
             return true;
         }
-        self.disablePackage(&name);
-        if let Err(error) = self.extensionStore().delete("package", &name, self.context.runtimeSqliteHost.clone().expect("Extension mutation requires runtime SQLite")) {
+        self.disablePackageInternal(&name).await;
+        if let Err(error) = self.extensionStore().delete("package", &name, self.context.runtimeSqliteHost.clone().expect("Extension mutation requires runtime SQLite")).await {
             self.recordManualToolPkgLoadIssue(
                 &name,
                 Some(&name),
@@ -1636,7 +1740,7 @@ impl RuntimePackageManager {
 
     /// Resolves installed records and files that a load failure can actually remove.
     #[allow(non_snake_case)]
-    fn failedPackageDeletionTarget(
+    async fn failedPackageDeletionTarget(
         &self,
         issue: &ToolPkgLoadIssue,
     ) -> Result<FailedPackageDeletionTarget, String> {
@@ -1646,7 +1750,7 @@ impl RuntimePackageManager {
             let root = ExtensionStore::root("package", scope).expect("valid package scope");
             source.parent() == Some(self.storePaths.runtime_storage_path(&root).as_path())
         });
-        let records = self.extensionStore().activeRecords("package")?;
+        let records = self.extensionStore().activeRecords("package").await?;
         // Even an unreadable archive can still have a registered installation owner.
         let owner = if issue.packageName.is_none() {
             records
@@ -1690,20 +1794,38 @@ impl RuntimePackageManager {
 
     /// Reports whether a failed import record or installed failure source can be removed.
     #[allow(non_snake_case)]
-    pub fn canDeleteToolPkgLoadIssue(&self, issue: &ToolPkgLoadIssue) -> Result<bool, String> {
+    pub fn canDeleteToolPkgLoadIssue(&self, issue: &ToolPkgLoadIssue) -> impl Future<Output = Result<bool, String>> + 'static {
+        let snapshot = self.clone();
+        let issue = issue.clone();
+        async move { snapshot.canDeleteToolPkgLoadIssueInternal(&issue).await }
+    }
+
+    /// Checks whether the issue has a deletable source in this snapshot.
+    async fn canDeleteToolPkgLoadIssueInternal(&self, issue: &ToolPkgLoadIssue) -> Result<bool, String> {
         if issue.code == "duplicate_scope" { return Ok(false); }
         if self.isManualImportFailure(issue) { return Ok(true); }
         if issue.packageKind == "a2a" {
-            return Ok(self.extensionStore().records("a2a")?.iter().any(|record| Some(&record.id) == issue.packageName.as_ref()));
+            return Ok(self.extensionStore().records("a2a").await?.iter().any(|record| Some(&record.id) == issue.packageName.as_ref()));
         }
-        let target = self.failedPackageDeletionTarget(issue)?;
+        let target = self.failedPackageDeletionTarget(issue).await?;
         Ok(target.owner.is_some() || target.sourcePath.is_some())
     }
 
     /// Clears a failed import record or deletes the installed source of a current load failure.
     #[allow(non_snake_case)]
-    pub fn deleteToolPkgLoadIssue(&mut self, issue: ToolPkgLoadIssue) -> Result<(), String> {
-        let issue = self
+    pub fn deleteToolPkgLoadIssue(&self, issue: ToolPkgLoadIssue) -> impl Future<Output = Result<(), String>> + 'static {
+        let manager = self.toolHandler.getOrCreatePackageManager();
+        async move {
+            Self::editAsync(&manager, |owner| Box::pin(Self::deleteToolPkgLoadIssueInEdit(owner, issue))).await
+        }
+    }
+
+    /// Removes a load issue selected within the caller's registry edit.
+    pub async fn deleteToolPkgLoadIssueInEdit(
+        owner: &mut Self,
+        issue: ToolPkgLoadIssue,
+    ) -> Result<(), String> {
+        let issue = owner
             .getToolPkgLoadIssues()
             .into_iter()
             .find(|current| {
@@ -1713,30 +1835,30 @@ impl RuntimePackageManager {
                     && current.packageKind == issue.packageKind
             })
             .ok_or("Package load issue is no longer present; refresh the package list")?;
-        if self.isManualImportFailure(&issue) {
-            Arc::make_mut(&mut self.manualToolPkgLoadIssues).retain(|current| current != &issue);
+        if owner.isManualImportFailure(&issue) {
+            Arc::make_mut(&mut owner.manualToolPkgLoadIssues).retain(|current| current != &issue);
             operit_store::ExtensionStore::notifyCatalogChanged();
             return Ok(());
         }
         if issue.packageKind == "a2a" {
             let id = issue.packageName.as_deref().ok_or("A2A load issue has no installation identity")?;
-            crate::tools::a2a::A2ARepository::A2ARepository::new(self.context.as_ref().clone())?.delete(id)?;
-            self.reloadA2APackages();
+            crate::tools::a2a::A2ARepository::A2ARepository::new(owner.context.as_ref().clone())?.delete(id).await?;
+            owner.reloadA2APackagesInternal().await;
             return Ok(());
         }
-        let target = self.failedPackageDeletionTarget(&issue)?;
+        let target = owner.failedPackageDeletionTarget(&issue).await?;
         let mut removed = false;
         if let Some(name) = target.owner.as_deref() {
-            self.disablePackage(name);
-            removed = self.extensionStore().deleteFailedPackageInstallations(name, self.context.runtimeSqliteHost.clone().expect("Extension mutation requires runtime SQLite"))?;
+            owner.disablePackageInternal(name).await;
+            removed = owner.extensionStore().deleteFailedPackageInstallations(name, owner.context.runtimeSqliteHost.clone().expect("Extension mutation requires runtime SQLite")).await?;
         }
         if let Some(sourcePath) = target.sourcePath {
-            let info = self
+            let info = owner
                 .filesystem
                 .fileExists(&sourcePath)
                 .map_err(|error| error.to_string())?;
             if info.exists && !info.isDirectory {
-                self.filesystem
+                owner.filesystem
                     .deleteFile(&sourcePath, false)
                     .map_err(|error| error.to_string())?;
                 removed = true;
@@ -1745,8 +1867,8 @@ impl RuntimePackageManager {
         if !removed {
             return Err("No installed package source was found for this load issue".into());
         }
-        self.clearManualToolPkgLoadIssues(&issue.sourcePath, issue.packageName.as_deref());
-        self.loadAvailablePackages();
+        owner.clearManualToolPkgLoadIssues(&issue.sourcePath, issue.packageName.as_deref());
+        owner.loadAvailablePackages();
         operit_store::ExtensionStore::notifyCatalogChanged();
         Ok(())
     }
@@ -1759,7 +1881,7 @@ impl RuntimePackageManager {
 
     #[allow(non_snake_case)]
     /// Disables a ToolPkg container through the normal package disable flow.
-    pub fn disableToolPkgContainer(&mut self, containerPackageName: &str) -> String {
+    pub fn disableToolPkgContainer(&self, containerPackageName: &str) -> impl Future<Output = String> + 'static {
         self.disablePackage(containerPackageName)
     }
 
@@ -1840,7 +1962,7 @@ impl RuntimePackageManager {
                 "Plugin execution owner is not registered: {packageName}"
             ));
         }
-        if !manager.isEnabledToolPkgContainer(packageName, &self.getEnabledPackageNames()) {
+        if !manager.isEnabledToolPkgContainer(packageName, &self.enabledPackageNamesFromScopes().into_iter().collect::<Vec<_>>()) {
             return Err(format!("Plugin execution owner is disabled: {packageName}"));
         }
         Ok(())
@@ -1849,14 +1971,14 @@ impl RuntimePackageManager {
     #[allow(non_snake_case)]
     /// Returns executable ToolPkg containers in prerequisite order.
     pub fn getEnabledToolPkgContainerRuntimes(&self) -> Vec<ToolPkgContainerRuntime> {
-        self.toolPkgManager().getEnabledToolPkgContainerRuntimes(&self.getEnabledPackageNames())
+        self.toolPkgManager().getEnabledToolPkgContainerRuntimes(&self.enabledPackageNamesFromScopes().into_iter().collect::<Vec<_>>())
     }
 
     #[allow(non_snake_case)]
     /// Returns the dependency-ordered catalog with diagnostics for blocked containers.
     #[operit_route_macros::operit_plugin_sdk_expose]
     pub fn getToolPkgContainerRuntimes(&self) -> Vec<ToolPkgContainerRuntime> {
-        self.toolPkgManager().resolveToolPkgDependencies(&self.getEnabledPackageNames())
+        self.toolPkgManager().resolveToolPkgDependencies(&self.enabledPackageNamesFromScopes().into_iter().collect::<Vec<_>>())
     }
 
     #[allow(non_snake_case)]
@@ -1974,7 +2096,7 @@ impl RuntimePackageManager {
         message: serde_json::Value,
     ) -> impl Future<Output = Result<Option<String>, String>> + 'static {
         let manager = self.toolPkgManager().clone();
-        let enabled = self.getEnabledPackageNames();
+        let enabled = self.enabledPackageNamesFromScopes().into_iter().collect::<Vec<_>>();
         let prepared = (|| {
             let packageName = self.normalizePackageName(containerPackageName);
             let runtime = self
@@ -2114,16 +2236,22 @@ impl RuntimePackageManager {
 
     /// Executes an immutable resolved command token without performing another name lookup.
     #[allow(non_snake_case)]
-    pub async fn executeResolvedToolPkgCoreCommand(
+    pub fn executeResolvedToolPkgCoreCommand(
         &self,
         resolved: &ResolvedToolPkgCoreCommand,
         args: &[String],
         jsonMode: bool,
         chatId: Option<&str>,
-    ) -> Result<ToolPkgCoreCommandExecutionResult, String> {
-        self.packageRegistryReadiness.wait_until_ready().await?;
-        self.prepareResolvedToolPkgCoreCommand(resolved, args, jsonMode, chatId)
-            .await
+    ) -> impl Future<Output = Result<ToolPkgCoreCommandExecutionResult, String>> + 'static {
+        let snapshot = self.clone();
+        let resolved = resolved.clone();
+        let args = args.to_vec();
+        let chatId = chatId.map(str::to_owned);
+        async move {
+            snapshot.packageRegistryReadiness.wait_until_ready().await?;
+            snapshot.prepareResolvedToolPkgCoreCommand(&resolved, &args, jsonMode, chatId.as_deref())
+                .await
+        }
     }
 
     /// Captures one resolved command after registry readiness has been established.
@@ -2136,7 +2264,7 @@ impl RuntimePackageManager {
         chatId: Option<&str>,
     ) -> impl Future<Output = Result<ToolPkgCoreCommandExecutionResult, String>> + 'static {
         let manager = self.toolPkgManager().clone();
-        let enabled = self.getEnabledPackageNames();
+        let enabled = self.enabledPackageNamesFromScopes().into_iter().collect::<Vec<_>>();
         let info = resolved.info().clone();
         let command = resolved.declaration();
         let mut event_payload = serde_json::json!({"commandId": command.id, "commandName": command.name,
@@ -2234,14 +2362,22 @@ impl RuntimePackageManager {
 
     #[allow(non_snake_case)]
     /// Updates the enabled state for a ToolPkg subpackage.
-    pub fn setToolPkgSubpackageEnabled(
-        &mut self,
-        subpackagePackageName: &str,
-        enabled: bool,
-    ) -> bool {
+    pub fn setToolPkgSubpackageEnabled(&self, subpackagePackageName: &str, enabled: bool) -> impl Future<Output = bool> + 'static {
+        let manager = self.toolHandler.getOrCreatePackageManager();
+        let subpackagePackageName = subpackagePackageName.to_owned();
+        async move {
+            Self::editAsync(&manager, |owner| {
+                Box::pin(async move { owner.setToolPkgSubpackageEnabledInternal(&subpackagePackageName, enabled).await })
+            })
+            .await
+        }
+    }
+
+    /// Persists child enablement and refreshes the runtime tools.
+    async fn setToolPkgSubpackageEnabledInternal(&mut self, subpackagePackageName: &str, enabled: bool) -> bool {
         let normalizedPackageName = self.normalizePackageName(subpackagePackageName);
         let success = ToolPkgPackageService::new(self)
-            .setToolPkgSubpackageEnabled(&normalizedPackageName, enabled);
+            .setToolPkgSubpackageEnabled(&normalizedPackageName, enabled).await;
         if success && !enabled {
             self.unregisterPackageTools(&normalizedPackageName);
         }
@@ -2275,7 +2411,7 @@ impl RuntimePackageManager {
         let actionContext =
             format!("package={containerPackageName}, entryId={entryId}, function={functionName}");
         let manager = self.toolPkgManager().clone();
-        let enabled = self.getEnabledPackageNames();
+        let enabled = self.enabledPackageNamesFromScopes().into_iter().collect::<Vec<_>>();
         let invocation = ToolPkgHookInvocation {
                     containerPackageName: self.normalizePackageName(containerPackageName),
                     functionName: functionName.to_string(),
@@ -2407,13 +2543,25 @@ impl RuntimePackageManager {
 
     #[allow(non_snake_case)]
     /// Imports a bundled external standalone package into local package storage.
-    pub fn importBundledExternalPackage(&mut self, packageName: &str) -> String {
+    pub fn importBundledExternalPackage(&self, packageName: &str) -> impl Future<Output = String> + 'static {
+        let manager = self.toolHandler.getOrCreatePackageManager();
+        let packageName = packageName.to_owned();
+        async move {
+            Self::editAsync(&manager, |owner| {
+                Box::pin(async move { owner.importBundledExternalPackageInternal(&packageName).await })
+            })
+            .await
+        }
+    }
+
+    /// Finds and installs the bundled standalone package.
+    async fn importBundledExternalPackageInternal(&mut self, packageName: &str) -> String {
         let normalizedPackageName = self.normalizePackageName(packageName);
         for result in self.scanBundledExternalPackageCandidates() {
             if Self::packageNameFromScanResult(&result).as_deref()
                 == Some(normalizedPackageName.as_str())
             {
-                return self.importBundledExternalPackageCandidate(result, &normalizedPackageName);
+                return self.importBundledExternalPackageCandidate(result, &normalizedPackageName).await;
             }
         }
         self.recordAndReturnPackageError(
@@ -2429,7 +2577,19 @@ impl RuntimePackageManager {
 
     #[allow(non_snake_case)]
     /// Imports a bundled external ToolPkg container into local package storage.
-    pub fn importBundledExternalToolPkgContainer(&mut self, containerPackageName: &str) -> String {
+    pub fn importBundledExternalToolPkgContainer(&self, containerPackageName: &str) -> impl Future<Output = String> + 'static {
+        let manager = self.toolHandler.getOrCreatePackageManager();
+        let containerPackageName = containerPackageName.to_owned();
+        async move {
+            Self::editAsync(&manager, |owner| {
+                Box::pin(async move { owner.importBundledExternalToolPkgContainerInternal(&containerPackageName).await })
+            })
+            .await
+        }
+    }
+
+    /// Finds and installs the bundled ToolPkg container.
+    async fn importBundledExternalToolPkgContainerInternal(&mut self, containerPackageName: &str) -> String {
         let normalizedContainerPackageName = self.normalizePackageName(containerPackageName);
         for result in self.scanBundledExternalToolPkgCandidates() {
             let Some(loadResult) = &result.toolPkgLoadResult else {
@@ -2439,7 +2599,7 @@ impl RuntimePackageManager {
                 return self.importBundledExternalPackageCandidate(
                     result,
                     &normalizedContainerPackageName,
-                );
+                ).await;
             }
         }
         self.recordAndReturnPackageError(
@@ -2455,7 +2615,7 @@ impl RuntimePackageManager {
 
     /// Updates an existing installation in its scope or installs into the manifest scope.
     #[allow(non_snake_case)]
-    fn importBundledExternalPackageCandidate(
+    async fn importBundledExternalPackageCandidate(
         &mut self,
         result: PackageScanCandidateResult,
         packageName: &str,
@@ -2520,7 +2680,7 @@ impl RuntimePackageManager {
             );
         }
         // Publish the concrete source owner before scanning scope-owned package files.
-        let registration = (|| -> Result<(), String> {
+        let registration: Result<(), String> = async {
             let mut members = vec![packageName.to_string()];
             let requiredScope = if let Some(loaded) = &result.toolPkgLoadResult {
                 members.extend(
@@ -2541,14 +2701,14 @@ impl RuntimePackageManager {
                 members.clone(),
                 scope,
                 requiredScope,
-            )?;
+            ).await?;
             self.extensionStore().installBundledPackageSource(
                 packageName,
                 &sourceFileName,
                 members,
                 scope.as_str(),
-            )
-        })();
+            ).await
+        }.await;
         if let Err(error) = registration {
             return self.recordAndReturnPackageError(
                 &sourcePath,
@@ -2592,11 +2752,18 @@ impl RuntimePackageManager {
     #[allow(non_snake_case)]
     /// Returns effective tools using the owning extension type's enabled state.
     #[operit_route_macros::operit_plugin_sdk_expose]
-    pub fn getEffectivePackageTools(&self, packageName: &str) -> Option<ToolPackage> {
-        let enabled = if self.isRegisteredMCPServer(packageName) {
-            MCPLocalServer::getInstance(&self.context).isServerEnabled(packageName)
+    pub fn getEffectivePackageTools(&self, packageName: &str) -> impl Future<Output = Option<ToolPackage>> + 'static {
+        let snapshot = self.clone();
+        let packageName = packageName.to_owned();
+        async move { snapshot.getEffectivePackageToolsInternal(&packageName).await }
+    }
+
+    /// Resolves effective tools from this snapshot after checking package enablement.
+    async fn getEffectivePackageToolsInternal(&self, packageName: &str) -> Option<ToolPackage> {
+        let enabled = if self.isRegisteredMCPServer(packageName).await {
+            MCPLocalServer::getInstance(&self.context).await.isServerEnabled(packageName).await
         } else {
-            self.isPackageEnabled(packageName)
+            self.isPackageEnabledInternal(packageName).await
         };
         if !enabled { return None; }
         self.pluginPackageManager.effectivePackage(packageName)
@@ -2604,9 +2771,9 @@ impl RuntimePackageManager {
 
     #[allow(non_snake_case)]
     /// Resolves one executable without materializing the complete effective package.
-    pub(crate) fn selectPackageTool(&self, packageName: &str, functionName: &str)
+    pub(crate) async fn selectPackageTool(&self, packageName: &str, functionName: &str)
         -> Result<operit_plugin_sdk::package::PackageTool, String> {
-        if !self.isPackageEnabled(packageName) { return Err(format!("Package is disabled: {packageName}")); }
+        if !self.isPackageEnabledInternal(packageName).await { return Err(format!("Package is disabled: {packageName}")); }
         self.pluginPackageManager.effectiveTool(packageName, functionName)
     }
 
@@ -2727,10 +2894,14 @@ impl RuntimePackageManager {
 
     #[allow(non_snake_case)]
     /// Returns cached MCP tool descriptions for a registered server.
-    pub fn getCachedMcpTools(&self, serverName: &str) -> Vec<CachedMcpToolInfo> {
-        MCPLocalServer::getInstance(&self.context)
-            .getCachedTools(serverName)
-            .unwrap_or_default()
+    pub fn getCachedMcpTools(&self, serverName: &str) -> impl Future<Output = Vec<CachedMcpToolInfo>> + 'static {
+        let context = self.context.clone();
+        let serverName = serverName.to_owned();
+        async move {
+            MCPLocalServer::getInstance(&context).await
+                .getCachedTools(&serverName)
+                .unwrap_or_default()
+        }
     }
 
     #[allow(non_snake_case)]
@@ -2743,7 +2914,15 @@ impl RuntimePackageManager {
 
     #[allow(non_snake_case)]
     /// Registers a loaded ToolPkg container and its subpackages.
-    pub fn registerToolPkg(&mut self, loadResult: ToolPkgLoadResult) -> bool {
+    pub fn registerToolPkg(&self, loadResult: ToolPkgLoadResult) -> impl Future<Output = bool> + 'static {
+        let manager = self.toolHandler.getOrCreatePackageManager();
+        async move {
+            Self::editAsync(&manager, |owner| Box::pin(owner.registerToolPkgInternal(loadResult))).await
+        }
+    }
+
+    /// Registers the package scope before publishing the loaded ToolPkg.
+    async fn registerToolPkgInternal(&mut self, loadResult: ToolPkgLoadResult) -> bool {
         let mut members = vec![loadResult.containerPackage.name.clone()];
         members.extend(
             loadResult
@@ -2755,7 +2934,7 @@ impl RuntimePackageManager {
             .file_name()
             .expect("Validated package source must have a filename")
             .to_string_lossy();
-        let registration = (|| -> Result<(), String> {
+        let registration: Result<(), String> = async {
             self.registerScope(
                 &loadResult.containerPackage.name,
                 &source,
@@ -2765,8 +2944,8 @@ impl RuntimePackageManager {
                     &loadResult.containerRuntime.sourcePath,
                 ))?,
                 Self::requiredInstallationScope(&loadResult.containerRuntime)?,
-            )
-        })();
+            ).await
+        }.await;
         if let Err(error) = registration {
             self.recordManualToolPkgLoadIssue(
                 &loadResult.containerRuntime.sourcePath,
@@ -2864,17 +3043,16 @@ impl RuntimePackageManager {
     }
 
     /// Publishes prepared declarations into the existing registry and retains its execution owner.
-    fn publishPackageRegistry(&mut self, prepared: PreparedPackageRegistry) -> Vec<Arc<dyn JsExecutionEngine>> {
+    async fn publishPackageRegistry(&mut self, prepared: PreparedPackageRegistry) -> Vec<Arc<dyn JsExecutionEngine>> {
         let PreparedPackageRegistry { snapshot, scopes, externalCache, builtinCache, runtimes } = prepared;
         self.externalPackageScanCache = externalCache;
         self.builtInPackageScanCache = builtinCache;
+        self.pluginPackageManager.replaceAvailablePackages(snapshot.availablePackages);
+        self.toolPkgLoadIssues = Arc::new(snapshot.toolPkgLoadIssues);
+        self.reloadA2APackagesInternal().await;
         self.scopeState.0.store(Arc::new(scopes));
         self.toolPkgTextResourceCache.clear();
-        self.pluginPackageManager.replaceAvailablePackages(snapshot.availablePackages);
-        let retired = self.pluginPackageManager.publishToolPkgRuntimes(runtimes);
-        self.toolPkgLoadIssues = Arc::new(snapshot.toolPkgLoadIssues);
-        self.reloadA2APackages();
-        retired
+        self.pluginPackageManager.publishToolPkgRuntimes(runtimes)
     }
 
     /// Scans in the caller's background task while reads retain access to the published registry.
@@ -2889,7 +3067,7 @@ impl RuntimePackageManager {
             readiness.fail(error.clone());
             error
         })?;
-        let retired = Self::edit(&manager, |owner| owner.publishPackageRegistry(prepared)).await;
+        let retired = Self::editAsync(&manager, |owner| Box::pin(owner.publishPackageRegistry(prepared))).await;
         manager.load_full().notifyToolPkgRuntimeChangeListeners();
         readiness.complete_scan();
         drop(_loading);
@@ -2900,7 +3078,15 @@ impl RuntimePackageManager {
     }
 
     /// Projects A2A installations into the same package catalog used by activation and tool search.
-    pub fn reloadA2APackages(&mut self) {
+    pub fn reloadA2APackages(&self) -> impl Future<Output = ()> + 'static {
+        let manager = self.toolHandler.getOrCreatePackageManager();
+        async move {
+            Self::editAsync(&manager, |owner| Box::pin(owner.reloadA2APackagesInternal())).await
+        }
+    }
+
+    /// Replaces A2A packages and their diagnostics in the edited catalog.
+    async fn reloadA2APackagesInternal(&mut self) {
         Arc::make_mut(&mut self.manualToolPkgLoadIssues).retain(|issue| issue.packageKind != "a2a");
         let removed = self.availablePackages().values().filter(|package| is_a2a_package(package))
             .map(|package| package.name.clone()).collect::<Vec<_>>();
@@ -2909,10 +3095,10 @@ impl RuntimePackageManager {
             self.pluginPackageManager.deactivatePackage(&name);
             self.unregisterPackageTools(&name);
         }
-        let loaded = (|| -> Result<(), String> {
+        let loaded: Result<(), String> = async {
             let repository = crate::tools::a2a::A2ARepository::A2ARepository::new(self.context.as_ref().clone())?;
-            for record in repository.records()? {
-                let config = match repository.config(&record.id) {
+            for record in repository.records().await? {
+                let config = match repository.config(&record.id).await {
                     Ok(config) => config,
                     Err(error) => {
                         self.recordManualToolPkgLoadIssue(&record.id, Some(&record.id), "a2a_load_failed", &error, "a2a");
@@ -2920,14 +3106,14 @@ impl RuntimePackageManager {
                     }
                 };
                 let package = crate::tools::a2a::A2ARepository::tool_package(&record.id, &config);
-                if self.availablePackages().contains_key(&package.name) || self.isRegisteredMCPServer(&package.name) {
+                if self.availablePackages().contains_key(&package.name) || self.isRegisteredMCPServer(&package.name).await {
                     self.recordManualToolPkgLoadIssue(&record.id, Some(&record.id), "a2a_load_failed", "A2A package name conflicts with another installed package", "a2a");
                     continue;
                 }
                 self.availablePackagesMut().insert(package.name.clone(), package);
             }
             Ok(())
-        })();
+        }.await;
         if let Err(error) = loaded {
             self.recordManualToolPkgLoadIssue("a2a", None, "a2a_load_failed", &error, "a2a");
         }
@@ -2969,7 +3155,13 @@ impl RuntimePackageManager {
 
     #[allow(non_snake_case)]
     /// Returns package sources that can be exported or published.
-    pub fn getPublishablePackageSources(&mut self) -> Vec<PublishablePackageSource> {
+    pub fn getPublishablePackageSources(&self) -> impl Future<Output = Vec<PublishablePackageSource>> + 'static {
+        let snapshot = self.clone();
+        async move { snapshot.getPublishablePackageSourcesInternal().await }
+    }
+
+    /// Lists sources from this snapshot without modifying package registrations.
+    async fn getPublishablePackageSourcesInternal(&self) -> Vec<PublishablePackageSource> {
         let mut sources = Vec::new();
 
         for (packageName, toolPackage) in self.pluginPackageManager.availablePackages() {
@@ -2980,7 +3172,7 @@ impl RuntimePackageManager {
             {
                 continue;
             }
-            let Some(sourceFile) = self.findPackageFile(&packageName) else {
+            let Some(sourceFile) = self.findPackageFile(&packageName).await else {
                 continue;
             };
             if !self
@@ -3194,10 +3386,10 @@ impl RuntimePackageManager {
     }
 
     /// Persists scope-owned settings before updating the validated runtime snapshot.
-    fn writeScopeSettings(&self, id: &str, settings: serde_json::Value) -> Result<(), String> {
+    async fn writeScopeSettings(&self, id: &str, settings: serde_json::Value) -> Result<(), String> {
         let store = self.extensionStore();
-        store.setSettings("package", id, settings)?;
-        let record = store.record("package", id)?;
+        store.setSettings("package", id, settings).await?;
+        let record = store.record("package", id).await?;
         self.scopeState.insert(record);
         Ok(())
     }
@@ -3216,7 +3408,7 @@ impl RuntimePackageManager {
     }
 
     /// Registers a concrete imported source without changing its plugin API version.
-    fn registerScope(
+    async fn registerScope(
         &self,
         id: &str,
         source: &str,
@@ -3225,17 +3417,30 @@ impl RuntimePackageManager {
         scope: ToolPkgConfigScope,
         requiredScope: Option<ToolPkgConfigScope>,
     ) -> Result<(), String> {
-        let record = self.registryScanner().registerScope(id, source, builtin, members, scope, requiredScope)?;
+        let record = self.registryScanner().registerScope(id, source, builtin, members, scope, requiredScope).await?;
         self.scopeState.insert(record);
         Ok(())
     }
 
     /// Moves the parent installation and all child-package state to the selected scope.
-    pub fn setPackageScope(&mut self, packageName: &str, scope: &str) -> Result<(), String> {
+    pub fn setPackageScope(&self, packageName: &str, scope: &str) -> impl Future<Output = Result<(), String>> + 'static {
+        let manager = self.toolHandler.getOrCreatePackageManager();
+        let packageName = packageName.to_owned();
+        let scope = scope.to_owned();
+        async move {
+            Self::editAsync(&manager, |owner| {
+                Box::pin(async move { owner.setPackageScopeInternal(&packageName, &scope).await })
+            })
+            .await
+        }
+    }
+
+    /// Moves the installation and updates the edited registry.
+    async fn setPackageScopeInternal(&mut self, packageName: &str, scope: &str) -> Result<(), String> {
         if self.availablePackages().get(packageName).is_some_and(|package| is_a2a_package(package)) {
             let id = packageName.strip_prefix(crate::tools::a2a::A2ARepository::PACKAGE_PREFIX).expect("A2A package prefix");
-            self.extensionStore().moveScope("a2a", id, scope, self.context.runtimeSqliteHost.clone().expect("Extension mutation requires runtime SQLite"))?;
-            self.reloadA2APackages();
+            self.extensionStore().moveScope("a2a", id, scope, self.context.runtimeSqliteHost.clone().expect("Extension mutation requires runtime SQLite")).await?;
+            self.reloadA2APackagesInternal().await;
             return Ok(());
         }
         let name = match self
@@ -3255,7 +3460,7 @@ impl RuntimePackageManager {
                 }
             }
         }
-        self.extensionStore().moveScope("package", &name, scope, self.context.runtimeSqliteHost.clone().expect("Extension mutation requires runtime SQLite"))?;
+        self.extensionStore().moveScope("package", &name, scope, self.context.runtimeSqliteHost.clone().expect("Extension mutation requires runtime SQLite")).await?;
         self.loadAvailablePackages();
         Ok(())
     }
@@ -3510,25 +3715,26 @@ impl RuntimePackageManager {
         let filePath = filePath.to_owned();
         async move {
             let _transaction = serial.lock().await;
-            let preparation = manager.load_full()
-                .prepareToolPkgImport(&filePath, None);
-            let prepared = preparation.await;
-            Self::edit(&manager, |owner| {
-            let result = prepared.and_then(|prepared| owner.addPackageFileFromExternalStorageResultInternal(
-                &filePath, PackageFileImportSource::Local, prepared.as_ref(),
-            ));
+            let prepared = manager.load_full().prepareToolPkgImport(&filePath, None).await;
+            Self::editAsync(&manager, |owner| Box::pin(async move {
+            let result = match prepared {
+                Ok(prepared) => owner.addPackageFileFromExternalStorageResultInternal(
+                    &filePath, PackageFileImportSource::Local, prepared.as_ref(),
+                ).await,
+                Err(error) => Err(error),
+            };
             match &result {
                 Ok(_) => owner.clearManualToolPkgLoadIssues(&filePath, None),
                 Err(error) => owner.recordManualToolPkgLoadIssue(&filePath, None, "import_failed", error, "package"),
             }
             result
-            }).await
+            })).await
         }
     }
 
     /// Performs package-file validation and registration without changing issue state.
     #[allow(non_snake_case)]
-    fn addPackageFileFromExternalStorageResultInternal(
+    async fn addPackageFileFromExternalStorageResultInternal(
         &mut self,
         filePath: &str,
         importSource: PackageFileImportSource,
@@ -3558,19 +3764,19 @@ impl RuntimePackageManager {
             let prepared = prepared.ok_or("ToolPkg registration was not prepared")?;
             let preview = prepared.archive.preview();
             if importSource == PackageFileImportSource::Local {
-                if let Some(target) = self.localToolPkgUpdateTarget(preview)? {
+                if let Some(target) = self.localToolPkgUpdateTarget(preview).await? {
                     prepared.atPath(self.filesystem.as_ref(), &file, target.scope)?;
-                    return self.replaceLocalToolPkgFile(prepared.archive.bytes(), target, prepared);
+                    return self.replaceLocalToolPkgFile(prepared.archive.bytes(), target, prepared).await;
                 }
             }
-            let scope = self.importedToolPkgScope(preview)?;
+            let scope = self.importedToolPkgScope(preview).await?;
             let (loadResult, loadIssues) = prepared
                 .atPath(self.filesystem.as_ref(), &file, scope)
                 .map_err(|error| format!("Error importing package: {error}"))?;
             appendUniqueToolPkgLoadIssues(Arc::make_mut(&mut self.manualToolPkgLoadIssues), &loadIssues);
             let packageName = loadResult.containerPackage.name.clone();
             let marketOrigin = loadResult.marketOrigin.clone();
-            if !self.canImportToolPkg(&loadResult)? {
+            if !self.canImportToolPkg(&loadResult).await? {
                 return Err(duplicate_package_error(&packageName));
             }
             let packageRoot = self
@@ -3592,7 +3798,7 @@ impl RuntimePackageManager {
                 .atPath(self.filesystem.as_ref(), &destinationFile, scope)
                 .map_err(|error| format!("Error importing package: {error}"))?;
             appendUniqueToolPkgLoadIssues(Arc::make_mut(&mut self.manualToolPkgLoadIssues), &importedLoadIssues);
-            if !self.registerImportedToolPkg(importedLoadResult)? {
+            if !self.registerImportedToolPkg(importedLoadResult).await? {
                 return Err(duplicate_package_error(&packageName));
             }
             let sourceNotice = marketOrigin.map(|origin| {
@@ -3631,7 +3837,7 @@ impl RuntimePackageManager {
                 .map_err(|error| format!("Failed to parse {packageFormat} package file: {error}"))?
         };
 
-        let customization = self.customizablePackage(&packageMetadata.name)?;
+        let customization = self.customizablePackage(&packageMetadata.name).await?;
         if customization.is_none()
             && (self.availablePackages().contains_key(&packageMetadata.name)
                 || self.toolPkgManager().isToolPkgContainer(&packageMetadata.name)
@@ -3670,18 +3876,18 @@ impl RuntimePackageManager {
             None
         };
         if customization.is_some() {
-            let enabledNames = self.getEnabledPackageNames();
-            self.saveEnabledPackageNames(&enabledNames).map_err(|error| error.to_string())?;
+            let enabledNames = self.getEnabledPackageNamesInternal().await;
+            self.saveEnabledPackageNames(&enabledNames).await.map_err(|error| error.to_string())?;
             self.extensionStore().customizePackage(
                 &packageMetadata.name, &fileName.to_string_lossy(), vec![packageMetadata.name.clone()],
-            )?;
+            ).await?;
             Arc::make_mut(&mut self.externalPackageScanCache).remove(&vfsPathString(&destinationFile));
             self.loadAvailablePackages();
         } else {
             self.registerScope(
                 &packageMetadata.name, &fileName.to_string_lossy(), false,
                 vec![packageMetadata.name.clone()], scope, None,
-            )?;
+            ).await?;
             self.pluginPackageManager.registerPackage(ToolPackage {
                 is_built_in: false,
                 ..packageMetadata.clone()
@@ -3706,19 +3912,21 @@ impl RuntimePackageManager {
 
     /// Lists built-in identities currently supplied by user-installed custom packages.
     #[allow(non_snake_case)]
-    pub fn getCustomizedPackageNames(&self) -> Result<Vec<String>, String> {
-        Ok(self.extensionStore()
-            .activeRecords("package")?
-            .into_iter()
-            .filter(|record| record.settings["customized"] == true)
-            .map(|record| record.id)
-            .collect())
+    pub fn getCustomizedPackageNames(&self) -> impl Future<Output = Result<Vec<String>, String>> + 'static {
+        let store = self.extensionStore();
+        async move {
+            Ok(store.activeRecords("package").await?
+                .into_iter()
+                .filter(|record| record.settings["customized"] == true)
+                .map(|record| record.id)
+                .collect())
+        }
     }
 
     /// Resolves an installed built-in identity that accepts a custom implementation.
-    fn customizablePackage(&self, packageName: &str) -> Result<Option<ExtensionRecord>, String> {
+    async fn customizablePackage(&self, packageName: &str) -> Result<Option<ExtensionRecord>, String> {
         Ok(self.extensionStore()
-            .activeRecords("package")?
+            .activeRecords("package").await?
             .into_iter()
             .find(|record| {
                 record.id == packageName
@@ -3736,13 +3944,13 @@ impl RuntimePackageManager {
     }
 
     /// Selects only an ordinary local installation; existing customization keeps its own path.
-    fn localToolPkgUpdateTarget(
+    async fn localToolPkgUpdateTarget(
         &self,
         preview: &ToolPkgManifestPreview,
     ) -> Result<Option<LocalToolPkgUpdateTarget>, String> {
         let id = preview.manifest.toolpkgId.as_str();
         let store = self.extensionStore();
-        let records = store.records("package")?;
+        let records = store.records("package").await?;
         let matching: Vec<_> = records.iter().filter(|record| record.id == id).collect();
         let Some(record) = matching.first().copied() else {
             if self.availablePackages().contains_key(id)
@@ -3788,7 +3996,7 @@ impl RuntimePackageManager {
             return Err(format!("Installed ToolPkg archive is missing: {id}"));
         }
         let previous = self.filesystem.readFileBytes(&vfsPathString(&archive))?;
-        if ToolPkgProtection::isMarketArchive(&previous) || self.isInstalledMarketToolPkg(&archive)? {
+        if ToolPkgProtection::isMarketArchive(&previous) || self.isInstalledMarketToolPkg(&archive).await? {
             return Err(format!("Marketplace ToolPkg cannot be replaced by a local import: {id}"));
         }
         let support = self.toolHandler.runtimeSupport();
@@ -3894,14 +4102,14 @@ impl RuntimePackageManager {
     }
 
     /// Writes the archive through its existing scope, including shared file synchronization.
-    fn writeLocalToolPkgArchive(
+    async fn writeLocalToolPkgArchive(
         &self,
         target: &LocalToolPkgUpdateTarget,
         bytes: &[u8],
     ) -> Result<(), String> {
         if target.scope == ToolPkgConfigScope::Space {
             RuntimeFileSyncStore::new(self.storageHost.clone(), RUNTIME_SYNC_DIR_PATH)
-                .writeOrdinaryBytes(&self.storePaths.runtime_storage_key(&target.archive)?, bytes)
+                .writeOrdinaryBytes(&self.storePaths.runtime_storage_key(&target.archive)?, bytes).await
         } else {
             self.filesystem.writeFileBytes(&vfsPathString(&target.archive), bytes)
         }
@@ -3937,7 +4145,7 @@ impl RuntimePackageManager {
     }
 
     /// Requires a fresh registration, rather than trusting readiness retained from a failed refresh.
-    fn validateLocalToolPkgReload(
+    async fn validateLocalToolPkgReload(
         &self,
         expected: &ToolPkgContainerRuntime,
         record: &ExtensionRecord,
@@ -3959,7 +4167,7 @@ impl RuntimePackageManager {
             || actual.deprecated != expected.deprecated || actual.replacement != expected.replacement
             || resources(&actual) != resources(expected)
             || childNames(&actual) != childNames(expected)
-            || self.extensionStore().record("package", &record.id)? != *record
+            || self.extensionStore().record("package", &record.id).await? != *record
             || self.filesystem.readFileBytes(&expected.sourcePath)? != archive
         {
             return Err(format!("Reloaded ToolPkg does not match its update: {}", record.id));
@@ -3976,7 +4184,7 @@ impl RuntimePackageManager {
     }
 
     /// Restores raw metadata too, because a failed record write may no longer be parseable.
-    fn rollbackLocalToolPkgUpdate(
+    async fn rollbackLocalToolPkgUpdate(
         &mut self,
         target: &LocalToolPkgUpdateTarget,
         archive: &[u8],
@@ -3984,13 +4192,13 @@ impl RuntimePackageManager {
         descriptor: &[u8],
     ) -> Result<(), String> {
         let mut errors = Vec::new();
-        if let Err(error) = self.writeLocalToolPkgArchive(target, archive) {
+        if let Err(error) = self.writeLocalToolPkgArchive(target, archive).await {
             errors.push(format!("restoring archive failed: {error}"));
         }
         let storage = self.storageHost.clone();
         let restored = if target.scope == ToolPkgConfigScope::Space {
             RuntimeFileSyncStore::new(storage.clone(), RUNTIME_SYNC_DIR_PATH)
-                .writeOrdinaryBytes(descriptorKey, descriptor)
+                .writeOrdinaryBytes(descriptorKey, descriptor).await
         } else {
             storage.writeBytes(descriptorKey, descriptor).map_err(|error| error.to_string())
         };
@@ -4004,7 +4212,7 @@ impl RuntimePackageManager {
         if let Err(error) = self.publishImportedToolPkg(target.previous.clone()) {
             errors.push(format!("reloading previous ToolPkg failed: {error}"));
         }
-        if let Err(error) = self.validateLocalToolPkgReload(&target.runtime, &target.record, archive) {
+        if let Err(error) = self.validateLocalToolPkgReload(&target.runtime, &target.record, archive).await {
             errors.push(error);
         }
         if errors.is_empty() {
@@ -4027,7 +4235,7 @@ impl RuntimePackageManager {
     }
 
     /// Replaces one local archive without uninstalling its owner or relocating configuration.
-    fn replaceLocalToolPkgFile(
+    async fn replaceLocalToolPkgFile(
         &mut self,
         bytes: &[u8],
         target: LocalToolPkgUpdateTarget,
@@ -4045,7 +4253,7 @@ impl RuntimePackageManager {
         let backup = directory.join(format!(".local-toolpkg-update-{nonce}.backup"));
         let recordBackup = directory.join(format!(".local-toolpkg-update-{nonce}.record-backup"));
         let mut mutationStarted = false;
-        let outcome = (|| -> Result<(), String> {
+        let outcome: Result<(), String> = async {
             self.filesystem.writeFileBytes(&vfsPathString(&staging), bytes)?;
             let mut loaded = self.loadLocalToolPkgUpdate(&staging, bytes, &target, prepared)?;
             loaded.containerRuntime.sourcePath = vfsPathString(&target.archive);
@@ -4055,32 +4263,32 @@ impl RuntimePackageManager {
                 || self.filesystem.readFileBytes(&vfsPathString(&recordBackup))? != descriptor
                 || storage.readBytes(&descriptorKey).map_err(|error| error.to_string())? != descriptor
                 || self.filesystem.readFileBytes(&vfsPathString(&target.archive))? != previous
-                || self.extensionStore().record("package", &target.record.id)? != target.record
+                || self.extensionStore().record("package", &target.record.id).await? != target.record
             {
                 return Err("ToolPkg installation changed during update validation".into());
             }
             mutationStarted = true;
             if target.scope == ToolPkgConfigScope::Space {
-                self.writeLocalToolPkgArchive(&target, bytes)?;
+                self.writeLocalToolPkgArchive(&target, bytes).await?;
             } else {
                 self.filesystem.deleteFile(&vfsPathString(&target.archive), false)?;
                 self.filesystem.moveFile(&vfsPathString(&staging), &vfsPathString(&target.archive))?;
             }
-            if self.extensionStore().record("package", &target.record.id)? != target.record {
+            if self.extensionStore().record("package", &target.record.id).await? != target.record {
                 return Err("ToolPkg installation ownership changed during replacement".into());
             }
             let settings = Self::mergeLocalToolPkgUpdateSettings(
                 &target.record, &target.runtime, &loaded.containerRuntime,
             )?;
             // Persist member states before scanning, then notify only after validation succeeds.
-            self.writeScopeSettings(&target.record.id, settings.clone())?;
+            self.writeScopeSettings(&target.record.id, settings.clone()).await?;
             self.publishImportedToolPkg(loaded.clone())?;
             let mut expectedRecord = target.record.clone();
             expectedRecord.settings = settings;
-            self.validateLocalToolPkgReload(&loaded.containerRuntime, &expectedRecord, bytes)?;
+            self.validateLocalToolPkgReload(&loaded.containerRuntime, &expectedRecord, bytes).await?;
             self.notifyToolPkgRuntimeChangeListeners();
             Ok(())
-        })();
+        }.await;
         match outcome {
             Ok(()) => {
                 let sourceNotice = self.cleanLocalToolPkgUpdateFiles(&[&staging, &backup, &recordBackup])
@@ -4092,7 +4300,7 @@ impl RuntimePackageManager {
             }
             Err(error) => {
                 let rollback = if mutationStarted {
-                    self.rollbackLocalToolPkgUpdate(&target, &previous, &descriptorKey, &descriptor)
+                    self.rollbackLocalToolPkgUpdate(&target, &previous, &descriptorKey, &descriptor).await
                 } else { Ok(()) };
                 let cleanup = if rollback.is_ok() {
                     self.cleanLocalToolPkgUpdateFiles(&[&staging, &backup, &recordBackup])
@@ -4109,13 +4317,13 @@ impl RuntimePackageManager {
     }
 
     /// Resolves an archive's installation scope before executing registration code.
-    fn importedToolPkgScope(&self, preview: &ToolPkgManifestPreview) -> Result<ToolPkgConfigScope, String> {
+    async fn importedToolPkgScope(&self, preview: &ToolPkgManifestPreview) -> Result<ToolPkgConfigScope, String> {
         if let Some(runtime) = self.getToolPkgContainerRuntime(&preview.manifest.toolpkgId) {
             if matches!(runtime.sourceType, ToolPkgSourceType::MARKET | ToolPkgSourceType::EXTERNAL) {
                 return self.installedPackageConfigScope(Path::new(&runtime.sourcePath));
             }
         }
-        if let Some(record) = self.customizablePackage(&preview.manifest.toolpkgId)? {
+        if let Some(record) = self.customizablePackage(&preview.manifest.toolpkgId).await? {
             return serde_json::from_value(serde_json::Value::String(record.scope))
                 .map_err(|error| error.to_string());
         }
@@ -4127,7 +4335,7 @@ impl RuntimePackageManager {
 
     /// Resolves the authenticated installation, including market archives saved
     /// by releases that incorrectly sent market downloads through external import.
-    fn marketToolPkgUpdateRuntime(&self, incoming: &ToolPkgLoadResult) -> Result<Option<ToolPkgContainerRuntime>, String> {
+    async fn marketToolPkgUpdateRuntime(&self, incoming: &ToolPkgLoadResult) -> Result<Option<ToolPkgContainerRuntime>, String> {
         let Some(existing) = self.getToolPkgContainerRuntime(&incoming.containerPackage.name) else {
             return Ok(None);
         };
@@ -4140,7 +4348,7 @@ impl RuntimePackageManager {
             if ToolPkgProtection::isMarketArchive(&bytes) {
                 let raw = ToolPkgProtection::unwrapMarketArchive(&bytes)?;
                 ToolPkgProtection::validateMarketToolPkgArchive(&raw)?;
-            } else if !self.isInstalledMarketToolPkg(Path::new(&existing.sourcePath))? {
+            } else if !self.isInstalledMarketToolPkg(Path::new(&existing.sourcePath)).await? {
                 // A manifest's market_origin alone is not proof of market ownership.
                 return Ok(None);
             }
@@ -4149,10 +4357,10 @@ impl RuntimePackageManager {
     }
 
     /// Applies canonical ownership checks to fresh imports and authorized replacements.
-    fn canImportToolPkg(&self, loadResult: &ToolPkgLoadResult) -> Result<bool, String> {
-        let marketUpdate = self.marketToolPkgUpdateRuntime(loadResult)?.is_some();
+    async fn canImportToolPkg(&self, loadResult: &ToolPkgLoadResult) -> Result<bool, String> {
+        let marketUpdate = self.marketToolPkgUpdateRuntime(loadResult).await?.is_some();
         if !marketUpdate && self
-            .customizablePackage(&loadResult.containerPackage.name)?
+            .customizablePackage(&loadResult.containerPackage.name).await?
             .is_none()
         {
             return Ok(self
@@ -4168,9 +4376,9 @@ impl RuntimePackageManager {
     }
 
     /// Registers an imported archive or switches its built-in owner to the custom source.
-    fn registerImportedToolPkg(&mut self, loadResult: ToolPkgLoadResult) -> Result<bool, String> {
+    async fn registerImportedToolPkg(&mut self, loadResult: ToolPkgLoadResult) -> Result<bool, String> {
         let name = loadResult.containerPackage.name.clone();
-        if self.marketToolPkgUpdateRuntime(&loadResult)?.is_some() {
+        if self.marketToolPkgUpdateRuntime(&loadResult).await?.is_some() {
             // Market updates replace the owned archive in place. Keep the scope,
             // configuration, enabled state and record's source filename intact.
             let path = loadResult.containerRuntime.sourcePath.clone();
@@ -4181,8 +4389,8 @@ impl RuntimePackageManager {
             return Ok(self.getToolPkgContainerRuntime(&name).is_some_and(|runtime|
                 runtime.sourcePath == path && runtime.version == version && runtime.marketOrigin == marketOrigin));
         }
-        if self.customizablePackage(&name)?.is_none() {
-            return Ok(self.registerToolPkg(loadResult));
+        if self.customizablePackage(&name).await?.is_none() {
+            return Ok(self.registerToolPkgInternal(loadResult).await);
         }
         let path = loadResult.containerRuntime.sourcePath.clone();
         let source = Path::new(&path)
@@ -4196,10 +4404,10 @@ impl RuntimePackageManager {
                 .iter()
                 .map(|package| package.name.clone()),
         );
-        let enabledNames = self.getEnabledPackageNames();
-        self.saveEnabledPackageNames(&enabledNames)
+        let enabledNames = self.getEnabledPackageNamesInternal().await;
+        self.saveEnabledPackageNames(&enabledNames).await
             .map_err(|error| error.to_string())?;
-        self.extensionStore().customizePackage(&name, &source, members)?;
+        self.extensionStore().customizePackage(&name, &source, members).await?;
         self.publishImportedToolPkg(loadResult)?;
         self.notifyToolPkgRuntimeChangeListeners();
         Ok(self
@@ -4300,24 +4508,23 @@ impl RuntimePackageManager {
         let serial = Arc::clone(&self.registryScanSerial);
         async move {
             let _transaction = serial.lock().await;
-            let preparation = manager.load_full()
-                .prepareToolPkgImport(&filePath, Some(&expectedSha256));
-            let prepared = preparation.await;
-            Self::edit(&manager, |owner| match prepared {
+            let prepared = manager.load_full()
+                .prepareToolPkgImport(&filePath, Some(&expectedSha256)).await;
+            Self::editAsync(&manager, |owner| Box::pin(async move { match prepared {
                 Ok(prepared) if requireMarket => match prepared {
                     Some(prepared) if prepared.loaded.containerRuntime.sourceType == ToolPkgSourceType::MARKET => {
-                        owner.addMarketToolPkgFileFromExternalStorageInternal(&filePath, &expectedSha256, &prepared)
+                        owner.addMarketToolPkgFileFromExternalStorageInternal(&filePath, &expectedSha256, &prepared).await
                     }
                     _ => owner.recordAndReturnPackageError(&filePath, "market_import_failed", "Market ToolPkg archive is missing marketplace authentication", "market_toolpkg"),
                 },
-                Ok(prepared) => owner.addMarketArtifactFileInternal(filePath, expectedSha256, prepared.as_ref()),
+                Ok(prepared) => owner.addMarketArtifactFileInternal(filePath, expectedSha256, prepared.as_ref()).await,
                 Err(error) => owner.recordAndReturnPackageError(&filePath, "market_import_failed", &error, "market_artifact"),
-            }).await
+            }})).await
         }
     }
 
     /// Applies an authenticated artifact after all untrusted registration code has completed.
-    fn addMarketArtifactFileInternal(&mut self, filePath: String, expectedSha256: String, prepared: Option<&PreparedToolPkgImport>) -> String {
+    async fn addMarketArtifactFileInternal(&mut self, filePath: String, expectedSha256: String, prepared: Option<&PreparedToolPkgImport>) -> String {
         let validation = (|| -> Result<bool, String> {
             let normalizedSha256 = expectedSha256.trim().to_ascii_lowercase();
             if !isSha256Hex(&normalizedSha256) {
@@ -4334,7 +4541,7 @@ impl RuntimePackageManager {
             // Market archives need their authenticated installation path so scans
             // retain MARKET ownership and later updates can replace that owner.
             Ok(true) => return match prepared {
-                Some(prepared) => self.addMarketToolPkgFileFromExternalStorageInternal(&filePath, &expectedSha256, prepared),
+                Some(prepared) => self.addMarketToolPkgFileFromExternalStorageInternal(&filePath, &expectedSha256, prepared).await,
                 None => self.recordAndReturnPackageError(&filePath, "market_import_failed", "ToolPkg registration was not prepared", "market_toolpkg"),
             },
             Ok(false) => {},
@@ -4342,13 +4549,13 @@ impl RuntimePackageManager {
                 &filePath, "market_import_failed", &error, "market_artifact",
             ),
         }
-        let result = self.updateMarketScriptFile(&filePath)
-            .and_then(|updated| match updated {
-                Some(result) => Ok(result),
-                None => self.addPackageFileFromExternalStorageResultInternal(
-                    &filePath, PackageFileImportSource::MarketArtifact, prepared,
-                ),
-            });
+        let result = match self.updateMarketScriptFile(&filePath).await {
+            Ok(Some(result)) => Ok(result),
+            Ok(None) => self.addPackageFileFromExternalStorageResultInternal(
+                &filePath, PackageFileImportSource::MarketArtifact, prepared,
+            ).await,
+            Err(error) => Err(error),
+        };
         match result {
             Ok(importResult) => {
                 self.clearManualToolPkgLoadIssues(&filePath, None);
@@ -4361,7 +4568,7 @@ impl RuntimePackageManager {
     }
 
     /// Updates an installed standalone marketplace script under its existing owner.
-    fn updateMarketScriptFile(&mut self, filePath: &str) -> Result<Option<ExternalPackageImportResult>, String> {
+    async fn updateMarketScriptFile(&mut self, filePath: &str) -> Result<Option<ExternalPackageImportResult>, String> {
         let lower = filePath.to_ascii_lowercase();
         if !lower.ends_with(".js") && !lower.ends_with(".ts") { return Ok(None); }
         let source = self.resolveImportFile(filePath)?;
@@ -4376,7 +4583,7 @@ impl RuntimePackageManager {
             || self.toolPkgManager().isToolPkgContainer(&package.name)
             || self.toolPkgManager().hasSubpackage(&package.name) { return Ok(None); }
         let store = self.extensionStore();
-        let record = store.record("package", &package.name)?;
+        let record = store.record("package", &package.name).await?;
         let destination = self.storePaths.runtime_storage_path(&format!("{}/{}",
             ExtensionStore::root("package", &record.scope)?, record.sourceName));
         let path = vfsPathString(&destination);
@@ -4386,7 +4593,7 @@ impl RuntimePackageManager {
             return Ok(None);
         };
         if !sameMarketOrigin(&oldOrigin, &origin, &package.name) { return Ok(None); }
-        let expected = scanStandalonePackageScript(&text, false, &PackageScanActivation::read(&self.extensionStore())?)?;
+        let expected = scanStandalonePackageScript(&text, false, &PackageScanActivation::read(&self.extensionStore()).await?)?;
         let outcome = (|| -> Result<(), String> {
             if source != destination {
                 self.filesystem.deleteFile(&path, false).map_err(|error| error.to_string())?;
@@ -4424,7 +4631,7 @@ impl RuntimePackageManager {
     }
 
     /// Commits only the exact signed archive whose declarations were prepared asynchronously.
-    fn addMarketToolPkgFileFromExternalStorageInternal(
+    async fn addMarketToolPkgFileFromExternalStorageInternal(
         &mut self, filePath: &str, expectedMarketAssetSha256: &str, prepared: &PreparedToolPkgImport,
     ) -> String {
         let source = match self.resolveImportFile(filePath) {
@@ -4434,17 +4641,17 @@ impl RuntimePackageManager {
         let filePath = source.to_string_lossy();
         let filePath = filePath.as_ref();
         let normalizedAssetSha256 = expectedMarketAssetSha256.trim().to_ascii_lowercase();
-        let verified = (|| -> Result<ToolPkgConfigScope, String> {
+        let verified: Result<ToolPkgConfigScope, String> = async {
             if sha256Hex(&self.filesystem.readFileBytes(filePath)?) != normalizedAssetSha256 {
                 return Err("Market ToolPkg archive changed during registration".into());
             }
             if prepared.loaded.containerRuntime.sourceType != ToolPkgSourceType::MARKET {
                 return Err("Market ToolPkg archive is missing marketplace authentication".into());
             }
-            let scope = self.importedToolPkgScope(prepared.archive.preview())?;
+            let scope = self.importedToolPkgScope(prepared.archive.preview()).await?;
             if scope != prepared.scope { return Err("ToolPkg installation scope changed during registration".into()); }
             Ok(scope)
-        })();
+        }.await;
         let scope = match verified {
             Ok(scope) => scope,
             Err(error) => {
@@ -4479,21 +4686,21 @@ impl RuntimePackageManager {
         let mut previousDeclarations = None;
         let mut installed = false;
         let mut destinationStored = false;
-        let outcome = (|| -> Result<String, String> {
+        let outcome: Result<String, String> = async {
             self.filesystem
                 .writeFileBytes(&vfsPathString(&stagingFile), prepared.archive.bytes())
                 .map_err(|error| error.to_string())?;
-            if !self.isInstalledMarketToolPkg(&stagingFile)? {
+            if !self.isInstalledMarketToolPkg(&stagingFile).await? {
                 return Err("ToolPkg market installation authentication failed".to_string());
             }
             let (preview, previewIssues) =
                 prepared.atPath(self.filesystem.as_ref(), &stagingFile, scope)?;
             appendUniqueToolPkgLoadIssues(Arc::make_mut(&mut self.manualToolPkgLoadIssues), &previewIssues);
             let packageName = preview.containerPackage.name.clone();
-            if !self.canImportToolPkg(&preview)? {
+            if !self.canImportToolPkg(&preview).await? {
                 return Err(duplicate_package_error(&packageName));
             }
-            if let Some(existing) = self.marketToolPkgUpdateRuntime(&preview)? {
+            if let Some(existing) = self.marketToolPkgUpdateRuntime(&preview).await? {
                 destinationFile = PathBuf::from(&existing.sourcePath);
                 previousArchive = Some(self.filesystem.readFileBytes(&existing.sourcePath)
                     .map_err(|error| error.to_string())?);
@@ -4515,7 +4722,7 @@ impl RuntimePackageManager {
             let (loaded, loadedIssues) =
                 prepared.atPath(self.filesystem.as_ref(), &destinationFile, scope)?;
             appendUniqueToolPkgLoadIssues(Arc::make_mut(&mut self.manualToolPkgLoadIssues), &loadedIssues);
-            if !self.registerImportedToolPkg(loaded)? {
+            if !self.registerImportedToolPkg(loaded).await? {
                 return Err(format!(
                     "Failed to register toolpkg '{}' due to naming conflict",
                     packageName
@@ -4523,7 +4730,7 @@ impl RuntimePackageManager {
             }
             installed = true;
             Ok(format!("Successfully imported toolpkg: {packageName}"))
-        })();
+        }.await;
         let stagingExists = matches!(
             self.filesystem.fileExists(&vfsPathString(&stagingFile)),
             Ok(info) if info.exists
@@ -4572,10 +4779,12 @@ impl RuntimePackageManager {
         &mut self,
         packageNames: &[String],
     ) -> impl Future<Output = Result<(), PreferencesDataStoreError>> + 'static {
-        let saved = self.saveEnabledPackageNames(packageNames);
+        let packageNames = packageNames.to_vec();
         let manager = self.toolHandler.getOrCreatePackageManager();
         async move {
-            saved?;
+            Self::editAsync(&manager, |owner| Box::pin(async move {
+                owner.saveEnabledPackageNames(&packageNames).await
+            })).await?;
             Self::reloadRegistry(manager).await.map_err(PreferencesDataStoreError::Message)
         }
     }
@@ -4598,7 +4807,7 @@ impl RuntimePackageManager {
         let normalizedContainerPackageName = self.normalizePackageName(containerPackageName);
         self.toolPkgManager().getToolPkgMainScriptInternal(
             &normalizedContainerPackageName,
-            &self.getEnabledPackageNames(),
+            &self.enabledPackageNamesFromScopes().into_iter().collect::<Vec<_>>(),
         )
     }
 
@@ -4846,7 +5055,7 @@ impl RuntimePackageManager {
         let timedFunction = functionName.to_string();
         let timedEvent = eventName.unwrap_or(event).to_string();
         let pending = self.toolPkgManager().dispatchToolPkgHook(
-            &self.getEnabledPackageNames(),
+            &self.enabledPackageNamesFromScopes().into_iter().collect::<Vec<_>>(),
             ToolPkgHookInvocation {
                 containerPackageName: packageName.clone(),
                 functionName: functionName.to_string(),
@@ -4901,17 +5110,17 @@ impl RuntimePackageManager {
         })
     }
 
-    /// Performs MCP discovery before synchronous package metadata/activation, without holding its lock.
+    /// Performs MCP discovery before entering the package registry writer.
     pub async fn prepareMcpPackage(
         manager: &Arc<arc_swap::ArcSwap<Self>>,
         packageName: &str,
     ) -> Result<(), String> {
         let context = {
             let guard = manager.load_full();
-            if !guard.isRegisteredMCPServer(packageName) {
+            if !guard.isRegisteredMCPServer(packageName).await {
                 return Ok(());
             }
-            if !MCPLocalServer::getInstance(&guard.context).isServerEnabled(packageName) {
+            if !MCPLocalServer::getInstance(&guard.context).await.isServerEnabled(packageName).await {
                 return Err(format!("MCP server is disabled: {packageName}"));
             }
             guard.context.as_ref().clone()
@@ -4928,8 +5137,20 @@ impl RuntimePackageManager {
 
     #[allow(non_snake_case)]
     /// Activates an MCP server package and returns its system prompt contribution.
-    pub fn useMCPServer(&mut self, serverName: &str) -> String {
-        if !self.isRegisteredMCPServer(serverName) {
+    pub fn useMCPServer(&self, serverName: &str) -> impl Future<Output = String> + 'static {
+        let manager = self.toolHandler.getOrCreatePackageManager();
+        let serverName = serverName.to_owned();
+        async move {
+            Self::editAsync(&manager, |owner| {
+                Box::pin(async move { owner.useMCPServerInternal(&serverName).await })
+            })
+            .await
+        }
+    }
+
+    /// Registers the MCP tools and activates the server package.
+    async fn useMCPServerInternal(&mut self, serverName: &str) -> String {
+        if !self.isRegisteredMCPServer(serverName).await {
             return format!(
                 "MCP server '{}' does not exist or is not registered.",
                 serverName
@@ -4966,8 +5187,8 @@ impl RuntimePackageManager {
 
     #[allow(non_snake_case)]
     /// Resolves persisted identity directly without scanning or initializing every MCP server.
-    fn isRegisteredMCPServer(&self, serverName: &str) -> bool {
-        self.extensionStore().record("mcp", serverName).is_ok()
+    async fn isRegisteredMCPServer(&self, serverName: &str) -> bool {
+        self.extensionStore().record("mcp", serverName).await.is_ok()
     }
 
     #[allow(non_snake_case)]
@@ -5043,7 +5264,7 @@ impl RuntimePackageManager {
 
     #[allow(non_snake_case)]
     /// Writes subpackage flags with their parent container's ownership.
-    pub(crate) fn saveToolPkgSubpackageStates(
+    pub(crate) async fn saveToolPkgSubpackageStates(
         &self,
         states: &BTreeMap<String, bool>,
     ) -> Result<(), PreferencesDataStoreError> {
@@ -5056,7 +5277,7 @@ impl RuntimePackageManager {
                     .map(|(name, enabled)| (name.clone(), *enabled))
                     .collect::<BTreeMap<_, _>>(),
             )?;
-            self.writeScopeSettings(&record.id, record.settings)
+            self.writeScopeSettings(&record.id, record.settings).await
                 .map_err(PreferencesDataStoreError::Message)?;
         }
         Ok(())
@@ -5064,7 +5285,7 @@ impl RuntimePackageManager {
 
     #[allow(non_snake_case)]
     /// Writes independently owned package flags without replacing another scope's state.
-    pub(crate) fn saveEnabledPackageNames(
+    pub(crate) async fn saveEnabledPackageNames(
         &self,
         names: &[String],
     ) -> Result<(), PreferencesDataStoreError> {
@@ -5080,7 +5301,7 @@ impl RuntimePackageManager {
                     .cloned()
                     .collect::<Vec<_>>(),
             )?;
-            self.writeScopeSettings(&record.id, record.settings)
+            self.writeScopeSettings(&record.id, record.settings).await
                 .map_err(PreferencesDataStoreError::Message)?;
         }
         Ok(())
@@ -5088,7 +5309,7 @@ impl RuntimePackageManager {
 
     #[allow(non_snake_case)]
     /// Writes independently owned package flags without replacing another scope's state.
-    fn saveDisabledPackageNames(&self, names: &[String]) -> Result<(), PreferencesDataStoreError> {
+    async fn saveDisabledPackageNames(&self, names: &[String]) -> Result<(), PreferencesDataStoreError> {
         let names = self.normalizeEnabledPackageNames(names);
         for mut record in self.scopeRecords() {
             let members: Vec<String> = serde_json::from_value(record.settings["members"].clone())?;
@@ -5099,14 +5320,14 @@ impl RuntimePackageManager {
                     .cloned()
                     .collect::<Vec<_>>(),
             )?;
-            self.writeScopeSettings(&record.id, record.settings)
+            self.writeScopeSettings(&record.id, record.settings).await
                 .map_err(PreferencesDataStoreError::Message)?;
         }
         Ok(())
     }
 
     #[allow(non_snake_case)]
-    pub(crate) fn removeFromDisabledPackages(
+    pub(crate) async fn removeFromDisabledPackages(
         &self,
         packageName: &str,
     ) -> Result<(), PreferencesDataStoreError> {
@@ -5115,14 +5336,14 @@ impl RuntimePackageManager {
             BTreeSet::from_iter(self.decodeDisabledPackageNamesFromPrefs());
         if disabledPackageNames.remove(&normalizedPackageName) {
             let names = disabledPackageNames.into_iter().collect::<Vec<_>>();
-            self.saveDisabledPackageNames(&names)?;
+            self.saveDisabledPackageNames(&names).await?;
         }
         Ok(())
     }
 
     /// Retains explicit disablement for built-in identities and their custom implementations.
     #[allow(non_snake_case)]
-    pub(crate) fn addToDisabledIfDefaultEnabled(
+    pub(crate) async fn addToDisabledIfDefaultEnabled(
         &self,
         packageName: &str,
     ) -> Result<(), PreferencesDataStoreError> {
@@ -5131,7 +5352,7 @@ impl RuntimePackageManager {
             return Ok(());
         };
         if !(toolPackage.is_built_in && toolPackage.enabled_by_default)
-            && self.customizablePackage(&normalizedPackageName)
+            && self.customizablePackage(&normalizedPackageName).await
                 .map_err(PreferencesDataStoreError::Message)?.is_none()
         {
             return Ok(());
@@ -5140,16 +5361,16 @@ impl RuntimePackageManager {
             BTreeSet::from_iter(self.decodeDisabledPackageNamesFromPrefs());
         if disabledPackageNames.insert(normalizedPackageName) {
             let names = disabledPackageNames.into_iter().collect::<Vec<_>>();
-            self.saveDisabledPackageNames(&names)?;
+            self.saveDisabledPackageNames(&names).await?;
         }
         Ok(())
     }
 
     #[allow(non_snake_case)]
     /// Resolves the exact installed source, including HJSON, TS and ToolPkg archives.
-    fn findPackageFile(&mut self, packageName: &str) -> Option<PathBuf> {
+    async fn findPackageFile(&self, packageName: &str) -> Option<PathBuf> {
         let record = self.extensionStore()
-            .record("package", &self.normalizePackageName(packageName))
+            .record("package", &self.normalizePackageName(packageName)).await
             .ok()?;
         if record.sourceName.is_empty() {
             return None;
@@ -5224,48 +5445,43 @@ impl RuntimePackageManager {
     }
 
     /// Captures authenticated archive bytes before awaiting package-owned JavaScript outside the registry lock.
-    fn prepareToolPkgImport(
+    async fn prepareToolPkgImport(
         &self, filePath: &str, expectedSha256: Option<&str>,
-    ) -> impl Future<Output = Result<Option<PreparedToolPkgImport>, String>> + 'static {
-        let input = (|| -> Result<_, String> {
-            let source = self.resolveImportFile(filePath)?;
-            let sourcePath = vfsPathString(&source);
-            let downloaded = self.filesystem.readFileBytes(&sourcePath)?;
-            if let Some(expected) = expectedSha256 {
-                let expected = expected.trim().to_ascii_lowercase();
-                if !isSha256Hex(&expected) { return Err("Market artifact SHA-256 is invalid".into()); }
-                if sha256Hex(&downloaded) != expected { return Err("Market artifact SHA-256 mismatch".into()); }
-            }
-            if !hasToolPkgExtension(&sourcePath) { return Ok(None); }
-            let market = expectedSha256.is_some() && ToolPkgProtection::isMarketArchive(&downloaded);
-            let bytes = if market {
-                let raw = ToolPkgProtection::unwrapMarketArchive(&downloaded)?;
-                ToolPkgProtection::validateMarketToolPkgArchive(&raw)?;
-                ToolPkgProtection::attachMarketInstallSeal(&raw, &marketToolPkgInstallationId(&self.dataStore)?)?
-            } else { downloaded };
-            let archive = Arc::new(IndexedToolPkg::open(bytes.into())?);
-            let preview = archive.preview();
-            if expectedSha256.is_none() { self.localToolPkgUpdateTarget(preview)?; }
-            let scope = self.importedToolPkgScope(preview)?;
-            if preview.manifest.installationScope.is_some_and(|required| required != scope) {
-                return Err(format!("ToolPkg installation scope differs from {}", scope.as_str()));
-            }
-            Ok(Some((self.registryScanner().registrationExecutor, sourcePath, archive, scope, market)))
-        })();
-        async move {
-            let Some((executor, sourcePath, archive, scope, market)) = input? else { return Ok(None); };
-            let issues = RefCell::new(Vec::new());
-            let sourceType = if market { ToolPkgSourceType::MARKET } else { ToolPkgSourceType::EXTERNAL };
-            archive.catalog(sourceType.clone(), &sourcePath, false)?;
-            let loaded = archive.load(
-                sourceType, &sourcePath, false, scope, executor.as_ref(), archive.clone(),
-                |packageName, error| issues.borrow_mut().push(newToolPkgLoadIssue(
-                    sourcePath.clone(), nonEmptyString(packageName), packageName.into(),
-                    "toolpkg_registration", error.into(), packageLoadIssueKind(&sourcePath, true, market),
-                )),
-            ).await?;
-            Ok(Some(PreparedToolPkgImport { archive, scope, loaded, issues: issues.into_inner() }))
+    ) -> Result<Option<PreparedToolPkgImport>, String> {
+        let source = self.resolveImportFile(filePath)?;
+        let sourcePath = vfsPathString(&source);
+        let downloaded = self.filesystem.readFileBytes(&sourcePath)?;
+        if let Some(expected) = expectedSha256 {
+            let expected = expected.trim().to_ascii_lowercase();
+            if !isSha256Hex(&expected) { return Err("Market artifact SHA-256 is invalid".into()); }
+            if sha256Hex(&downloaded) != expected { return Err("Market artifact SHA-256 mismatch".into()); }
         }
+        if !hasToolPkgExtension(&sourcePath) { return Ok(None); }
+        let market = expectedSha256.is_some() && ToolPkgProtection::isMarketArchive(&downloaded);
+        let bytes = if market {
+            let raw = ToolPkgProtection::unwrapMarketArchive(&downloaded)?;
+            ToolPkgProtection::validateMarketToolPkgArchive(&raw)?;
+            ToolPkgProtection::attachMarketInstallSeal(&raw, &marketToolPkgInstallationId(&self.dataStore).await?)?
+        } else { downloaded };
+        let archive = Arc::new(IndexedToolPkg::open(bytes.into())?);
+        let preview = archive.preview();
+        if expectedSha256.is_none() { self.localToolPkgUpdateTarget(preview).await?; }
+        let scope = self.importedToolPkgScope(preview).await?;
+        if preview.manifest.installationScope.is_some_and(|required| required != scope) {
+            return Err(format!("ToolPkg installation scope differs from {}", scope.as_str()));
+        }
+        let executor = self.registryScanner().registrationExecutor;
+        let issues = RefCell::new(Vec::new());
+        let sourceType = if market { ToolPkgSourceType::MARKET } else { ToolPkgSourceType::EXTERNAL };
+        archive.catalog(sourceType.clone(), &sourcePath, false)?;
+        let loaded = archive.load(
+            sourceType, &sourcePath, false, scope, executor.as_ref(), archive.clone(),
+            |packageName, error| issues.borrow_mut().push(newToolPkgLoadIssue(
+                sourcePath.clone(), nonEmptyString(packageName), packageName.into(),
+                "toolpkg_registration", error.into(), packageLoadIssueKind(&sourcePath, true, market),
+            )),
+        ).await?;
+        Ok(Some(PreparedToolPkgImport { archive, scope, loaded, issues: issues.into_inner() }))
     }
 
     /// Selects the published execution state for one registered package.
@@ -5377,15 +5593,21 @@ impl ToolPkgPackageHost for RuntimePackageManager {
 
     /// Persists ToolPkg subpackage states for SDK state changes.
     #[allow(non_snake_case)]
-    fn saveToolPkgSubpackageStates(&self, states: &BTreeMap<String, bool>) -> Result<(), String> {
-        RuntimePackageManager::saveToolPkgSubpackageStates(self, states)
-            .map_err(|error| error.to_string())
+    fn saveToolPkgSubpackageStates<'a>(
+        &'a self, states: &'a BTreeMap<String, bool>,
+    ) -> std::pin::Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'a>> {
+        Box::pin(async move {
+            RuntimePackageManager::saveToolPkgSubpackageStates(self, states)
+                .await.map_err(|error| error.to_string())
+        })
     }
 
     /// Returns whether one package is enabled.
     #[allow(non_snake_case)]
     fn isPackageEnabled(&self, packageName: &str) -> bool {
-        RuntimePackageManager::isPackageEnabled(self, packageName)
+        let name = self.normalizePackageName(packageName);
+        let requested = self.enabledPackageNamesFromScopes().into_iter().collect::<Vec<_>>();
+        self.isPackageEnabledIn(&name, &requested)
     }
 
     /// Resolves one ToolPkg resource to a cached host file.
@@ -6356,7 +6578,7 @@ mod core_command_info_args_tests {
 }
 
 /// Returns the stable client identity used when authenticating installed market packages.
-fn marketToolPkgInstallationId(
+async fn marketToolPkgInstallationId(
     dataStore: &CoreNodeStateStore,
 ) -> Result<[u8; ToolPkgProtection::MARKET_INSTALLATION_ID_SIZE], String> {
     let key = stringPreferencesKey(MARKET_TOOLPKG_INSTALLATION_ID_KEY);
@@ -6370,5 +6592,5 @@ fn marketToolPkgInstallationId(
                 Ok(installationId)
             }
         }
-    }).map_err(|error| error.to_string())
+    }).await.map_err(|error| error.to_string())
 }

@@ -80,6 +80,8 @@ pub struct JsToolApiVariant {
 /// Contains every active JavaScript Tools method binding.
 #[rustfmt::skip]
 pub const JS_TOOL_BINDINGS: &[JsToolBinding] = &[
+    JsToolBinding { namespace: "UI", method: "capabilities", target: BuiltinToolName::UiCapabilities, strict_arguments: false, facade: JsToolFacade::Promise, fixed_parameters: &[] },
+    JsToolBinding { namespace: "UI", method: "screenshot", target: BuiltinToolName::CaptureScreenshot, strict_arguments: false, facade: JsToolFacade::Promise, fixed_parameters: &[] },
     JsToolBinding { namespace: "UI", method: "listWindows", target: BuiltinToolName::ListWindows, strict_arguments: false, facade: JsToolFacade::Promise, fixed_parameters: &[] },
     JsToolBinding { namespace: "UI", method: "captureFrame", target: BuiltinToolName::CaptureUiFrame, strict_arguments: false, facade: JsToolFacade::Promise, fixed_parameters: &[] },
     JsToolBinding { namespace: "UI", method: "focusWindow", target: BuiltinToolName::FocusWindow, strict_arguments: false, facade: JsToolFacade::Promise, fixed_parameters: &[] },

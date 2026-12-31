@@ -1403,7 +1403,8 @@ fn tool_leading_symbol(tool_name: &str) -> &'static str {
         BuiltinToolName::WebSocket | BuiltinToolName::HttpRequest | BuiltinToolName::VisitWeb => {
             "◎"
         }
-        BuiltinToolName::ListWindows
+        BuiltinToolName::UiCapabilities
+        | BuiltinToolName::ListWindows
         | BuiltinToolName::FocusWindow
         | BuiltinToolName::GetPageInfo
         | BuiltinToolName::CaptureUiFrame

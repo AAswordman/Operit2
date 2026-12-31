@@ -46,7 +46,7 @@ pub(super) struct DataStore {
 
 impl DataStore {
     /// Opens native JSON storage using the same ownership policy as Rust preference managers.
-    pub(super) fn open(host: Arc<dyn RuntimeStorageHost>, path: &str, merge: Option<&StoragePreferencesMergeDescriptor>) -> Result<Self, SqliteStoreError> {
+    pub(super) async fn open(host: Arc<dyn RuntimeStorageHost>, path: &str, merge: Option<&StoragePreferencesMergeDescriptor>) -> Result<Self, SqliteStoreError> {
         if !path.ends_with(".preferences.json") {
             return Err(failure("DataStore paths must end with .preferences.json"));
         }
@@ -56,10 +56,10 @@ impl DataStore {
             RuntimeStorageOwnership::Ephemeral => return Err(failure("DataStore requires durable storage ownership")),
         };
         let result = Self { store, pending: ArcSwap::from_pointee(None) };
-        snapshot(&result.preferences()?.data()?)?;
+        snapshot(&result.preferences().await?.data().await?)?;
         if let Some(merge) = merge {
             crate::PreferenceMerge::validatePluginDeclaration(path, merge).map_err(failure)?;
-            result.preferences()?.try_edit_result::<_, _, SqliteStoreError>(|preferences| {
+            result.preferences().await?.try_edit_result::<_, _, SqliteStoreError>(|preferences| {
                 let key = stringPreferencesKey(crate::PreferenceMerge::PLUGIN_MERGE_DECLARATION_KEY);
                 let combined = match preferences.get(&key) {
                     Some(existing) => crate::PreferenceMerge::combineDeclarations(&serde_json::from_value(existing.clone()).map_err(|error| failure(error.to_string()))?, merge).map_err(failure)?,
@@ -67,7 +67,7 @@ impl DataStore {
                 };
                 preferences.set(&key, serde_json::to_value(combined).map_err(|error| failure(error.to_string()))?);
                 Ok(())
-            })?;
+            }).await?;
         }
         Ok(result)
     }
@@ -77,31 +77,32 @@ impl DataStore {
         match &self.store { Store::Space(store) => store, Store::Device(store) => store }
     }
 
-    fn preferences(&self) -> Result<PreferencesDataStore, SqliteStoreError> {
+    /// Loads the declared schema and configures its migrations for this handle.
+    async fn preferences(&self) -> Result<PreferencesDataStore, SqliteStoreError> {
         let store = self.raw().clone();
-        Ok(match crate::PluginPreferenceSchema::read(&store)? {
+        Ok(match crate::PluginPreferenceSchema::read(&store).await? {
             Some(schema) => crate::PluginPreferenceSchema::configure(store,schema)?, None => store,
         })
     }
 
     /// Reads the complete JSON snapshot without exposing any object-database API.
-    pub(super) fn request(&self, request: StorageRequest) -> Result<StorageResponse, SqliteStoreError> {
+    pub(super) async fn request(&self, request: StorageRequest) -> Result<StorageResponse, SqliteStoreError> {
         match request {
             StorageRequest::PreferencesSchema { schema, .. } => {
                 if self.pending.load().is_some() {
                     return Err(failure("Cannot declare a schema during an edit"));
                 }
-                crate::PluginPreferenceSchema::declare(self.raw(),schema)?;
-                Ok(StorageResponse::PreferencesData(snapshot(&self.preferences()?.data()?)?))
+                crate::PluginPreferenceSchema::declare(self.raw(),schema).await?;
+                Ok(StorageResponse::PreferencesData(snapshot(&self.preferences().await?.data().await?)?))
             }
             StorageRequest::PreferencesData { .. } => {
-                Ok(StorageResponse::PreferencesData(snapshot(&self.preferences()?.data()?)?))
+                Ok(StorageResponse::PreferencesData(snapshot(&self.preferences().await?.data().await?)?))
             }
             StorageRequest::PreferencesBeginEdit { .. } => {
-                self.begin().map(StorageResponse::PreferencesBeginEdit)
+                self.begin().await.map(StorageResponse::PreferencesBeginEdit)
             }
             StorageRequest::PreferencesFinishEdit { token, edits, schema_version, .. } => {
-                self.finish(token, edits, schema_version).map(StorageResponse::PreferencesFinishEdit)
+                self.finish(token, edits, schema_version).await.map(StorageResponse::PreferencesFinishEdit)
             }
             StorageRequest::PreferencesCancelEdit { token, .. } => {
                 self.takeEdit(&token)?;
@@ -112,14 +113,14 @@ impl DataStore {
     }
 
     /// Publishes a callback baseline only if the edit slot is still at the same idle state.
-    fn begin(&self) -> Result<StoragePreferencesEdit, SqliteStoreError> {
+    async fn begin(&self) -> Result<StoragePreferencesEdit, SqliteStoreError> {
         let token = uuid::Uuid::new_v4().to_string();
         loop {
             let current = self.pending.load_full();
             if current.is_some() {
                 return Err(failure("DataStore already has an active edit callback"));
             }
-            let baseline = self.preferences()?.data()?;
+            let baseline = self.preferences().await?.data().await?;
             let result = StoragePreferencesEdit { token: token.clone(), snapshot: snapshot(&baseline)? };
             let next = Arc::new(Some(PendingEdit { token: token.clone(), baseline }));
             let previous = self.pending.compare_and_swap(&current, next);
@@ -145,7 +146,7 @@ impl DataStore {
     }
 
     /// Atomically validates the baseline and publishes the entire edit through the native journal.
-    fn finish(&self, token: String, edits: Vec<StoragePreferenceEdit>, version: u32) -> Result<StoragePreferencesSnapshot, SqliteStoreError> {
+    async fn finish(&self, token: String, edits: Vec<StoragePreferenceEdit>, version: u32) -> Result<StoragePreferencesSnapshot, SqliteStoreError> {
         let baseline = self.takeEdit(&token)?;
         for edit in &edits {
             let key = match edit {
@@ -160,7 +161,7 @@ impl DataStore {
         if version != PreferencesDataStore::readSchemaVersion(&baseline)? {
             return Err(failure("Schema upgrades require a portable migration declaration"));
         }
-        self.preferences()?.try_edit_result(|preferences| {
+        self.preferences().await?.try_edit_result(|preferences| {
             if !preferences.sharesSnapshot(&baseline) {
                 return Err(failure("DataStore edit conflict: preferences changed while the callback was running"));
             }
@@ -173,12 +174,12 @@ impl DataStore {
                 }
             }
             snapshot(preferences)
-        })
+        }).await
     }
 
     /// Supplies complete snapshot observation through the existing cancellable host subscription.
-    pub(super) fn watchSnapshot(&self) -> Result<StorageValueEntry, SqliteStoreError> {
-        let value = serde_json::to_value(snapshot(&self.preferences()?.data()?)?)
+    pub(super) async fn watchSnapshot(&self) -> Result<StorageValueEntry, SqliteStoreError> {
+        let value = serde_json::to_value(snapshot(&self.preferences().await?.data().await?)?)
             .map_err(|error| failure(error.to_string()))?;
         let content = serde_json::to_vec(&value).map_err(|error| failure(error.to_string()))?;
         Ok(StorageValueEntry { value, version: format!("{:x}", Sha256::digest(content)) })

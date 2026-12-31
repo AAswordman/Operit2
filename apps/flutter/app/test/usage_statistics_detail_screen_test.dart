@@ -614,11 +614,12 @@ void main() {
         'outputTokens': 0,
         'cachedInputTokens': 0,
       };
+      final bridge = _UsageStatisticsBridge(
+        extraRecords: [extra(23, 'inside'), extra(25, 'outside')],
+      );
       await _pumpDashboard(
         tester,
-        bridge: _UsageStatisticsBridge(
-          extraRecords: [extra(23, 'inside'), extra(25, 'outside')],
-        ),
+        bridge: bridge,
         size: const Size(1440, 1200),
       );
       expect(find.textContaining('Last 24 hours'), findsOneWidget);
@@ -647,6 +648,28 @@ void main() {
         ),
       );
       expect(selected.selected, isTrue);
+      await tester.tap(find.text('7 days').last);
+      await tester.tap(find.text('Save'));
+      await tester.pumpAndSettle();
+      expect(_plotData(tester).requestCount, 4);
+      expect(
+        bridge.windows.first.$2 - bridge.windows.first.$1,
+        const Duration(hours: 24).inMilliseconds,
+      );
+      expect(
+        bridge.windows.last.$1,
+        DateTime(
+          now.year,
+          now.month,
+          now.day,
+        ).subtract(const Duration(days: 6)).millisecondsSinceEpoch,
+      );
+      expect(
+        bridge.calendarCalls,
+        2,
+      ); // Initial load and explicit refresh only.
+      expect(bridge.fullHistoryCalls, 0);
+      expect(bridge.quotaCalls, 0);
       expect(tester.takeException(), isNull);
     },
   );
@@ -1246,6 +1269,10 @@ class _UsageStatisticsBridge extends OperitRuntimeBridge {
   final String anthropicCurrency;
   final bool failPricing;
   final List<Map<String, Object?>> extraRecords;
+  final windows = <(int, int)>[];
+  int fullHistoryCalls = 0;
+  int quotaCalls = 0;
+  int calendarCalls = 0;
   final bool includeDefaultRecords;
   final double cachePriceMultiplier;
   int resetCount = 0;
@@ -1597,13 +1624,36 @@ class _UsageStatisticsBridge extends OperitRuntimeBridge {
         },
       });
     }
+    final records = <Map<String, Object?>>[
+      if (resetCount == 0) ...[
+        if (includeDefaultRecords) ..._records,
+        ...extraRecords,
+      ],
+    ];
     switch (request.methodName) {
-      case 'getAllRequestRecords':
+      case 'getRequestRecordCount':
+        return encodeCoreLink({'Ok': records.length});
+      case 'getUsageCalendarBuckets':
+        calendarCalls++;
         return encodeCoreLink({
-          'Ok': resetCount == 0
-              ? [if (includeDefaultRecords) ..._records, ...extraRecords]
-              : <Object?>[],
+          'Ok': [
+            for (final row in records) {...row, 'requestCount': 1},
+          ],
         });
+      case 'getRequestRecordsInRange':
+        final args = request.args as Map;
+        final start = args['startMs'] as int;
+        final end = args['endMs'] as int;
+        windows.add((start, end));
+        return encodeCoreLink({
+          'Ok': records.where((row) {
+            final time = row['createdAtMs'] as int;
+            return time >= start && time <= end;
+          }).toList(),
+        });
+      case 'getAllRequestRecords':
+        fullHistoryCalls++;
+        return encodeCoreLink({'Ok': records});
       case 'resetTokenStatistics':
         resetCount++;
         lastResetScope = 'LOCAL_ONLY';
@@ -1636,6 +1686,7 @@ class _UsageStatisticsBridge extends OperitRuntimeBridge {
           ],
         });
       case 'getQuotaCenterState':
+        quotaCalls++;
         return encodeCoreLink({
           'Ok': <String, Object?>{
             'snapshots': _mockSnapshots,

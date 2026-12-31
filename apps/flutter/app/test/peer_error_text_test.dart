@@ -2,12 +2,14 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:operit2/core/link/CoreLinkProtocol.dart';
 import 'package:operit2/core/proxy/generated/CoreProxyModels.g.dart';
+import 'package:operit2/data/preferences/UserPreferencesManager.dart';
 import 'package:operit2/l10n/generated/app_localizations.dart';
 import 'package:operit2/l10n/generated/app_localizations_en.dart';
 import 'package:operit2/l10n/generated/app_localizations_fr.dart';
 import 'package:operit2/l10n/generated/app_localizations_zh.dart';
 import 'package:operit2/ui/common/PeerErrorText.dart';
 import 'package:operit2/ui/features/chat/components/workspace/context_stats/SpaceSyncRouteDetails.dart';
+import 'package:operit2/ui/theme/OperitTheme.dart';
 
 void main() {
   for (final l10n in [
@@ -44,6 +46,12 @@ void main() {
       tester,
     ) async {
       final item = SpaceSyncProgress(
+        completedChecks: const [],
+        verifiedFileBytes: 0,
+        verifiedFileCount: 0,
+        batchFileCount: 0,
+        batchReusedBytes: 0,
+        bytesPerSecond: 0,
         spaceId: 'space',
         peerNodeId: 'peer',
         startedAt: 100,
@@ -62,14 +70,21 @@ void main() {
         errorDetails: {'localProtocol': 42, 'remoteProtocol': 41},
       );
       await tester.pumpWidget(
-        MaterialApp(
-          locale: Locale(l10n.localeName),
-          localizationsDelegates: AppLocalizations.localizationsDelegates,
-          supportedLocales: AppLocalizations.supportedLocales,
-          home: Scaffold(
-            body: SpaceSyncRouteDetails(
-              progress: SyncRouteProgress(item),
-              label: 'Phone',
+        OperitTheme(
+          initialThemePreferenceSnapshot:
+              UserPreferencesManager.defaultThemePreferenceSnapshot,
+          initialThemeIsReady: false,
+          unconfiguredChildEnabled: true,
+          hostInteractionHostsEnabled: false,
+          child: MaterialApp(
+            locale: Locale(l10n.localeName),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: SpaceSyncRouteDetails(
+                progress: SyncRouteProgress(item),
+                label: 'Phone',
+              ),
             ),
           ),
         ),

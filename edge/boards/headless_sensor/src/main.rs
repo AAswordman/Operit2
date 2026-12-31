@@ -103,7 +103,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         },
         node,
         PeerRuntimeLimits::constrained(),
-    )?;
+    ).await?;
     device
         .listen(PeerHostConfig {
             discovery: None,

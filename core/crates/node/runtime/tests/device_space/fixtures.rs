@@ -1,17 +1,17 @@
 /// Exercises approvalService through isolated runtime stores.
-fn approvalService(node: &str) -> (CoreNodeRouter, RuntimeRemoteLinkService) {
-    let router = testCoreNodeRouterWithoutBinding(node);
+async fn approvalService(node: &str) -> (CoreNodeRouter, RuntimeRemoteLinkService) {
+    let router = testCoreNodeRouterWithoutBinding(node).await;
     // Every fixture device mints its pairing generation up front, exactly like
     // a real runtime identity does before it announces itself.
     let incarnation = crate::PeerStateStore::PeerStateStore::new(router.localCore.runtimeStorageHost())
-        .ensurePairingIncarnation()
+        .ensurePairingIncarnation().await
         .unwrap();
     router
         .spaceStore
-        .writeLocalDeviceProfile(node.into(), "test".into(), "test".into(), "1".into(), Some(incarnation))
+        .writeLocalDeviceProfile(node.into(), "test".into(), "test".into(), "1".into(), Some(incarnation)).await
         .unwrap();
-    router.spaceStore.writeLocalProtocol(crate::PeerProtocol::VERSION).unwrap();
-    router.networkControlStore.initializeCurrentSpace().unwrap();
+    router.spaceStore.writeLocalProtocol(crate::PeerProtocol::VERSION).await.unwrap();
+    router.networkControlStore.initializeCurrentSpace().await.unwrap();
     let service =
         RuntimeRemoteLinkService::newWithRouter((*router.localCore).clone(), router.clone());
     (router, service)
@@ -243,11 +243,12 @@ impl RuntimePeerService for ApprovalMeshPeer {
     /// Exercises removePairedPeer through the device-space contract fixture.
     async fn removePairedPeer(&self, node: &str) -> Result<(), CoreLinkError> {
         // Unpairing drops both the pairing record and the live link.
-        self.forgetPairingRecords(&[node.to_string()])?;
+        let joinMutation = crate::NodeSpaceService::space_join::MUTATION.lock().await;
+        self.forgetPairingRecords(&joinMutation, &[node.to_string()]).await?;
         Ok(())
     }
     /// Exercises forgetPairingRecords through the device-space contract fixture.
-    fn forgetPairingRecords(&self, nodeIds: &[String]) -> Result<(), CoreLinkError> {
+    async fn forgetPairingRecords(&self, _joinMutation: &tokio::sync::MutexGuard<'_, ()>, nodeIds: &[String]) -> Result<(), CoreLinkError> {
         for node in nodeIds {
             self.endpoints.lock().unwrap().remove(node);
             self.active.lock().unwrap().remove(node);
@@ -258,12 +259,12 @@ impl RuntimePeerService for ApprovalMeshPeer {
 }
 
 /// Creates an authorized fixture Space with complete profiles and no synthetic direct links.
-fn mergedChainFixture(routers: &[&CoreNodeRouter]) {
+async fn mergedChainFixture(routers: &[&CoreNodeRouter]) {
     let owner = routers[0];
     for router in routers.iter().skip(1) {
         owner
             .networkControlStore
-            .admitMember(router.localNodeId())
+            .admitMember(router.localNodeId()).await
             .unwrap();
     }
     let mut space = owner.spaceStore.space().unwrap();
@@ -278,15 +279,15 @@ fn mergedChainFixture(routers: &[&CoreNodeRouter]) {
     for router in routers {
         router
             .spaceStore
-            .importDeviceProfiles(profiles.clone())
+            .importDeviceProfiles(profiles.clone()).await
             .unwrap();
         for operation in &operations {
             router
                 .networkControlStore
-                .applyBootstrapOperation(operation)
+                .applyBootstrapOperation(operation).await
                 .unwrap();
         }
-        router.spaceStore.adopt(space.clone()).unwrap();
+        router.spaceStore.adopt(space.clone()).await.unwrap();
     }
 }
 
@@ -358,9 +359,9 @@ struct IndependentPair {
 
 impl IndependentPair {
     /// Creates independent node identities and policy stores, connected in both directions.
-    fn new(prefix: &str) -> Self {
-        let (a, applicant) = approvalService(&format!("{prefix}-a"));
-        let (b, receiver) = approvalService(&format!("{prefix}-b"));
+    async fn new(prefix: &str) -> Self {
+        let (a, applicant) = approvalService(&format!("{prefix}-a")).await;
+        let (b, receiver) = approvalService(&format!("{prefix}-b")).await;
         let aPeer = ApprovalMeshPeer::new(a.localNodeId());
         let bPeer = ApprovalMeshPeer::new(b.localNodeId());
         aPeer.link(&b);
@@ -492,7 +493,7 @@ async fn reviewerCommand(
 
 /// Publishes every device's live adjacency exactly like a sync round does,
 /// then carries the records the way the Space snapshot exchange does.
-fn publishRevocationFixtureAdjacency(routers: &[CoreNodeRouter], peers: &[Arc<ApprovalMeshPeer>]) {
+async fn publishRevocationFixtureAdjacency(routers: &[CoreNodeRouter], peers: &[Arc<ApprovalMeshPeer>]) {
     for (router, peer) in routers.iter().zip(peers) {
         let activePeers = peer.activePeerNodeIds().unwrap();
         crate::NodeSpaceService::space_topology::publishLocalTopology(
@@ -501,7 +502,7 @@ fn publishRevocationFixtureAdjacency(routers: &[CoreNodeRouter], peers: &[Arc<Ap
             &router.localNodeId(),
             &activePeers,
         )
-        .expect("production adjacency publication must succeed");
+        .await.expect("production adjacency publication must succeed");
     }
     let topology = routers
         .iter()
@@ -518,13 +519,13 @@ fn publishRevocationFixtureAdjacency(routers: &[CoreNodeRouter], peers: &[Arc<Ap
         router
             .spaceStore
             .importTopologyRecords(topology.clone())
-            .unwrap();
+            .await.unwrap();
     }
 }
 
 /// Builds one authorized Space over a mesh of `nodeCount` routers with the
 /// listed direct links and published adjacency.
-fn revocationMesh(
+async fn revocationMesh(
     prefix: &str,
     nodeCount: usize,
     links: &[(usize, usize)],
@@ -533,9 +534,7 @@ fn revocationMesh(
     Vec<RuntimeRemoteLinkService>,
     Vec<Arc<ApprovalMeshPeer>>,
 ) {
-    let services = (0..nodeCount)
-        .map(|index| approvalService(&format!("{prefix}-{index}")))
-        .collect::<Vec<_>>();
+    let services = futures_util::future::join_all((0..nodeCount).map(|index| async move { approvalService(&format!("{prefix}-{index}")).await })).await;
     let mut routers = services
         .iter()
         .map(|(router, _)| router.clone())
@@ -547,7 +546,7 @@ fn revocationMesh(
         .iter()
         .map(|(_, service)| service.clone())
         .collect::<Vec<_>>();
-    mergedChainFixture(&routers.iter().collect::<Vec<_>>());
+    mergedChainFixture(&routers.iter().collect::<Vec<_>>()).await;
     let peers = routers
         .iter()
         .map(|router| ApprovalMeshPeer::new(router.localNodeId()))
@@ -561,7 +560,7 @@ fn revocationMesh(
             .installNodeServices(NodeServices::new(peer.clone()))
             .unwrap();
     }
-    publishRevocationFixtureAdjacency(&routers, &peers);
+    publishRevocationFixtureAdjacency(&routers, &peers).await;
     (routers, access, peers)
 }
 
@@ -572,7 +571,7 @@ fn revocationMesh(
 async fn direct_removal_retires_the_removed_device_and_drops_every_pairing() {
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
-    let (routers, access, peers) = revocationMesh("revoke-direct", 2, &[(0, 1)]);
+    let (routers, access, peers) = revocationMesh("revoke-direct", 2, &[(0, 1)]).await;
     let removed = routers[1].localNodeId();
 
     access[0]
@@ -624,7 +623,7 @@ async fn direct_removal_retires_the_removed_device_and_drops_every_pairing() {
 async fn bridge_removal_reaches_the_far_side_through_the_captured_route() {
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
-    let (routers, access, peers) = revocationMesh("revoke-bridge", 3, &[(0, 1), (1, 2)]);
+    let (routers, access, peers) = revocationMesh("revoke-bridge", 3, &[(0, 1), (1, 2)]).await;
     let bridge = routers[1].localNodeId();
     let leaf = routers[2].localNodeId();
 

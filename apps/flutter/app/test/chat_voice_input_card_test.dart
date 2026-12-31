@@ -147,7 +147,22 @@ void main() {
     );
     expect(find.byTooltip('Stop listening'), findsNothing);
 
-    session.advance();
+    await tester.pump(const Duration(seconds: 4));
+    await _settleSwap(tester);
+    expect(find.text('composer'), findsOneWidget);
+
+    await _release(tester, session);
+  });
+
+  testWidgets('tapping the error key dismisses the configuration hint', (
+    tester,
+  ) async {
+    final session = _unconfiguredSession();
+    await _pumpSwitcher(tester, session);
+    await session.start();
+    await _settleSwap(tester);
+
+    await tester.tap(find.byType(InkWell));
     await _settleSwap(tester);
     expect(find.text('composer'), findsOneWidget);
 

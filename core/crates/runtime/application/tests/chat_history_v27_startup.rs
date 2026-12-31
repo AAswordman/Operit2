@@ -14,8 +14,8 @@ const VERSION_27_FIXTURE: &str =
     include_str!("../../../persistence/store/src/db/fixtures/version27-chat-records.sql");
 
 /// Starts the real history delegate over a genuine v27 database and nonempty persisted selection without any configuration owner.
-#[test]
-fn version27_selected_unbound_history_starts_and_remains_browsable() {
+#[tokio::test]
+async fn version27_selected_unbound_history_starts_and_remains_browsable() {
     let root = std::env::temp_dir().join(format!(
         "operit-history-v27-startup-{}",
         uuid::Uuid::new_v4()
@@ -52,18 +52,18 @@ fn version27_selected_unbound_history_starts_and_remains_browsable() {
         .edit(|values| {
             values.set(&currentKey, "v27-chat".to_string());
             values.set(&untouchedKey, "kept-user-setting".to_string());
-        })
+        }).await
         .unwrap();
     let preferenceBytes = fs::read(&preferencesPath).unwrap();
     let journal = operit_store::SyncOperationStore::SyncOperationStore::new(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(), operit_store::RuntimeStorageHost::runtimeStoragePath(&paths.clone().sync_dir()));
-    let selectionHistory = || journal.preferenceHistory().unwrap().into_iter()
+    let selectionHistory = async || journal.preferenceHistory().await.unwrap().into_iter()
         .filter(|operation| operation.payload["storagePath"] == operit_util::RuntimeStorageLayout::CURRENT_CHAT_ID_PREFERENCES_PATH)
         .collect::<Vec<_>>();
-    let originalSelectionHistory = selectionHistory();
+    let originalSelectionHistory = selectionHistory().await;
 
     // This integration test process installs no plugin API, hook or AI runtime; startup must only read real history.
-    let mut delegate = ChatHistoryDelegate::withManager(ChatSelectionMode::FOLLOW_GLOBAL, operit_store::repository::ChatHistoryManager::ChatHistoryManager::getInstanceWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(), operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost(), operit_store::RuntimeStorePaths::RuntimeStorePaths::default()).unwrap());
-    delegate.initialize().unwrap();
+    let mut delegate = ChatHistoryDelegate::withManager(ChatSelectionMode::FOLLOW_GLOBAL, operit_store::repository::ChatHistoryManager::ChatHistoryManager::getInstanceWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(), operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost(), operit_store::RuntimeStorePaths::RuntimeStorePaths::default()).await.unwrap());
+    delegate.initialize().await.unwrap();
     assert!(delegate.isInitialized);
     assert_eq!(
         delegate.currentChatIdFlow.value().as_deref(),
@@ -74,16 +74,16 @@ fn version27_selected_unbound_history_starts_and_remains_browsable() {
         fs::read(&preferencesPath).unwrap(),
         preferenceBytes
     );
-    let database = AppDatabase::getDatabaseWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost(), paths.clone()).unwrap();
-    assert_eq!(database.store().getUserVersion().unwrap(), DATABASE_VERSION);
+    let database = AppDatabase::getDatabaseWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost(), paths.clone()).await.unwrap();
+    assert_eq!(database.store().getUserVersion().await.unwrap(), DATABASE_VERSION);
     let history = delegate
         .chatHistoryManager
-        .loadChatHistory("v27-chat".to_string())
+        .loadChatHistory("v27-chat".to_string()).await
         .unwrap()
         .unwrap();
     assert_eq!(history.title, "Kept title");
     assert_eq!(history.group.as_deref(), Some("legacy-sidebar"));
-    assert_eq!(delegate.chatHistoryManager.loadChatHistory("v27-second".to_string()).unwrap().unwrap().group.as_deref(), Some("old-folder"));
+    assert_eq!(delegate.chatHistoryManager.loadChatHistory("v27-second".to_string()).await.unwrap().unwrap().group.as_deref(), Some("old-folder"));
     assert_eq!(history.workspaceId.as_deref(), Some("workspace-kept"));
     assert_eq!(
         history.pluginExtensions.get("com.operit.character_cards.migration"),
@@ -92,7 +92,7 @@ fn version27_selected_unbound_history_starts_and_remains_browsable() {
             "characterGroupId": "legacy-role-group",
         }))
     );
-    let messages = delegate.currentChatMessagesSnapshot();
+    let messages = delegate.currentChatMessagesSnapshot().await;
     assert_eq!(messages.len(), 1);
     assert_eq!(messages[0].timestamp, 42);
     assert_eq!(messages[0].selectedVariantIndex, 2);
@@ -107,34 +107,34 @@ fn version27_selected_unbound_history_starts_and_remains_browsable() {
                 &PluginExtensionTarget::Chat {
                     chatId: "v27-chat".to_string()
                 }
-            )
+            ).await
             .unwrap(),
         None
     );
 
-    delegate.initialize().unwrap();
+    delegate.initialize().await.unwrap();
     assert_eq!(
         fs::read(&preferencesPath).unwrap(),
         preferenceBytes
     );
     delegate
-        .openChatHistory("v27-second".to_string(), false)
+        .openChatHistory("v27-second".to_string(), false).await
         .unwrap();
     assert_eq!(
         delegate.currentChatIdFlow.value().as_deref(),
         Some("v27-second")
     );
-    assert!(delegate.currentChatMessagesSnapshot().is_empty());
+    assert!(delegate.currentChatMessagesSnapshot().await.is_empty());
     assert!(delegate.chatConfigurationsFlow.value().is_empty());
     assert_eq!(
         fs::read(&preferencesPath).unwrap(),
         preferenceBytes
     );
     delegate
-        .openChatHistory("v27-chat".to_string(), true)
+        .openChatHistory("v27-chat".to_string(), true).await
         .unwrap();
     assert_eq!(
-        delegate.currentChatMessagesSnapshot()[0].displayText(),
+        delegate.currentChatMessagesSnapshot().await[0].displayText(),
         "variant-two-kept"
     );
     assert_eq!(
@@ -158,7 +158,7 @@ fn version27_selected_unbound_history_starts_and_remains_browsable() {
     let beforeInvalid = fs::read(&preferencesPath).unwrap();
     assert_eq!(
         delegate
-            .openChatHistory("missing-chat".to_string(), true)
+            .openChatHistory("missing-chat".to_string(), true).await
             .unwrap_err(),
         "Chat does not exist: missing-chat"
     );
@@ -172,8 +172,8 @@ fn version27_selected_unbound_history_starts_and_remains_browsable() {
     );
     assert!(!delegate
         .chatHistoryManager
-        .chatExists("missing-chat".to_string())
+        .chatExists("missing-chat".to_string()).await
         .unwrap());
     assert!(delegate.chatConfigurationsFlow.value().is_empty());
-    assert_eq!(selectionHistory(), originalSelectionHistory);
+    assert_eq!(selectionHistory().await, originalSelectionHistory);
 }

@@ -21,6 +21,9 @@ pub enum JsExecutionErrorKind {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JsExecutionError {
     pub kind: JsExecutionErrorKind,
+    /// Only explicitly coded failures carry a public diagnostic payload.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub details: Option<Value>,
     pub message: String,
 }
 
@@ -29,8 +32,16 @@ impl JsExecutionError {
     pub fn new(kind: JsExecutionErrorKind, message: impl Into<String>) -> Self {
         Self {
             kind,
+            details: None,
             message: message.into(),
         }
+    }
+
+    /// Retains opt-in error metadata without reinterpreting ordinary result strings.
+    pub fn from_failure(failure: JsExecutionFailure) -> Self {
+        let mut error = Self::runtime(failure.message);
+        error.details = failure.details;
+        error
     }
 
     /// Creates an initialization failure.
@@ -86,6 +97,7 @@ pub type JsExecutionResult<T> = Result<T, JsExecutionError>;
 pub struct JsExecutionFailure {
     pub message: String,
     pub data_text: String,
+    pub details: Option<Value>,
 }
 
 /// Builds the JSON payload used to report JavaScript execution failure.
@@ -124,7 +136,11 @@ pub fn extract_js_execution_failure(raw: Option<&str>) -> Option<JsExecutionFail
         Some(Value::String(value)) => value.clone(),
         Some(value) => value.to_string(),
     };
-    Some(JsExecutionFailure { message, data_text })
+    let details = object.get("data").filter(|data| {
+        data.get("code").is_some_and(Value::is_string)
+            && data.get("retryable").is_some_and(Value::is_boolean)
+    }).cloned();
+    Some(JsExecutionFailure { message, data_text, details })
 }
 
 /// Extracts only the JavaScript execution error message from a raw payload.
@@ -150,4 +166,13 @@ pub fn decode_js_execution_result_value(raw: Option<&str>) -> JsExecutionResult<
     serde_json::from_str::<Value>(text).map_err(|error| {
         JsExecutionError::protocol(format!("invalid JavaScript execution result JSON: {error}"))
     })
+}
+
+#[test]
+fn coded_failure_preserves_structured_details() {
+    let raw = r#"{"success":false,"message":"paused","data":{"code":"UI_PAUSED","retryable":true,"actions":3}}"#;
+    let error = JsExecutionError::from_failure(extract_js_execution_failure(Some(raw)).unwrap());
+    assert_eq!(error.message, "paused");
+    assert_eq!(error.details.unwrap()["actions"], 3);
+    assert!(extract_js_execution_failure(Some(r#"{"success":false,"data":"private"}"#)).unwrap().details.is_none());
 }

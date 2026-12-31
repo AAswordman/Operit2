@@ -128,6 +128,7 @@ function Show-OperitUpdateMessage([string]$Message, [string]$Title) {
 # Runs one unattended upgrade after the exact owning process has fully exited.
 function Invoke-OperitMsiUpdate([int]$ParentPid, [string]$Package, [string]$Executable, [string]$Ready, [string]$Log) {
     $readyPublished = $false
+    $retryWithElevation = $false
     $metadata = $null
     try {
         $Package = ConvertTo-OperitPath $Package
@@ -147,9 +148,6 @@ function Invoke-OperitMsiUpdate([int]$ParentPid, [string]$Package, [string]$Exec
         $readyPublished = $true
         $parent.WaitForExit()
         $parent.Dispose()
-        $running = @(Get-Process -Name ([IO.Path]::GetFileNameWithoutExtension($Executable)) -ErrorAction SilentlyContinue |
-            Where-Object { [string]::Equals((ConvertTo-OperitPath $_.Path), (ConvertTo-OperitPath $Executable), [StringComparison]::OrdinalIgnoreCase) })
-        if ($running.Count -gt 0) { throw 'Another instance is using this Operit installation. Close it before updating.' }
         $current = Get-OperitInstallation $Executable
         if ($current.productCode -ne $installation.productCode -or $current.version -ne $installation.version) {
             throw 'The installed MSI product changed while this update was waiting.'
@@ -159,9 +157,23 @@ function Invoke-OperitMsiUpdate([int]$ParentPid, [string]$Package, [string]$Exec
         if ($pending.productCode -ne $metadata.productCode -or $pending.version -ne $metadata.version) {
             throw 'The prepared MSI package identity changed while waiting for application exit.'
         }
-        $arguments = '/i "' + $Package + '" /qn /norestart /l*v "' + $Log + '.msi.log" INSTALLFOLDER="' +
-            $installation.folder + '" MSIRESTARTMANAGERCONTROL=Disable MSIDISABLERMRESTART=1'
-        $process = Start-Process -FilePath (Join-Path ([Environment]::SystemDirectory) 'msiexec.exe') -ArgumentList $arguments -WindowStyle Hidden -Wait -PassThru
+        $msiLog = ' "' + $Log + '.msi.log"'
+        $arguments = '/i "' + $Package + '" /qn /norestart INSTALLFOLDER="' + $installation.folder +
+            '" MSIRESTARTMANAGERCONTROL=Disable MSIDISABLERMRESTART=1'
+        $msiexec = Join-Path ([Environment]::SystemDirectory) 'msiexec.exe'
+        $process = Start-Process -FilePath $msiexec -ArgumentList ($arguments + ' /l*v' + $msiLog) -WindowStyle Hidden -Wait -PassThru
+        if ($process.ExitCode -eq 1603 -and (Select-String -LiteralPath ($Log + '.msi.log') -Quiet `
+            -Pattern '(?:^|: )OperitCloseApplicationsRequiresElevation[ \t]*$' -ErrorAction SilentlyContinue)) {
+            $retryWithElevation = $true
+            $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+            try {
+                $principal = [Security.Principal.WindowsPrincipal]::new($identity)
+                if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+                    $retryArguments = $arguments + ' /l*v+' + $msiLog + ' OPERIT_UPDATE_USER_SID=' + $identity.User.Value
+                    $process = Start-Process -FilePath $msiexec -ArgumentList $retryArguments -Verb RunAs -Wait -PassThru
+                }
+            } finally { $identity.Dispose() }
+        }
         if ($process.ExitCode -eq 3010) {
             Write-OperitUpdateResult $Log 'system_restart_required' $metadata.release 'Windows restart is required to finish installation.'
             Show-OperitUpdateMessage 'Operit 更新需要重启 Windows 才能完成。请保存其他工作后重启电脑。' 'Operit 更新'
@@ -182,6 +194,10 @@ function Invoke-OperitMsiUpdate([int]$ParentPid, [string]$Package, [string]$Exec
         if ($null -ne $metadata) { $version = $metadata.release }
         Write-OperitUpdateResult $Log 'failed' $version $details
         if ($readyPublished) {
+            if ($retryWithElevation -and [IO.File]::Exists($Executable)) {
+                try { Start-Process -FilePath $Executable -WorkingDirectory $installation.folder }
+                catch { $details += [Environment]::NewLine + '无法重新打开 Operit2：' + $_.Exception.Message }
+            }
             Show-OperitUpdateMessage ('Operit 更新未完成。' + [Environment]::NewLine + $details + [Environment]::NewLine + '日志：' + $Log) 'Operit 更新失败'
         }
         exit 1

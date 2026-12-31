@@ -53,6 +53,32 @@ fn fixture_object() -> SourceObject {
     }
 }
 
+/// Both preference constructor forms must bind to the Core handling this request.
+#[test]
+fn storage_constructors_use_the_dispatch_owners_host() {
+    for (access, name, arity) in [
+        (ObjectAccess::RuntimeStorageConstruct, "withStorage", 1),
+        (ObjectAccess::StorePathsRuntimeStorageConstruct, "newWithStorage", 2),
+    ] {
+        let mut object = fixture_object();
+        object.access = access;
+        let constructor = &mut object.methods[0];
+        constructor.name = name.into();
+        constructor.args = (0..arity).map(|index| SourceArg {
+            name: format!("arg{index}"), ty: "Storage".into(),
+        }).collect();
+        for is_async in [false, true] {
+            object.methods[0].is_async = is_async;
+            let generated = render_object_constructor(&object, &[]);
+            assert_eq!(generated.is_async, is_async);
+            assert_eq!(generated.setup.contains(").await;"), is_async);
+            assert!(generated.setup.contains("proxy.hostManager.runtimeStorageHost.clone()"));
+            assert!(generated.setup.contains("CoreLinkError::internal"));
+            assert!(!generated.setup.contains("defaultRuntimeStorageHost"));
+        }
+    }
+}
+
 /// Refuses implicit object snapshots before producing unsafe or unexpectedly expensive dispatch.
 #[test]
 #[should_panic(expected = "must return impl Future<Output = T> + 'static")]

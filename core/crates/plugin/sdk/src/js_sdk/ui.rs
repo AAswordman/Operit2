@@ -29,6 +29,8 @@ pub enum UIHostClickElementParam2 {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 /// Describes the attributes used to locate one UI element for interaction.
 pub struct UIHostClickElementParams {
+    /// Direct the lookup and resulting tap to the same window.
+    pub window_id: Option<String>,
     /// Matches the platform resource identifier assigned to the element.
     #[serde(rename = "resourceId")]
     pub resource_id: Option<String>,
@@ -105,8 +107,103 @@ pub struct UIWindowList {
     #[serde(rename = "virtualDisplay")]
     pub virtual_display: Option<UIVirtualDisplayStatus>,
 }
+/// Registered capabilities on the executing device. Permissions can still be required.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UICapabilities {
+    pub windows: bool,
+    pub input: bool,
+    #[serde(rename = "windowTargeting")]
+    pub window_targeting: bool,
+    #[serde(rename = "listApps")]
+    pub list_apps: bool,
+    #[serde(rename = "launchApp")]
+    pub launch_app: bool,
+    /// none, application, userSelected or display.
+    pub screenshot: String,
+    #[serde(rename = "supportedKeys")]
+    pub supported_keys: Vec<String>,
+}
+
+/// Stable UI failure discriminants shared by native tools and plugin SDK calls.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum UIErrorCode {
+    #[serde(rename = "INVALID_ARGUMENT")]
+    InvalidArgument,
+    #[serde(rename = "UI_UNSUPPORTED")]
+    UiUnsupported,
+    #[serde(rename = "UI_PERMISSION_DENIED")]
+    UiPermissionDenied,
+    #[serde(rename = "UI_BUSY")]
+    UiBusy,
+    #[serde(rename = "UI_WINDOW_UNAVAILABLE")]
+    UiWindowUnavailable,
+    #[serde(rename = "UI_NOT_READY")]
+    UiNotReady,
+    #[serde(rename = "UI_TARGET_NOT_FOUND")]
+    UiTargetNotFound,
+    #[serde(rename = "UI_INVALID_COORDINATES")]
+    UiInvalidCoordinates,
+    #[serde(rename = "UI_INPUT_TARGET")]
+    UiInputTarget,
+    #[serde(rename = "UI_INPUT_REJECTED")]
+    UiInputRejected,
+    #[serde(rename = "UI_UNSUPPORTED_KEY")]
+    UiUnsupportedKey,
+    #[serde(rename = "UI_APP_NOT_FOUND")]
+    UiAppNotFound,
+    #[serde(rename = "UI_APP_DISABLED")]
+    UiAppDisabled,
+    #[serde(rename = "UI_APP_NOT_LAUNCHABLE")]
+    UiAppNotLaunchable,
+    #[serde(rename = "UI_CAPTURE_FAILED")]
+    UiCaptureFailed,
+    #[serde(rename = "UI_TIMEOUT")]
+    UiTimeout,
+    #[serde(rename = "UI_PAUSED")]
+    UiPaused,
+    #[serde(rename = "UI_STOPPED")]
+    UiStopped,
+    #[serde(rename = "UI_INTERNAL_ERROR")]
+    UiInternalError,
+    #[serde(rename = "UI_SELECTION_REQUIRED")]
+    UiSelectionRequired,
+    #[serde(rename = "UI_FOCUS_REQUIRED")]
+    UiFocusRequired,
+    #[serde(rename = "UI_READ_FAILED")]
+    UiReadFailed,
+    #[serde(rename = "UI_INPUT_FAILED")]
+    UiInputFailed,
+    #[serde(rename = "UI_LAUNCH_FAILED")]
+    UiLaunchFailed,
+    #[serde(rename = "UI_APP_LIST_FAILED")]
+    UiAppListFailed,
+    #[serde(rename = "UI_SELECTION_FAILED")]
+    UiSelectionFailed,
+    #[serde(rename = "UI_OPERATION_FAILED")]
+    UiOperationFailed,
+    #[serde(rename = "UI_CLEANUP_FAILED")]
+    UiCleanupFailed,
+    #[serde(rename = "UI_MODEL_UNAVAILABLE")]
+    UiModelUnavailable,
+}
+
+/// Fields on the rejected SDK Error and the failed package's business payload.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct UIFailure {
+    pub code: UIErrorCode,
+    pub message: String,
+    pub retryable: bool,
+}
+
 /// Inspects the active accessible surface and performs element or coordinate interactions.
 pub trait UIHost: Send + Sync {
+    /// Query available operations without selecting a window or injecting input.
+    /// @since ToolPkg API 2.0.1
+    fn capabilities(&self) -> JsFuture<UICapabilities>;
+    /// Capture the exact window as a PNG in the VFS. Omit window_id for the current selection.
+    /// @since ToolPkg API 2.0.1
+    fn screenshot(&self, window_id: Option<String>) -> JsFuture<String>;
     /// Captures an explicit window or the desktop. Sample-only frames never enter the media pool.
     /// @since ToolPkg API 2.0.1
     fn captureFrame(&self, include_image: bool, window_id: Option<String>) -> JsFuture<UIFrame>;
@@ -123,13 +220,13 @@ pub trait UIHost: Send + Sync {
     ///@param x - X coordinate
     ///@param y - Y coordinate
     ///
-    fn tap(&self, x: f64, y: f64) -> JsFuture<UIActionResultData>;
+    fn tap(&self, x: f64, y: f64, window_id: Option<String>) -> JsFuture<UIActionResultData>;
     ///
     ///Long press at coordinates
     ///@param x - X coordinate
     ///@param y - Y coordinate
     ///
-    fn longPress(&self, x: f64, y: f64) -> JsFuture<UIActionResultData>;
+    fn longPress(&self, x: f64, y: f64, window_id: Option<String>) -> JsFuture<UIActionResultData>;
     ///
     ///Click on an element
     ///Multiple call patterns supported:
@@ -202,15 +299,15 @@ pub trait UIHost: Send + Sync {
     ///Set text in input field
     ///@param text - Text to input
     ///
-    fn setText(&self, text: String, resourceId: Option<String>) -> JsFuture<UIActionResultData>;
+    fn setText(&self, text: String, resourceId: Option<String>, window_id: Option<String>) -> JsFuture<UIActionResultData>;
     ///
     ///Press a key
     ///@param keyCode - Key code to press
     ///
-    fn pressKey(&self, keyCode: String) -> JsFuture<UIActionResultData>;
+    fn pressKey(&self, keyCode: String, window_id: Option<String>) -> JsFuture<UIActionResultData>;
     ///
     ///Scroll up, down, left or right. Supply both window-local coordinates to target a pane, or omit both for the center.
-    fn scroll(&self, direction: String, x: Option<f64>, y: Option<f64>) -> JsFuture<UIActionResultData>;
+    fn scroll(&self, direction: String, x: Option<f64>, y: Option<f64>, window_id: Option<String>) -> JsFuture<UIActionResultData>;
     ///
     ///Swipe from one position to another
     ///@param startX - Start X coordinate
@@ -225,6 +322,7 @@ pub trait UIHost: Send + Sync {
         endX: f64,
         endY: f64,
         duration: Option<f64>,
+        window_id: Option<String>,
     ) -> JsFuture<UIActionResultData>;
 }
 

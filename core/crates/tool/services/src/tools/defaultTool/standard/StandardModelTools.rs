@@ -23,7 +23,7 @@ impl SharedToolExecutor for ModelToolExecutor {
             checkAccess,
             ToolEffect::READ,
             async move {
-                let models = context.host().runtimeSupport().listModelSummaries()?;
+                let models = context.host().runtimeSupport().listModelSummaries().await?;
                 Ok(ToolResultData::ModelsListSummariesResultData(
                     ModelsListSummariesResultData { models },
                 ))

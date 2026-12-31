@@ -60,7 +60,9 @@ pub trait ToolPkgPackageHost: Send + Sync {
 
     /// Persists the complete ToolPkg subpackage state map.
     #[allow(non_snake_case)]
-    fn saveToolPkgSubpackageStates(&self, states: &BTreeMap<String, bool>) -> Result<(), String>;
+    fn saveToolPkgSubpackageStates<'a>(
+        &'a self, states: &'a BTreeMap<String, bool>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>>;
 
     /// Returns whether one package is currently enabled.
     #[allow(non_snake_case)]
@@ -645,7 +647,7 @@ impl<'a> ToolPkgPackageService<'a> {
 
     /// Persists one child's preference without independently rewriting effective activation.
     #[allow(non_snake_case)]
-    pub fn setToolPkgSubpackageEnabled(&self, subpackagePackageName: &str, enabled: bool) -> bool {
+    pub async fn setToolPkgSubpackageEnabled(&self, subpackagePackageName: &str, enabled: bool) -> bool {
         self.packageManager.ensureInitialized();
         let name = self.packageManager.normalizePackageName(subpackagePackageName);
         if !self.packageManager.toolPkgSubpackageByPackageNameInternal().contains_key(&name) {
@@ -653,7 +655,7 @@ impl<'a> ToolPkgPackageService<'a> {
         }
         let mut states = self.packageManager.getToolPkgSubpackageStatesInternal();
         states.insert(name, enabled);
-        self.packageManager.saveToolPkgSubpackageStates(&states).is_ok()
+        self.packageManager.saveToolPkgSubpackageStates(&states).await.is_ok()
     }
 
     /// Resolves a subpackage id to a concrete package name.

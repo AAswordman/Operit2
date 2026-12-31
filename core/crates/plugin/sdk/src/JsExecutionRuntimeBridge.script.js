@@ -107,7 +107,13 @@
             throw new TypeError('Tool host returned an invalid result envelope');
         }
         if (!result.success) {
-            throw new Error(asString(result.message));
+            var error = new Error(asString(result.message));
+            if (result.data && typeof result.data.code === 'string' && typeof result.data.retryable === 'boolean') {
+                error.code = result.data.code;
+                error.retryable = result.data.retryable;
+                error.data = result.data;
+            }
+            throw error;
         }
         return result.data;
     }

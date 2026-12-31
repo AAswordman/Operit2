@@ -13,7 +13,7 @@ function Read-Apps {
 }
 function Resolve-App($id) {
     $matches = @(Read-Apps | Where-Object { $_.id -eq $id -or ($null -ne $_.registry -and ($_.registry.DisplayName -eq $id -or $_.registry.PSChildName -eq $id)) -or ($null -ne $_.appx -and ($_.appx.Name -eq $id -or $_.appx.PackageFullName -eq $id)) })
-    if ($matches.Count -ne 1) { throw 'Application missing or ambiguous. Use an ID from list_installed_apps.' }
+    if ($matches.Count -ne 1) { throw 'UI_APP_NOT_FOUND: Application missing or ambiguous. Use an ID from list_installed_apps.' }
     return $matches[0]
 }
 function Resolve-Executable($app) {
@@ -27,7 +27,7 @@ function Resolve-Executable($app) {
         $files = @(Get-ChildItem -LiteralPath $location -Filter '*.exe' -File | Where-Object { $_.Name -notmatch '(?i)unins|setup|update|crash' })
         if ($files.Count -eq 1) { return $files[0].FullName }
     }
-    throw 'No unambiguous executable registered for this application. Pass an absolute executable path for start_app/stop_app.'
+    throw 'UI_APP_NOT_LAUNCHABLE: No unambiguous executable registered for this application. Pass an absolute executable path for start_app/stop_app.'
 }
 "#;
 pub(super) fn list(include: bool) -> HostResult<AppListData> {
@@ -58,7 +58,7 @@ if ([System.IO.Path]::IsPathRooted($name) -and (Test-Path -LiteralPath $name -Pa
     if ($null -ne $app.appx) {
         $family=$app.appx.PackageFamilyName + '!'
         $launchers=@(Get-StartApps | Where-Object { $_.AppID.StartsWith($family, [StringComparison]::OrdinalIgnoreCase) })
-        if ($launchers.Count -ne 1) { throw 'Package has no single launchable entry; use its application-specific launcher.' }
+        if ($launchers.Count -ne 1) { throw 'UI_APP_NOT_LAUNCHABLE: Package has no single launchable entry; use its application-specific launcher.' }
         Start-Process explorer.exe -ArgumentList ('shell:AppsFolder\' + $launchers[0].AppID) | Out-Null
     } else { Start-Process -FilePath (Resolve-Executable $app) | Out-Null }
 }

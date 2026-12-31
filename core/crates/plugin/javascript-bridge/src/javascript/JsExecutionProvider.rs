@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use operit_plugin_sdk::javascript::{
-    JsExecutionEngine, JsExecutionFuture, JsExecutionHost, JsExecutionProvider, JsPackageExecutor,
-    JsPackageRuntime, ToolPkgExecutionContext,
+    JsExecutionCompletion, JsExecutionEngine, JsExecutionFuture, JsExecutionHost, JsExecutionProvider,
+    JsPackageExecutor, JsPackageRuntime, ToolPkgExecutionContext,
 };
 use operit_plugin_sdk::toolpkg::ToolPkgManager::ToolPkgExecutionEngineFactory;
 
@@ -23,18 +23,20 @@ impl HostJsExecutionProvider {
         let scheduler = defaultHostRuntimeTaskSchedulerHost();
         let prepared_engines = PreparedEnginePool::new(
             Arc::new(|| {
-                let engine = PreparedJsEngine::new();
-                if let Err(error) = &engine {
-                    AppLogger::e(
-                        "JsEnginePool",
-                        &format!("event=engine_prepare_failed error={error}"),
-                    );
-                }
-                engine
+                Box::pin(async {
+                    let engine = PreparedJsEngine::new().await;
+                    if let Err(error) = &engine {
+                        AppLogger::e(
+                            "JsEnginePool",
+                            &format!("event=engine_prepare_failed error={error}"),
+                        );
+                    }
+                    engine
+                })
             }),
             Arc::new(move |task| {
                 scheduler
-                    .scheduleHostRuntimeTask("ToolPkgEnginePrepare", task)
+                    .scheduleHostRuntimeAsyncTask("ToolPkgEnginePrepare", task)
                     .map_err(|error| error.to_string())
             }),
         );
@@ -58,10 +60,13 @@ struct HostJsExecutionEngineFactory {
 impl ToolPkgExecutionEngineFactory for HostJsExecutionEngineFactory {
     /// Creates one Host JavaScript engine without a ToolPkg package environment.
     #[allow(non_snake_case)]
-    fn createExecutionEngine(&self) -> Result<Arc<dyn JsExecutionEngine>, String> {
-        JsEngine::new(self.execution_host.clone())
-            .map(|engine| Arc::new(engine) as Arc<dyn JsExecutionEngine>)
-            .map_err(|error| error.to_string())
+    fn createExecutionEngine(&self) -> JsExecutionCompletion<Result<Arc<dyn JsExecutionEngine>, String>> {
+        let execution_host = self.execution_host.clone();
+        Box::pin(async move {
+            JsEngine::new(execution_host).await
+                .map(|engine| Arc::new(engine) as Arc<dyn JsExecutionEngine>)
+                .map_err(|error| error.to_string())
+        })
     }
 
     /// Creates one Host JavaScript engine bound to the supplied execution host.
@@ -69,10 +74,13 @@ impl ToolPkgExecutionEngineFactory for HostJsExecutionEngineFactory {
     fn createToolPkgExecutionEngine(
         &self,
         context: ToolPkgExecutionContext,
-    ) -> Result<Arc<dyn JsExecutionEngine>, String> {
-        JsEngine::new_toolpkg_execution_engine(self.execution_host.clone(), context)
-            .map(|engine| Arc::new(engine) as Arc<dyn JsExecutionEngine>)
-            .map_err(|error| error.to_string())
+    ) -> JsExecutionCompletion<Result<Arc<dyn JsExecutionEngine>, String>> {
+        let execution_host = self.execution_host.clone();
+        Box::pin(async move {
+            JsEngine::new_toolpkg_execution_engine(execution_host, context).await
+                .map(|engine| Arc::new(engine) as Arc<dyn JsExecutionEngine>)
+                .map_err(|error| error.to_string())
+        })
     }
     /// Acquires a pristine prepared engine for a package executor's asynchronous callers.
     #[allow(non_snake_case)]
@@ -93,10 +101,12 @@ impl JsExecutionProvider for HostJsExecutionProvider {
     fn create_execution_engine(
         &self,
         execution_host: Arc<dyn JsExecutionHost>,
-    ) -> Result<Arc<dyn JsExecutionEngine>, String> {
-        JsEngine::new(execution_host)
-            .map(|engine| Arc::new(engine) as Arc<dyn JsExecutionEngine>)
-            .map_err(|error| error.to_string())
+    ) -> JsExecutionCompletion<Result<Arc<dyn JsExecutionEngine>, String>> {
+        Box::pin(async move {
+            JsEngine::new(execution_host).await
+                .map(|engine| Arc::new(engine) as Arc<dyn JsExecutionEngine>)
+                .map_err(|error| error.to_string())
+        })
     }
 
     /// Creates one Host JavaScript engine bound to a ToolPkg package environment.
@@ -104,10 +114,12 @@ impl JsExecutionProvider for HostJsExecutionProvider {
         &self,
         execution_host: Arc<dyn JsExecutionHost>,
         context: ToolPkgExecutionContext,
-    ) -> Result<Arc<dyn JsExecutionEngine>, String> {
-        JsEngine::new_toolpkg_execution_engine(execution_host, context)
-            .map(|engine| Arc::new(engine) as Arc<dyn JsExecutionEngine>)
-            .map_err(|error| error.to_string())
+    ) -> JsExecutionCompletion<Result<Arc<dyn JsExecutionEngine>, String>> {
+        Box::pin(async move {
+            JsEngine::new_toolpkg_execution_engine(execution_host, context).await
+                .map(|engine| Arc::new(engine) as Arc<dyn JsExecutionEngine>)
+                .map_err(|error| error.to_string())
+        })
     }
 
     /// Awaits a prepared engine and installs its exact package identity once.

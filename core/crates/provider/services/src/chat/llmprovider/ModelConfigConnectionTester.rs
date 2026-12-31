@@ -79,12 +79,12 @@ impl ModelConfigConnectionTester {
         let config =
             runtimeContext
                 .support()
-                .resolvedModelConfig(providerId, modelId)?;
+                .resolvedModelConfig(providerId, modelId).await?;
         let mut items = Vec::new();
 
         let mut serviceManager = MultiServiceManager::new(runtimeContext);
         let bundleResult = serviceManager
-            .createTransientServiceBundleForModel(providerId.to_string(), modelId.to_string());
+            .createTransientServiceBundleForModel(providerId.to_string(), modelId.to_string()).await;
         let (configForTest, parameters, serviceHandle) = match bundleResult {
             Ok(bundle) => bundle,
             Err(error) => {

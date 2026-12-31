@@ -308,7 +308,7 @@ impl PeerStateStore {
 
     /// Reads the complete preference object for schema and multi-field mutations.
     fn preferences(&self, path: &str) -> Result<Preferences, String> {
-        self.store(path).data().map_err(|error| error.to_string())
+        self.store(path).committedData().map_err(|error| error.to_string())
     }
 
     /// Reads operator-disabled automatic edges from node-local configuration for the current Space.
@@ -320,7 +320,7 @@ impl PeerStateStore {
     }
 
     /// Keeps explicit edge removal separate from Space membership and manual pairing credentials.
-    pub(crate) fn setAutomaticConnectionBlocked(&self, node: &str, space: &str, blocked: bool) -> Result<(), String> {
+    pub(crate) async fn setAutomaticConnectionBlocked(&self, node: &str, space: &str, blocked: bool) -> Result<(), String> {
         self.store(RUNTIME_LINK_ACCESS_HOST_CONFIG_PATH).try_edit_result(|prefs| {
             let key = stringPreferencesKey("automaticConnectionBlocks");
             let mut entries = prefs.get(&key).cloned().map(serde_json::from_value::<BTreeMap<String, String>>)
@@ -329,13 +329,13 @@ impl PeerStateStore {
             if blocked { entries.insert(node.into(), space.into()); } else { entries.remove(node); }
             prefs.set(&key, serde_json::to_value(entries)?);
             Ok::<(), PreferencesDataStoreError>(())
-        }).map_err(|e| e.to_string())
+        }).await.map_err(|e| e.to_string())
     }
     /// Deletes old approval state without decoding it; also invalidates shared snapshots.
-    pub(crate) fn clearSpaceApprovals(&self) -> Result<(), String> {
+    pub(crate) async fn clearSpaceApprovals(&self) -> Result<(), String> {
         let mut errors = Vec::new();
         for path in RUNTIME_SPACE_APPROVAL_STATE_PATHS {
-            if let Err(error) = self.store(path).delete() { errors.push(format!("{path}: {error}")); }
+            if let Err(error) = self.store(path).delete().await { errors.push(format!("{path}: {error}")); }
         }
         if errors.is_empty() { Ok(()) } else { Err(errors.join("; ")) }
     }
@@ -343,17 +343,16 @@ impl PeerStateStore {
     /// Reads only the requested record; another broken request has no bearing on this one.
 
     /// Read-only enumeration isolates malformed rows. Security cleanup uses the strict reader below.
-    pub(crate) fn independentRecords<T: DeserializeOwned>(&self, path: &str) -> Result<BTreeMap<String, T>, String> {
-        let mut records = BTreeMap::new();
-        self.store(path).visitEncodedEntries(|name, encoded| {
+    pub(crate) async fn independentRecords<T: DeserializeOwned + Send + 'static>(&self, path: &str) -> Result<BTreeMap<String, T>, String> {
+        let ownedPath = path.to_owned();
+        self.store(path).visitEncodedEntries(BTreeMap::new(), move |records, name, encoded| {
             match serde_json::from_str(encoded.get()) {
                 Ok(record) => { records.insert(name.to_owned(), record); },
                 Err(error) => { operit_util::AppLogger::AppLogger::w("PeerStateStore",
-                    &format!("Invalid peer state record at {path}, key {name}: {error}")); },
+                    &format!("Invalid peer state record at {ownedPath}, key {name}: {error}")); },
             }
             Ok(())
-        }).map_err(|error| error.to_string())?;
-        Ok(records)
+        }, Ok).await.map_err(|error| error.to_string())
     }
 
     pub(crate) fn records<T: DeserializeOwned>(
@@ -410,7 +409,7 @@ impl PeerStateStore {
 
     /// Expiry cleanup and insertion are one durable transaction. Unknown or
     /// malformed records are retained; a failed write leaves the old state intact.
-    pub(crate) fn putPending<T: Serialize>(
+    pub(crate) async fn putPending<T: Serialize>(
         &self,
         path: &str,
         id: &str,
@@ -452,14 +451,14 @@ impl PeerStateStore {
                 }
                 prefs.set(&stringPreferencesKey(id), encoded);
                 Ok(())
-            })
+            }).await
             .map_err(|e: PreferencesDataStoreError| e.to_string())
     }
 
     /// Call once at boot, before serving requests on a clock without an epoch.
     /// An uptime-based expiry from a previous boot is not a valid future lease.
     /// Drop only current-version IN-FLIGHT pairings, never saved authorizations.
-    pub fn discardPendingPairingsForUnsynchronizedClock(&self, now: i64) -> Result<usize, String> {
+    pub async fn discardPendingPairingsForUnsynchronizedClock(&self, now: i64) -> Result<usize, String> {
         if now >= 1_577_836_800_000 {
             return Ok(0);
         } // 2020-01-01, plausible epoch
@@ -489,14 +488,14 @@ impl PeerStateStore {
                     for name in names {
                         prefs.remove(&stringPreferencesKey(&name));
                     }
-                })
+                }).await
                 .map_err(|e| e.to_string())?;
         }
         Ok(removed)
     }
 
     /// Update a typed peer record inside its existing durable preference transaction.
-    pub(crate) fn updateRecord<T: DeserializeOwned + Serialize + Default>(
+    pub(crate) async fn updateRecord<T: DeserializeOwned + Serialize + Default>(
         &self, path: &str, id: &str, mutate: impl FnOnce(&mut T),
     ) -> Result<(), String> {
         let key = stringPreferencesKey(id);
@@ -505,31 +504,31 @@ impl PeerStateStore {
             mutate(&mut record);
             preferences.set(&key, serde_json::to_value(record)?);
             Ok::<_, PreferencesDataStoreError>(())
-        }).map_err(|error| error.to_string())
+        }).await.map_err(|error| error.to_string())
     }
 
     /// 在原 Preferences 文件中提交一个事务/凭证；不创建平行的存储目录。
-    pub(crate) fn putRecord<T: Serialize>(
+    pub(crate) async fn putRecord<T: Serialize>(
         &self,
         path: &str,
         id: &str,
         value: &T,
     ) -> Result<(), String> {
         self.store(path)
-            .setTypedEntry(id, value)
+            .setTypedEntry(id, value).await
             .map_err(|e| e.to_string())
     }
     /// Mutable join receipts may normalize old whitespace together, so a
     /// partially upgraded file does not compress worse than either version.
-    pub(crate) fn putCompactRecord<T: Serialize>(&self, path: &str, id: &str, value: &T) -> Result<(), String> {
-        self.store(path).setTypedEntryCompactingJson(id, value).map_err(|e| e.to_string())
+    pub(crate) async fn putCompactRecord<T: Serialize>(&self, path: &str, id: &str, value: &T) -> Result<(), String> {
+        self.store(path).setTypedEntryCompactingJson(id, value).await.map_err(|e| e.to_string())
     }
-    pub(crate) fn deleteRecord(&self, path: &str, id: &str) -> Result<(), String> {
-        self.store(path).removeEntry(id).map_err(|e| e.to_string())
+    pub(crate) async fn deleteRecord(&self, path: &str, id: &str) -> Result<(), String> {
+        self.store(path).removeEntry(id).await.map_err(|e| e.to_string())
     }
 
     /// Refreshes the host-owned platform while preserving the configured name and unknown fields.
-    pub fn deviceInfo(
+    pub async fn deviceInfo(
         &self,
         supplied: LinkDeviceInfo,
         replace: bool,
@@ -545,7 +544,7 @@ impl PeerStateStore {
                 return Err("Device name must contain 1–64 printable characters".into());
             }
         }
-        let identity = CoreNodeIdentityStore::new(self.storage.clone()).initialize()?;
+        let identity = CoreNodeIdentityStore::new(self.storage.clone()).initialize().await?;
         self.store(RUNTIME_LINK_ACCESS_IDENTITY_PATH)
             .try_edit_result(|preferences| {
                 let key = stringPreferencesKey("record");
@@ -600,7 +599,7 @@ impl PeerStateStore {
                 current.pairingIncarnation = Some(generation);
                 preferences.set(&key, record);
                 Ok::<_, PreferencesDataStoreError>(current)
-            })
+            }).await
             .map_err(|error| error.to_string())
     }
 
@@ -652,8 +651,8 @@ impl PeerStateStore {
     /// Returns the local pairing generation, minting and persisting one on
     /// first use.
     #[allow(non_snake_case)]
-    pub fn ensurePairingIncarnation(&self) -> Result<String, String> {
-        self.editPairingIncarnation(None)
+    pub async fn ensurePairingIncarnation(&self) -> Result<String, String> {
+        self.editPairingIncarnation(None).await
     }
 
     /// Replaces the local pairing generation with a fresh value. Called in the
@@ -661,16 +660,16 @@ impl PeerStateStore {
     /// revoked the previous generation can never match credentials made after
     /// the reset.
     #[allow(non_snake_case)]
-    pub fn renewPairingIncarnation(&self) -> Result<String, String> {
-        self.editPairingIncarnation(Some(newPairingIncarnation()))
+    pub async fn renewPairingIncarnation(&self) -> Result<String, String> {
+        self.editPairingIncarnation(Some(newPairingIncarnation())).await
     }
 
     /// Applies one replacement to the persisted pairing generation: an explicit
     /// value replaces it, `None` keeps an existing one or mints.
-    fn editPairingIncarnation(&self, replacement: Option<String>) -> Result<String, String> {
+    async fn editPairingIncarnation(&self, replacement: Option<String>) -> Result<String, String> {
         use operit_store::CoreNodeIdentityStore::CoreNodeIdentityStore;
         use operit_store::PreferencesDataStore::PreferencesDataStoreError;
-        let identity = CoreNodeIdentityStore::new(self.storage.clone()).initialize()?;
+        let identity = CoreNodeIdentityStore::new(self.storage.clone()).initialize().await?;
         self.store(RUNTIME_LINK_ACCESS_IDENTITY_PATH)
             .try_edit_result(|preferences| {
                 let key = stringPreferencesKey("record");
@@ -706,7 +705,7 @@ impl PeerStateStore {
                 object.insert("pairingIncarnation".into(), generation.clone().into());
                 preferences.set(&key, record);
                 Ok::<_, PreferencesDataStoreError>(generation)
-            })
+            }).await
             .map_err(|error| error.to_string())
     }
 
@@ -716,7 +715,7 @@ impl PeerStateStore {
         decodeHostConfig(&preferences).map(Some)
     }
     /// Saves explicit listener settings without removing unrelated preference keys.
-    pub fn saveHostConfig(&self, config: &PeerHostConfig) -> Result<(), String> {
+    pub async fn saveHostConfig(&self, config: &PeerHostConfig) -> Result<(), String> {
         if config.discovery.is_some() {
             #[cfg(feature = "peer-directory")]
             config.discovery.as_ref().unwrap().validate()?;
@@ -724,7 +723,7 @@ impl PeerStateStore {
             return Err("HTTP discovery directories are not enabled in this build".into());
         }
         self.store(RUNTIME_LINK_ACCESS_HOST_CONFIG_PATH)
-            .try_edit_result(|preferences| writeHostConfigPreferences(preferences, config))
+            .try_edit_result(|preferences| writeHostConfigPreferences(preferences, config)).await
             .map_err(|error: PreferencesDataStoreError| error.to_string())
     }
 
@@ -737,12 +736,12 @@ impl PeerStateStore {
     }
 
     /// Preserves the receiver identity across restarts without exporting it in device invitations.
-    pub fn saveRelayConfig(&self, config: &Option<operit_peer_link::relay_protocol::RelayConfig>) -> Result<(), String> {
+    pub async fn saveRelayConfig(&self, config: &Option<operit_peer_link::relay_protocol::RelayConfig>) -> Result<(), String> {
         let value = serde_json::to_value(config).map_err(|error| error.to_string())?;
         self.store(RUNTIME_LINK_ACCESS_HOST_CONFIG_PATH).try_edit_result(|preferences| {
             preferences.set(&stringPreferencesKey("relayConfig"), value);
             Ok::<_, PreferencesDataStoreError>(())
-        }).map_err(|error| error.to_string())
+        }).await.map_err(|error| error.to_string())
     }
 
     /// 从原入站/出站文件分别读取授权，只在 UI 投影中按节点归并，不合并凭证或反向授权。
@@ -786,7 +785,7 @@ impl PeerStateStore {
     /// 设备级撤销的持久化部分：清除两个方向、全部渠道和该设备的待确认事务。
     /// 调用方 runtime 必须串行化配对/撤销并失效内存凭证、关闭连接；跨文件写失败必须报错，
     /// 不能将这里当成跨文件原子事务或在失败后继续授予旧连接访问权。重复调用可安全重试。
-    pub fn removePairedPeer(&self, nodeId: &str) -> Result<(), String> {
+    pub async fn removePairedPeer(&self, nodeId: &str) -> Result<(), String> {
         if nodeId.trim().is_empty() {
             return Err("Invalid paired node id".into());
         }
@@ -819,7 +818,7 @@ impl PeerStateStore {
             .collect::<Result<Vec<_>, String>>()?;
         // Pairing revocation ends the consent lifecycle authorized by these
         // credentials, so a new pairing cannot replay a revoked review.
-        crate::NodeSpaceService::space_join::purgePeerRecords(self, nodeId)?;
+        crate::NodeSpaceService::space_join::purgePeerRecords(self, nodeId).await?;
         for (path, keys) in records {
             if keys.is_empty() {
                 continue;
@@ -829,7 +828,7 @@ impl PeerStateStore {
                     for key in &keys {
                         preferences.remove(&stringPreferencesKey(key));
                     }
-                })
+                }).await
                 .map_err(|error| error.to_string())?;
         }
         Ok(())
@@ -994,16 +993,16 @@ mod tests {
             Ok(vec![])
         }
     }
-    fn writeRecord(store: &PeerStateStore, path: &str, key: &str, record: Value) {
+    async fn writeRecord(store: &PeerStateStore, path: &str, key: &str, record: Value) {
         let mut preferences = emptyPreferences();
         preferences.set(&stringPreferencesKey(key), record.to_string());
         CoreNodeStateStore::newWithStorage(store.storage.clone(), path)
-            .replace(preferences)
+            .replace(preferences).await
             .unwrap();
     }
     /// Projection reads validate their selected facts without decoding unrelated evidence.
-    #[test]
-    fn projection_scan_skips_evidence_and_rejects_malformed_selected_fields() {
+    #[tokio::test]
+    async fn projection_scan_skips_evidence_and_rejects_malformed_selected_fields() {
         #[derive(Debug, Deserialize, PartialEq)]
         struct Projection { id: u32 }
         #[derive(Deserialize)]
@@ -1013,40 +1012,40 @@ mod tests {
         let path = RUNTIME_LINK_ACCESS_INBOUND_SESSIONS_PATH;
         for id in 0..8 {
             store.putRecord(path, &id.to_string(),
-                &serde_json::json!({"id": id, "payload": {"evidence": ["x".repeat(2048)]}})).unwrap();
+                &serde_json::json!({"id": id, "payload": {"evidence": ["x".repeat(2048)]}})).await.unwrap();
         }
         let mut records = store.recordValues::<Projection>(path).unwrap();
         records.sort_by_key(|record| record.id);
         assert_eq!(records, (0..8).map(|id| Projection { id }).collect::<Vec<_>>());
         assert!(store.recordValues::<FullRecord>(path).is_err());
-        store.putRecord(path, "z-broken", &serde_json::json!({"payload": "evidence"})).unwrap();
+        store.putRecord(path, "z-broken", &serde_json::json!({"payload": "evidence"})).await.unwrap();
         let before = storage.0.lock().unwrap().clone();
         assert!(store.recordValues::<Projection>(path).is_err());
         assert_eq!(*storage.0.lock().unwrap(), before);
     }
 
-    #[test]
-    fn single_record_reads_current_snapshot_and_rejects_malformed_credentials() {
+    #[tokio::test]
+    async fn single_record_reads_current_snapshot_and_rejects_malformed_credentials() {
         #[derive(Debug, Deserialize, Serialize, PartialEq)]
         struct Credential { deviceId: String, sessionSecret: String }
         let store = PeerStateStore::new(Arc::new(Storage::default()));
         let path = RUNTIME_LINK_ACCESS_INBOUND_SESSIONS_PATH;
         let credential = Credential { deviceId: "peer".into(), sessionSecret: "first".into() };
-        store.putRecord(path, "current", &credential).unwrap();
+        store.putRecord(path, "current", &credential).await.unwrap();
         assert_eq!(store.record::<Credential>(path, "current").unwrap(), Some(credential));
         assert!(store.record::<Credential>(path, "missing").unwrap().is_none());
         assert!(store.record::<Credential>(path, PREFERENCES_SCHEMA_VERSION_KEY_NAME).unwrap().is_none());
-        store.putRecord(path, "current", &serde_json::json!({"invalid": true})).unwrap();
+        store.putRecord(path, "current", &serde_json::json!({"invalid": true})).await.unwrap();
         assert!(store.record::<Credential>(path, "current").is_err());
         let replacement = Credential { deviceId: "peer".into(), sessionSecret: "renewed".into() };
-        store.putRecord(path, "current", &replacement).unwrap();
+        store.putRecord(path, "current", &replacement).await.unwrap();
         assert_eq!(store.record::<Credential>(path, "current").unwrap(), Some(replacement));
-        store.deleteRecord(path, "current").unwrap();
+        store.deleteRecord(path, "current").await.unwrap();
         assert!(store.record::<Credential>(path, "current").unwrap().is_none());
     }
 
-    #[test]
-    fn unsynchronized_boot_discards_only_inflight_pairings_and_keeps_credentials() {
+    #[tokio::test]
+    async fn unsynchronized_boot_discards_only_inflight_pairings_and_keeps_credentials() {
         let storage = Arc::new(Storage::default());
         let store = PeerStateStore::new(storage.clone());
         store
@@ -1054,14 +1053,14 @@ mod tests {
                 RUNTIME_LINK_ACCESS_INBOUND_SESSIONS_PATH,
                 "keep",
                 &serde_json::json!({"credential":true}),
-            )
+            ).await
             .unwrap();
         store
             .putRecord(
                 RUNTIME_LINK_ACCESS_OUTBOUND_SESSIONS_PATH,
                 "keep",
                 &serde_json::json!({"credential":true}),
-            )
+            ).await
             .unwrap();
         let inbound = storage
             .readBytes(RUNTIME_LINK_ACCESS_INBOUND_SESSIONS_PATH)
@@ -1078,25 +1077,25 @@ mod tests {
                     path,
                     "stale",
                     &serde_json::json!({"version":1,"expires":999999}),
-                )
+                ).await
                 .unwrap();
             store
                 .putRecord(
                     path,
                     "future",
                     &serde_json::json!({"version":2,"expires":999999}),
-                )
+                ).await
                 .unwrap();
         }
         assert_eq!(
             store
-                .discardPendingPairingsForUnsynchronizedClock(1_800_000_000_000)
+                .discardPendingPairingsForUnsynchronizedClock(1_800_000_000_000).await
                 .unwrap(),
             0
         );
         assert_eq!(
             store
-                .discardPendingPairingsForUnsynchronizedClock(10)
+                .discardPendingPairingsForUnsynchronizedClock(10).await
                 .unwrap(),
             2
         );
@@ -1128,8 +1127,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn repeated_expired_pairings_remain_bounded_and_keep_credentials() {
+    #[tokio::test]
+    async fn repeated_expired_pairings_remain_bounded_and_keep_credentials() {
         let storage = Arc::new(Storage::default());
         let store = PeerStateStore::new(storage.clone());
         let path = RUNTIME_LINK_ACCESS_PENDING_PAIRINGS_PATH;
@@ -1138,7 +1137,7 @@ mod tests {
                 RUNTIME_LINK_ACCESS_INBOUND_SESSIONS_PATH,
                 "credential",
                 &serde_json::json!({"keep":true}),
-            )
+            ).await
             .unwrap();
         let credential = storage
             .readBytes(RUNTIME_LINK_ACCESS_INBOUND_SESSIONS_PATH)
@@ -1151,7 +1150,7 @@ mod tests {
                     &serde_json::json!({"version":1,"expires":now+1}),
                     now,
                     2,
-                )
+                ).await
                 .unwrap();
             assert_eq!(store.records::<Value>(path).unwrap().len(), 1);
         }
@@ -1163,24 +1162,24 @@ mod tests {
         );
     }
 
-    #[test]
-    fn pending_capacity_and_failed_commit_leave_old_state_unchanged() {
+    #[tokio::test]
+    async fn pending_capacity_and_failed_commit_leave_old_state_unchanged() {
         let storage = Arc::new(Storage::default());
         let store = PeerStateStore::new(storage.clone());
         let path = RUNTIME_LINK_ACCESS_PENDING_PAIRINGS_PATH;
         let pending = serde_json::json!({"version":1,"expires":10});
-        store.putPending(path, "a", &pending, 0, 1).unwrap();
+        store.putPending(path, "a", &pending, 0, 1).await.unwrap();
         let before = storage.readBytes(path).unwrap();
-        assert!(store.putPending(path, "b", &pending, 0, 1).is_err());
+        assert!(store.putPending(path, "b", &pending, 0, 1).await.is_err());
         storage.1.store(true, std::sync::atomic::Ordering::Relaxed);
-        assert!(store.putPending(path, "b", &pending, 10, 1).is_err());
+        assert!(store.putPending(path, "b", &pending, 10, 1).await.is_err());
         assert_eq!(storage.readBytes(path).unwrap(), before);
         assert!(store.records::<Value>(path).unwrap().contains_key("a"));
         assert!(!store.records::<Value>(path).unwrap().contains_key("b"));
     }
 
-    #[test]
-    fn cleanup_retains_unknown_and_malformed_records_without_value_tree() {
+    #[tokio::test]
+    async fn cleanup_retains_unknown_and_malformed_records_without_value_tree() {
         let store = PeerStateStore::new(Arc::new(Storage::default()));
         let path = RUNTIME_LINK_ACCESS_PENDING_OUTBOUND_PAIRINGS_PATH;
         store
@@ -1188,13 +1187,13 @@ mod tests {
                 path,
                 "future",
                 &serde_json::json!({"version":2,"expires":0}),
-            )
+            ).await
             .unwrap();
         store
-            .putRecord(path, "old", &serde_json::json!({"version":1,"expires":0}))
+            .putRecord(path, "old", &serde_json::json!({"version":1,"expires":0})).await
             .unwrap();
         store
-            .putRecord(path, "legacy", &serde_json::json!({"old":"unchanged"}))
+            .putRecord(path, "legacy", &serde_json::json!({"old":"unchanged"})).await
             .unwrap();
         store
             .putPending(
@@ -1203,7 +1202,7 @@ mod tests {
                 &serde_json::json!({"version":1,"expires":100}),
                 1,
                 4,
-            )
+            ).await
             .unwrap();
         assert_eq!(
             store
@@ -1225,8 +1224,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn original_pairing_credentials_are_used_without_repairing() {
+    #[tokio::test]
+    async fn original_pairing_credentials_are_used_without_repairing() {
         let store = PeerStateStore::new(Arc::new(Storage::default()));
         let secret = BASE64.encode([9; 32]);
         writeRecord(
@@ -1237,7 +1236,7 @@ mod tests {
                 "deviceId": "peer", "deviceInfo": {"platform":"test", "model":"peer"},
                 "pairingServiceVersion": 1, "sessionSecret": secret
             }),
-        );
+        ).await;
         writeRecord(
             &store,
             RUNTIME_LINK_ACCESS_OUTBOUND_SESSIONS_PATH,
@@ -1247,7 +1246,7 @@ mod tests {
                 "coreDeviceId":"peer", "remoteDeviceInfo":{"platform":"test", "model":"peer"},
                 "pairingServiceVersion":1, "sessionSecret":secret
             }),
-        );
+        ).await;
         let inbound = store
             .records::<StoredInbound>(RUNTIME_LINK_ACCESS_INBOUND_SESSIONS_PATH)
             .unwrap();
@@ -1266,12 +1265,12 @@ mod tests {
         let peers = store.pairedPeers("local").unwrap();
         assert_eq!(peers.len(), 1);
         assert!(peers[0].inbound && peers[0].outbound);
-        store.removePairedPeer("peer").unwrap();
+        store.removePairedPeer("peer").await.unwrap();
         assert!(store.pairedPeers("local").unwrap().is_empty());
     }
 
-    #[test]
-    fn outbound_schema_migration_is_persisted_once_and_preserves_unknown_fields() {
+    #[tokio::test]
+    async fn outbound_schema_migration_is_persisted_once_and_preserves_unknown_fields() {
         let storage = Arc::new(Storage::default());
         let store = PeerStateStore::new(storage.clone());
         writeRecord(
@@ -1283,7 +1282,7 @@ mod tests {
                 "coreDeviceId":"peer", "remoteDeviceInfo":{"platform":"test", "model":"peer"},
                 "pairingServiceVersion":1, "sessionSecret":BASE64.encode([8;32]), "future":42
             }),
-        );
+        ).await;
         assert_eq!(
             store
                 .store(RUNTIME_LINK_ACCESS_OUTBOUND_SESSIONS_PATH)
@@ -1317,15 +1316,15 @@ mod tests {
         preferences.set(&stringPreferencesKey("named"), invalid);
         store
             .store(RUNTIME_LINK_ACCESS_OUTBOUND_SESSIONS_PATH)
-            .replace(preferences)
+            .replace(preferences).await
             .unwrap();
         assert!(store
             .records::<StoredOutbound>(RUNTIME_LINK_ACCESS_OUTBOUND_SESSIONS_PATH)
             .is_err());
     }
 
-    #[test]
-    fn failed_outbound_migration_does_not_rewrite_or_advance_schema() {
+    #[tokio::test]
+    async fn failed_outbound_migration_does_not_rewrite_or_advance_schema() {
         let storage = Arc::new(Storage::default());
         let store = PeerStateStore::new(storage.clone());
         writeRecord(
@@ -1335,7 +1334,7 @@ mod tests {
             serde_json::json!({
                 "baseUrl":"old", "endpoint":"different"
             }),
-        );
+        ).await;
         let before = storage.0.lock().unwrap().clone();
         assert!(store
             .records::<StoredOutbound>(RUNTIME_LINK_ACCESS_OUTBOUND_SESSIONS_PATH)
@@ -1343,8 +1342,8 @@ mod tests {
         assert_eq!(before, *storage.0.lock().unwrap());
     }
 
-    #[test]
-    fn outbound_migration_reports_missing_steps_and_rejects_newer_schemas() {
+    #[tokio::test]
+    async fn outbound_migration_reports_missing_steps_and_rejects_newer_schemas() {
         let mut preferences = emptyPreferences();
         assert!(matches!(
             PeerStateStore::migrateOutboundPreferences(2, &mut preferences),
@@ -1359,14 +1358,14 @@ mod tests {
             storage.clone(),
             RUNTIME_LINK_ACCESS_OUTBOUND_SESSIONS_PATH,
         )
-        .replace(preferences)
+        .replace(preferences).await
         .unwrap();
         let before = storage.0.lock().unwrap().clone();
         let store = PeerStateStore::new(storage.clone());
         assert!(matches!(
             store
                 .store(RUNTIME_LINK_ACCESS_OUTBOUND_SESSIONS_PATH)
-                .data(),
+                .committedData(),
             Err(PreferencesDataStoreError::SchemaVersionTooNew {
                 actual: 3,
                 expected: 2
@@ -1376,28 +1375,28 @@ mod tests {
     }
 
     /// Verifies that a live rename survives startup and leaves pairing metadata intact.
-    #[test]
-    fn renamed_device_keeps_model_and_generation_across_restart() {
+    #[tokio::test]
+    async fn renamed_device_keeps_model_and_generation_across_restart() {
         let storage = Arc::new(Storage::default());
         let store = PeerStateStore::new(storage.clone());
-        let original = store.deviceInfo(LinkDeviceInfo::native(), false).unwrap();
+        let original = store.deviceInfo(LinkDeviceInfo::native(), false).await.unwrap();
         let mut renamed = original.clone();
         renamed.customName = Some("工作手机".into());
-        store.deviceInfo(renamed.clone(), true).unwrap();
+        store.deviceInfo(renamed.clone(), true).await.unwrap();
         assert_eq!(store.announcedDeviceInfo(&original), renamed);
         let reopened = PeerStateStore::new(storage);
-        assert_eq!(reopened.deviceInfo(original, false).unwrap(), renamed);
+        assert_eq!(reopened.deviceInfo(original, false).await.unwrap(), renamed);
         for invalid in ["".to_string(), "a\nb".into(), "x".repeat(65)] {
             let mut change = renamed.clone();
             change.customName = Some(invalid);
-            assert!(reopened.deviceInfo(change, true).is_err());
+            assert!(reopened.deviceInfo(change, true).await.is_err());
         }
         assert_eq!(reopened.announcedDeviceInfo(&renamed).displayName(), "工作手机");
     }
 
     /// Updates host-owned platform metadata without replacing the configured name or unknown fields.
-    #[test]
-    fn original_identity_and_unknown_fields_survive_device_info_updates() {
+    #[tokio::test]
+    async fn original_identity_and_unknown_fields_survive_device_info_updates() {
         let store = PeerStateStore::new(Arc::new(Storage::default()));
         writeRecord(
             &store,
@@ -1407,17 +1406,17 @@ mod tests {
                 "deviceId": "stable-node", "future": "preserved",
                 "deviceInfo": { "platform": "old", "model": "old-name", "extra": 7 }
             }),
-        );
+        ).await;
         let supplied = LinkDeviceInfo {
             platform: "new".into(),
             model: "new-name".into(),
             customName: None,
             pairingIncarnation: None,
         };
-        let initialized = store.deviceInfo(supplied.clone(), false).unwrap();
+        let initialized = store.deviceInfo(supplied.clone(), false).await.unwrap();
         assert_eq!(initialized.model, "old-name");
         assert_eq!(initialized.platform, "new");
-        assert_eq!(store.deviceInfo(supplied, true).unwrap().model, "new-name");
+        assert_eq!(store.deviceInfo(supplied, true).await.unwrap().model, "new-name");
         let records = store
             .records::<Value>(RUNTIME_LINK_ACCESS_IDENTITY_PATH)
             .unwrap();
@@ -1431,7 +1430,7 @@ mod tests {
             serde_json::json!({
                 "deviceId": "stable-node", "deviceInfo": "broken"
             }),
-        );
+        ).await;
         let before = store
             .preferences(RUNTIME_LINK_ACCESS_IDENTITY_PATH)
             .unwrap()
@@ -1445,7 +1444,7 @@ mod tests {
                     pairingIncarnation: None
                 },
                 true
-            )
+            ).await
             .is_err());
         assert_eq!(
             before,
@@ -1457,8 +1456,8 @@ mod tests {
     }
 
     /// Refreshes a previously empty runtime platform without changing identity or the device name.
-    #[test]
-    fn startup_refreshes_platform_without_replacing_persisted_device_name() {
+    #[tokio::test]
+    async fn startup_refreshes_platform_without_replacing_persisted_device_name() {
         let store = PeerStateStore::new(Arc::new(Storage::default()));
         writeRecord(
             &store,
@@ -1468,14 +1467,14 @@ mod tests {
                 "deviceId": "stable-node", "future": "preserved",
                 "deviceInfo": { "platform": "", "model": "wasm32", "extra": 7 }
             }),
-        );
+        ).await;
         let supplied = LinkDeviceInfo {
             platform: "web".into(),
             model: "Chrome 154".into(),
             customName: None,
             pairingIncarnation: None,
         };
-        let current = store.deviceInfo(supplied.clone(), false).unwrap();
+        let current = store.deviceInfo(supplied.clone(), false).await.unwrap();
         assert_eq!(current.platform, "web");
         assert_eq!(current.model, "wasm32");
         let records = store
@@ -1489,7 +1488,7 @@ mod tests {
             .preferences(RUNTIME_LINK_ACCESS_IDENTITY_PATH)
             .unwrap()
             .entries();
-        assert_eq!(store.deviceInfo(supplied, false).unwrap(), current);
+        assert_eq!(store.deviceInfo(supplied, false).await.unwrap(), current);
         assert_eq!(
             before,
             store
@@ -1500,8 +1499,8 @@ mod tests {
     }
 
     /// Replaces the legacy CLI auto label with the host-name label while keeping identity.
-    #[test]
-    fn startup_replaces_legacy_cli_auto_model_with_the_supplied_host_name() {
+    #[tokio::test]
+    async fn startup_replaces_legacy_cli_auto_model_with_the_supplied_host_name() {
         let store = PeerStateStore::new(Arc::new(Storage::default()));
         let legacyModel = format!("server(cli)-{}", std::env::consts::ARCH);
         writeRecord(
@@ -1512,14 +1511,14 @@ mod tests {
                 "deviceId": "stable-node",
                 "deviceInfo": { "platform": "linux", "model": legacyModel }
             }),
-        );
+        ).await;
         let supplied = LinkDeviceInfo {
             platform: "linux".into(),
             model: "server(cli)-build-01".into(),
             customName: None,
             pairingIncarnation: None,
         };
-        let current = store.deviceInfo(supplied, false).unwrap();
+        let current = store.deviceInfo(supplied, false).await.unwrap();
         assert_eq!(current.model, "server(cli)-build-01");
         let records = store
             .records::<Value>(RUNTIME_LINK_ACCESS_IDENTITY_PATH)
@@ -1533,8 +1532,8 @@ mod tests {
     /// Announces the persisted pairing generation even when the in-memory copy
     /// still carries the value minted at startup: a device that left a Space
     /// mid-run renewed its generation, and partners must record the new one.
-    #[test]
-    fn announced_device_info_reflects_a_renewed_pairing_generation() {
+    #[tokio::test]
+    async fn announced_device_info_reflects_a_renewed_pairing_generation() {
         let store = PeerStateStore::new(Arc::new(Storage::default()));
         writeRecord(
             &store,
@@ -1543,7 +1542,7 @@ mod tests {
             serde_json::json!({
                 "deviceId": "stable-node", "deviceInfo": { "platform": "test", "model": "test" }
             }),
-        );
+        ).await;
         let startup = store
             .deviceInfo(
                 LinkDeviceInfo {
@@ -1553,11 +1552,11 @@ mod tests {
                     pairingIncarnation: None,
                 },
                 false,
-            )
+            ).await
             .unwrap();
         let minted = startup.pairingIncarnation.clone();
         assert!(minted.is_some());
-        let renewed = store.renewPairingIncarnation().unwrap();
+        let renewed = store.renewPairingIncarnation().await.unwrap();
         assert_ne!(minted, Some(renewed.clone()));
         // The startup-time copy is stale; the announcement must not be.
         assert_eq!(
@@ -1569,8 +1568,8 @@ mod tests {
     }
 
     /// Rejects incomplete host metadata before creating or modifying identity preferences.
-    #[test]
-    fn empty_host_device_metadata_never_changes_identity_storage() {
+    #[tokio::test]
+    async fn empty_host_device_metadata_never_changes_identity_storage() {
         let storage = Arc::new(Storage::default());
         let store = PeerStateStore::new(storage.clone());
         let invalid = [
@@ -1588,7 +1587,7 @@ mod tests {
             },
         ];
         for supplied in &invalid {
-            assert!(store.deviceInfo(supplied.clone(), false).is_err());
+            assert!(store.deviceInfo(supplied.clone(), false).await.is_err());
             assert!(storage.0.lock().unwrap().is_empty());
         }
         writeRecord(
@@ -1598,10 +1597,10 @@ mod tests {
             serde_json::json!({
                 "deviceId": "stable-node", "deviceInfo": { "platform": "web", "model": "My browser" }
             }),
-        );
+        ).await;
         let before = storage.0.lock().unwrap().clone();
         for supplied in invalid {
-            assert!(store.deviceInfo(supplied, true).is_err());
+            assert!(store.deviceInfo(supplied, true).await.is_err());
             assert_eq!(before, *storage.0.lock().unwrap());
         }
     }
@@ -1637,8 +1636,8 @@ mod tests {
     }
 
     /// Upgrades known old defaults once while preserving custom fixed listeners.
-    #[test]
-    fn listener_schema_migrates_legacy_defaults_without_overwriting_custom_bindings() {
+    #[tokio::test]
+    async fn listener_schema_migrates_legacy_defaults_without_overwriting_custom_bindings() {
         for (address, transports, discovery, mode, migrate) in [
             (
                 "0.0.0.0:37195",
@@ -1711,7 +1710,7 @@ mod tests {
             );
             preferences.set(&stringPreferencesKey("extra"), "keep");
             CoreNodeStateStore::newWithStorage(storage.clone(), RUNTIME_LINK_ACCESS_HOST_CONFIG_PATH)
-                .replace(preferences)
+                .replace(preferences).await
                 .unwrap();
             let config = store.hostConfig().unwrap().unwrap();
             assert_eq!(
@@ -1770,15 +1769,15 @@ mod tests {
     }
 
     /// Verifies the versioned migration removes only the retired listener token.
-    #[test]
-    fn listener_schema_removes_token_and_preserves_settings_and_unrelated_keys() {
+    #[tokio::test]
+    async fn listener_schema_removes_token_and_preserves_settings_and_unrelated_keys() {
         let storage = Arc::new(Storage::default());
         let store = PeerStateStore::new(storage.clone());
         let mut config = store.hostConfig().unwrap().unwrap();
         config.bindAddress = "127.0.0.1:48123".into();
         config.transports = vec![PeerTransport::Tcp];
         config.discoveryEnabled = false;
-        store.saveHostConfig(&config).unwrap();
+        store.saveHostConfig(&config).await.unwrap();
         let mut preferences = store
             .preferences(RUNTIME_LINK_ACCESS_HOST_CONFIG_PATH)
             .unwrap();
@@ -1789,7 +1788,7 @@ mod tests {
         preferences.set(&stringPreferencesKey("token"), "retired-token");
         preferences.set(&stringPreferencesKey("extra"), "preserved");
         CoreNodeStateStore::newWithStorage(storage.clone(), RUNTIME_LINK_ACCESS_HOST_CONFIG_PATH)
-            .replace(preferences.clone())
+            .replace(preferences.clone()).await
             .unwrap();
         let migrated = store.hostConfig().unwrap().unwrap();
         let after = store
@@ -1816,8 +1815,8 @@ mod tests {
     }
 
     /// Verifies missing current-schema fields and unknown future versions fail unchanged.
-    #[test]
-    fn listener_schema_rejects_incomplete_current_and_newer_preferences() {
+    #[tokio::test]
+    async fn listener_schema_rejects_incomplete_current_and_newer_preferences() {
         for version in [1, 2, 3, 4, 5] {
             let storage = Arc::new(Storage::default());
             let mut preferences = emptyPreferences();
@@ -1830,7 +1829,7 @@ mod tests {
                 storage.clone(),
                 RUNTIME_LINK_ACCESS_HOST_CONFIG_PATH,
             )
-            .replace(preferences)
+            .replace(preferences).await
             .unwrap();
             let before = storage.0.lock().unwrap().clone();
             let store = PeerStateStore::new(storage.clone());
@@ -1840,8 +1839,8 @@ mod tests {
     }
 
     /// Verifies version-zero listener preferences retain explicit settings and unknown fields.
-    #[test]
-    fn original_host_config_is_read_and_updated_in_place_without_losing_fields() {
+    #[tokio::test]
+    async fn original_host_config_is_read_and_updated_in_place_without_losing_fields() {
         let storage = Arc::new(Storage::default());
         let store = PeerStateStore::new(storage.clone());
         let mut preferences = emptyPreferences();
@@ -1857,7 +1856,7 @@ mod tests {
             preferences.set(&stringPreferencesKey(key), value);
         }
         CoreNodeStateStore::newWithStorage(storage.clone(), RUNTIME_LINK_ACCESS_HOST_CONFIG_PATH)
-            .replace(preferences)
+            .replace(preferences).await
             .unwrap();
         let mut config = store.hostConfig().unwrap().unwrap();
         let before = storage.0.lock().unwrap().clone();
@@ -1873,7 +1872,7 @@ mod tests {
             "reading must not rewrite original files"
         );
         config.discoveryEnabled = true;
-        store.saveHostConfig(&config).unwrap();
+        store.saveHostConfig(&config).await.unwrap();
         assert_eq!(
             store
                 .preferences(RUNTIME_LINK_ACCESS_HOST_CONFIG_PATH)
@@ -1888,14 +1887,14 @@ mod tests {
             ..PeerDiscoveryConfig::default()
         });
         let before = storage.0.lock().unwrap().clone();
-        let saved = store.saveHostConfig(&config);
+        let saved = store.saveHostConfig(&config).await;
         assert_eq!(saved.is_ok(), cfg!(feature = "peer-directory"));
         if !cfg!(feature = "peer-directory") {
             assert_eq!(before, *storage.0.lock().unwrap(), "unsupported settings must not modify storage");
         }
     }
-    #[test]
-    fn original_directional_records_do_not_create_reverse_authorization() {
+    #[tokio::test]
+    async fn original_directional_records_do_not_create_reverse_authorization() {
         let store = PeerStateStore::new(Arc::new(Storage::default()));
         writeRecord(
             &store,
@@ -1904,7 +1903,7 @@ mod tests {
             serde_json::json!({
                 "deviceId":"incoming", "deviceInfo":{"platform":"test","model":"one"}, "pairingServiceVersion":1, "sessionSecret":BASE64.encode([1;32])
             }),
-        );
+        ).await;
         writeRecord(
             &store,
             RUNTIME_LINK_ACCESS_OUTBOUND_SESSIONS_PATH,
@@ -1912,15 +1911,15 @@ mod tests {
             serde_json::json!({
                 "endpoint":"tcp-address", "sessionId":"other-session", "deviceId":"local", "peerNodeId":"outgoing", "peerDeviceInfo":{"platform":"test","model":"two"}, "pairingServiceVersion":1, "sessionSecret":BASE64.encode([2;32]), "transport":"tcp"
             }),
-        );
+        ).await;
         let peers = store.pairedPeers("local").unwrap();
         assert!(peers[0].inbound && !peers[0].outbound);
         assert!(!peers[1].inbound && peers[1].outbound);
         assert!(store.pairedPeers("wrong-local").is_err());
     }
     /// Revokes every native credential for one peer while preserving other peers.
-    #[test]
-    fn device_revocation_clears_both_directions_all_channels_and_pending_transactions() {
+    #[tokio::test]
+    async fn device_revocation_clears_both_directions_all_channels_and_pending_transactions() {
         let storage = Arc::new(Storage::default());
         let store = PeerStateStore::new(storage.clone());
         for (path, record) in [
@@ -1948,7 +1947,7 @@ mod tests {
                     preferences.set(&stringPreferencesKey("channel-a"), record.clone());
                     preferences.set(&stringPreferencesKey("channel-b"), record.clone());
                     preferences.set(&stringPreferencesKey("other"), other.clone());
-                })
+                }).await
                 .unwrap();
         }
         writeRecord(
@@ -1956,12 +1955,12 @@ mod tests {
             RUNTIME_LINK_ACCESS_IDENTITY_PATH,
             "record",
             serde_json::json!({"deviceId":"local"}),
-        );
+        ).await;
         let identity = storage
             .readBytes(RUNTIME_LINK_ACCESS_IDENTITY_PATH)
             .unwrap();
-        store.removePairedPeer("board").unwrap();
-        store.removePairedPeer("board").unwrap();
+        store.removePairedPeer("board").await.unwrap();
+        store.removePairedPeer("board").await.unwrap();
         for path in [
             RUNTIME_LINK_ACCESS_INBOUND_SESSIONS_PATH,
             RUNTIME_LINK_ACCESS_OUTBOUND_SESSIONS_PATH,
@@ -1986,8 +1985,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn device_revocation_retires_join_requests_and_outcomes_but_preserves_other_peers() {
+    #[tokio::test]
+    async fn device_revocation_retires_join_requests_and_outcomes_but_preserves_other_peers() {
         use crate::NodeSpaceService::space_join::{INBOUND, INBOX, OUTBOUND, RESULTS};
         let store = PeerStateStore::new(Arc::new(Storage::default()));
         for path in [INBOUND, OUTBOUND, INBOX] {
@@ -2003,15 +2002,15 @@ mod tests {
                         &serde_json::json!({"request": {
                             "applicantDeviceId": applicant, "targetDeviceId": target
                         }}),
-                    )
+                    ).await
                     .unwrap();
                 store
-                    .putRecord(RESULTS, id, &serde_json::json!({"decision": id}))
+                    .putRecord(RESULTS, id, &serde_json::json!({"decision": id})).await
                     .unwrap();
             }
         }
-        store.removePairedPeer("board").unwrap();
-        store.removePairedPeer("board").unwrap();
+        store.removePairedPeer("board").await.unwrap();
+        store.removePairedPeer("board").await.unwrap();
         for path in [INBOUND, OUTBOUND, INBOX, RESULTS] {
             assert_eq!(
                 store
@@ -2026,28 +2025,28 @@ mod tests {
     }
 
     /// One malformed request must not prevent reading an unrelated request or displaying healthy rows.
-    #[test]
-    fn reading_one_request_does_not_decode_unrelated_corrupt_rows() {
+    #[tokio::test]
+    async fn reading_one_request_does_not_decode_unrelated_corrupt_rows() {
         use crate::NodeSpaceService::space_join::INBOUND;
         let store = PeerStateStore::new(Arc::new(Storage::default()));
         #[derive(serde::Deserialize, Debug, PartialEq)]
         struct Request { value: u32 }
-        store.putRecord(INBOUND, "healthy", &serde_json::json!({"value": 7})).unwrap();
-        store.putRecord(INBOUND, "broken", &serde_json::json!({"value": "invalid"})).unwrap();
+        store.putRecord(INBOUND, "healthy", &serde_json::json!({"value": 7})).await.unwrap();
+        store.putRecord(INBOUND, "broken", &serde_json::json!({"value": "invalid"})).await.unwrap();
         assert_eq!(store.record::<Request>(INBOUND, "healthy").unwrap(), Some(Request { value: 7 }));
         assert!(store.record::<Request>(INBOUND, "broken").unwrap_err().contains("broken"));
         assert_eq!(store.record::<Request>(INBOUND, "missing").unwrap(), None);
-        let healthy = store.independentRecords::<Request>(INBOUND).unwrap();
+        let healthy = store.independentRecords::<Request>(INBOUND).await.unwrap();
         assert_eq!(healthy.len(), 1);
         assert_eq!(healthy["healthy"], Request { value: 7 });
         assert!(store.records::<Request>(INBOUND).is_err());
-        store.putRecord(INBOUND, "broken", &serde_json::json!({"value": 8})).unwrap();
-        assert_eq!(store.independentRecords::<Request>(INBOUND).unwrap().len(), 2);
+        store.putRecord(INBOUND, "broken", &serde_json::json!({"value": 8})).await.unwrap();
+        assert_eq!(store.independentRecords::<Request>(INBOUND).await.unwrap().len(), 2);
     }
 
     /// Validates every join record before changing any existing credential.
-    #[test]
-    fn malformed_join_record_aborts_revocation_before_deleting_any_peer_state() {
+    #[tokio::test]
+    async fn malformed_join_record_aborts_revocation_before_deleting_any_peer_state() {
         use crate::NodeSpaceService::space_join::{INBOUND, OUTBOUND, RESULTS};
         let storage = Arc::new(Storage::default());
         let store = PeerStateStore::new(storage.clone());
@@ -2056,7 +2055,7 @@ mod tests {
                 RUNTIME_LINK_ACCESS_INBOUND_SESSIONS_PATH,
                 "credential",
                 &serde_json::json!({"deviceId": "board"}),
-            )
+            ).await
             .unwrap();
         store
             .putRecord(
@@ -2065,13 +2064,13 @@ mod tests {
                 &serde_json::json!({"request": {
                     "applicantDeviceId": "board", "targetDeviceId": "local"
                 }}),
-            )
+            ).await
             .unwrap();
         store
-            .putRecord(RESULTS, "request", &serde_json::json!({"decision": true}))
+            .putRecord(RESULTS, "request", &serde_json::json!({"decision": true})).await
             .unwrap();
         store
-            .putRecord(OUTBOUND, "broken", &serde_json::json!({"request": null}))
+            .putRecord(OUTBOUND, "broken", &serde_json::json!({"request": null})).await
             .unwrap();
         // Initialize credential schemas before comparing the revocation transaction's stored bytes.
         for path in [
@@ -2082,19 +2081,19 @@ mod tests {
             store.records::<Value>(path).unwrap();
         }
         let before = storage.0.lock().unwrap().clone();
-        assert!(store.removePairedPeer("board").is_err());
+        assert!(store.removePairedPeer("board").await.is_err());
         assert_eq!(*storage.0.lock().unwrap(), before);
     }
 
     /// Verifies invalid listener preferences fail without modifying stored records.
-    #[test]
-    fn malformed_config_is_not_replaced_and_pending_records_are_retained() {
+    #[tokio::test]
+    async fn malformed_config_is_not_replaced_and_pending_records_are_retained() {
         let storage = Arc::new(Storage::default());
         let store = PeerStateStore::new(storage.clone());
         let mut p = emptyPreferences();
         p.set(&stringPreferencesKey("token"), "secret");
         CoreNodeStateStore::newWithStorage(storage.clone(), RUNTIME_LINK_ACCESS_HOST_CONFIG_PATH)
-            .replace(p)
+            .replace(p).await
             .unwrap();
         for (direction, path) in [
             (
@@ -2111,7 +2110,7 @@ mod tests {
                 path,
                 "pending",
                 serde_json::json!({"old-state":"retained"}),
-            );
+            ).await;
             assert_eq!(
                 store.pendingRecords(direction).unwrap()["pending"]["old-state"],
                 "retained"

@@ -44,7 +44,7 @@ async fn workspace_deletion_preserves_chats_and_mounted_files() {
                 )),
                 ..HostManager::default()
             };
-            let proxy = LocalCoreProxy::new(OperitApplication::newWithContext(hosts));
+            let proxy = LocalCoreProxy::new(OperitApplication::newWithContext(hosts).await);
             let target = LocalCoreProxy::generatedTargetForSchema("chatRuntimeHolderMain").unwrap();
             let project = root.join("workspaces/project");
             let extra = root.join("workspaces/extra");
@@ -92,7 +92,7 @@ async fn workspace_deletion_preserves_chats_and_mounted_files() {
                             folder("external", private_mount.vfsPath()),
                             folder("shared", shared_mount.vfsPath()),
                         ],
-                    )
+                    ).await
                     .unwrap();
                 let survivor = manager
                     .createWorkspace(
@@ -101,7 +101,7 @@ async fn workspace_deletion_preserves_chats_and_mounted_files() {
                             folder("nested", "/operitapp/workspaces/project/nested".into()),
                             folder("shared", shared_mount.vfsPath()),
                         ],
-                    )
+                    ).await
                     .unwrap();
                 // Seed canonical chats directly so this fixture does not require plugin creation hooks.
                 let mut chats = Vec::new();
@@ -112,20 +112,20 @@ async fn workspace_deletion_preserves_chats_and_mounted_files() {
                             Default::default(),
                             Some(workspace.id.clone()),
                             None,
-                        )
+                        ).await
                         .unwrap();
                     draft
                         .messages
                         .push(ChatMessage::new_with_markdown("user".into(), title.into()));
-                    chats.push(manager.commitChatDraft(draft, None).unwrap());
+                    chats.push(manager.commitChatDraft(draft, None).await.unwrap());
                 }
                 core.chatHistoryDelegate
                     .currentChatIdFlow
                     .set_value(Some(chats[0].id.clone()));
-                let messages = chats
-                    .iter()
-                    .map(|chat| manager.loadChatMessagesRange(chat.id.clone(), "asc".to_string(), 0, 79).unwrap())
-                    .collect::<Vec<_>>();
+                let mut messages = Vec::with_capacity(chats.len());
+                for chat in &chats {
+                    messages.push(manager.loadChatMessagesRange(chat.id.clone(), "asc".to_string(), 0, 79).await.unwrap());
+                }
                 (workspace, survivor, chats, messages)
             };
             // A cleanup error must keep workspace metadata and chat bindings for retry.
@@ -149,11 +149,11 @@ async fn workspace_deletion_preserves_chats_and_mounted_files() {
                 let mut holder = holder.lock().await;
                 let core = holder.coreForTarget(target).unwrap();
                 let manager = &core.chatHistoryDelegate.chatHistoryManager;
-                assert!(manager.getWorkspace(&workspace.id).unwrap().is_some());
+                assert!(manager.getWorkspace(&workspace.id).await.unwrap().is_some());
                 for chat in &chats {
                     assert_eq!(
                         manager
-                            .loadChatHistory(chat.id.clone())
+                            .loadChatHistory(chat.id.clone()).await
                             .unwrap()
                             .unwrap()
                             .workspaceId,
@@ -190,17 +190,17 @@ async fn workspace_deletion_preserves_chats_and_mounted_files() {
                 let mut holder = holder.lock().await;
                 let core = holder.coreForTarget(target).unwrap();
                 let manager = &core.chatHistoryDelegate.chatHistoryManager;
-                assert!(manager.getWorkspace(&workspace.id).unwrap().is_none());
+                assert!(manager.getWorkspace(&workspace.id).await.unwrap().is_none());
                 assert_eq!(
-                    manager.getWorkspace(&survivor.id).unwrap(),
+                    manager.getWorkspace(&survivor.id).await.unwrap(),
                     Some(survivor.clone())
                 );
                 for (chat, original_messages) in chats.iter().zip(messages.iter()) {
-                    let retained = manager.loadChatHistory(chat.id.clone()).unwrap().unwrap();
+                    let retained = manager.loadChatHistory(chat.id.clone()).await.unwrap().unwrap();
                     assert_eq!(retained.workspaceId, None);
                     assert_eq!(retained.title, chat.title);
                     assert_eq!(
-                        manager.loadChatMessagesRange(chat.id.clone(), "asc".to_string(), 0, 79).unwrap(),
+                        manager.loadChatMessagesRange(chat.id.clone(), "asc".to_string(), 0, 79).await.unwrap(),
                         *original_messages
                     );
                 }
@@ -219,18 +219,18 @@ async fn workspace_deletion_preserves_chats_and_mounted_files() {
                     .createWorkspace(
                         "Missing".into(),
                         vec![folder("project", "/operitapp/workspaces/project".into())],
-                    )
+                    ).await
                     .unwrap();
                 for chat in &chats {
                     manager
-                        .updateChatWorkspaceId(chat.id.clone(), Some(missing.id.clone()))
+                        .updateChatWorkspaceId(chat.id.clone(), Some(missing.id.clone())).await
                         .unwrap();
                 }
-                WorkspacePreferenceStore::withStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost()).delete(&missing.id).unwrap();
-                assert!(manager.getWorkspace(&missing.id).unwrap().is_none());
+                WorkspacePreferenceStore::withStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost()).delete(&missing.id).await.unwrap();
+                assert!(manager.getWorkspace(&missing.id).await.unwrap().is_none());
                 for chat in &chats {
                     assert_eq!(
-                        manager.loadChatHistory(chat.id.clone()).unwrap().unwrap().workspaceId,
+                        manager.loadChatHistory(chat.id.clone()).await.unwrap().unwrap().workspaceId,
                         Some(missing.id.clone())
                     );
                 }
@@ -259,14 +259,14 @@ async fn workspace_deletion_preserves_chats_and_mounted_files() {
                 let mut holder = holder.lock().await;
                 let core = holder.coreForTarget(target).unwrap();
                 let manager = &core.chatHistoryDelegate.chatHistoryManager;
-                assert!(manager.getWorkspace(&missing.id).unwrap().is_none());
-                assert_eq!(manager.getWorkspace(&survivor.id).unwrap(), Some(survivor.clone()));
+                assert!(manager.getWorkspace(&missing.id).await.unwrap().is_none());
+                assert_eq!(manager.getWorkspace(&survivor.id).await.unwrap(), Some(survivor.clone()));
                 for (chat, original_messages) in chats.iter().zip(messages.iter()) {
-                    let retained = manager.loadChatHistory(chat.id.clone()).unwrap().unwrap();
+                    let retained = manager.loadChatHistory(chat.id.clone()).await.unwrap().unwrap();
                     assert_eq!(retained.workspaceId, None);
                     assert_eq!(retained.title, chat.title);
                     assert_eq!(
-                        manager.loadChatMessagesRange(chat.id.clone(), "asc".to_string(), 0, 79).unwrap(),
+                        manager.loadChatMessagesRange(chat.id.clone(), "asc".to_string(), 0, 79).await.unwrap(),
                         *original_messages
                     );
                 }

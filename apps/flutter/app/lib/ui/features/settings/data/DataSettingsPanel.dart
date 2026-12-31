@@ -548,6 +548,73 @@ class _DataSettingsPanelState extends State<DataSettingsPanel> {
     }
   }
 
+  /// Edits the number of recent backups to keep, with zero disabling the schedule.
+  Future<void> _editBackupRetention(AppLocalizations l10n) async {
+    final service = _backupService;
+    int? count = service.retentionCount;
+    final result = await showSatinModalDialog<int>(
+      context: context,
+      builder: (context) => StatefulBuilder(
+        builder: (context, setDialogState) => SatinModalShell(
+          width: 420,
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(18),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  l10n.settingsDataBackupRetention,
+                  style: Theme.of(context).textTheme.titleMedium,
+                ),
+                const SizedBox(height: 8),
+                Text(l10n.settingsDataBackupRetentionHelp),
+                const SizedBox(height: 12),
+                TextFormField(
+                  initialValue: '${service.retentionCount}',
+                  decoration: InputDecoration(
+                    labelText: l10n.settingsDataBackupRetentionCount,
+                    border: const OutlineInputBorder(),
+                  ),
+                  keyboardType: TextInputType.number,
+                  inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                  onChanged: (value) => setDialogState(() {
+                    count = int.tryParse(value);
+                  }),
+                ),
+                const SizedBox(height: 12),
+                Wrap(
+                  alignment: WrapAlignment.end,
+                  spacing: 8,
+                  children: [
+                    TextButton(
+                      style: SettingsControlStyles.sectionTextButton(),
+                      onPressed: () => Navigator.pop(context),
+                      child: Text(l10n.cancel),
+                    ),
+                    FilledButton(
+                      style: SettingsControlStyles.sectionFilledButton(),
+                      onPressed: count == null
+                          ? null
+                          : () => Navigator.pop(context, count),
+                      child: Text(l10n.save),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    if (!mounted || result == null) return;
+    try {
+      await service.setRetentionCount(result);
+    } catch (error) {
+      if (mounted) _showMessage('$error');
+    }
+  }
+
   /// Shows the saved destination and the latest successful database copy.
   Widget _buildBackupCard(
     AppLocalizations l10n, {
@@ -556,7 +623,9 @@ class _DataSettingsPanelState extends State<DataSettingsPanel> {
     listenable: _backupService,
     builder: (context, _) {
       final service = _backupService;
-      final directory = service.directory;
+      final automatic = service.automaticBackupEnabled;
+      final directory = service.directory ??
+          (automatic ? null : service.configuredDirectory);
       final ready = directory != null && !service.needsDirectory;
       final lastSuccess = service.lastSuccess?.toLocal();
       final material = MaterialLocalizations.of(context);
@@ -577,10 +646,10 @@ class _DataSettingsPanelState extends State<DataSettingsPanel> {
                 height: 7,
                 decoration: BoxDecoration(
                   shape: BoxShape.circle,
-                  color: ready
+                  color: ready && automatic
                       ? scheme.primary
                       : scheme.onSurfaceVariant.withValues(alpha: 0.45),
-                  boxShadow: ready
+                  boxShadow: ready && automatic
                       ? <BoxShadow>[
                           BoxShadow(
                             color: scheme.primary.withValues(alpha: 0.45),
@@ -593,7 +662,9 @@ class _DataSettingsPanelState extends State<DataSettingsPanel> {
               const SizedBox(width: 7),
               Flexible(
                 child: Text(
-                  ready
+                  !automatic
+                      ? l10n.settingsDataBackupDisabled
+                      : ready
                       ? l10n.settingsDataBackupScheduled
                       : l10n.settingsDataBackupUnavailable,
                   style: TextStyle(
@@ -629,7 +700,7 @@ class _DataSettingsPanelState extends State<DataSettingsPanel> {
               ],
             ),
           ],
-          if (lastSuccess != null || ready) ...<Widget>[
+          if (lastSuccess != null || (ready && automatic)) ...<Widget>[
             const SizedBox(height: 4),
             Row(
               mainAxisSize: MainAxisSize.min,
@@ -790,6 +861,15 @@ class _DataSettingsPanelState extends State<DataSettingsPanel> {
             onTap: () => _runBackupAction(() async {
               await ChatBackupRestorePanel.show(context, _backupService);
             }),
+          ),
+          const SizedBox(height: 8),
+          _action(
+            icon: Icons.tune_rounded,
+            title: l10n.settingsDataBackupRetention,
+            description: automatic
+                ? l10n.settingsDataBackupKeepRecent(service.retentionCount)
+                : null,
+            onTap: () => _runBackupAction(() => _editBackupRetention(l10n)),
           ),
         ],
       );

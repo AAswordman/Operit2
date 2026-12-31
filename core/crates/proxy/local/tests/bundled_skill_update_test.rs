@@ -47,7 +47,7 @@ async fn legacy_package_builder_is_updatable_through_the_extension_catalog() {
             hostJavaScriptRuntimeHost: Some(Arc::new(NativeHostJavaScriptRuntimeHost::new())),
             hostRuntimeTaskSchedulerHost: Some(Arc::new(NativeHostRuntimeTaskSchedulerHost::new())),
             ..HostManager::default()
-        });
+        }).await;
         let proxy = LocalCoreProxy::new(application);
         let snapshot = call(&proxy, "core/application", "getExtensionCatalogSnapshot", json!({})).await;
         let skill = snapshot["installed"].as_array().unwrap().iter()

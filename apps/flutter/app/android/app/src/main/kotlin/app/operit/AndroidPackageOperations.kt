@@ -97,12 +97,19 @@ internal class AndroidPackageOperations(
     private fun start(name: String, activity: String?): JSONObject {
         val intent = if (activity == null) {
             pm.getLaunchIntentForPackage(name)
-                ?: throw IllegalStateException("No launchable activity found for $name")
+                ?: run {
+                    val app = try { pm.getApplicationInfo(name, 0) }
+                    catch (_: android.content.pm.PackageManager.NameNotFoundException) {
+                        error("UI_APP_NOT_FOUND: $name is not installed or is not visible to Operit")
+                    }
+                    if (!app.enabled) error("UI_APP_DISABLED: $name is installed but disabled")
+                    error("UI_APP_NOT_LAUNCHABLE: $name is installed but has no available launcher activity")
+                }
         } else {
             Intent(Intent.ACTION_MAIN).setClassName(name, if (activity.startsWith('.')) name + activity else activity)
         }
         if (uiServer.isAuthorized()) {
-            val component = intent.component ?: error("Application launch intent has no component")
+            val component = intent.component ?: error("UI_APP_NOT_LAUNCHABLE: Application launch intent has no component")
             uiAutomation.launch(component.flattenToString())
             return result("start_app", name, "Application launched in its native window; select it with list_windows and focus_window")
         }

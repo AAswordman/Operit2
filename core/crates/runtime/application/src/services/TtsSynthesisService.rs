@@ -12,7 +12,6 @@ use operit_local_models::LocalInference::LocalModelSelection;
 use operit_model::TtsConfig::{TtsConfig, TtsProviderType, TtsSynthesisResult};
 use operit_providers::tts::VoiceService::VoiceService;
 use operit_providers::tts::VoiceServiceFactory::VoiceServiceFactory;
-use operit_util::TtsCleaner::TtsCleaner;
 use operit_util::TtsSegmenter::TtsSegmenter;
 
 #[derive(Clone)]
@@ -104,7 +103,7 @@ impl TtsSynthesisService {
         if ttsConfigId.is_empty() {
             return Err("tts config id is empty".to_string());
         }
-        let cleanedText = TtsCleaner::clean(text);
+        let cleanedText = self.ttsConfigManager.clean_speech(text)?;
         if cleanedText.is_empty() {
             return Err("tts text is empty".to_string());
         }
@@ -119,7 +118,7 @@ impl TtsSynthesisService {
     pub async fn synthesizeAudioWithConfig(&self, id: &str, text: &str)
         -> Result<operit_plugin_sdk::js_sdk::results::TtsSynthesizeResultData, String> {
         if id.trim().is_empty() { return Err("tts config id is empty".into()); }
-        let text = TtsCleaner::clean(text);
+        let text = self.ttsConfigManager.clean_speech(text)?;
         if text.is_empty() { return Err("tts text is empty".into()); }
         let config = self.ttsConfigManager.getTtsConfig(id).map_err(|e| e.to_string())?;
         let provider = self.createVoiceService(&config)?;

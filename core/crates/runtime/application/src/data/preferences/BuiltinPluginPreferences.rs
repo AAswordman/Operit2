@@ -8,9 +8,9 @@ const CHARACTERS: &str = "com.operit.character_cards";
 const CODING: &str = "com.operit.coding_suite";
 
 /// Seeds the requested environment after onboarding only when the installation has no package state.
-pub(crate) fn initialize(storage: Arc<dyn RuntimeStorageHost>) -> Result<(), String> {
+pub(crate) async fn initialize(storage: Arc<dyn RuntimeStorageHost>) -> Result<(), String> {
     let store = ExtensionStore::new(storage.clone());
-    if !store.records("package")?.is_empty() {
+    if !store.records("package").await?.is_empty() {
         return Ok(());
     }
     for path in [
@@ -22,7 +22,7 @@ pub(crate) fn initialize(storage: Arc<dyn RuntimeStorageHost>) -> Result<(), Str
     }
     let onboarding = super::OnboardingPreferences::OnboardingPreferences::store(storage.clone());
     if onboarding
-        .data()
+        .data().await
         .map_err(|error| error.to_string())?
         .get(&operit_store::PreferencesDataStore::stringPreferencesKey(
             "ai_setup_guide_seen",
@@ -32,17 +32,17 @@ pub(crate) fn initialize(storage: Arc<dyn RuntimeStorageHost>) -> Result<(), Str
     {
         return Ok(());
     }
-    setEnvironment(&store, false)
+    setEnvironment(&store, false).await
 }
 
 /// Activates imported characters and removes the coding environment's suspension.
-pub(crate) fn enableImportedCharacters(storage: Arc<dyn RuntimeStorageHost>) -> Result<(), String> {
-    setEnvironment(&ExtensionStore::new(storage), true)
+pub(crate) async fn enableImportedCharacters(storage: Arc<dyn RuntimeStorageHost>) -> Result<(), String> {
+    setEnvironment(&ExtensionStore::new(storage), true).await
 }
 
 /// Persists explicit container flags while retaining installation ownership and child settings.
-fn setEnvironment(store: &ExtensionStore, characters: bool) -> Result<(), String> {
-    let records = store.activeRecords("package")?;
+async fn setEnvironment(store: &ExtensionStore, characters: bool) -> Result<(), String> {
+    let records = store.activeRecords("package").await?;
     for (id, enabled) in [(CHARACTERS, characters), (CODING, !characters)] {
         let mut settings = match records.iter().find(|record| record.id == id) {
             Some(record) => record.settings.clone(),
@@ -51,8 +51,8 @@ fn setEnvironment(store: &ExtensionStore, characters: bool) -> Result<(), String
                     "builtin": true, "members": [id], "enabledNames": [], "disabledNames": [],
                     "subpackageStates": {}, "order": 0,
                     "installationId": uuid::Uuid::new_v4().simple().to_string(),
-                }))?;
-                store.record("package", id)?.settings
+                })).await?;
+                store.record("package", id).await?.settings
             }
         };
         for (field, active) in [("enabledNames", enabled), ("disabledNames", !enabled)] {
@@ -64,7 +64,7 @@ fn setEnvironment(store: &ExtensionStore, characters: bool) -> Result<(), String
             }
             settings[field] = json!(names);
         }
-        store.setSettings("package", id, settings)?;
+        store.setSettings("package", id, settings).await?;
     }
     Ok(())
 }

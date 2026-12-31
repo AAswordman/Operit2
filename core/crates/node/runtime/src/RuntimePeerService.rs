@@ -36,10 +36,10 @@ pub trait RuntimePeerService: Send + Sync {
     fn peerRoundTripTimes(&self) -> std::collections::BTreeMap<String, u64> { std::collections::BTreeMap::new() }
 
     /// Publishes live connection state through the connection owner before a routing snapshot is read.
-    fn publishConnectionState(&self) -> Result<(), CoreLinkError> { Ok(()) }
+    async fn publishConnectionState(&self) -> Result<(), CoreLinkError> { Ok(()) }
 
     /// Prevents automatic topology maintenance from undoing an explicit local edge removal.
-    fn blockAutomaticConnection(&self, _node: &str) -> Result<(), CoreLinkError> { Ok(()) }
+    async fn blockAutomaticConnection(&self, _node: &str) -> Result<(), CoreLinkError> { Ok(()) }
 
     /// Accepts a sync hop authenticated by pairing or by current Space connection authority.
     fn hasAuthenticatedSpacePeer(&self, node: &str) -> Result<bool, CoreLinkError> {
@@ -94,7 +94,7 @@ pub trait RuntimePeerService: Send + Sync {
     }
 
     /// Issues a short-lived QR invitation whose secret replaces manual code entry.
-    fn pairingInvitation(&self, _spaceId: &str) -> Result<(String, String), CoreLinkError> {
+    async fn pairingInvitation(&self, _spaceId: &str) -> Result<(String, String), CoreLinkError> {
         Err(CoreLinkError::new("PAIRING_QR_UNAVAILABLE", "This Host cannot issue pairing invitations"))
     }
 
@@ -238,5 +238,5 @@ pub trait RuntimePeerService: Send + Sync {
     /// 同步撤销这些设备的配对凭证（入站/出站授权与关联会话），不等待关闭在用渠道。
     /// 遗忘必须发生在成员状态变化的那一刻：延迟执行无法区分旧配对与重新配对产生的
     /// 新配对（记录里没有实例标识），会把重新入网时刚建立的边一起删掉。
-    fn forgetPairingRecords(&self, nodeIds: &[String]) -> Result<(), CoreLinkError>;
+    async fn forgetPairingRecords(&self, joinMutation: &tokio::sync::MutexGuard<'_, ()>, nodeIds: &[String]) -> Result<(), CoreLinkError>;
 }

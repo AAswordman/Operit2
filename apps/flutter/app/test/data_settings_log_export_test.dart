@@ -228,6 +228,14 @@ void main() {
       await tester.pumpAndSettle();
       expect(bridge.clears, 1);
       expect(find.text('400 MiB'), findsNothing);
+      await _reveal(tester, find.text(l.storageStagingClear));
+      await tester.tap(find.text(l.storageStagingClear));
+      await tester.pumpAndSettle();
+      expect(bridge.stagingClears, 0);
+      await tester.tap(find.widgetWithText(FilledButton, l.storageStagingClear));
+      await tester.pumpAndSettle();
+      expect(bridge.stagingClears, 1);
+      expect(bridge.clears, 1);
       await tester.ensureVisible(find.text(l.storageWorkspaces));
       await tester.tap(find.text(l.storageWorkspaces));
       await tester.pumpAndSettle();
@@ -540,6 +548,7 @@ class _StorageBridge extends _LogBridge {
   int limit = 512;
   int cache = 400;
   int clears = 0;
+  int stagingClears = 0;
 
   /// Models the result returned by each scan or confirmed mutation.
   @override
@@ -552,6 +561,8 @@ class _StorageBridge extends _LogBridge {
         await pendingScan;
       case 'setFileCacheLimit':
         limit = (request.args as Map)['limitMiB'] as int;
+      case 'clearExpiredStaging':
+        stagingClears++;
       case 'clearFileCache':
         clears++;
         cache = 0;

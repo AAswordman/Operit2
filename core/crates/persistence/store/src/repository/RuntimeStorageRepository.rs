@@ -122,7 +122,7 @@ impl RuntimeStorageRepository {
         writer.commit().map_err(|e| e.to_string())?;
         match ownership {
             RuntimeStorageOwnership::Space if operit_util::FileUtils::FileUtils::isPortableFilePath(&path) => {
-                runtimeFileSyncStore(self.storageHost.clone()).recordSnapshot(&path, None, false).map(|_| ())
+                runtimeFileSyncStore(self.storageHost.clone()).recordSnapshot(&path, None, false).await.map(|_| ())
             }
             _ => Ok(()),
         }

@@ -425,23 +425,25 @@ impl ToolRuntimeSupport for RuntimeToolSupport {
     #[allow(non_snake_case)]
     fn listModelSummaries(
         &self,
-    ) -> Result<Vec<operit_plugin_sdk::js_sdk::models::ModelsSummary>, String>
-    {
-        let manager = self.modelConfigManager();
-        let bindings = crate::data::preferences::FunctionalConfigManager::FunctionalConfigManager::forModelConfig(manager.clone())
-            .effectiveBindings().map_err(|error| error.to_string())?;
-        let summaries = manager
-            .getAllModelSummaries()
-            .map_err(|error| error.to_string())?;
-        let mut models: Vec<operit_plugin_sdk::js_sdk::models::ModelsSummary> =
-            serde_json::from_value(serde_json::to_value(summaries).map_err(|error| error.to_string())?)
+    ) -> futures_util::future::BoxFuture<'_, Result<Vec<operit_plugin_sdk::js_sdk::models::ModelsSummary>, String>
+   > {
+        Box::pin(async move {
+            let manager = self.modelConfigManager();
+            let bindings = crate::data::preferences::FunctionalConfigManager::FunctionalConfigManager::forModelConfig(manager.clone())
+                .effectiveBindings().await.map_err(|error| error.to_string())?;
+            let summaries = manager
+                .getAllModelSummaries().await
                 .map_err(|error| error.to_string())?;
-        for model in &mut models {
-            model.functions = Some(bindings.iter().filter(|(_, binding)| {
-                model.providerId == binding.providerId && model.modelId == binding.modelId
-            }).map(|(role, _)| (*role).to_owned()).collect());
-        }
-        Ok(models)
+            let mut models: Vec<operit_plugin_sdk::js_sdk::models::ModelsSummary> =
+                serde_json::from_value(serde_json::to_value(summaries).map_err(|error| error.to_string())?)
+                    .map_err(|error| error.to_string())?;
+            for model in &mut models {
+                model.functions = Some(bindings.iter().filter(|(_, binding)| {
+                    model.providerId == binding.providerId && model.modelId == binding.modelId
+                }).map(|(role, _)| (*role).to_owned()).collect());
+            }
+            Ok(models)
+        })
     }
 
     /// Synthesizes speech with the selected provider and waits for its audio.
@@ -532,30 +534,36 @@ impl ToolRuntimeSupport for RuntimeToolSupport {
     #[allow(non_snake_case)]
     fn listTtsConfigs(
         &self,
-    ) -> Result<Vec<operit_plugin_sdk::js_sdk::tts::TtsConfig>, String> {
-        let configs = self.ttsConfigManager()
-            .getAllTtsConfigs()?;
-        serde_json::from_value(serde_json::to_value(configs).map_err(|error| error.to_string())?)
-            .map_err(|error| error.to_string())
+    ) -> futures_util::future::BoxFuture<'_, Result<Vec<operit_plugin_sdk::js_sdk::tts::TtsConfig>, String>> {
+        Box::pin(async move {
+            let configs = self.ttsConfigManager()
+                .getAllTtsConfigs().await?;
+            serde_json::from_value(serde_json::to_value(configs).map_err(|error| error.to_string())?)
+                .map_err(|error| error.to_string())
+        })
     }
 
     /// Reads full named appearance records from the canonical ordinary preference ledger.
     #[allow(non_snake_case)]
-    fn listThemeConfigs(&self) -> Result<Vec<operit_plugin_sdk::js_sdk::theme::ThemeConfig>, String> {
-        let configs = self.runtimeThemeConfigManager()?.list().map_err(|error| error.to_string())?;
-        serde_json::from_value(serde_json::to_value(configs).map_err(|error| error.to_string())?)
-            .map_err(|error| error.to_string())
+    fn listThemeConfigs(&self) -> futures_util::future::BoxFuture<'_, Result<Vec<operit_plugin_sdk::js_sdk::theme::ThemeConfig>, String>> {
+        Box::pin(async move {
+            let configs = self.runtimeThemeConfigManager()?.list().await.map_err(|error| error.to_string())?;
+            serde_json::from_value(serde_json::to_value(configs).map_err(|error| error.to_string())?)
+                .map_err(|error| error.to_string())
+        })
     }
 
     /// Applies only an exact existing named theme using the canonical ordinary appearance transaction.
     #[allow(non_snake_case)]
-    fn applyThemeConfig(&self, id: String) -> Result<operit_plugin_sdk::js_sdk::theme::ThemeConfig, String> {
-        if id.trim().is_empty() || id.trim() != id {
-            return Err("Theme configuration ID must be exact nonblank text".to_string());
-        }
-        let config = self.runtimeThemeConfigManager()?.apply(id).map_err(|error| error.to_string())?;
-        serde_json::from_value(serde_json::to_value(config).map_err(|error| error.to_string())?)
-            .map_err(|error| error.to_string())
+    fn applyThemeConfig(&self, id: String) -> futures_util::future::BoxFuture<'_, Result<operit_plugin_sdk::js_sdk::theme::ThemeConfig, String>> {
+        Box::pin(async move {
+            if id.trim().is_empty() || id.trim() != id {
+                return Err("Theme configuration ID must be exact nonblank text".to_string());
+            }
+            let config = self.runtimeThemeConfigManager()?.apply(id).await.map_err(|error| error.to_string())?;
+            serde_json::from_value(serde_json::to_value(config).map_err(|error| error.to_string())?)
+                .map_err(|error| error.to_string())
+        })
     }
 
     /// Reads the current canonical speech ID without interpreting role references or plugin ownership.
@@ -566,11 +574,13 @@ impl ToolRuntimeSupport for RuntimeToolSupport {
 
     /// Validates the exact speech identity before calling the existing canonical persistence setter.
     #[allow(non_snake_case)]
-    fn setCurrentTtsConfigId(&self, id: String) -> Result<String, String> {
-        if id.trim().is_empty() || id.trim() != id {
-            return Err("TTS configuration ID must be exact nonblank text".to_string());
-        }
-        self.ttsConfigManager().setCurrentTtsConfigId(&id)
+    fn setCurrentTtsConfigId(&self, id: String) -> futures_util::future::BoxFuture<'_, Result<String, String>> {
+        Box::pin(async move {
+            if id.trim().is_empty() || id.trim() != id {
+                return Err("TTS configuration ID must be exact nonblank text".to_string());
+            }
+            self.ttsConfigManager().setCurrentTtsConfigId(&id).await
+        })
     }
 
     /// Reads each actual canonical tool-source registry after readiness, without heuristic name classification.
@@ -637,7 +647,7 @@ impl ToolRuntimeSupport for RuntimeToolSupport {
                     .clone()
                     .expect("Skill catalog requires the runtime storage host"),
             )
-            .getAvailableSkills()
+            .getAvailableSkills().await
             .into_iter()
             .map(|(name, skill)| CatalogToolSource {
                 displayName: name.clone(),
@@ -665,23 +675,29 @@ impl ToolRuntimeSupport for RuntimeToolSupport {
 
     /// Reads one stored environment variable.
     #[allow(non_snake_case)]
-    fn readEnvironmentVariable(&self, packageName: &str, key: &str) -> Result<Option<String>, String> {
-        self.envPreferences()
-            .getEnv(packageName, key)
+    fn readEnvironmentVariable<'a>(&'a self, packageName: &'a str, key: &'a str) -> futures_util::future::BoxFuture<'a, Result<Option<String>, String>> {
+        Box::pin(async move {
+            self.envPreferences()
+                .getEnv(packageName, key).await
+        })
     }
 
     /// Writes one stored environment variable.
     #[allow(non_snake_case)]
-    fn writeEnvironmentVariable(&self, packageName: &str, key: &str, value: &str) -> Result<(), String> {
-        self.envPreferences()
-            .setEnv(packageName, key, value)
+    fn writeEnvironmentVariable<'a>(&'a self, packageName: &'a str, key: &'a str, value: &'a str) -> futures_util::future::BoxFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            self.envPreferences()
+                .setEnv(packageName, key, value).await
+        })
     }
 
     /// Removes one stored environment variable.
     #[allow(non_snake_case)]
-    fn removeEnvironmentVariable(&self, packageName: &str, key: &str) -> Result<(), String> {
-        self.envPreferences()
-            .removeEnv(packageName, key)
+    fn removeEnvironmentVariable<'a>(&'a self, packageName: &'a str, key: &'a str) -> futures_util::future::BoxFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            self.envPreferences()
+                .removeEnv(packageName, key).await
+        })
     }
 
     /// Returns built-in and internal tool prompt categories.
@@ -746,16 +762,20 @@ impl ToolRuntimeSupport for RuntimeToolSupport {
 
     /// Returns whether a skill is visible to AI package activation.
     #[allow(non_snake_case)]
-    fn isSkillVisibleToAi(&self, skillName: &str) -> bool {
-        SkillVisibilityPreferences::withStorage(self.hostManager.runtimeStorageHost.clone().expect("Skill visibility requires runtime storage")).isSkillVisibleToAi(skillName)
+    fn isSkillVisibleToAi<'a>(&'a self, skillName: &'a str) -> futures_util::future::BoxFuture<'a, bool> {
+        Box::pin(async move {
+            SkillVisibilityPreferences::withStorage(self.hostManager.runtimeStorageHost.clone().expect("Skill visibility requires runtime storage")).isSkillVisibleToAi(skillName).await
+        })
     }
 
     /// Updates AI visibility for a skill package.
     #[allow(non_snake_case)]
-    fn setSkillVisibleToAi(&self, skillName: &str, visible: bool) -> Result<(), String> {
-        SkillVisibilityPreferences::withStorage(self.hostManager.runtimeStorageHost.clone().expect("Skill visibility requires runtime storage"))
-            .setSkillVisibleToAi(skillName, visible)
-            .map_err(|error| error.to_string())
+    fn setSkillVisibleToAi<'a>(&'a self, skillName: &'a str, visible: bool) -> futures_util::future::BoxFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            SkillVisibilityPreferences::withStorage(self.hostManager.runtimeStorageHost.clone().expect("Skill visibility requires runtime storage"))
+                .setSkillVisibleToAi(skillName, visible).await
+                .map_err(|error| error.to_string())
+        })
     }
 
     /// Generates an MCP description through the functional-model capability without a conversation profile.
@@ -802,26 +822,24 @@ impl ToolRuntimeSupport for RuntimeToolSupport {
 
     /// Starts parent-owned chat services.
     #[allow(non_snake_case)]
-    fn startChatServices(&self) -> Result<(), String> {
-        let mut holder = self
-            .chatRuntimeHolder
-            .try_lock()
-            .map_err(|_| "Chat runtime holder is busy".to_string())?;
-        holder.getCore(ChatRuntimeSlot::MAIN);
-        holder.getCore(ChatRuntimeSlot::FLOATING);
-        holder.observeStats();
-        Ok(())
+    fn startChatServices(&self) -> futures_util::future::BoxFuture<'_, Result<(), String>> {
+        Box::pin(async move {
+            let mut holder = operit_host_api::tracked_lock!("chatRuntimeHolder", self.chatRuntimeHolder);
+            holder.getCore(ChatRuntimeSlot::MAIN);
+            holder.getCore(ChatRuntimeSlot::FLOATING);
+            holder.observeStats();
+            Ok(())
+        })
     }
 
     /// Stops parent-owned chat services.
     #[allow(non_snake_case)]
-    fn stopChatServices(&self) -> Result<(), String> {
-        let mut holder = self
-            .chatRuntimeHolder
-            .try_lock()
-            .map_err(|_| "Chat runtime holder is busy".to_string())?;
-        holder.clearCores();
-        Ok(())
+    fn stopChatServices(&self) -> futures_util::future::BoxFuture<'_, Result<(), String>> {
+        Box::pin(async move {
+            let mut holder = operit_host_api::tracked_lock!("chatRuntimeHolder", self.chatRuntimeHolder);
+            holder.clearCores();
+            Ok(())
+        })
     }
 
     fn chatAgentStatus(&self, chatId: &str) -> Result<operit_plugin_sdk::js_sdk::results::AgentStatusResultData, String> {
@@ -921,97 +939,105 @@ impl ToolRuntimeSupport for RuntimeToolSupport {
     }
 
     /// Reads one owner's extension directly from the canonical record without acquiring a chat holder lock.
-    fn readChatExtension(
-        &self,
-        owner: &str,
-        target: &operit_plugin_sdk::js_sdk::chat::ChatExtensionTarget,
-    ) -> Result<Option<operit_plugin_sdk::js_sdk::core::JsonObject>, String> {
-        let target = canonicalExtensionTarget(target)?;
-        let value = self
-            .runtimeChatHistoryManager()?
-            .readPluginExtension(owner, &target)
-            .map_err(|error| error.to_string())?;
-        value
-            .map(|value| match value {
-                serde_json::Value::Object(fields) => Ok(fields.into_iter().collect()),
-                _ => Err("Stored chat extension must be a JSON object".to_string()),
-            })
-            .transpose()
+    fn readChatExtension<'a>(
+        &'a self,
+        owner: &'a str,
+        target: &'a operit_plugin_sdk::js_sdk::chat::ChatExtensionTarget,
+    ) -> futures_util::future::BoxFuture<'a, Result<Option<operit_plugin_sdk::js_sdk::core::JsonObject>, String>> {
+        Box::pin(async move {
+            let target = canonicalExtensionTarget(target)?;
+            let value = self
+                .runtimeChatHistoryManager()?
+                .readPluginExtension(owner, &target).await
+                .map_err(|error| error.to_string())?;
+            value
+                .map(|value| match value {
+                    serde_json::Value::Object(fields) => Ok(fields.into_iter().collect()),
+                    _ => Err("Stored chat extension must be a JSON object".to_string()),
+                })
+                .transpose()
+        })
     }
 
     /// Replaces only one owner namespace through the record transaction and its execution guard.
-    fn writeChatExtension(
-        &self,
-        owner: &str,
-        target: &operit_plugin_sdk::js_sdk::chat::ChatExtensionTarget,
+    fn writeChatExtension<'a>(
+        &'a self,
+        owner: &'a str,
+        target: &'a operit_plugin_sdk::js_sdk::chat::ChatExtensionTarget,
         value: operit_plugin_sdk::js_sdk::core::JsonObject,
-    ) -> Result<operit_plugin_sdk::js_sdk::core::JsonObject, String> {
-        let target = canonicalExtensionTarget(target)?;
-        let persistedValue = serde_json::Value::Object(
-            value
-                .iter()
-                .map(|(key, value)| (key.clone(), value.clone()))
-                .collect(),
-        );
-        self.runtimeChatHistoryManager()?
-            .writePluginExtension(owner, &target, persistedValue)
-            .map_err(|error| error.to_string())?;
-        Ok(value)
+    ) -> futures_util::future::BoxFuture<'a, Result<operit_plugin_sdk::js_sdk::core::JsonObject, String>> {
+        Box::pin(async move {
+            let target = canonicalExtensionTarget(target)?;
+            let persistedValue = serde_json::Value::Object(
+                value
+                    .iter()
+                    .map(|(key, value)| (key.clone(), value.clone()))
+                    .collect(),
+            );
+            self.runtimeChatHistoryManager()?
+                .writePluginExtension(owner, &target, persistedValue).await
+                .map_err(|error| error.to_string())?;
+            Ok(value)
+        })
     }
 
     /// Deletes only one owner namespace through the record transaction and its execution guard.
-    fn deleteChatExtension(
-        &self,
-        owner: &str,
-        target: &operit_plugin_sdk::js_sdk::chat::ChatExtensionTarget,
-    ) -> Result<bool, String> {
-        let target = canonicalExtensionTarget(target)?;
-        self.runtimeChatHistoryManager()?
-            .deletePluginExtension(owner, &target)
-            .map_err(|error| error.to_string())
+    fn deleteChatExtension<'a>(
+        &'a self,
+        owner: &'a str,
+        target: &'a operit_plugin_sdk::js_sdk::chat::ChatExtensionTarget,
+    ) -> futures_util::future::BoxFuture<'a, Result<bool, String>> {
+        Box::pin(async move {
+            let target = canonicalExtensionTarget(target)?;
+            self.runtimeChatHistoryManager()?
+                .deletePluginExtension(owner, &target).await
+                .map_err(|error| error.to_string())
+        })
     }
 
     /// Admits exactly one authenticated send and owns its generation, finalized receipt and cleanup.
-    fn openPluginChatMessage(
-        &self, owner: &str, request: operit_plugin_sdk::js_sdk::chat::ChatSendRequest, observeParts: bool,
-    ) -> Result<operit_plugin_sdk::js_sdk::JsAsyncIterable<operit_plugin_sdk::js_sdk::chat::ChatSendEvent>, String> {
-        use operit_plugin_sdk::js_sdk::chat::ChatSendRequest;
-        use crate::services::core::ChatSendStream::ChatSendObservation;
-        let chatId = match &request { ChatSendRequest::Submit { chatId, .. } | ChatSendRequest::Continue { chatId, .. } => chatId.clone() };
-        let (observation, iterator) = ChatSendObservation::create(chatId);
-        let admitted = self.chatTurnTransport
-            .admit(owner, request, self.runtimeChatHistoryManager()?, if observeParts { Some(observation.clone()) } else { None })?;
-        let executionId = admitted.handle.executionId.clone();
-        let owner = owner.to_string();
-        let taskOwner = owner.clone();
-        let holder = self.chatRuntimeHolder.clone();
-        let transport = self.chatTurnTransport.clone();
-        let schedule = operit_host_api::HostManager::defaultHostRuntimeTaskSchedulerHost()
-            .scheduleHostRuntimeAsyncTask("native-chat-send", Box::new(move || Box::pin(async move {
-                // Keep native lease cleanup armed even when finalization returns an actual error.
-                let _executionGuard = admitted.lease.requestGuard();
-                let result = runAdmittedChatTurn(holder.clone(), &admitted).await;
-                let captured = {
-                    let mut runtime = operit_host_api::tracked_lock!("chatRuntimeHolder", holder);
-                    runtime.getCore(admitted.slot.clone()).messageProcessingDelegate
-                        .nativeCommittedTurnReceipt(&admitted.handle.chatId, &admitted.handle.executionId)
-                };
-                let (result, captured) = match captured {
-                    Ok(captured) => (result, captured),
-                    Err(capture) => (Err(match result { Ok(_) => capture,
-                        Err(error) => format!("{error}; native commit receipt capture failed: {capture}") }), None),
-                };
-                let finalized = finalizeAdmittedChatSend(&taskOwner, holder, transport, &admitted, result, captured).await;
-                if let Err(error) = &finalized { operit_util::AppLogger::AppLogger::e("NativeChatSend", error); }
-                observation.finish(finalized);
-            })));
-        if let Err(error) = schedule {
-            let message = format!("Native chat send scheduling failed: {error}");
-            self.chatTurnTransport
-                .rejectScheduling(&owner, &executionId, message.clone())?;
-            return Err(message);
-        }
-        Ok(iterator)
+    fn openPluginChatMessage<'a>(
+        &'a self, owner: &'a str, request: operit_plugin_sdk::js_sdk::chat::ChatSendRequest, observeParts: bool,
+    ) -> futures_util::future::BoxFuture<'a, Result<operit_plugin_sdk::js_sdk::JsAsyncIterable<operit_plugin_sdk::js_sdk::chat::ChatSendEvent>, String>> {
+        Box::pin(async move {
+            use operit_plugin_sdk::js_sdk::chat::ChatSendRequest;
+            use crate::services::core::ChatSendStream::ChatSendObservation;
+            let chatId = match &request { ChatSendRequest::Submit { chatId, .. } | ChatSendRequest::Continue { chatId, .. } => chatId.clone() };
+            let (observation, iterator) = ChatSendObservation::create(chatId);
+            let admitted = self.chatTurnTransport
+                .admit(owner, request, self.runtimeChatHistoryManager()?, if observeParts { Some(observation.clone()) } else { None }).await?;
+            let executionId = admitted.handle.executionId.clone();
+            let owner = owner.to_string();
+            let taskOwner = owner.clone();
+            let holder = self.chatRuntimeHolder.clone();
+            let transport = self.chatTurnTransport.clone();
+            let schedule = operit_host_api::HostManager::defaultHostRuntimeTaskSchedulerHost()
+                .scheduleHostRuntimeAsyncTask("native-chat-send", Box::new(move || Box::pin(async move {
+                    // Keep native lease cleanup armed even when finalization returns an actual error.
+                    let _executionGuard = admitted.lease.requestGuard();
+                    let result = runAdmittedChatTurn(holder.clone(), &admitted).await;
+                    let captured = {
+                        let mut runtime = operit_host_api::tracked_lock!("chatRuntimeHolder", holder);
+                        runtime.getCore(admitted.slot.clone()).messageProcessingDelegate
+                            .nativeCommittedTurnReceipt(&admitted.handle.chatId, &admitted.handle.executionId)
+                    };
+                    let (result, captured) = match captured {
+                        Ok(captured) => (result, captured),
+                        Err(capture) => (Err(match result { Ok(_) => capture,
+                            Err(error) => format!("{error}; native commit receipt capture failed: {capture}") }), None),
+                    };
+                    let finalized = finalizeAdmittedChatSend(&taskOwner, holder, transport, &admitted, result, captured).await;
+                    if let Err(error) = &finalized { operit_util::AppLogger::AppLogger::e("NativeChatSend", error); }
+                    observation.finish(finalized);
+                })));
+            if let Err(error) = schedule {
+                let message = format!("Native chat send scheduling failed: {error}");
+                self.chatTurnTransport
+                    .rejectScheduling(&owner, &executionId, message.clone())?;
+                return Err(message);
+            }
+            Ok(iterator)
+        })
     }
 
     /// Captures exact ownership synchronously so queued cancellation cannot target a later execution.
@@ -1048,7 +1074,7 @@ impl ToolRuntimeSupport for RuntimeToolSupport {
                 CHAT_INPUT_SUBMIT_ACTION_BLOCK, CHAT_INPUT_SUBMIT_ACTION_CONSUME, CHAT_INPUT_SUBMIT_ACTION_ALLOW, CHAT_INPUT_SUBMIT_ACTION_REPLACE};
             use operit_plugin_sdk::js_sdk::results::{JsOptional, MessageSendOutcome, MessageSendResultData};
             let slot = runtimeChatSlotToRuntimeSlot(request.slot);
-            let (mut context, chatInputHandler) = {
+            let (operation, chatId, chatInputHandler) = {
                 let mut holder = operit_host_api::tracked_lock!("chatRuntimeHolder", self.chatRuntimeHolder);
                 let core = holder.getCore(slot.clone());
                 let chatId = match request.chatId.clone() {
@@ -1057,9 +1083,11 @@ impl ToolRuntimeSupport for RuntimeToolSupport {
                         .ok_or_else(|| "Chat send has no selected conversation".to_string())?,
                 };
                 let chatInputHandler = core.toolPkgHandlerForPluginHooks()?;
-                let context = core.prepareChatInputSubmit(chatId, request.message.clone(), request.attachments.clone(), request.replyToMessageTimestamp)?;
-                (context, chatInputHandler)
+                (core.captureOperation(), chatId, chatInputHandler)
             };
+            let mut context = operation.prepareChatInputSubmit(
+                chatId, request.message.clone(), request.attachments.clone(), request.replyToMessageTimestamp,
+            ).await?;
             context.source = "Tool".to_string();
             context.notifyReply = request.turnOptions.notifyReply != Some(false);
             request.chatId = Some(context.chatId.clone());
@@ -1089,11 +1117,16 @@ impl ToolRuntimeSupport for RuntimeToolSupport {
             // Only this native, successfully awaited dispatch may mark the submit as handled.
             request.turnOptions.chatInputSubmitRequestedHandled = true;
             request.turnOptions.chatInputSubmittedHandled = true;
+            let reply = match request.replyToMessageTimestamp {
+                Some(timestamp) => Some(operation.chatHistoryDelegate.chatHistoryManager
+                    .loadChatMessageVariant(&context.chatId, timestamp, 0)
+                    .await
+                    .map_err(|error| error.to_string())?),
+                None => None,
+            };
             let pending = {
                 let mut holder = operit_host_api::tracked_lock!("chatRuntimeHolder", self.chatRuntimeHolder);
                 let core = holder.getCore(slot.clone());
-                let reply = request.replyToMessageTimestamp.map(|timestamp| core.chatHistoryDelegate.chatHistoryManager
-                    .loadChatMessageVariant(&context.chatId, timestamp, 0).map_err(|error| error.to_string())).transpose()?;
                 core.startUserMessage(PromptFunctionType::CHAT, request.participantId,
                     Some(context.chatId), request.message, request.proxySenderName, None, None,
                     request.attachments, reply, request.turnOptions, None)
@@ -1135,7 +1168,7 @@ impl RuntimeToolSupport {
                 EnhancedAIService::new(bindings.toolHandler, bindings.providerRuntimeContext);
             let (modelConfig, mut modelParameters, aiService) = service
                 .multi_service_manager
-                .getServiceBundleForFunction(request.functionType.clone())
+                .getServiceBundleForFunction(request.functionType.clone()).await
                 .map_err(|error| error.to_string())?;
             if let Some(options) = &sampling {
                 options.approve(
@@ -1226,7 +1259,7 @@ impl RuntimeToolSupport {
                         reported.totalInputTokens.unwrap_or(0),
                         reported.billed_output_tokens().unwrap_or(0),
                         reported.cachedInputTokens.unwrap_or(0),
-                    ).map_err(|error| error.to_string())?;
+                    ).await.map_err(|error| error.to_string())?;
                 }
                 let totalDurationMs = (completedAtMs - startedAtMs).max(0);
                 let waitDurationMs = firstOutputAtMs
@@ -1272,7 +1305,7 @@ impl RuntimeToolSupport {
                             currency,
                             stream,
                         },
-                    )
+                    ).await
                     .map_err(|error| error.to_string())?;
             }
             Ok((modelConfig.modelId, output))
@@ -1293,12 +1326,23 @@ async fn finalizeAdmittedChatSend(
     )?;
     let (slot, notifyReply, receipt) = prepared;
     let publication = if matches!(&result, Ok(value) if matches!(value.outcome, MessageSendOutcome::Blocked { .. } | MessageSendOutcome::Consumed { .. })) {
-        Ok(())
+        Ok(None)
     } else {
-        let mut runtime = operit_host_api::tracked_lock!("chatRuntimeHolder", holder);
-        let publication = runtime.getCore(slot).finishNativeChatSequence(&receipt, notifyReply, matches!(admitted.work, AdmittedChatTurnWork::Submit { .. }));
-        runtime.observeStats();
+        let mut operation = {
+            let mut runtime = operit_host_api::tracked_lock!("chatRuntimeHolder", holder);
+            runtime.getCore(slot).captureOperation()
+        };
+        let publication = operation.finishNativeChatSequence(&receipt, notifyReply, matches!(admitted.work, AdmittedChatTurnWork::Submit { .. })).await;
+        operit_host_api::tracked_lock!("chatRuntimeHolder", holder).observeStats();
         publication
+    };
+    let publication = match publication {
+        Ok(Some(publish)) => {
+            publish.await;
+            Ok(())
+        }
+        Ok(None) => Ok(()),
+        Err(error) => Err(error),
     };
     let release = transport
         .completeFinish(owner, &admitted.handle.sequenceId);
@@ -1349,14 +1393,14 @@ async fn runAdmittedChatTurn(
                 filePath: attachment.filePath.clone(), nodeId: attachment.nodeId.as_value().cloned(), fileName: attachment.fileName.clone(),
                 mimeType: attachment.mimeType.clone(), fileSize: attachment.fileSize, content: attachment.content.clone(),
             }).collect::<Vec<_>>();
-            let (mut context, sequenceHandler) = {
+            let (mut operation, sequenceHandler) = {
                 let mut runtime = operit_host_api::tracked_lock!("chatRuntimeHolder", holder);
                 let core = runtime.getCore(admitted.slot.clone());
-                let sequenceHandler = core.toolPkgHandlerForPluginHooks()?;
-                let context = core.prepareChatInputSubmit(
-                    chatId.clone(), input.text.clone(), attachments.clone(), input.replyToMessageTimestamp.as_value().copied())?;
-                (context, sequenceHandler)
+                (core.captureOperation(), core.toolPkgHandlerForPluginHooks()?)
             };
+            let mut context = operation.prepareChatInputSubmit(
+                chatId.clone(), input.text.clone(), attachments.clone(), input.replyToMessageTimestamp.as_value().copied(),
+            ).await?;
             // The actual API origin is explicit; registered plugins decide their own recursive input policy.
             context.source = "Sequence".to_string();
             context.notifyReply = admitted.notifyReply;
@@ -1385,11 +1429,10 @@ async fn runAdmittedChatTurn(
             if admitted.isCancelled() { return Ok(cancelledBeforeNativeTurn(admitted)); }
             match turn {
                 ChatInitialTurn::RecordOnly => {
-                    let mut runtime = operit_host_api::tracked_lock!("chatRuntimeHolder", holder);
                     if admitted.isCancelled() { return Ok(cancelledBeforeNativeTurn(admitted)); }
-                    let result = runtime.getCore(admitted.slot.clone()).recordOnlySequenceInput(chatId, &text,
-                        &attachments, input.replyToMessageTimestamp.as_value().copied(), &admitted.lease);
-                    runtime.observeStats();
+                    let result = operation.recordOnlySequenceInput(chatId, &text,
+                        &attachments, input.replyToMessageTimestamp.as_value().copied(), &admitted.lease).await;
+                    operit_host_api::tracked_lock!("chatRuntimeHolder", holder).observeStats();
                     return result;
                 }
                 ChatInitialTurn::Execute { participantId, hideUserMessage, workParentChatId } => (participantId.clone(), text, attachments, input.replyToMessageTimestamp.as_value().copied(), None, *hideUserMessage == Some(true), workParentChatId.clone()),
@@ -1398,12 +1441,21 @@ async fn runAdmittedChatTurn(
         AdmittedChatTurnWork::Continue { userMessageTimestamp, participantId, .. } =>
             (Some(participantId.clone()), String::new(), Vec::new(), None, Some(ChatTurnContinuation { userMessageTimestamp: *userMessageTimestamp }), false, None),
     };
+    let reply = match replyTimestamp {
+        Some(timestamp) => {
+            let history = {
+                let mut runtime = operit_host_api::tracked_lock!("chatRuntimeHolder", holder);
+                if admitted.isCancelled() { return Ok(cancelledBeforeNativeTurn(admitted)); }
+                runtime.getCore(admitted.slot.clone()).chatHistoryDelegate.chatHistoryManager.clone()
+            };
+            Some(history.loadChatMessageVariant(chatId, timestamp, 0).await.map_err(|error| error.to_string())?)
+        }
+        None => None,
+    };
     let submission = {
         let mut runtime = operit_host_api::tracked_lock!("chatRuntimeHolder", holder);
         if admitted.isCancelled() { return Ok(cancelledBeforeNativeTurn(admitted)); }
         let core = runtime.getCore(admitted.slot.clone());
-        let reply = replyTimestamp.map(|timestamp| core.chatHistoryDelegate.chatHistoryManager
-            .loadChatMessageVariant(chatId, timestamp, 0).map_err(|error| error.to_string())).transpose()?;
         let options = ChatTurnOptions {
             continuation, nativeExecutionId: Some(admitted.handle.executionId.clone()), outputObserver: admitted.outputObserver.clone(), deferSequenceCompletion: true,
             deferSummary: matches!(admitted.work, AdmittedChatTurnWork::Continue { .. }),

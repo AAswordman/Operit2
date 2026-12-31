@@ -166,14 +166,18 @@ class ThemeClassicComposerTextEditor extends StatelessWidget {
         ),
         PositionedDirectional(
           top: 0,
+          bottom: 0,
           end: 4,
-          child: ThemeComposerIconTarget(
-            icon: inputExpanded ? Icons.fullscreen_exit : Icons.fullscreen,
-            color: scheme.onSurfaceVariant,
-            onTap: onToggleExpansion,
-            size: 18,
-            targetSize: 34,
-            tooltip: inputExpanded ? collapseTooltip : expandTooltip,
+          child: Center(
+            widthFactor: 1,
+            child: ThemeComposerIconTarget(
+              icon: inputExpanded ? Icons.fullscreen_exit : Icons.fullscreen,
+              color: scheme.onSurfaceVariant,
+              onTap: onToggleExpansion,
+              size: 18,
+              targetSize: 34,
+              tooltip: inputExpanded ? collapseTooltip : expandTooltip,
+            ),
           ),
         ),
       ],

@@ -2674,6 +2674,7 @@ version = "0.1.0"
 dependencies = [
  "fs2",
  "operit-host-contract",
+ "operit-host-native-scheduler",
  "rusqlite",
  "uuid",
  "windows-sys 0.59.0",
@@ -2688,6 +2689,7 @@ dependencies = [
  "operit-host-api",
  "operit-host-native-scheduler",
  "portable-pty",
+ "tokio",
  "uuid",
 ]
 

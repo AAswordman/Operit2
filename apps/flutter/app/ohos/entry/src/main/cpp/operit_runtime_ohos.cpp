@@ -7,16 +7,16 @@
 #include <cstring>
 #include <exception>
 #include <memory>
-#include <mutex>
 #include <string>
 #include <vector>
 
 namespace {
 
 using BridgeHandle = void*;
-using BridgeCreateOhos =
-    BridgeHandle (*)(const char*, const char*, const char*, const char*, const char*, const char*, void*);
-using BridgeCreateError = char* (*)();
+using BridgeCreateCompletion = void (*)(void*, BridgeHandle, char*);
+using BridgeSwitchCompletion = void (*)(void*, char*);
+using BridgeCreateOhos = void (*)(const char*, const char*, const char*, const char*, const char*,
+                                  const char*, void*, void*, BridgeCreateCompletion);
 using BridgeDestroy = void (*)(BridgeHandle);
 
 using BridgeFreeString = void (*)(char*);
@@ -24,7 +24,7 @@ using BridgeEmitRuntimeEvent = char* (*)(BridgeHandle, const char*);
 using BridgeRuntimeBootstrapRead = char* (*)(const char*);
 using BridgeRuntimeBootstrapWrite = char* (*)(const char*, const char*);
 using BridgeRetain = BridgeHandle (*)(BridgeHandle);
-using BridgeSwitchIdentity = char* (*)(BridgeHandle, const char*, const char*);
+using BridgeSwitchIdentity = void (*)(BridgeHandle, const char*, const char*, void*, BridgeSwitchCompletion);
 using BridgeRenderPdf = char* (*)(BridgeHandle, const char*);
 using BridgeDataRescue = char* (*)(const char*, const char*);
 
@@ -35,25 +35,19 @@ class OperitBridgeLibrary {
     // The module stays mapped for Dart FFI callbacks and native finalizers.
   }
 
-  /// Loads the Rust bridge library and resolves all exported symbols.
-  bool EnsureReady(std::string* error) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (library_ != nullptr) {
-      return true;
-    }
+  /// Loads the bridge once during module initialization and records any load error.
+  OperitBridgeLibrary() {
     library_ = dlopen("liboperit_flutter_bridge.so", RTLD_NOW | RTLD_LOCAL);
     if (library_ == nullptr) {
-      AssignError(error, dlerror());
-      return false;
+      load_error_ = dlerror();
+      return;
     }
     create_with_storage_roots_ =
-        Load<BridgeCreateOhos>(
-            "operit_flutter_bridge_create_ohos_with_bundle");
+        Load<BridgeCreateOhos>("operit_flutter_bridge_create_ohos_with_bundle_async");
     if (Load<char* (*)(BridgeHandle)>("operit_flutter_bridge_ffi_connect") == nullptr) {
-      AssignError(error, "operit flutter FFI connect export is missing");
-      return false;
+      load_error_ = "operit flutter FFI connect export is missing";
+      return;
     }
-    create_error_ = Load<BridgeCreateError>("operit_flutter_bridge_create_error");
     destroy_ = Load<BridgeDestroy>("operit_flutter_bridge_destroy");
     emit_runtime_event_ = Load<BridgeEmitRuntimeEvent>("operit_flutter_bridge_emit_runtime_event");
     runtime_bootstrap_read_ =
@@ -62,30 +56,28 @@ class OperitBridgeLibrary {
         Load<BridgeRuntimeBootstrapWrite>("operit_flutter_bridge_runtime_bootstrap_write");
 
     retain_ = Load<BridgeRetain>("operit_flutter_bridge_ohos_retain");
-    switch_identity_ = Load<BridgeSwitchIdentity>("operit_flutter_bridge_switch_identity");
+    switch_identity_ = Load<BridgeSwitchIdentity>("operit_flutter_bridge_switch_identity_async");
     render_pdf_ = Load<BridgeRenderPdf>("operit_flutter_bridge_ohos_render_pdf");
     free_string_ = Load<BridgeFreeString>("operit_flutter_bridge_free_string");
-    if (create_with_storage_roots_ == nullptr || create_error_ == nullptr ||
-        destroy_ == nullptr || free_string_ == nullptr || switch_identity_ == nullptr ||
-        emit_runtime_event_ == nullptr || runtime_bootstrap_read_ == nullptr ||
+    if (create_with_storage_roots_ == nullptr || destroy_ == nullptr || free_string_ == nullptr ||
+        switch_identity_ == nullptr || emit_runtime_event_ == nullptr || runtime_bootstrap_read_ == nullptr ||
         runtime_bootstrap_write_ == nullptr || retain_ == nullptr || render_pdf_ == nullptr) {
-      AssignError(error, "operit flutter bridge exports are incomplete");
-      return false;
+      load_error_ = "operit flutter bridge exports are incomplete";
     }
-    return true;
   }
 
-  /// Creates one Rust runtime bridge handle.
-  BridgeHandle Create(const std::string& runtime_root, const std::string& workspace_root,
-                      const std::string& system_language_code, const std::string& device_model,
-                      const std::string& bundle_name, const std::string& files_dir, NativeResourceManager* resources) {
-    return create_with_storage_roots_(runtime_root.c_str(), workspace_root.c_str(),
-                                      system_language_code.c_str(), device_model.c_str(),
-                                      bundle_name.c_str(), files_dir.c_str(), resources);
-  }
+  /// Returns the library initialization error, if any.
+  const std::string& LoadError() const { return load_error_; }
 
-  /// Returns the last Rust runtime bridge creation error.
-  std::string CreateError() { return TakeString(create_error_()); }
+  /// Starts one Rust runtime bridge and transfers ownership of its resource manager.
+  void Create(const std::string& runtime_root, const std::string& workspace_root,
+              const std::string& system_language_code, const std::string& device_model,
+              const std::string& bundle_name, const std::string& files_dir,
+              NativeResourceManager* resources, void* context, BridgeCreateCompletion complete) {
+    create_with_storage_roots_(runtime_root.c_str(), workspace_root.c_str(),
+                              system_language_code.c_str(), device_model.c_str(),
+                              bundle_name.c_str(), files_dir.c_str(), resources, context, complete);
+  }
 
   /// Destroys one Rust runtime bridge handle.
   void Destroy(BridgeHandle handle) { destroy_(handle); }
@@ -114,9 +106,13 @@ class OperitBridgeLibrary {
   BridgeHandle Retain(BridgeHandle handle) { return retain_(handle); }
 
   /// Admits identity-specific storage on the retained Core bridge.
-  std::string SwitchIdentity(BridgeHandle handle, const std::string& runtime, const std::string& workspace) {
-    return TakeString(switch_identity_(handle, runtime.c_str(), workspace.c_str()));
+  void SwitchIdentity(BridgeHandle handle, const std::string& runtime, const std::string& workspace,
+                      void* context, BridgeSwitchCompletion complete) {
+    switch_identity_(handle, runtime.c_str(), workspace.c_str(), context, complete);
   }
+
+  /// Releases an owned Rust response or error string.
+  void FreeString(char* raw) { free_string_(raw); }
 
   /// Renders a PDF through the OHOS runtime terminal host.
   std::string RenderPdf(BridgeHandle handle, const std::string& request) {
@@ -143,13 +139,6 @@ class OperitBridgeLibrary {
     return reinterpret_cast<T>(dlsym(library_, name));
   }
 
-  /// Assigns a C++ error string.
-  static void AssignError(std::string* error, const char* message) {
-    if (error != nullptr) {
-      *error = message == nullptr ? "" : message;
-    }
-  }
-
   /// Copies and frees one Rust-owned C string.
   std::string TakeString(char* raw) {
     if (raw == nullptr) {
@@ -160,10 +149,9 @@ class OperitBridgeLibrary {
     return value;
   }
 
-  std::mutex mutex_;
   void* library_ = nullptr;
+  std::string load_error_;
   BridgeCreateOhos create_with_storage_roots_ = nullptr;
-  BridgeCreateError create_error_ = nullptr;
   BridgeDestroy destroy_ = nullptr;
   BridgeEmitRuntimeEvent emit_runtime_event_ = nullptr;
   BridgeRuntimeBootstrapRead runtime_bootstrap_read_ = nullptr;
@@ -182,12 +170,10 @@ napi_value ThrowError(napi_env env, const std::string& message) {
   return nullptr;
 }
 
-/// Ensures the Rust bridge library is loaded for one native call.
+/// Propagates any bridge library initialization error to the native caller.
 bool EnsureBridgeReady(napi_env env) {
-  std::string error;
-  if (g_bridge_library.EnsureReady(&error)) {
-    return true;
-  }
+  const auto& error = g_bridge_library.LoadError();
+  if (error.empty()) return true;
   ThrowError(env, error);
   return false;
 }
@@ -304,7 +290,7 @@ napi_value ConnectCoreFfi(napi_env env, napi_callback_info info) {
   return StringValue(env, g_bridge_library.ConnectCoreFfi(handle));
 }
 
-enum class OwnerOperation { CreateRuntime, SwitchIdentity, DataRescue, RenderPdf };
+enum class OwnerOperation { DataRescue, RenderPdf };
 
 /// Admits only one immutable pair of roots for the storage profile across identity switches.
 class RuntimeRootsDomain {
@@ -343,46 +329,128 @@ class RuntimeRootsDomain {
 
 RuntimeRootsDomain g_runtime_roots;
 
-/// Owns blocking platform work and a retained runtime reference until completion.
+/// Rejects a promise with an owner operation error on the ArkUI thread.
+void RejectOwnerPromise(napi_env env, napi_deferred deferred, const char* message) {
+  napi_value text = nullptr;
+  napi_value error = nullptr;
+  napi_create_string_utf8(env, message, NAPI_AUTO_LENGTH, &text);
+  napi_create_error(env, nullptr, text, &error);
+  napi_reject_deferred(env, deferred, error);
+}
+
+/// Owns the deferred result and bridge references through async completion.
+struct BridgePromise {
+  napi_deferred deferred = nullptr;
+  napi_threadsafe_function completion = nullptr;
+  BridgeHandle retained_handle = nullptr;
+  BridgeHandle created_handle = nullptr;
+  char* result = nullptr;
+  bool creating = false;
+  bool settled = false;
+
+  /// Releases any Rust-owned values left after settlement or environment teardown.
+  ~BridgePromise() {
+    if (result != nullptr) g_bridge_library.FreeString(result);
+    if (created_handle != nullptr) g_bridge_library.Destroy(created_handle);
+    if (retained_handle != nullptr) g_bridge_library.Destroy(retained_handle);
+  }
+};
+
+/// Releases the N-API reference and reports a completion dispatch failure in a live VM.
+void FinalizeBridgePromise(napi_env env, void* data, void*) {
+  std::unique_ptr<std::shared_ptr<BridgePromise>> owner(static_cast<std::shared_ptr<BridgePromise>*>(data));
+  const auto& call = **owner;
+  if (env != nullptr && !call.settled) {
+    napi_handle_scope scope = nullptr;
+    if (napi_open_handle_scope(env, &scope) == napi_ok) {
+      RejectOwnerPromise(env, call.deferred, "Cannot deliver native bridge completion");
+      napi_close_handle_scope(env, scope);
+    }
+  }
+}
+
+/// Settles the promise on the ArkUI thread and transfers a successfully created handle.
+void DeliverBridgeCompletion(napi_env env, napi_value, void* context, void*) {
+  if (env == nullptr) return;
+  auto& call = *static_cast<BridgePromise*>(context);
+  if (call.creating && call.result != nullptr) {
+    RejectOwnerPromise(env, call.deferred, call.result);
+    call.settled = true;
+    return;
+  }
+  napi_value value = nullptr;
+  napi_status status = napi_invalid_arg;
+  if (call.creating && call.created_handle != nullptr) {
+    status = napi_create_bigint_uint64(env, reinterpret_cast<uint64_t>(call.created_handle), &value);
+  } else if (!call.creating && call.result != nullptr) {
+    status = napi_create_string_utf8(env, call.result, NAPI_AUTO_LENGTH, &value);
+  }
+  if (status == napi_ok && napi_resolve_deferred(env, call.deferred, value) == napi_ok) {
+    call.created_handle = nullptr;
+  } else {
+    RejectOwnerPromise(env, call.deferred, "Invalid native bridge completion");
+  }
+  call.settled = true;
+}
+
+/// Creates the one-shot callback before Rust can complete inline or on a scheduler thread.
+bool InitBridgePromise(napi_env env, const std::shared_ptr<BridgePromise>& call, napi_value* promise) {
+  if (napi_create_promise(env, &call->deferred, promise) != napi_ok) {
+    ThrowError(env, "Cannot create native bridge promise");
+    return false;
+  }
+  auto owner = std::make_unique<std::shared_ptr<BridgePromise>>(call);
+  if (napi_create_threadsafe_function(env, nullptr, nullptr, StringValue(env, "operit-bridge-completion"),
+                                      0, 1, owner.get(), FinalizeBridgePromise, call.get(),
+                                      DeliverBridgeCompletion, &call->completion) != napi_ok) {
+    RejectOwnerPromise(env, call->deferred, "Cannot create native bridge completion callback");
+    return false;
+  }
+  owner.release();
+  return true;
+}
+
+/// Transfers Rust completion to ArkUI without waiting for the VM to process it.
+void QueueBridgeCompletion(void* context, BridgeHandle handle, char* result) {
+  std::unique_ptr<std::shared_ptr<BridgePromise>> owner(static_cast<std::shared_ptr<BridgePromise>*>(context));
+  auto& call = **owner;
+  call.created_handle = handle;
+  call.result = result;
+  const auto completion = call.completion;
+  const auto status = napi_call_threadsafe_function(completion, nullptr, napi_tsfn_nonblocking);
+  if (status != napi_closing) napi_release_threadsafe_function(completion, napi_tsfn_release);
+}
+
+/// Receives startup success or a Rust-owned error.
+void CompleteBridgeCreate(void* context, BridgeHandle handle, char* error) {
+  QueueBridgeCompletion(context, handle, error);
+}
+
+/// Receives the existing identity switch JSON response.
+void CompleteBridgeSwitch(void* context, char* response) {
+  QueueBridgeCompletion(context, nullptr, response);
+}
+
+/// Owns blocking file and document work and a retained runtime reference until completion.
 struct OwnerWork {
   napi_async_work work = nullptr;
   napi_deferred deferred = nullptr;
   OwnerOperation operation;
   BridgeHandle handle = nullptr;
   std::string root;
-  std::string workspace_root;
-  std::string system_language_code;
-  std::string device_model;
-  std::string bundle_name;
-  std::string files_dir;
   std::string request;
   std::string response;
   std::string error;
-  std::unique_ptr<NativeResourceManager, decltype(&OH_ResourceManager_ReleaseNativeResourceManager)>
-      resources{nullptr, OH_ResourceManager_ReleaseNativeResourceManager};
 
-  /// Releases an owned runtime reference unless creation transferred it to the caller.
+  /// Releases the retained runtime reference when document work finishes.
   ~OwnerWork() { if (handle != nullptr) g_bridge_library.Destroy(handle); }
 };
 
-/// Executes runtime creation, storage, and document work outside the ArkUI event loop.
+/// Executes maintenance and document work outside the ArkUI event loop.
 void ExecuteOwnerWork(napi_env, void* data) {
   auto* work = static_cast<OwnerWork*>(data);
   try {
     switch (work->operation) {
-      case OwnerOperation::CreateRuntime:
-        if (!g_runtime_roots.Admit(work->root, work->workspace_root)) {
-          work->error = "Runtime and workspace roots cannot change after native creation starts; restart the application to select different roots";
-          break;
-        }
-        work->handle = g_bridge_library.Create(work->root, work->workspace_root,
-                                               work->system_language_code, work->device_model,
-                                               work->bundle_name, work->files_dir, work->resources.release());
-        if (work->handle == nullptr) work->error = g_bridge_library.CreateError();
-        break;
-      case OwnerOperation::SwitchIdentity:
-        work->response = g_bridge_library.SwitchIdentity(work->handle, work->root, work->workspace_root);
-        break;
       case OwnerOperation::DataRescue:
         work->response = g_bridge_library.DataRescue(work->root, work->request);
         break;
@@ -398,17 +466,10 @@ void ExecuteOwnerWork(napi_env, void* data) {
 void CompleteOwnerWork(napi_env env, napi_status status, void* data) {
   std::unique_ptr<OwnerWork> work(static_cast<OwnerWork*>(data));
   if (status == napi_ok && work->error.empty()) {
-    if (work->operation == OwnerOperation::CreateRuntime) {
-      napi_value handle = nullptr;
-      napi_create_bigint_uint64(env, reinterpret_cast<uint64_t>(work->handle), &handle);
-      if (napi_resolve_deferred(env, work->deferred, handle) == napi_ok) work->handle = nullptr;
-    } else {
-      napi_resolve_deferred(env, work->deferred, StringValue(env, work->response));
-    }
+    napi_resolve_deferred(env, work->deferred, StringValue(env, work->response));
   } else {
-    napi_value error = nullptr;
-    napi_create_error(env, nullptr, StringValue(env, status == napi_ok ? work->error : "Native owner work was cancelled"), &error);
-    napi_reject_deferred(env, work->deferred, error);
+    RejectOwnerPromise(env, work->deferred,
+                       status == napi_ok ? work->error.c_str() : "Native owner work was cancelled");
   }
   napi_delete_async_work(env, work->work);
 }
@@ -426,37 +487,54 @@ napi_value QueueOwnerWork(napi_env env, std::unique_ptr<OwnerWork> work) {
   return promise;
 }
 
-/// Creates the runtime on a native worker with immutable owner metadata.
+/// Starts asynchronous runtime creation with immutable owner metadata.
 napi_value Create(napi_env env, napi_callback_info info) {
   if (!EnsureBridgeReady(env)) return nullptr;
   auto args = CallbackArgs(env, info, 7);
   if (args.size() != 7) return ThrowError(env, "create expects storage roots, owner metadata, files directory, and resource manager");
-  auto work = std::make_unique<OwnerWork>();
-  work->resources.reset(OH_ResourceManager_InitNativeResourceManager(env, args[6]));
-  if (work->resources == nullptr) return ThrowError(env, "Cannot retain application resource manager");
-  work->operation = OwnerOperation::CreateRuntime;
-  work->root = ReadString(env, args[0]);
-  work->workspace_root = ReadString(env, args[1]);
-  work->system_language_code = ReadString(env, args[2]);
-  work->device_model = ReadString(env, args[3]);
-  work->bundle_name = ReadString(env, args[4]);
-  work->files_dir = ReadString(env, args[5]);
-  return QueueOwnerWork(env, std::move(work));
+  std::unique_ptr<NativeResourceManager, decltype(&OH_ResourceManager_ReleaseNativeResourceManager)> resources(
+      OH_ResourceManager_InitNativeResourceManager(env, args[6]), OH_ResourceManager_ReleaseNativeResourceManager);
+  if (resources == nullptr) return ThrowError(env, "Cannot retain application resource manager");
+  const auto runtime_root = ReadString(env, args[0]);
+  const auto workspace_root = ReadString(env, args[1]);
+  const auto system_language_code = ReadString(env, args[2]);
+  const auto device_model = ReadString(env, args[3]);
+  const auto bundle_name = ReadString(env, args[4]);
+  const auto files_dir = ReadString(env, args[5]);
+  const auto call = std::make_shared<BridgePromise>();
+  call->creating = true;
+  napi_value promise = nullptr;
+  if (!InitBridgePromise(env, call, &promise)) return promise;
+  if (!g_runtime_roots.Admit(runtime_root, workspace_root)) {
+    RejectOwnerPromise(env, call->deferred,
+                       "Runtime and workspace roots cannot change after native creation starts; restart the application to select different roots");
+    call->settled = true;
+    napi_release_threadsafe_function(call->completion, napi_tsfn_release);
+    return promise;
+  }
+  auto context = std::make_unique<std::shared_ptr<BridgePromise>>(call);
+  g_bridge_library.Create(runtime_root, workspace_root, system_language_code, device_model,
+                          bundle_name, files_dir, resources.release(), context.release(), CompleteBridgeCreate);
+  return promise;
 }
 
-/// Keeps the native owner alive until the identity selection completes.
+/// Keeps the native owner alive until asynchronous identity selection completes.
 napi_value SwitchIdentity(napi_env env, napi_callback_info info) {
   if (!EnsureBridgeReady(env)) return nullptr;
   auto args = CallbackArgs(env, info, 3);
   if (args.size() != 3) return ThrowError(env, "switchRuntimeIdentity expects a handle and two roots");
   BridgeHandle handle = ReadHandle(env, args[0]);
   if (handle == nullptr) return nullptr;
-  auto work = std::make_unique<OwnerWork>();
-  work->operation = OwnerOperation::SwitchIdentity;
-  work->handle = g_bridge_library.Retain(handle);
-  work->root = ReadString(env, args[1]);
-  work->workspace_root = ReadString(env, args[2]);
-  return QueueOwnerWork(env, std::move(work));
+  const auto runtime_root = ReadString(env, args[1]);
+  const auto workspace_root = ReadString(env, args[2]);
+  const auto call = std::make_shared<BridgePromise>();
+  napi_value promise = nullptr;
+  if (!InitBridgePromise(env, call, &promise)) return promise;
+  call->retained_handle = g_bridge_library.Retain(handle);
+  auto context = std::make_unique<std::shared_ptr<BridgePromise>>(call);
+  g_bridge_library.SwitchIdentity(call->retained_handle, runtime_root, workspace_root,
+                                  context.release(), CompleteBridgeSwitch);
+  return promise;
 }
 
 /// Dispatches blocking maintenance without starting Core.

@@ -174,7 +174,7 @@ impl GitHubOAuthBrokerService {
                 &result.token_type,
                 Some(&user_info),
                 Some(&result.scope),
-            )
+            ).await
             .map_err(|error| error.to_string())?;
         Ok(GitHubOAuthBrokerLoginResult {
             githubId: user_info.id,

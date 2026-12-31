@@ -115,10 +115,7 @@ async fn key_pool_affinity_and_failover_cover_all_authentication_protocols() {
         };
         assert_eq!(keys(&host, &auth), expected);
         assert_eq!(
-            state
-                .lock()
-                .unwrap()
-                .0
+            state.lock().await.0
                 .apiKeyPool
                 .iter()
                 .map(|key| key.errorCount)
@@ -152,7 +149,7 @@ async fn key_pool_parameter_error_drop_and_stream_disconnect_have_distinct_outco
             "Bearer key-1"
         ]
     );
-    assert_eq!(state.lock().unwrap().0.apiKeyPool[0].errorCount, 1);
+    assert_eq!(state.lock().await.0.apiKeyPool[0].errorCount, 1);
 }
 
 /// Stops after exhausting distinct credentials and retains the last upstream error response.
@@ -218,6 +215,6 @@ async fn key_pool_discovery_switches_after_transport_and_quota_failures() {
             "Bearer key-2",
         ]
     );
-    assert_eq!(state.lock().unwrap().0.apiKeyPool[0].errorCount, 1);
-    assert_eq!(state.lock().unwrap().0.apiKeyPool[1].errorCount, 1);
+    assert_eq!(state.lock().await.0.apiKeyPool[0].errorCount, 1);
+    assert_eq!(state.lock().await.0.apiKeyPool[1].errorCount, 1);
 }

@@ -101,7 +101,7 @@ impl ExtensionStore {
 
     /// Copies pre-scope installations into the local scope once, preserving the original data
     /// and never overwriting installations already created with explicit scope selection.
-    pub fn migrateLegacyLayout(&self) -> Result<(), String> {
+    pub async fn migrateLegacyLayout(&self) -> Result<(), String> {
         let marker = "runtime/extensions/device/legacy-layout-v1.complete";
         if self.storage.exists(marker).map_err(|e| e.to_string())? {
             return Ok(());
@@ -135,7 +135,7 @@ impl ExtensionStore {
                         id,
                         "",
                         serde_json::json!({"server": server, "metadata": metadata}),
-                    )?;
+                    ).await?;
                 }
             }
         }
@@ -175,7 +175,7 @@ impl ExtensionStore {
     }
 
     /// Imports legacy visibility and package state through their declared storage schemas.
-    fn initialSettings(&self, kind: &str, id: &str, mut settings: Value) -> Result<Value, String> {
+    async fn initialSettings(&self, kind: &str, id: &str, mut settings: Value) -> Result<Value, String> {
         use operit_util::RuntimeStorageLayout::{
             PACKAGE_MANAGER_PREFERENCES_PATH, SKILL_VISIBILITY_PREFERENCES_PATH,
         };
@@ -214,7 +214,7 @@ impl ExtensionStore {
         } else {
             store
         };
-        let prefs = store.data().map_err(|e| e.to_string())?;
+        let prefs = store.data().await.map_err(|e| e.to_string())?;
         if kind == "skill" {
             let hash = format!("{:x}", Sha256::digest(id.trim().as_bytes()));
             let legacy: String = id
@@ -285,7 +285,7 @@ impl ExtensionStore {
     }
 
     /// Lists every independently stored record, keeping conflicting identities visible to callers.
-    pub fn records(&self, kind: &str) -> Result<Vec<ExtensionRecord>, String> {
+    pub async fn records(&self, kind: &str) -> Result<Vec<ExtensionRecord>, String> {
         Self::root(kind, "device")?;
         let mut records = Vec::new();
         for scope in EXTENSION_LOAD_SCOPES {
@@ -301,18 +301,18 @@ impl ExtensionStore {
                 if entry.isDirectory {
                     return Err("An extension record cannot be a directory".to_string());
                 }
-                records.push(self.readRecord(&entry.path)?);
+                records.push(self.readRecord(&entry.path).await?);
             }
         }
         Ok(records)
     }
 
     /// Selects one installation per identity without deleting or merging local data.
-    pub fn selection(&self, kind: &str) -> Result<ExtensionSelection, String> {
+    pub async fn selection(&self, kind: &str) -> Result<ExtensionSelection, String> {
         let mut selected = std::collections::BTreeSet::new();
         let mut records = Vec::new();
         let mut shadowed = Vec::new();
-        for record in self.records(kind)? {
+        for record in self.records(kind).await? {
             if selected.insert(record.id.clone()) {
                 records.push(record);
             } else {
@@ -323,15 +323,15 @@ impl ExtensionStore {
     }
 
     /// Returns the same effective owners used by direct identity lookups.
-    pub fn activeRecords(&self, kind: &str) -> Result<Vec<ExtensionRecord>, String> {
-        Ok(self.selection(kind)?.records)
+    pub async fn activeRecords(&self, kind: &str) -> Result<Vec<ExtensionRecord>, String> {
+        Ok(self.selection(kind).await?.records)
     }
 
     /// Repairs legacy imports registered against a temporary directory that no longer exists.
     /// Keeps copied skill content and its settings; removes only orphaned local metadata.
-    pub fn recoverFailedSkillImports(&self) -> Result<(), String> {
+    pub async fn recoverFailedSkillImports(&self) -> Result<(), String> {
         let root = Self::root("skill", "device")?;
-        for mut record in self.records("skill")? {
+        for mut record in self.records("skill").await? {
             if record.scope != "device"
                 || !record
                     .sourceName
@@ -354,9 +354,9 @@ impl ExtensionStore {
                     .map_err(|e| e.to_string())?
             {
                 record.sourceName = record.id.clone();
-                self.write(&record)?;
+                self.write(&record).await?;
             } else {
-                self.removeRecordMetadata(&record)?;
+                self.removeRecordMetadata(&record).await?;
             }
             notifyCatalogChanged();
         }
@@ -364,7 +364,7 @@ impl ExtensionStore {
     }
 
     /// Reads and upgrades one descriptor through the same validation used by full scans.
-    fn readRecord(&self, path: &str) -> Result<ExtensionRecord, String> {
+    async fn readRecord(&self, path: &str) -> Result<ExtensionRecord, String> {
         let mut record: ExtensionRecord = serde_json::from_slice(
             &self.storage.readBytes(path).map_err(|e| e.to_string())?,
         ).map_err(|e| e.to_string())?;
@@ -378,7 +378,7 @@ impl ExtensionStore {
         }
         let legacy = record.schemaVersion == 0;
         if legacy {
-            if let Some(settings) = self.legacySettingsStore(&record)?.data().map_err(|e| e.to_string())?
+            if let Some(settings) = self.legacySettingsStore(&record)?.data().await.map_err(|e| e.to_string())?
                 .get(&stringPreferencesKey("settings")) {
                 if record.kind == "package" {
                     // Source ownership belongs to the descriptor, never to the old settings copy.
@@ -394,31 +394,31 @@ impl ExtensionStore {
             record.schemaVersion = 1;
         }
         if !record.files.is_empty() {
-            self.upgradeLegacyBundle(&mut record)?;
+            self.upgradeLegacyBundle(&mut record).await?;
         } else if legacy {
-            self.write(&record)?;
+            self.write(&record).await?;
         }
         self.validate(&record)?;
         Ok(record)
     }
 
     /// Checks only the two canonical paths for an identity, independent of catalog size.
-    fn recordsForId(&self, kind: &str, id: &str) -> Result<Vec<ExtensionRecord>, String> {
+    async fn recordsForId(&self, kind: &str, id: &str) -> Result<Vec<ExtensionRecord>, String> {
         let mut records = Vec::new();
         for scope in EXTENSION_LOAD_SCOPES {
             let path = recordPath(kind, id, scope)?;
             if self.storage.exists(&path).map_err(|e| e.to_string())? {
-                records.push(self.readRecord(&path)?);
+                records.push(self.readRecord(&path).await?);
             }
         }
         Ok(records)
     }
 
     /// Resolves a package or subpackage owner from persisted membership without runtime locks.
-    pub fn packageOwner(&self, packageName: &str) -> Result<ExtensionRecord, String> {
+    pub async fn packageOwner(&self, packageName: &str) -> Result<ExtensionRecord, String> {
         let name = packageName.trim();
         let mut owner = None;
-        for record in self.activeRecords("package")? {
+        for record in self.activeRecords("package").await? {
             let members: Vec<String> = serde_json::from_value(record.settings["members"].clone())
                 .map_err(|error| format!("Invalid package members: {error}"))?;
             if record.id == name || members.iter().any(|member| member == name) {
@@ -432,28 +432,28 @@ impl ExtensionStore {
     }
 
     /// Reads the effective owner, with space taking precedence over a local duplicate.
-    pub fn record(&self, kind: &str, id: &str) -> Result<ExtensionRecord, String> {
-        self.recordsForId(kind, id)?.into_iter().next()
+    pub async fn record(&self, kind: &str, id: &str) -> Result<ExtensionRecord, String> {
+        self.recordsForId(kind, id).await?.into_iter().next()
             .ok_or_else(|| format!("Extension is not registered: {kind}:{id}"))
     }
 
     /// Registers newly imported device content or a built-in resource with an explicit initial state.
-    pub fn registerDevice(
+    pub async fn registerDevice(
         &self,
         kind: &str,
         id: &str,
         sourceName: &str,
         settings: Value,
     ) -> Result<(), String> {
-        self.registerInScope(kind, id, sourceName, settings, "device")
+        self.registerInScope(kind, id, sourceName, settings, "device").await
     }
 
     /// Registers an installation in its explicitly selected ownership scope.
-    pub fn registerInScope(
+    pub async fn registerInScope(
         &self, kind: &str, id: &str, sourceName: &str, settings: Value, scope: &str,
     ) -> Result<(), String> {
         validateScope(scope)?;
-        let matching = self.recordsForId(kind, id)?;
+        let matching = self.recordsForId(kind, id).await?;
         if matching.len() > 1 {
             return Err(format!("Extension ownership conflict: {kind}:{id}"));
         }
@@ -467,22 +467,22 @@ impl ExtensionStore {
             id: id.to_string(),
             scope: scope.to_string(),
             sourceName: sourceName.to_string(),
-            settings: self.initialSettings(kind, id, settings)?,
+            settings: self.initialSettings(kind, id, settings).await?,
             files: BTreeMap::new(),
         };
         self.validate(&record)?;
         if kind == "package" && scope == "space" && record.settings["builtin"] == true {
             let path = recordPath(kind, id, scope)?;
             let bytes = serde_json::to_vec(&record).map_err(|e| e.to_string())?;
-            RuntimeFileSyncStore::new(self.storage.clone(), RUNTIME_SYNC_DIR_PATH).initializeOrdinaryBytes(&path, &bytes)
+            RuntimeFileSyncStore::new(self.storage.clone(), RUNTIME_SYNC_DIR_PATH).initializeOrdinaryBytes(&path, &bytes).await
         } else {
-            self.write(&record)
+            self.write(&record).await
         }
     }
 
     /// Selects bundled code from its effective owner while preserving shadowed installations.
-    pub fn acceptsBuiltinPackage(&self, id: &str) -> Result<bool, String> {
-        let owner = match self.recordsForId("package", id)?.into_iter().next() {
+    pub async fn acceptsBuiltinPackage(&self, id: &str) -> Result<bool, String> {
+        let owner = match self.recordsForId("package", id).await?.into_iter().next() {
             Some(record) => record,
             None => {
                 let local = recordPath("package", id, "device")?.replace("/records/", "/uninstalled/");
@@ -490,14 +490,14 @@ impl ExtensionStore {
                     return Ok(false);
                 }
                 let path = recordPath("package", id, "space")?;
-                return Ok(!RuntimeFileSyncStore::new(self.storage.clone(), RUNTIME_SYNC_DIR_PATH).hasSnapshot(&path)?);
+                return Ok(!RuntimeFileSyncStore::new(self.storage.clone(), RUNTIME_SYNC_DIR_PATH).hasSnapshot(&path).await?);
             }
         };
         Ok(owner.sourceName.is_empty() && owner.settings["builtin"] == true)
     }
 
     /// Publishes an explicitly reinstalled bundled source while retaining its scope and settings.
-    pub fn installBundledPackageSource(
+    pub async fn installBundledPackageSource(
         &self,
         id: &str,
         sourceName: &str,
@@ -505,7 +505,7 @@ impl ExtensionStore {
         scope: &str,
     ) -> Result<(), String> {
         validateSegment(sourceName)?;
-        let mut record = self.record("package", id)?;
+        let mut record = self.record("package", id).await?;
         if record.scope != scope {
             return Err(format!("Extension scope conflicts with installation: package:{id}"));
         }
@@ -521,17 +521,17 @@ impl ExtensionStore {
         record.settings["builtin"] = Value::Bool(false);
         record.settings["members"] =
             serde_json::to_value(members).map_err(|error| error.to_string())?;
-        self.publishPackageSource(&record, &previousSource)
+        self.publishPackageSource(&record, &previousSource).await
     }
 
     /// Installs a custom implementation under the built-in identity while retaining its settings.
-    pub fn customizePackage(
+    pub async fn customizePackage(
         &self,
         id: &str,
         sourceName: &str,
         members: Vec<String>,
     ) -> Result<(), String> {
-        let mut record = self.record("package", id)?;
+        let mut record = self.record("package", id).await?;
         let previousSource = record.sourceName.clone();
         if record.settings["builtin"] == true {
             record.settings["builtinMembers"] = record.settings["members"].clone();
@@ -543,12 +543,12 @@ impl ExtensionStore {
         record.settings["customized"] = Value::Bool(true);
         record.settings["members"] =
             serde_json::to_value(members).map_err(|error| error.to_string())?;
-        self.publishPackageSource(&record, &previousSource)
+        self.publishPackageSource(&record, &previousSource).await
     }
 
     /// Removes only custom code and restores the built-in installation with its existing data.
-    pub fn removePackageCustomization(&self, id: &str) -> Result<(), String> {
-        let mut record = self.record("package", id)?;
+    pub async fn removePackageCustomization(&self, id: &str) -> Result<(), String> {
+        let mut record = self.record("package", id).await?;
         if record.settings["customized"] != true {
             return Err(format!("Package is not customized: {id}"));
         }
@@ -561,11 +561,11 @@ impl ExtensionStore {
         record.settings["customized"] = Value::Bool(false);
         record.settings["members"] =
             serde_json::to_value(members).map_err(|error| error.to_string())?;
-        self.publishPackageSource(&record, &previousSource)
+        self.publishPackageSource(&record, &previousSource).await
     }
 
     /// Publishes a source change and retires its previous archive without touching configuration roots.
-    fn publishPackageSource(
+    async fn publishPackageSource(
         &self,
         record: &ExtensionRecord,
         previousSource: &str,
@@ -579,9 +579,9 @@ impl ExtensionStore {
                 .readBytes(&path)
                 .map_err(|error| error.to_string())?;
             RuntimeFileSyncStore::new(self.storage.clone(), RUNTIME_SYNC_DIR_PATH)
-                .recordSnapshot(&path, Some(&bytes), false)?;
+                .recordSnapshot(&path, Some(&bytes), false).await?;
         }
-        self.write(record)?;
+        self.write(record).await?;
         if !previousSource.is_empty() && previousSource != record.sourceName {
             let path = format!("{root}/{previousSource}");
             match record.scope.as_str() {
@@ -590,7 +590,7 @@ impl ExtensionStore {
                     .delete(&path, false)
                     .map_err(|error| error.to_string())?,
                 "space" => RuntimeFileSyncStore::new(self.storage.clone(), RUNTIME_SYNC_DIR_PATH)
-                    .deleteOrdinary(&path)?,
+                    .deleteOrdinary(&path).await?,
                 _ => return Err("Unknown extension scope".to_string()),
             }
         }
@@ -599,20 +599,20 @@ impl ExtensionStore {
     }
 
     /// Writes configuration in its owner scope and keeps portable file bytes unchanged.
-    pub fn setSettings(&self, kind: &str, id: &str, settings: Value) -> Result<(), String> {
-        let mut record = self.record(kind, id)?;
+    pub async fn setSettings(&self, kind: &str, id: &str, settings: Value) -> Result<(), String> {
+        let mut record = self.record(kind, id).await?;
         if record.settings == settings {
             return Ok(());
         }
         record.settings = settings;
         self.validate(&record)?;
-        self.write(&record)?;
+        self.write(&record).await?;
         notifyCatalogChanged();
         Ok(())
     }
 
     /// Moves a complete extension and its configuration after validating target conflicts and deployment rules.
-    pub fn moveScope(&self, kind: &str, id: &str, scope: &str, sqlite: Arc<dyn operit_host_api::RuntimeSqliteHost>) -> Result<(), String> {
+    pub async fn moveScope(&self, kind: &str, id: &str, scope: &str, sqlite: Arc<dyn operit_host_api::RuntimeSqliteHost>) -> Result<(), String> {
         validateScope(scope)?;
         let journal = format!(
             "runtime/extensions/device/moves/{kind}-{:x}.json",
@@ -637,7 +637,7 @@ impl ExtensionStore {
             self.requireFileOnlyScopeMove(&source)?;
             source
         } else {
-            let mut source = self.record(kind, id)?;
+            let mut source = self.record(kind, id).await?;
             if source.scope == scope { return Ok(()); }
             let mut target = source.clone();
             target.scope = scope.to_string();
@@ -666,10 +666,10 @@ impl ExtensionStore {
         let mut target = source.clone();
         target.scope = scope.to_string();
         self.validate(&target)?;
-        self.materialize(&target)?;
+        self.materialize(&target).await?;
         target.files.clear();
-        self.write(&target)?;
-        self.remove(&source, sqlite)?;
+        self.write(&target).await?;
+        self.remove(&source, sqlite).await?;
         self.storage
             .delete(&journal, false)
             .map_err(|e| e.to_string())?;
@@ -678,27 +678,27 @@ impl ExtensionStore {
     }
 
     /// Removes only a device copy that is still shadowed by the same space identity.
-    pub fn deleteShadowedExtension(&self, kind: &str, id: &str, sqlite: Arc<dyn operit_host_api::RuntimeSqliteHost>) -> Result<(), String> {
+    pub async fn deleteShadowedExtension(&self, kind: &str, id: &str, sqlite: Arc<dyn operit_host_api::RuntimeSqliteHost>) -> Result<(), String> {
         for operation in ["moves", "deletions"] {
             let journal = format!("runtime/extensions/device/{operation}/{kind}-{:x}.json", Sha256::digest(id.as_bytes()));
             if self.storage.exists(&journal).map_err(|e| e.to_string())? {
                 return Err(format!("Extension has an unfinished operation: {kind}:{id}"));
             }
         }
-        let records = self.recordsForId(kind, id)?;
+        let records = self.recordsForId(kind, id).await?;
         let [shared, local] = records.as_slice() else {
             return Err(format!("No shadowed device copy: {kind}:{id}"));
         };
         if shared.scope != "space" || local.scope != "device" {
             return Err(format!("Invalid extension scopes: {kind}:{id}"));
         }
-        self.remove(local, sqlite)?;
+        self.remove(local, sqlite).await?;
         notifyCatalogChanged();
         Ok(())
     }
 
     /// Deletes one exact installation and publishes a shared tombstone for a space-owned record.
-    pub fn delete(&self, kind: &str, id: &str, sqlite: Arc<dyn operit_host_api::RuntimeSqliteHost>) -> Result<(), String> {
+    pub async fn delete(&self, kind: &str, id: &str, sqlite: Arc<dyn operit_host_api::RuntimeSqliteHost>) -> Result<(), String> {
         let journal = format!(
             "runtime/extensions/device/deletions/{kind}-{:x}.json",
             Sha256::digest(id.as_bytes())
@@ -708,7 +708,7 @@ impl ExtensionStore {
             serde_json::from_slice(&self.storage.readBytes(&journal).map_err(|e| e.to_string())?)
                 .map_err(|e| e.to_string())?
         } else {
-            self.record(kind, id)?
+            self.record(kind, id).await?
         };
         if record.kind != kind || record.id != id {
             return Err("Deletion journal identity mismatch".into());
@@ -719,7 +719,7 @@ impl ExtensionStore {
                 .map_err(|e| e.to_string())?;
         }
         self.retireBuiltinPackage(&record)?;
-        self.remove(&record, sqlite)?;
+        self.remove(&record, sqlite).await?;
         self.storage.delete(&journal, false).map_err(|e| e.to_string())?;
         notifyCatalogChanged();
         Ok(())
@@ -727,15 +727,15 @@ impl ExtensionStore {
 
     /// Removes every persisted installation of a failed package, including conflicting owners.
     /// Each record keeps its own scope so shared removals still publish file tombstones.
-    pub fn deleteFailedPackageInstallations(&self, id: &str, sqlite: Arc<dyn operit_host_api::RuntimeSqliteHost>) -> Result<bool, String> {
+    pub async fn deleteFailedPackageInstallations(&self, id: &str, sqlite: Arc<dyn operit_host_api::RuntimeSqliteHost>) -> Result<bool, String> {
         let records = self
-            .records("package")?
+            .records("package").await?
             .into_iter()
             .filter(|record| record.id == id)
             .collect::<Vec<_>>();
         for record in &records {
             self.retireBuiltinPackage(record)?;
-            self.remove(record, sqlite.clone())?;
+            self.remove(record, sqlite.clone()).await?;
         }
         if !records.is_empty() {
             notifyCatalogChanged();
@@ -760,8 +760,8 @@ impl ExtensionStore {
     }
 
     /// Reads environment variables from the installation owning a package or subpackage.
-    pub fn packageEnvironment(&self, packageName: &str) -> Result<PackageEnvironment, String> {
-        let owner = self.packageOwner(packageName)?;
+    pub async fn packageEnvironment(&self, packageName: &str) -> Result<PackageEnvironment, String> {
+        let owner = self.packageOwner(packageName).await?;
         Ok(PackageEnvironment {
             variables: self.packageEnvironmentForScope(&owner.id, &owner.scope)?,
             ownerId: owner.id,
@@ -792,17 +792,17 @@ impl ExtensionStore {
     }
 
     /// Applies only the edited keys to the environment owned by a package installation.
-    pub fn editPackageEnvironment(
+    pub async fn editPackageEnvironment(
         &self,
         packageName: &str,
         changes: BTreeMap<String, Option<String>>,
     ) -> Result<(), String> {
-        let owner = self.packageOwner(packageName)?;
-        self.editPackageEnvironmentForScope(&owner.id, &owner.scope, changes)
+        let owner = self.packageOwner(packageName).await?;
+        self.editPackageEnvironmentForScope(&owner.id, &owner.scope, changes).await
     }
 
     /// Persists an environment edit through the installation's existing file synchronization policy.
-    pub fn editPackageEnvironmentForScope(
+    pub async fn editPackageEnvironmentForScope(
         &self,
         id: &str,
         scope: &str,
@@ -830,7 +830,7 @@ impl ExtensionStore {
         let bytes = serde_json::to_vec(&variables).map_err(|error| error.to_string())?;
         match scope {
             "space" => RuntimeFileSyncStore::new(self.storage.clone(), RUNTIME_SYNC_DIR_PATH)
-                .writeOrdinaryBytes(&path, &bytes),
+                .writeOrdinaryBytes(&path, &bytes).await,
             "device" => self
                 .storage
                 .writeBytesAtomically(&path, &bytes)
@@ -840,17 +840,17 @@ impl ExtensionStore {
     }
 
     /// Imports declared legacy values once as an initial configuration below explicit Space edits.
-    pub fn initializePackageEnvironment(
+    pub async fn initializePackageEnvironment(
         &self,
         packageName: &str,
         declaredNames: &[String],
     ) -> Result<(), String> {
-        let owner = self.packageOwner(packageName)?;
-        self.initializePackageEnvironmentForScope(&owner.id, &owner.scope, declaredNames)
+        let owner = self.packageOwner(packageName).await?;
+        self.initializePackageEnvironmentForScope(&owner.id, &owner.scope, declaredNames).await
     }
 
     /// Prepares declared legacy values before registration evaluates the package's main module.
-    pub fn initializePackageEnvironmentForScope(
+    pub async fn initializePackageEnvironmentForScope(
         &self,
         id: &str,
         scope: &str,
@@ -870,7 +870,7 @@ impl ExtensionStore {
                 self.storage.clone(),
                 operit_util::RuntimeStorageLayout::LEGACY_ENV_PREFERENCES_PATH,
             )
-            .data()
+            .committedData()
             .map_err(|error| error.to_string())?;
             for name in declaredNames {
                 if let Some(value) = legacy
@@ -886,7 +886,7 @@ impl ExtensionStore {
         let bytes = serde_json::to_vec(&variables).map_err(|error| error.to_string())?;
         match scope {
             "space" => RuntimeFileSyncStore::new(self.storage.clone(), RUNTIME_SYNC_DIR_PATH)
-                .initializeOrdinaryBytes(&path, &bytes),
+                .initializeOrdinaryBytes(&path, &bytes).await,
             "device" => self
                 .storage
                 .writeBytesAtomically(&path, &bytes)
@@ -913,8 +913,8 @@ impl ExtensionStore {
     }
 
     /// Resolves the current scope-owned plugin config path using the existing stable directory naming rule.
-    pub fn configPath(&self, id: &str) -> Result<String, String> {
-        self.configRoot(&self.record("package", id)?)
+    pub async fn configPath(&self, id: &str) -> Result<String, String> {
+        self.configRoot(&self.record("package", id).await?)
     }
 
     /// Reads the retired settings layout only while migrating a version-zero descriptor.
@@ -941,7 +941,7 @@ impl ExtensionStore {
 
     /// Compatibility with already installed bundles. Existing config is never overwritten;
     /// new peers receive ordinary file operations, not another embedded bundle.
-    fn upgradeLegacyBundle(&self, record: &mut ExtensionRecord) -> Result<(), String> {
+    async fn upgradeLegacyBundle(&self, record: &mut ExtensionRecord) -> Result<(), String> {
         for (relative, encoded) in &record.files {
             let path = self.filePath(record, relative)?;
             let bytes = if self.storage.exists(&path).map_err(|e| e.to_string())? {
@@ -949,11 +949,11 @@ impl ExtensionStore {
             } else {
                 STANDARD.decode(encoded).map_err(|e| e.to_string())?
             };
-            self.writeOwnedBytes(record, &path, &bytes)?;
+            self.writeOwnedBytes(record, &path, &bytes).await?;
         }
         // Commit the upgraded descriptor last. Failure leaves the bundle available for retry.
         record.files.clear();
-        self.write(record)
+        self.write(record).await
     }
 
     /// Validates content paths and rejects space-local executable MCP definitions before any mutation.
@@ -1051,7 +1051,7 @@ impl ExtensionStore {
     }
 
     /// Writes a validated complete record through the ownership-specific persistence API.
-    fn write(&self, record: &ExtensionRecord) -> Result<(), String> {
+    async fn write(&self, record: &ExtensionRecord) -> Result<(), String> {
         self.validate(record)?;
         let path = recordPath(&record.kind, &record.id, &record.scope)?;
         if !record.files.is_empty() {
@@ -1064,31 +1064,31 @@ impl ExtensionStore {
                 .writeBytes(&path, &content)
                 .map_err(|e| e.to_string()),
             "space" => RuntimeFileSyncStore::new(self.storage.clone(), RUNTIME_SYNC_DIR_PATH)
-                .writeOrdinaryBytes(&path, &content),
+                .writeOrdinaryBytes(&path, &content).await,
             _ => Err("Unknown extension scope".to_string()),
         }
     }
 
     /// Removes owned content and records only after the target move has been published.
-    fn remove(&self, record: &ExtensionRecord, sqlite: Arc<dyn operit_host_api::RuntimeSqliteHost>) -> Result<(), String> {
-        self.deleteContent(record, sqlite)?;
-        self.removeRecordMetadata(record)
+    async fn remove(&self, record: &ExtensionRecord, sqlite: Arc<dyn operit_host_api::RuntimeSqliteHost>) -> Result<(), String> {
+        self.deleteContent(record, sqlite).await?;
+        self.removeRecordMetadata(record).await
     }
 
     /// Removes one record and its settings while leaving plugin content for the canonical owner.
-    fn removeRecordMetadata(&self, record: &ExtensionRecord) -> Result<(), String> {
+    async fn removeRecordMetadata(&self, record: &ExtensionRecord) -> Result<(), String> {
         let path = recordPath(&record.kind, &record.id, &record.scope)?;
         match record.scope.as_str() {
             "device" => self.storage.delete(&path, false).map_err(|e| e.to_string()),
             "space" => {
-                RuntimeFileSyncStore::new(self.storage.clone(), RUNTIME_SYNC_DIR_PATH).deleteOrdinary(&path)
+                RuntimeFileSyncStore::new(self.storage.clone(), RUNTIME_SYNC_DIR_PATH).deleteOrdinary(&path).await
             }
             _ => Err("Unknown extension scope".to_string()),
         }
     }
 
     /// Deletes only the installation's validated content and configuration roots.
-    fn deleteContent(&self, record: &ExtensionRecord, sqlite: Arc<dyn operit_host_api::RuntimeSqliteHost>) -> Result<(), String> {
+    async fn deleteContent(&self, record: &ExtensionRecord, sqlite: Arc<dyn operit_host_api::RuntimeSqliteHost>) -> Result<(), String> {
         self.validate(record)?;
         // Include the move journal's original files, even if a previous attempt deleted them.
         let mut paths = std::collections::BTreeSet::new();
@@ -1106,7 +1106,7 @@ impl ExtensionStore {
         }
         for path in &databaseFiles {
             if let Some(database) = path.strip_suffix(".operit-storage.json") {
-                crate::PluginStorage::unregisterDatabase(sqlite.clone(), database).map_err(|e|e.to_string())?;
+                crate::PluginStorage::unregisterDatabase(sqlite.clone(), database).await.map_err(|e|e.to_string())?;
             }
         }
         for path in paths {
@@ -1114,7 +1114,7 @@ impl ExtensionStore {
                 if self.storage.exists(&path).map_err(|e| e.to_string())? { self.storage.delete(&path, false).map_err(|e|e.to_string())?; }
             } else if record.scope == "space" {
                 RuntimeFileSyncStore::new(self.storage.clone(), RUNTIME_SYNC_DIR_PATH)
-                    .deleteOrdinary(&path)?;
+                    .deleteOrdinary(&path).await?;
             } else if self.storage.exists(&path).map_err(|e| e.to_string())? {
                 self.storage
                     .delete(&path, false)
@@ -1287,7 +1287,7 @@ impl ExtensionStore {
     }
 
     /// Scope moves publish each file through the same path as any other synchronized file.
-    fn writeOwnedBytes(
+    async fn writeOwnedBytes(
         &self,
         record: &ExtensionRecord,
         path: &str,
@@ -1295,7 +1295,7 @@ impl ExtensionStore {
     ) -> Result<(), String> {
         if record.scope == "space" {
             RuntimeFileSyncStore::new(self.storage.clone(), RUNTIME_SYNC_DIR_PATH)
-                .writeOrdinaryBytes(path, bytes)
+                .writeOrdinaryBytes(path, bytes).await
         } else {
             self.storage
                 .writeBytes(path, bytes)
@@ -1303,13 +1303,13 @@ impl ExtensionStore {
         }
     }
 
-    fn materialize(&self, record: &ExtensionRecord) -> Result<(), String> {
+    async fn materialize(&self, record: &ExtensionRecord) -> Result<(), String> {
         for (relative, encoded) in &record.files {
             self.writeOwnedBytes(
                 record,
                 &self.filePath(record, relative)?,
                 &STANDARD.decode(encoded).map_err(|e| e.to_string())?,
-            )?;
+            ).await?;
         }
         Ok(())
     }

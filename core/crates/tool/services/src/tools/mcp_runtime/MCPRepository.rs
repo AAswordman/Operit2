@@ -56,7 +56,7 @@ pub enum InstallProgress {
 impl MCPRepository {
     /// Creates an MCP repository from the current application context.
     #[allow(non_snake_case)]
-    pub fn getInstance(context: &HostManager, runtimeSupport: Arc<dyn ToolRuntimeSupport>) -> Self {
+    pub async fn getInstance(context: &HostManager, runtimeSupport: Arc<dyn ToolRuntimeSupport>) -> Self {
         let paths = RuntimeStorePaths::default();
         let filesystem = Arc::new(context.vfs().expect("Plugin installation requires VFS"));
         let pluginsBaseDir = paths.mcp_plugins_dir().to_string_lossy().replace('\\', "/");
@@ -65,7 +65,7 @@ impl MCPRepository {
             .expect("MCPRepository cannot create the MCP plugin directory");
         Self {
             context: context.clone(),
-            mcpLocalServer: MCPLocalServer::getInstance(context),
+            mcpLocalServer: MCPLocalServer::getInstance(context).await,
             filesystem,
             pluginsBaseDir,
             runtimeSupport,
@@ -85,7 +85,7 @@ impl MCPRepository {
         let result = self.installPluginInternal(&pluginId, &repoUrl, &progressCallback).await;
         if let InstallResult::Success { pluginPath } = &result {
             if let Err(error) =
-                self.deployInstalledPlugin(&pluginId, pluginPath, &server, &mcpConfig)
+                self.deployInstalledPlugin(&pluginId, pluginPath, &server, &mcpConfig).await
             {
                 return InstallResult::Error { message: error };
             }
@@ -95,7 +95,7 @@ impl MCPRepository {
 
     /// Installs an MCP server from a local zip and metadata object.
     #[allow(non_snake_case)]
-    pub fn installMCPServerFromZip(
+    pub async fn installMCPServerFromZip(
         &self,
         pluginId: String,
         zipPath: String,
@@ -106,7 +106,7 @@ impl MCPRepository {
         let result = self.installPluginFromZipInternal(&pluginId, &zipPath, &progressCallback);
         if let InstallResult::Success { pluginPath } = &result {
             if let Err(error) =
-                self.deployInstalledPlugin(&pluginId, pluginPath, &server, &mcpConfig)
+                self.deployInstalledPlugin(&pluginId, pluginPath, &server, &mcpConfig).await
             {
                 return InstallResult::Error { message: error };
             }
@@ -138,7 +138,7 @@ impl MCPRepository {
 
     /// Installs an MCP server from a local zip for Flutter bridge callers.
     #[allow(non_snake_case)]
-    pub fn installMCPServerFromZipForFlutter(
+    pub async fn installMCPServerFromZipForFlutter(
         &self,
         pluginId: String,
         zipPath: String,
@@ -152,7 +152,7 @@ impl MCPRepository {
             author: String::new(),
             version: String::new(),
         };
-        match self.installMCPServerFromZip(pluginId, zipPath, server, mcpConfig, |_| {}) {
+        match self.installMCPServerFromZip(pluginId, zipPath, server, mcpConfig, |_| {}).await {
             InstallResult::Success { pluginPath } => Ok(pluginPath),
             InstallResult::Error { message } => Err(message),
         }
@@ -339,19 +339,19 @@ impl MCPRepository {
 
     /// Stores plugin metadata in the local MCP registry.
     #[allow(non_snake_case)]
-    fn savePluginMetadata(
+    async fn savePluginMetadata(
         &self,
         pluginId: &str,
         server: &PluginMetadata,
         _pluginPath: &str,
     ) -> Result<(), String> {
         self.mcpLocalServer
-            .addOrUpdatePluginMetadata(pluginId, server.clone())
+            .addOrUpdatePluginMetadata(pluginId, server.clone()).await
     }
 
     /// Writes MCP server config and metadata for an installed plugin.
     #[allow(non_snake_case)]
-    fn deployInstalledPlugin(
+    async fn deployInstalledPlugin(
         &self,
         pluginId: &str,
         pluginPath: &str,
@@ -365,9 +365,9 @@ impl MCPRepository {
         };
         let serverConfig = firstServerConfigFromJson(&configJson)?;
         self.mcpLocalServer
-            .addOrUpdateMCPServerConfig(pluginId.to_string(), serverConfig)?;
-        self.savePluginMetadata(pluginId, server, pluginPath)?;
-        self.mcpLocalServer.reloadConfigurations()
+            .addOrUpdateMCPServerConfig(pluginId.to_string(), serverConfig).await?;
+        self.savePluginMetadata(pluginId, server, pluginPath).await?;
+        self.mcpLocalServer.reloadConfigurations().await
     }
 
     /// Generates MCP config from a plugin project directory.
@@ -417,7 +417,7 @@ impl MCPRepository {
     ) -> Result<String, String> {
         let metadata = self
             .mcpLocalServer
-            .getPluginMetadata(pluginId)
+            .getPluginMetadata(pluginId).await
             .ok_or_else(|| "MCP server not found".to_string())?;
         let toolDescriptions = self.collectToolDescriptionsForDescriptionGeneration(pluginId).await;
         if toolDescriptions.is_empty() {
@@ -476,7 +476,7 @@ impl MCPRepository {
             return cachedToolDescriptions;
         }
 
-        let serviceName = self.serviceNameForDescriptionGeneration(pluginId);
+        let serviceName = self.serviceNameForDescriptionGeneration(pluginId).await;
         let client = MCPBridgeClient::new(self.context.clone(), serviceName);
         if !client.connect().await { return Vec::new(); }
         client.getToolDescriptions()
@@ -484,8 +484,8 @@ impl MCPRepository {
 
     /// Resolves the service name used when querying live MCP tool descriptions.
     #[allow(non_snake_case)]
-    fn serviceNameForDescriptionGeneration(&self, pluginId: &str) -> String {
-        let pluginConfig = self.mcpLocalServer.getPluginConfig(pluginId);
+    async fn serviceNameForDescriptionGeneration(&self, pluginId: &str) -> String {
+        let pluginConfig = self.mcpLocalServer.getPluginConfig(pluginId).await;
         extractServerNameFromConfig(&pluginConfig).unwrap_or_else(|| {
             pluginId
                 .split('/')

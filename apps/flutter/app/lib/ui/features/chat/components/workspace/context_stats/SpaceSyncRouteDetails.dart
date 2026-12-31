@@ -6,6 +6,7 @@ import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 import '../../../../../../core/proxy/generated/CoreProxyModels.g.dart';
 import 'package:operit2/l10n/AppLocalization.dart';
 import '../../../../../common/PeerErrorText.dart';
+import '../../../../settings/components/SettingsSatinControls.dart';
 import 'TopologyDisclosureRow.dart';
 
 /// Describes the current stage of a synchronization link.
@@ -25,18 +26,29 @@ class SyncRouteProgress {
       hasError &&
       item.retryAt == null;
 
-  /// Represents confirmed work in the current stage.
-  double? get fraction {
-    if (item.status == SpaceSyncStatus.completed) return 1;
-    if (item.stage == SpaceSyncStage.files && item.fileSize > 0) {
-      return (item.fileBytes / item.fileSize).clamp(0.0, 1.0);
+  /// Derives the display from the latest inventory and receiver offsets on every snapshot.
+  int get percent {
+    if (item.status == SpaceSyncStatus.completed) return 100;
+    if (item.stage == SpaceSyncStage.preferences) return 98;
+    if (item.stage == SpaceSyncStage.verifying) return 92;
+
+    final records = item.totalRecords;
+    final applied = records != null && records > 0
+        ? (item.completedRecords / records).clamp(0.0, 1.0)
+        : 0.0;
+    final bytes = item.verifiedFileBytes + item.fileSize;
+    if (bytes > 0) {
+      final available = item.verifiedFileBytes + item.fileBytes;
+      return 20 + 50 * available ~/ bytes + (20 * applied).floor();
     }
-    final total = item.totalRecords;
-    if (item.stage == SpaceSyncStage.records && total != null && total > 0) {
-      return (item.completedRecords / total).clamp(0.0, 1.0);
+    if (item.completedRecords > 0 || item.stage == SpaceSyncStage.records) {
+      return 20 + (70 * applied).floor();
     }
-    return null;
+    return 1 + 3 * item.completedChecks.length;
   }
+
+  /// Use the same estimate for the marker and its expanded bar.
+  double get fraction => percent / 100;
 
   /// Resolves a theme color for the route's status.
   Color color(ColorScheme colors) => switch (item.status) {
@@ -55,7 +67,7 @@ class SyncRouteProgress {
     SpaceSyncStatus.syncing => l10n.runtimeActivitySyncing,
     SpaceSyncStatus.waiting when failed => l10n.deviceSpaceSyncFailed,
     SpaceSyncStatus.waiting when item.retryAt != null =>
-      l10n.runtimeActivityWaiting,
+      l10n.deviceSpaceSyncReconnect,
     SpaceSyncStatus.waiting => l10n.deviceSpaceSyncPending,
   };
 }
@@ -83,19 +95,15 @@ class SyncRouteMarker extends StatelessWidget {
     final colors = theme.colorScheme;
     final l10n = context.l10n;
     final color = progress.color(colors);
-    final percent = progress.fraction == null
-        ? null
-        : '${(progress.fraction! * 100).floor()}%';
+    final percent = '${progress.percent}%';
     final icon = switch (progress.item.status) {
       SpaceSyncStatus.completed => Icons.check_rounded,
       SpaceSyncStatus.waiting when progress.failed =>
         Icons.error_outline_rounded,
       SpaceSyncStatus.waiting => Icons.pause_rounded,
-      SpaceSyncStatus.syncing when percent == null => Icons.sync_rounded,
       SpaceSyncStatus.syncing => null,
     };
-    final description =
-        '$label · ${progress.status(l10n)}${percent == null ? '' : ' · $percent'}';
+    final description = '$label · ${progress.status(l10n)} · $percent';
     return Tooltip(
       message: description,
       child: Semantics(
@@ -116,7 +124,7 @@ class SyncRouteMarker extends StatelessWidget {
               padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
               child: icon == null
                   ? Text(
-                      percent!,
+                      percent,
                       style: theme.textTheme.labelSmall?.copyWith(
                         color: color,
                         fontSize: 10,
@@ -173,7 +181,7 @@ class SyncRouteObservationRow extends StatelessWidget {
             alignment: Alignment.center,
             children: [
               LinearProgressIndicator(
-                value: progress.fraction ?? 0,
+                value: progress.fraction,
                 minHeight: 2,
                 color: color,
                 backgroundColor: color.withValues(alpha: 0.25),
@@ -206,8 +214,10 @@ class SpaceSyncRouteDetails extends StatefulWidget {
     super.key,
     required this.progress,
     required this.label,
+    this.fileActivity,
   });
 
+  final Widget? fileActivity;
   final SyncRouteProgress progress;
   final String label;
 
@@ -219,7 +229,7 @@ class SpaceSyncRouteDetails extends StatefulWidget {
 class _SpaceSyncRouteDetailsState extends State<SpaceSyncRouteDetails> {
   bool _showRawError = false;
 
-  /// Keeps the disclosure collapsed when the selected synchronization changes.
+  /// Keep disclosures local to one link and session.
   @override
   void didUpdateWidget(covariant SpaceSyncRouteDetails oldWidget) {
     super.didUpdateWidget(oldWidget);
@@ -229,7 +239,7 @@ class _SpaceSyncRouteDetailsState extends State<SpaceSyncRouteDetails> {
     }
   }
 
-  /// Renders only the current stage and the error reported by the local Core.
+  /// Lead with the task and keep diagnostic counters out of the live summary.
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -238,104 +248,147 @@ class _SpaceSyncRouteDetailsState extends State<SpaceSyncRouteDetails> {
     final progress = widget.progress;
     final item = progress.item;
     final color = progress.color(colors);
+    final live = item.status == SpaceSyncStatus.syncing;
+    final waiting = item.status == SpaceSyncStatus.waiting;
+    final files =
+        item.stage == SpaceSyncStage.files ||
+        item.stage == SpaceSyncStage.baselineFiles;
+    final remaining = item.fileSize - item.fileBytes;
+    final speed = item.bytesPerSecond;
     final raw = item.error?.trim();
     final explanation = raw == null
         ? null
         : peerErrorText(raw, l10n, details: item.errorDetails);
-    return Container(
-      margin: const EdgeInsets.only(top: 6),
-      padding: const EdgeInsets.all(8),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.04),
-        borderRadius: BorderRadius.circular(9),
-        border: Border.all(color: color.withValues(alpha: 0.22)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Text(widget.label, style: theme.textTheme.labelMedium),
-          Text(
-            progress.status(l10n),
-            style: theme.textTheme.labelSmall?.copyWith(color: color),
-          ),
-          if (item.status != SpaceSyncStatus.completed) ...[
-            const Divider(height: 8),
-            _currentStage(context),
-          ],
-          if (raw != null && raw.isNotEmpty) ...[
-            const Divider(height: 8),
-            Text(
-              explanation != raw ? explanation! : raw.split('\n').first,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: theme.textTheme.bodySmall?.copyWith(color: colors.error),
-            ),
-            const SizedBox(height: 5),
-            TopologyDisclosureRow(
-              label: l10n.deviceSpaceSyncRawError,
-              expanded: _showRawError,
-              onTap: () => setState(() => _showRawError = !_showRawError),
-            ),
-            if (_showRawError)
-              Padding(
-                padding: const EdgeInsetsDirectional.fromSTEB(8, 5, 8, 0),
-                child: SelectableText(raw, style: theme.textTheme.bodySmall),
-              ),
-          ],
-        ],
-      ),
+    final muted = theme.textTheme.labelSmall?.copyWith(
+      color: colors.onSurfaceVariant,
     );
-  }
-
-  /// Labels the current stage and shows its confirmed progress when available.
-  Widget _currentStage(BuildContext context) {
-    final style = Theme.of(context).textTheme.labelSmall;
-    final l10n = context.l10n;
-    final progress = widget.progress;
-    final item = progress.item;
-    final totalRecords = item.totalRecords;
-    final (stage, value) = switch (item.stage) {
-      SpaceSyncStage.checking => (l10n.deviceSpaceSyncChecking, null),
-      SpaceSyncStage.records => (
-        l10n.deviceSpaceSyncRecords,
-        totalRecords == null
-            ? l10n.deviceSpaceSyncCounting(item.completedRecords)
-            : l10n.deviceSpaceSyncRecordProgress(
-                item.completedRecords,
-                totalRecords,
-                ((progress.fraction ?? 0) * 100).floor(),
-              ),
-      ),
-      SpaceSyncStage.files => (
-        l10n.deviceSpaceSyncFiles,
-        item.fileSize > 0
-            ? '${_bytes(item.fileBytes)} / ${_bytes(item.fileSize)}'
-            : null,
-      ),
+    final number = theme.textTheme.labelSmall?.copyWith(
+      color: colors.onSurface,
+      fontWeight: OperitFontWeight.bold,
+      fontFeatures: const [FontFeature.tabularFigures()],
+    );
+    final stage = switch (item.stage) {
+      SpaceSyncStage.checking => l10n.deviceSpaceSyncChecking,
+      SpaceSyncStage.receipts => l10n.deviceSpaceSyncReceipts,
+      SpaceSyncStage.inventory => l10n.deviceSpaceSyncInventory,
+      SpaceSyncStage.fileList => l10n.deviceSpaceSyncFileList,
+      SpaceSyncStage.chatHistory => l10n.deviceSpaceSyncChatHistory,
+      SpaceSyncStage.preparingBaseline => l10n.deviceSpaceSyncPreparingBaseline,
+      SpaceSyncStage.installing => l10n.deviceSpaceSyncInstalling,
+      SpaceSyncStage.verifying => l10n.deviceSpaceSyncVerifying,
+      SpaceSyncStage.preferences => l10n.deviceSpaceSyncPreferences,
+      SpaceSyncStage.records => l10n.deviceSpaceSyncRecords,
+      SpaceSyncStage.files when item.status == SpaceSyncStatus.waiting =>
+        l10n.deviceSpaceSyncPausedFile,
+      SpaceSyncStage.files => l10n.deviceSpaceSyncFiles,
+      SpaceSyncStage.baselineFiles
+          when item.status == SpaceSyncStatus.waiting =>
+        l10n.deviceSpaceSyncPausedBaseline,
+      SpaceSyncStage.baselineFiles => l10n.deviceSpaceSyncBaselineFiles,
     };
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
+    final showEta = live && files && speed > 0 && remaining > 0;
+    final icon = switch (item.status) {
+      SpaceSyncStatus.completed => Icons.check_rounded,
+      SpaceSyncStatus.waiting when progress.failed =>
+        Icons.error_outline_rounded,
+      SpaceSyncStatus.waiting => Icons.pause_rounded,
+      SpaceSyncStatus.syncing => switch (item.stage) {
+        SpaceSyncStage.baselineFiles ||
+        SpaceSyncStage.chatHistory ||
+        SpaceSyncStage.installing ||
+        SpaceSyncStage.preparingBaseline => Icons.forum_outlined,
+        SpaceSyncStage.files => Icons.folder_outlined,
+        SpaceSyncStage.records => Icons.storage_rounded,
+        SpaceSyncStage.preferences => Icons.tune_rounded,
+        _ => Icons.manage_search_rounded,
+      },
+    };
+
+    return SatinSectionCard(
+      margin: const EdgeInsets.only(top: 8),
+      title: live ? stage : progress.status(l10n),
+      icon: icon,
+      action: Text(
+        '${progress.percent}%',
+        style: theme.textTheme.titleSmall?.copyWith(
+          fontSize: 13.5,
+          color: color,
+          fontWeight: OperitFontWeight.bold,
+          fontFeatures: const [FontFeature.tabularFigures()],
+        ),
+      ),
       children: [
-        Expanded(child: Text(stage, style: style)),
-        if (value != null) ...[
-          const SizedBox(width: 8),
-          Flexible(
-            child: Text(value, textAlign: TextAlign.end, style: style),
-          ),
-        ],
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (item.status != SpaceSyncStatus.completed) ...[
+              LinearProgressIndicator(
+                trackGap: 0,
+                stopIndicatorRadius: 0,
+                value: progress.fraction,
+                color: color,
+                minHeight: 4,
+                backgroundColor: color.withValues(alpha: 0.12),
+                borderRadius: BorderRadius.circular(6),
+              ),
+              if (live && widget.fileActivity != null) widget.fileActivity!,
+              if (waiting) ...[
+                const SizedBox(height: 8),
+                Text('${l10n.deviceSpaceSyncLastStep} · $stage', style: muted),
+              ],
+            ],
+            if (raw != null && raw.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Text(
+                explanation != raw ? explanation! : raw.split('\n').first,
+                style: theme.textTheme.bodySmall?.copyWith(color: colors.error),
+              ),
+              const SizedBox(height: 6),
+              TopologyDisclosureRow(
+                label: l10n.deviceSpaceSyncRawError,
+                expanded: _showRawError,
+                onTap: () => setState(() => _showRawError = !_showRawError),
+              ),
+              if (_showRawError)
+                SelectableText(raw, style: theme.textTheme.bodySmall),
+            ],
+            const SizedBox(height: 8),
+            Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              spacing: 8,
+              runSpacing: 4,
+              children: [
+                Text(
+                  widget.label,
+                  style: muted,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                if (showEta)
+                  Text.rich(
+                    TextSpan(
+                      style: muted,
+                      children: [
+                        TextSpan(text: '${l10n.deviceSpaceSyncEta} '),
+                        TextSpan(
+                          text: _duration((remaining / speed).ceil()),
+                          style: number,
+                        ),
+                      ],
+                    ),
+                  ),
+              ],
+            ),
+          ],
+        ),
       ],
     );
   }
 }
 
-/// Formats a confirmed byte count for the current file transfer.
-String _bytes(int bytes) {
-  const units = ['B', 'KB', 'MB', 'GB'];
-  var value = bytes.toDouble();
-  var unit = 0;
-  while (value >= 1024 && unit < units.length - 1) {
-    value /= 1024;
-    unit++;
-  }
-  return '${value.toStringAsFixed(unit == 0 ? 0 : 1)} ${units[unit]}';
+/// Format an estimated batch duration as minutes and seconds, with hours when needed.
+String _duration(int seconds) {
+  final time = Duration(seconds: seconds);
+  final hours = time.inHours > 0 ? '${time.inHours}:' : '';
+  return '$hours${time.inMinutes.remainder(60).toString().padLeft(2, '0')}:${time.inSeconds.remainder(60).toString().padLeft(2, '0')}';
 }

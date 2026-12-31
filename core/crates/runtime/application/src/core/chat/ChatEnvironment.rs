@@ -258,7 +258,7 @@ impl Submission {
     }
 
     /// Compares the executing node only when a real request has finished prompt preparation.
-    pub(crate) fn prepare(&self, system: &mut String, toolsEnabled: bool) -> Result<Option<PromptTurn>, String> {
+    pub(crate) async fn prepare(&self, system: &mut String, toolsEnabled: bool) -> Result<Option<PromptTurn>, String> {
         if self.prepared.swap(true, Ordering::AcqRel) {
             return Err("Duplicate prompt preparation".into());
         }
@@ -298,7 +298,7 @@ impl Submission {
             .pluginExtensions
             .insert(SWITCH.into(), serde_json::json!(previous));
         current.attach(&mut marker);
-        let marker = self.history.commitSwitch(&self.chatId, marker)?;
+        let marker = self.history.commitSwitch(&self.chatId, marker).await?;
         self.committed.store(Some(Arc::new(marker)));
         if inheritsPrompt {
             system.clone_from(&previous.prompt);

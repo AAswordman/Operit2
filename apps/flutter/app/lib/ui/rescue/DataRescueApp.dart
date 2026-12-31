@@ -14,6 +14,7 @@ import '../common/RawSnapshot.dart';
 import '../../core/bridge/PlatformCoreProxy.dart';
 import '../../core/host/FileSaveService.dart';
 import '../../core/logging/DiagnosticArchive.dart';
+import '../../core/runtime/RuntimeBootstrapModels.dart';
 
 typedef DataRescueRequest =
     Future<Object?> Function(Map<String, Object?> request);
@@ -106,6 +107,9 @@ class _DataRescueScreenState extends State<_DataRescueScreen> {
   Map<String, Object?>? _startup;
   final _identities = <String, String>{};
   String? _identityId;
+  bool _startupChanged = false;
+  Map<String, Object?>? _storage;
+  String? _storageError;
 
   /// Identifies the selected owner even when two identities share a display name.
   String _identityLabel(String id) {
@@ -278,18 +282,13 @@ class _DataRescueScreenState extends State<_DataRescueScreen> {
         'operation': 'configureAutomatic',
         'scope': 'identity',
       });
-      for (final identity in (description['identities'] as List).cast<Map>()) {
-        _identities[identity['id'] as String] = identity['name'] as String;
-      }
+      _loadIdentities(description);
       final pending = description['commitPending'] == true;
-      final target =
-          description[pending ? 'pendingIdentityId' : 'activeIdentityId']
-              as String?;
-      if (_identities.containsKey(target)) _identityId = target;
       if (pending && _identityId == null)
         throw StateError(context.l10n.rescueNoIdentity);
       _startup = {...startup, ...description};
       _configured = true;
+      await _readStorage();
       _status = _startup?['commitPending'] == true
           ? AppLocalizationContext.current.rescueImportPending
           : _identities.isEmpty
@@ -402,6 +401,12 @@ class _DataRescueScreenState extends State<_DataRescueScreen> {
   /// Saves a streamed, portable archive using the registered system file picker.
   Future<void> _export() async {
     await _run(AppLocalizationContext.current.uiDataRescueAppExport, () async {
+      await _readStorage();
+      if (_shortfall > 0) {
+        _status =
+            '${AppLocalizationContext.current.rescueStorageShort} ${_size(_shortfall)}';
+        return;
+      }
       Map<String, Object?>? archive;
       final name = rawSnapshotSuggestedName();
       try {
@@ -454,6 +459,7 @@ class _DataRescueScreenState extends State<_DataRescueScreen> {
             'identityId': _identityId,
             'archiveId': id,
           });
+          await _readStorage();
         }
       }
     });
@@ -583,7 +589,7 @@ class _DataRescueScreenState extends State<_DataRescueScreen> {
           _status = l.uiDataRescueAppRestore;
           _progress = null;
         });
-        await _task({'operation': 'restore', 'archiveId': _archiveId});
+        await _changeImport({'operation': 'restore', 'archiveId': _archiveId});
         _status = l.rescueSnapshotRestored;
       } finally {
         await _discardArchive();
@@ -620,9 +626,105 @@ class _DataRescueScreenState extends State<_DataRescueScreen> {
     });
   }
 
+  /// Keeps the offline selection distinct from the identity used at the next launch.
+  void _loadIdentities(Map<String, Object?> description) {
+    _identities.clear();
+    for (final item in (description['identities'] as List).cast<Map>()) {
+      _identities[item['id'] as String] = item['name'] as String;
+    }
+    final target =
+        description[description['commitPending'] == true
+                ? 'pendingIdentityId'
+                : 'activeIdentityId']
+            as String?;
+    _identityId = _identities.containsKey(target) ? target : null;
+  }
+
+  /// Updates only the startup registry while the normal runtime is offline.
+  Future<void> _changeIdentity(Map<String, Object?> request) async {
+    final l = context.l10n;
+    await _run(l.runtimeIdentityManage, () async {
+      final catalog = await _taskMap(request);
+      _loadIdentities(catalog);
+      _startup = {...?_startup, ...catalog};
+      if (request['operation'] != 'deleteIdentity') _startupChanged = true;
+      _status = l.rescueIdentitySaved;
+      await _readStorage();
+    });
+  }
+
+  /// Creates a fresh startup identity even when no existing database can open.
+  Future<void> _createIdentity() async {
+    final l = context.l10n;
+    var name = '';
+    final accepted = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(l.runtimeIdentityCreateTitle),
+        content: TextField(
+          autofocus: true,
+          maxLength: 80,
+          decoration: InputDecoration(labelText: l.runtimeIdentityName),
+          onChanged: (value) => name = value,
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: Text(l.cancel),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: Text(l.rescueCreateAndSwitch),
+          ),
+        ],
+      ),
+    );
+    if (accepted != true || !mounted) return;
+    await _changeIdentity({
+      'operation': 'createIdentity',
+      'identity': RuntimeIdentity.create(name).toJson(),
+    });
+  }
+
+  /// Requires confirmation before changing startup ownership or removing a registration.
+  Future<void> _confirmIdentity(String id, {required bool remove}) async {
+    final l = context.l10n;
+    final label = _identityLabel(id);
+    final accepted = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(
+          remove
+              ? l.runtimeIdentityDeleteTitle(label)
+              : l.runtimeIdentitySwitchTitle(label),
+        ),
+        content: Text(
+          remove ? l.runtimeIdentityDeleteDescription : l.rescueSwitchOnRestart,
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: Text(l.cancel),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: Text(remove ? l.delete : l.runtimeIdentitySwitchConfirm),
+          ),
+        ],
+      ),
+    );
+    if (accepted != true || !mounted) return;
+    await _changeIdentity({
+      'operation': remove ? 'deleteIdentity' : 'switchIdentity',
+      'identityId': id,
+    });
+  }
+
   /// Selects a maintenance target without changing the application's active identity.
   Widget _identitySelector() {
     final l = context.l10n;
+    final selected = _identityId;
+    final active = _startup?['activeIdentityId'];
     return _section(
       children: [
         DropdownButtonHideUnderline(
@@ -634,10 +736,9 @@ class _DataRescueScreenState extends State<_DataRescueScreen> {
             icon: const Icon(Icons.unfold_more_rounded),
             onChanged: _busy
                 ? null
-                : (id) => setState(() {
+                : (id) => _run(l.uiDataRescueAppOpen2, () async {
                     _identityId = id;
-                    _error = null;
-                    _status = l.uiDataRescueAppOpen2;
+                    await _readStorage();
                   }),
             items: [
               for (final id in _identities.keys)
@@ -656,7 +757,9 @@ class _DataRescueScreenState extends State<_DataRescueScreen> {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(
-                              l.rescueIdentity,
+                              id == active
+                                  ? '${l.rescueIdentity} · ${l.runtimeIdentityCurrent}'
+                                  : l.rescueIdentity,
                               style: Theme.of(context).textTheme.labelSmall
                                   ?.copyWith(
                                     color: Theme.of(
@@ -678,6 +781,35 @@ class _DataRescueScreenState extends State<_DataRescueScreen> {
                 ),
             ],
           ),
+        ),
+        Wrap(
+          spacing: 8,
+          children: [
+            TextButton.icon(
+              onPressed: _busy ? null : _createIdentity,
+              icon: const Icon(Icons.person_add_alt_1_outlined),
+              label: Text(l.runtimeIdentityCreate),
+            ),
+            if (selected != null && selected != active) ...[
+              TextButton.icon(
+                onPressed: _busy
+                    ? null
+                    : () => _confirmIdentity(selected, remove: false),
+                icon: const Icon(Icons.switch_account_outlined),
+                label: Text(l.runtimeIdentitySwitchConfirm),
+              ),
+              TextButton.icon(
+                onPressed: _busy
+                    ? null
+                    : () => _confirmIdentity(selected, remove: true),
+                style: TextButton.styleFrom(
+                  foregroundColor: Theme.of(context).colorScheme.error,
+                ),
+                icon: const Icon(Icons.person_remove_outlined),
+                label: Text(l.runtimeIdentityDelete),
+              ),
+            ],
+          ],
         ),
       ],
     );
@@ -738,14 +870,138 @@ class _DataRescueScreenState extends State<_DataRescueScreen> {
     );
   }
 
+  /// Keeps storage failures separate from the result of an import or recovery.
+  Future<void> _readStorage() async {
+    _storage = null;
+    _storageError = null;
+    if (_startup?['rescueStorage'] != true || _identityId == null) return;
+    try {
+      _storage = await _taskMap({'operation': 'rescueStorage'});
+    } catch (error) {
+      _storageError = '$error';
+    }
+  }
+
+  /// Refreshes the disk figures even after a partially completed operation.
+  Future<void> _changeImport(Map<String, Object?> request) async {
+    try {
+      await _task(request);
+    } finally {
+      await _readStorage();
+    }
+  }
+
+  /// Formats logical file sizes and volume capacity with binary units.
+  String _size(int bytes) {
+    const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
+    var value = bytes.toDouble();
+    var unit = 0;
+    while (value >= 1024 && unit < units.length - 1) {
+      value /= 1024;
+      unit++;
+    }
+    return '${value.toStringAsFixed(unit == 0 ? 0 : 1)} ${units[unit]}';
+  }
+
+  /// Compares the uncompressed snapshot estimate with space on the staging volume.
+  int get _shortfall {
+    final estimate = _storage?['backupBytes'] as int?;
+    if (estimate == null) return 0;
+    return estimate - (_storage!['availableBytes'] as int);
+  }
+
+  /// Shows app usage separately from the selected identity's export estimate.
+  Widget _storageCard(bool pending) {
+    final l = context.l10n;
+    final report = _storage;
+    final estimate = report?['backupBytes'] as int?;
+    final t = Theme.of(context);
+    return _section(
+      title: l.rescueStorageTitle,
+      icon: Icons.storage_rounded,
+      children: [
+        if (report != null) ...[
+          for (final (label, bytes) in [
+            (l.rescueStorageUsed, report['usedBytes'] as int),
+            (l.rescueStorageFree, report['availableBytes'] as int),
+            if (!pending && estimate != null)
+              (l.rescueStorageEstimate, estimate),
+          ])
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 3),
+              child: Row(
+                children: [
+                  Expanded(child: Text(label)),
+                  const SizedBox(width: 8),
+                  Text(_size(bytes)),
+                ],
+              ),
+            ),
+          if (!pending && estimate != null) ...[
+            const SizedBox(height: 4),
+            Text(
+              '${l.rescueStorageSameDisk} ${_size(estimate * 2)}',
+              style: t.textTheme.bodySmall,
+            ),
+            if (_shortfall > 0)
+              Text(
+                '${l.rescueStorageShort} ${_size(_shortfall)}',
+                style: TextStyle(color: t.colorScheme.error),
+              ),
+          ],
+        ] else
+          Text('${l.rescueStorageFailed}\n$_storageError'),
+        if (_shortfall > 0 || report == null)
+          TextButton.icon(
+            onPressed: _busy ? null : () => _run(_status, _readStorage),
+            icon: const Icon(Icons.refresh),
+            label: Text(
+              MaterialLocalizations.of(context).refreshIndicatorSemanticLabel,
+            ),
+          ),
+      ],
+    );
+  }
+
   /// Explicitly completes an interrupted Host publication while normal startup stays blocked.
   Future<void> _resume() async {
     await _run(AppLocalizationContext.current.uiDataRescueAppResume, () async {
-      await _task({'operation': 'resumeRestore'});
+      await _changeImport({'operation': 'resumeRestore'});
       _startup = {...?_startup, 'commitPending': false};
       _status = AppLocalizationContext.current.uiDataRescueAppResume2(
         _identityLabel(_identityId!),
       );
+    });
+  }
+
+  /// Abandons the interrupted import after explicit confirmation and restores pre-import data.
+  Future<void> _abort() async {
+    final accepted = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(AppLocalizationContext.current.uiDataRescueAppAbortTitle),
+        content: Text(
+          AppLocalizationContext.current.uiDataRescueAppAbortContent,
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: Text(AppLocalizationContext.current.cancel),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: Text(
+              AppLocalizationContext.current.uiDataRescueAppAbortConfirm,
+            ),
+          ),
+        ],
+      ),
+    );
+    if (accepted != true || !mounted) return;
+    await _run(AppLocalizationContext.current.uiDataRescueAppAbort, () async {
+      await _changeImport({'operation': 'abortRestore'});
+      _startup = {...?_startup, 'commitPending': false};
+      _status = AppLocalizationContext.current.uiDataRescueAppAbort2;
     });
   }
 
@@ -1014,6 +1270,12 @@ class _DataRescueScreenState extends State<_DataRescueScreen> {
             icon: const Icon(Icons.restore_rounded),
             label: Text(l.uiDataRescueAppChild),
           ),
+          const SizedBox(height: 8),
+          OutlinedButton.icon(
+            onPressed: _busy ? null : _abort,
+            icon: const Icon(Icons.settings_backup_restore),
+            label: Text(l.uiDataRescueAppAbortLabel),
+          ),
         ],
       ],
     );
@@ -1046,7 +1308,7 @@ class _DataRescueScreenState extends State<_DataRescueScreen> {
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
                       FilledButton.icon(
-                        onPressed: ready ? _export : null,
+                        onPressed: ready && _shortfall <= 0 ? _export : null,
                         icon: const Icon(Icons.upload_file_outlined),
                         label: Text(l.settingsDataExportRawSnapshot),
                       ),
@@ -1169,7 +1431,7 @@ class _DataRescueScreenState extends State<_DataRescueScreen> {
                       children: [
                         _statusCard(),
                         if (!_closed) ...[
-                          if (widget.startupError != null)
+                          if (widget.startupError != null && !_startupChanged)
                             _section(
                               title: l.identityStartupPaused,
                               icon: Icons.warning_amber_rounded,
@@ -1177,8 +1439,11 @@ class _DataRescueScreenState extends State<_DataRescueScreen> {
                             ),
                           if (!pending && _identities.isNotEmpty)
                             _identitySelector(),
+                          if (_storage != null || _storageError != null)
+                            _storageCard(pending),
                           if (!pending &&
-                              (widget.startupError != null ||
+                              ((widget.startupError != null &&
+                                      !_startupChanged) ||
                                   _identities.isEmpty) &&
                               candidates != null &&
                               candidates.isNotEmpty)

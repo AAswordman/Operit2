@@ -24,6 +24,8 @@ pub struct OperitFlutterBridge {
     pub(crate) startup: BridgeStartup,
     pub(crate) platform: PlatformBridgeState,
     pub(crate) taskScheduler: Arc<dyn HostRuntimeTaskSchedulerHost>,
+    #[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
+    pub(crate) identitySwitch: tokio::sync::Mutex<()>,
 }
 
 /// Carries an owned local call across the host scheduler boundary.
@@ -43,35 +45,37 @@ const PERMISSION_REQUEST_TIMEOUT_MS: u64 = 60_000;
 
 impl OperitFlutterBridge {
     /// Starts the embedded application while keeping the transport independent of its identity.
-    pub(crate) fn start(
+    pub(crate) async fn start(
         core: LocalCoreProxy,
         device: operit_link::LinkDeviceInfo,
         startup: BridgeStartup,
     ) -> Result<Self, String> {
         let taskScheduler = core.hostManager().hostRuntimeTaskSchedulerHost.clone()
             .ok_or("Flutter bridge requires its runtime's task scheduler host")?;
-        let application = Self::startApplication(core, device, None)?;
+        let application = Self::startApplication(core, device, None).await?;
         Ok(Self {
             localCore: Arc::new(SwitchingCoreClient::embedded(application)),
             startup,
             platform: PlatformBridgeState::new(),
             taskScheduler,
+            #[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
+            identitySwitch: tokio::sync::Mutex::new(()),
         })
     }
 
     /// Applies the same initialization and permission bindings on startup and identity changes.
-    pub(crate) fn startApplication(
+    pub(crate) async fn startApplication(
         mut core: LocalCoreProxy,
         device: operit_link::LinkDeviceInfo,
         previous: Option<&CoreApplication>,
     ) -> Result<CoreApplication, String> {
         let startedAt = operit_host_api::TimeUtils::currentTimeMillis();
-        core.localApplicationMut().onCreate()?;
+        Box::pin(core.localApplicationMut().onCreate()).await?;
         install_permission_requester(&mut core);
         let client = Arc::new(core);
         let application = match previous {
-            Some(active) => active.replaceWithSharedLocalClient(client, device)?,
-            None => CoreApplication::startWithSharedLocalClient(client, device)?,
+            Some(active) => active.replaceWithSharedLocalClient(client, device).await?,
+            None => CoreApplication::startWithSharedLocalClient(client, device).await?,
         };
         operit_util::AppLogger::AppLogger::i(
             "OperitFlutterBridge",
@@ -83,7 +87,7 @@ impl OperitFlutterBridge {
     /// Starts the bridge as a client of the identity's gateway process; the
     /// Core tree, its storage and its listeners live in the gateway only.
     /// Web builds have no host gateway to attach to, so this exists natively.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(any(windows, target_os = "macos", all(target_os = "linux", not(target_env = "ohos"))))]
     pub(crate) fn start_gateway_client(
         client: operit_host_native_common::GatewayLinkClient::GatewayCoreLinkClient,
         startup: BridgeStartup,

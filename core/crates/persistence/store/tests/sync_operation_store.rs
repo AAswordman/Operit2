@@ -26,8 +26,8 @@ fn operation(sequence: i64, payloadBytes: usize) -> SyncOperation {
 }
 
 /// Byte budgets cut one journal page without reordering or splitting records.
-#[test]
-fn byte_budgets_bound_journal_pages_without_reordering() {
+#[tokio::test]
+async fn byte_budgets_bound_journal_pages_without_reordering() {
     let root = std::env::temp_dir().join(format!(
         "operit-sync-journal-{}",
         uuid::Uuid::new_v4()
@@ -43,16 +43,16 @@ fn byte_budgets_bound_journal_pages_without_reordering() {
             &(1..=6)
                 .map(|sequence| operation(sequence, 48 * 1024))
                 .collect::<Vec<_>>(),
-        )
+        ).await
         .unwrap();
     let domains = vec!["runtime_file".to_string()];
     let all = store
-        .operationsSince(&SyncClock::empty(), &domains, 100)
+        .operationsSince(&SyncClock::empty(), &domains, 100).await
         .unwrap();
     assert_eq!(all.len(), 6);
     let budget = 64 * 1024;
     let page = store
-        .operationsSinceWithBudget(&SyncClock::empty(), &domains, 100, budget, |_| true)
+        .operationsSinceWithBudget(&SyncClock::empty(), &domains, 100, budget, |_| true).await
         .unwrap();
     assert!(!page.is_empty());
     assert!(page.len() < all.len(), "the byte budget must cut the page");

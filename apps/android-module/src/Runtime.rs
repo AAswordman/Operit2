@@ -1,25 +1,22 @@
 //! Privileged Android Host lifecycle, called through JNI from the shared Android artifact.
 
 use crate::LocalRuntimeTransport::ModuleEndpoint;
+use crate::PlatformRuntimeAbi::AndroidJni::scheduleJavaCompletion;
 use crate::PlatformRuntimeFactory::{BridgeStartup, StartupMetadata};
 use fs2::FileExt;
+use futures_util::FutureExt;
 use rand_core::{OsRng, RngCore};
 use sha2::{Digest, Sha256};
 use std::{
     fs,
     io::{Read, Write},
-    net::TcpListener,
     os::unix::fs::{chown, symlink, MetadataExt, OpenOptionsExt, PermissionsExt},
     os::unix::process::CommandExt,
     path::{Path, PathBuf},
     process::Command,
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc,
-    },
+    sync::Arc,
 };
 
-static STOPPING: AtomicBool = AtomicBool::new(false);
 const CLIENT_DATA_DIRECTORY: &str = "/data/user/0/app.operit.module";
 
 /// Enters the privileged platform lifecycle from the shared APK's app_process entry point.
@@ -32,6 +29,7 @@ pub unsafe extern "system" fn Java_app_operit_ModuleMain_runRuntime(
     model: jni::objects::JString,
     language: jni::objects::JString,
     client_uid: jni::sys::jint,
+    completion: jni::objects::JObject,
 ) {
     let result =
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<(), String> {
@@ -46,12 +44,21 @@ pub unsafe extern "system" fn Java_app_operit_ModuleMain_runRuntime(
             let model: String = env.get_string(&model).map_err(|e| e.to_string())?.into();
             let language: String = env.get_string(&language).map_err(|e| e.to_string())?.into();
             let client_uid = u32::try_from(client_uid).map_err(|e| e.to_string())?;
-            run(
-                deployment.into(),
-                data_root.into(),
-                model,
-                language,
-                client_uid,
+            scheduleJavaCompletion(
+                &mut env,
+                completion,
+                "android-module-lifecycle",
+                move || async move {
+                    run(
+                        deployment.into(),
+                        data_root.into(),
+                        model,
+                        language,
+                        client_uid,
+                    )
+                    .await?;
+                    Ok((0, None))
+                },
             )
         }))
         .unwrap_or_else(|_| Err("Privileged Android Host panicked".into()));
@@ -98,11 +105,6 @@ fn inherit_application_label(path: &Path, application: &Path) -> Result<(), Stri
         ));
     }
     Ok(())
-}
-
-/// Records termination without allocating or calling non-signal-safe runtime services.
-extern "C" fn terminate(_: libc::c_int) {
-    STOPPING.store(true, Ordering::Release);
 }
 
 /// Publishes the client credential only inside the installed package's UID-owned sandbox.
@@ -166,7 +168,7 @@ fn status(root: &Path, state: &str, detail: &str) -> Result<(), String> {
 }
 
 /// Verifies the packaged environment before installing it once, preserving later user changes.
-fn prepare_environment(
+async fn prepare_environment(
     module: &Path,
     user: &Path,
     runtime: &Path,
@@ -209,13 +211,16 @@ fn prepare_environment(
         }
         let staging = host.join(format!("rootfs.install-{}", uuid::Uuid::new_v4()));
         private_dir(&staging)?;
-        let exit = Command::new(libraries.join("liboperit_busybox.so"))
+        let mut extract = Command::new(libraries.join("liboperit_busybox.so"));
+        extract
             .arg0("busybox")
             .args(["tar", "-xzf"])
             .arg(&archive)
             .arg("-C")
-            .arg(&staging)
+            .arg(&staging);
+        let exit = tokio::process::Command::from(extract)
             .status()
+            .await
             .map_err(|e| e.to_string())?;
         if !exit.success() {
             fs::remove_dir_all(&staging).map_err(|e| e.to_string())?;
@@ -280,7 +285,7 @@ fn prepare_environment(
 }
 
 /// Runs the shared Core with privileged Android Hosts and explicitly supplied deployment roots.
-pub(crate) fn run(
+async fn run(
     deployment: PathBuf,
     root: PathBuf,
     model: String,
@@ -312,25 +317,56 @@ pub(crate) fn run(
         &root.join("run/core.pid"),
         std::process::id().to_string().as_bytes(),
     )?;
-    status(&root, "starting", "Preparing independent module Core")?;
-    let result = run_core(&module, &root, model, language, client_uid);
-    match &result {
-        Ok(()) => status(&root, "stopped", "Module Core stopped")?,
-        Err(error) => status(&root, "failed", error)?,
-    }
+    let lifecycle = async {
+        status(&root, "starting", "Preparing independent module Core")?;
+        let mut terminate =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+                .map_err(|error| error.to_string())?;
+        let mut interrupt =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())
+                .map_err(|error| error.to_string())?;
+        let shutdown = async move {
+            tokio::select! {
+                _ = terminate.recv() => {},
+                _ = interrupt.recv() => {},
+            }
+        };
+        run_core(
+            &module,
+            &root,
+            model,
+            language,
+            client_uid,
+            std::pin::pin!(shutdown),
+        )
+        .await
+    };
+    let result = match std::panic::AssertUnwindSafe(lifecycle).catch_unwind().await {
+        Ok(result) => result,
+        Err(payload) => Err(format!(
+            "FATAL_CORE_PANIC: {}",
+            crate::BridgeExports::panic_payload_message(payload.as_ref())
+        )),
+    };
+    let status_result = match &result {
+        Ok(()) => status(&root, "stopped", "Module Core stopped"),
+        Err(error) => status(&root, "failed", error),
+    };
     let _ = fs::remove_file(root.join("run/client.json"));
-    let _ = fs::remove_file(Path::new(CLIENT_DATA_DIRECTORY).join("files/host-runtime/client.json"));
+    let _ =
+        fs::remove_file(Path::new(CLIENT_DATA_DIRECTORY).join("files/host-runtime/client.json"));
     let _ = fs::remove_file(root.join("run/core.pid"));
-    result
+    result.and(status_result)
 }
 
 /// Builds one Core using the shared Android host factory and existing frontend adapters.
-fn run_core(
+async fn run_core(
     module: &Path,
     root: &Path,
     model: String,
     language: String,
     client_uid: u32,
+    mut shutdown: std::pin::Pin<&mut impl std::future::Future<Output = ()>>,
 ) -> Result<(), String> {
     let user = root.join("users/0");
     private_dir(&user)?;
@@ -372,76 +408,41 @@ fn run_core(
     let workspace = base_workspace.join("identities").join(identity);
     private_dir(&runtime)?;
     private_dir(&workspace)?;
-    prepare_environment(module, &user, &runtime, &workspace)?;
-    let bridge = Arc::new(crate::PlatformRuntimeFactory::startBridge(BridgeStartup {
-        runtimeRoot: runtime,
-        workspaceRoot: workspace,
-        metadata: StartupMetadata::AndroidPrivileged {
-            model,
-            language,
-            secretRoot: user.join("secrets"),
-            applicationPackage: module.join("system/app/Operit/Operit.apk"),
-        },
-    })?);
-    let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
-    let mut random = [0; 32];
-    OsRng.fill_bytes(&mut random);
-    let token: String = random.iter().map(|b| format!("{b:02x}")).collect();
-    let endpoint = ModuleEndpoint {
-        protocol: 1,
-        port: listener.local_addr().map_err(|e| e.to_string())?.port(),
-        token: token.clone(),
-        bootstrap: bootstrap.clone(),
-    };
-    let endpoint_file = root.join("run/client.json");
-    write_private(
-        &endpoint_file,
-        &serde_json::to_vec(&endpoint).map_err(|e| e.to_string())?,
-    )?;
-    publish_client(
-        &serde_json::to_vec(&endpoint).map_err(|e| e.to_string())?,
-        client_uid,
-    )?;
-    let expected = bootstrap.clone();
-    let control_root = root.to_path_buf();
-    let control = Arc::new(move |content: &[u8]| -> Result<String, String> {
-        let value: serde_json::Value =
-            serde_json::from_slice(content).map_err(|e| e.to_string())?;
-        for key in [
-            "runtimeRoot",
-            "workspaceRoot",
-            "activeIdentityId",
-            "confirmed",
-        ] {
-            if value[key] != expected[key] {
-                return Err(format!("Running module cannot change {key}"));
-            }
-        }
-        let ids = |v: &serde_json::Value| -> Result<Vec<String>, String> {
-            v["identities"]
-                .as_array()
-                .ok_or("Invalid module identities".into())
-                .and_then(|items| {
-                    items
-                        .iter()
-                        .map(|i| {
-                            i["id"]
-                                .as_str()
-                                .map(str::to_owned)
-                                .ok_or("Invalid module identity".into())
-                        })
-                        .collect()
-                })
+    prepare_environment(module, &user, &runtime, &workspace).await?;
+    tokio::select! {
+        biased;
+        _ = shutdown.as_mut() => return Ok(()),
+        _ = std::future::ready(()) => {},
+    }
+    let bridge = Arc::new(
+        crate::PlatformRuntimeFactory::startEmbeddedBridge(BridgeStartup {
+            runtimeRoot: runtime,
+            workspaceRoot: workspace,
+            metadata: StartupMetadata::AndroidPrivileged {
+                model,
+                language,
+                secretRoot: user.join("secrets"),
+                applicationPackage: module.join("system/app/Operit/Operit.apk"),
+            },
+        })
+        .await?,
+    );
+    let result = async {
+        let listener = tokio::select! {
+            biased;
+            _ = shutdown.as_mut() => return Ok(()),
+            result = tokio::net::TcpListener::bind("127.0.0.1:0") => result.map_err(|error| error.to_string())?,
         };
-        if ids(&value)? != ids(&expected)? {
-            return Err("Running module cannot replace identities".into());
-        }
-        write_private(&bootstrap_file, content)?;
-        let endpoint_file = control_root.join("run/client.json");
-        let mut endpoint: ModuleEndpoint =
-            serde_json::from_slice(&fs::read(&endpoint_file).map_err(|e| e.to_string())?)
-                .map_err(|e| e.to_string())?;
-        endpoint.bootstrap = value;
+        let mut random = [0; 32];
+        OsRng.fill_bytes(&mut random);
+        let token: String = random.iter().map(|b| format!("{b:02x}")).collect();
+        let endpoint = ModuleEndpoint {
+            protocol: 1,
+            port: listener.local_addr().map_err(|e| e.to_string())?.port(),
+            token: token.clone(),
+            bootstrap: bootstrap.clone(),
+        };
+        let endpoint_file = root.join("run/client.json");
         write_private(
             &endpoint_file,
             &serde_json::to_vec(&endpoint).map_err(|e| e.to_string())?,
@@ -450,17 +451,73 @@ fn run_core(
             &serde_json::to_vec(&endpoint).map_err(|e| e.to_string())?,
             client_uid,
         )?;
-        Ok("ok".into())
-    });
-    unsafe {
-        libc::signal(libc::SIGTERM, terminate as *const () as libc::sighandler_t);
-        libc::signal(libc::SIGINT, terminate as *const () as libc::sighandler_t);
-    }
-    status(
-        root,
-        "ready",
-        "Independent module Core is listening on loopback",
-    )?;
-    // The final bridge reference owns Core shutdown, including any remaining connections.
-    crate::LocalRuntimeTransport::serve(listener, token, bridge, control, &STOPPING)
+        let expected = bootstrap.clone();
+        let control_root = root.to_path_buf();
+        let control = Arc::new(move |content: &[u8]| -> Result<String, String> {
+            let value: serde_json::Value =
+                serde_json::from_slice(content).map_err(|e| e.to_string())?;
+            for key in [
+                "runtimeRoot",
+                "workspaceRoot",
+                "activeIdentityId",
+                "confirmed",
+            ] {
+                if value[key] != expected[key] {
+                    return Err(format!("Running module cannot change {key}"));
+                }
+            }
+            let ids = |v: &serde_json::Value| -> Result<Vec<String>, String> {
+                v["identities"]
+                    .as_array()
+                    .ok_or("Invalid module identities".into())
+                    .and_then(|items| {
+                        items
+                            .iter()
+                            .map(|i| {
+                                i["id"]
+                                    .as_str()
+                                    .map(str::to_owned)
+                                    .ok_or("Invalid module identity".into())
+                            })
+                            .collect()
+                    })
+            };
+            if ids(&value)? != ids(&expected)? {
+                return Err("Running module cannot replace identities".into());
+            }
+            write_private(&bootstrap_file, content)?;
+            let endpoint_file = control_root.join("run/client.json");
+            let mut endpoint: ModuleEndpoint =
+                serde_json::from_slice(&fs::read(&endpoint_file).map_err(|e| e.to_string())?)
+                    .map_err(|e| e.to_string())?;
+            endpoint.bootstrap = value;
+            write_private(
+                &endpoint_file,
+                &serde_json::to_vec(&endpoint).map_err(|e| e.to_string())?,
+            )?;
+            publish_client(
+                &serde_json::to_vec(&endpoint).map_err(|e| e.to_string())?,
+                client_uid,
+            )?;
+            Ok("ok".into())
+        });
+        status(
+            root,
+            "ready",
+            "Independent module Core is listening on loopback",
+        )?;
+        crate::LocalRuntimeTransport::serve(listener, token, bridge.clone(), control, shutdown).await
+    }.await;
+    let application = bridge
+        .localCore
+        .application()
+        .ok_or("Module Core owner is missing")?;
+    let sync = application.accessServices().stopSpaceSync();
+    let peers = application
+        .nodeServices()?
+        .peers()
+        .stop()
+        .await
+        .map_err(|error| error.to_string());
+    result.and(sync).and(peers)
 }

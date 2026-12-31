@@ -27,7 +27,7 @@ async fn core(root: &std::path::Path, name: &str) -> CoreApplication {
         hostJavaScriptRuntimeHost: Some(Arc::new(NativeHostJavaScriptRuntimeHost::new())),
         hostRuntimeTaskSchedulerHost: Some(Arc::new(NativeHostRuntimeTaskSchedulerHost::new())),
         ..HostManager::default()
-    });
+    }).await;
     application
         .toolHandler
         .getOrCreatePackageManager().load_full()
@@ -41,6 +41,7 @@ async fn core(root: &std::path::Path, name: &str) -> CoreApplication {
             pairingIncarnation: None,
         },
     )
+    .await
     .unwrap()
 }
 

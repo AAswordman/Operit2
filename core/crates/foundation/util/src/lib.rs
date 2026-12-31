@@ -49,6 +49,7 @@ pub mod StructuredAssistantContentParser;
 pub mod TextSegmenter;
 #[cfg(feature = "full")]
 pub mod TokenCacheManager;
+#[cfg(feature = "full")]
 pub mod TtsCleaner;
 pub mod TtsSegmenter;
 pub mod UriSerializer;

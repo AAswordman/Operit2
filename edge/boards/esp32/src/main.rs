@@ -63,17 +63,46 @@ fn initializeAllocationDiagnostic() {
 /// Starts the ESP32-2432S028 Operit Edge firmware.
 #[cfg(target_os = "espidf")]
 fn main() {
-    if let Err(error) = runFirmware() {
-        // Startup has not handed UART to Link yet. Use the ROM formatter rather
-        // than linking Rust's buffered stderr solely for this fatal diagnostic.
-        unsafe { esp_idf_hal::sys::esp_rom_printf(
+    if let Err(error) = startFirmware() {
+        reportStartupError(error);
+    }
+}
+
+/// Starts the single Host executor after registering the EventFD VFS it uses.
+#[cfg(target_os = "espidf")]
+fn startFirmware() -> operit_host_api::HostResult<()> {
+    use operit_host_api::{HostError, HostRuntimeTaskSchedulerHost};
+    use operit_host_native_scheduler::LocalHostRuntimeTaskSchedulerHost;
+    use std::sync::Arc;
+
+    esp_idf_svc::sys::link_patches();
+    initializeAllocationDiagnostic();
+    // Keep the VFS registration alive with the firmware task.
+    let eventfs = esp_idf_svc::io::vfs::MountedEventfs::mount(8)
+        .map_err(|error| HostError::new(format!("mount EventFD VFS: {error}")))?;
+    let scheduler = Arc::new(LocalHostRuntimeTaskSchedulerHost::new()?);
+    operit_host_api::HostManager::setDefaultHostRuntimeTaskSchedulerHost(scheduler.clone());
+    let firmwareScheduler = scheduler.clone();
+    // An affine Host task keeps display creation and subsequent UI calls on one thread.
+    scheduler.scheduleHostRuntimeAsyncTask("esp32-firmware", Box::new(move || {
+        Box::pin(async move {
+            let _eventfs = eventfs;
+            if let Err(error) = Box::pin(runFirmware(firmwareScheduler)).await {
+                reportStartupError(error);
+            }
+        })
+    }))
+}
+
+/// Reports startup failure through ROM diagnostics before the firmware task exits.
+#[cfg(target_os = "espidf")]
+fn reportStartupError(error: operit_host_api::HostError) {
+    unsafe {
+        esp_idf_hal::sys::esp_rom_printf(
             b"operit-esp32 startup failed: %.*s\n\0".as_ptr().cast(),
-            error.message.len().min(512) as i32, error.message.as_ptr().cast::<std::ffi::c_char>()); }
-        // A recoverable storage/configuration error must not become a rapid
-        // reboot loop that prevents diagnostics or replacement firmware.
-        loop {
-            esp_idf_hal::delay::FreeRtos::delay_ms(1000);
-        }
+            error.message.len().min(512) as i32,
+            error.message.as_ptr().cast::<std::ffi::c_char>(),
+        );
     }
 }
 
@@ -84,8 +113,11 @@ fn main() {
     std::process::exit(1);
 }
 
+/// Initializes storage and keeps the board UI on its owning Host worker.
 #[cfg(target_os = "espidf")]
-fn runFirmware() -> operit_host_api::HostResult<()> {
+async fn runFirmware(
+    scheduler: std::sync::Arc<operit_host_native_scheduler::LocalHostRuntimeTaskSchedulerHost>,
+) -> operit_host_api::HostResult<()> {
     use std::sync::Arc;
 
     use crate::config::Esp32FirmwareConfig;
@@ -94,7 +126,6 @@ fn runFirmware() -> operit_host_api::HostResult<()> {
     use crate::settings::{Esp32SettingsStore, Esp32SetupServer};
     use crate::status::FirmwareStatus;
     use crate::wifi::Esp32Wifi;
-    use esp_idf_hal::delay::FreeRtos;
     use esp_idf_hal::peripherals::Peripherals;
     use esp_idf_svc::nvs::EspDefaultNvsPartition;
     use operit_board_esp32::{Esp32Board, INITIAL_EXPRESSION, LED_GREEN_PIN, LED_RED_PIN};
@@ -106,15 +137,6 @@ fn runFirmware() -> operit_host_api::HostResult<()> {
     use operit_edge_sdk::runtime::PeerStateStore::PeerStateStore;
     use operit_edge_sdk::runtime::RuntimePeerService::RuntimePeerService;
     use operit_edge_sdk::storage::CoreNodeIdentityStore::CoreNodeIdentityStore;
-
-    esp_idf_svc::sys::link_patches();
-    initializeAllocationDiagnostic();
-
-    // Mio/Tokio wake their device executors through eventfd. ESP-IDF returns
-    // EACCES until its EventFD VFS is registered; keep the mount alive for the
-    // entire firmware lifetime, including the Host worker and UI executor.
-    let _eventfs = esp_idf_svc::io::vfs::MountedEventfs::mount(8)
-        .map_err(|error| HostError::new(format!("mount EventFD VFS: {error}")))?;
 
     let peripherals = Peripherals::take().map_err(|error| HostError::new(error.to_string()))?;
     let modem = peripherals.modem;
@@ -160,9 +182,6 @@ fn runFirmware() -> operit_host_api::HostResult<()> {
     let faceHost = board.robotFaceHost();
     board.activateUi();
     let mut ui = Esp32Ui::new(&board)?;
-    let scheduler =
-        Arc::new(operit_host_native_scheduler::LocalHostRuntimeTaskSchedulerHost::new()?);
-    operit_host_api::HostManager::setDefaultHostRuntimeTaskSchedulerHost(scheduler.clone());
     let runtimeStorage = Esp32RuntimeStorageHost::new(nvsPartition.clone())?;
     let sceneService = Arc::new(operit_edge_sdk::scene::SceneService::new_with_limits(
         320, 240, 24, true, runtime_profile::SCENE_LIMITS,
@@ -170,6 +189,7 @@ fn runFirmware() -> operit_host_api::HostResult<()> {
     ui.attachScene(Arc::clone(&sceneService));
     let identity = CoreNodeIdentityStore::new(runtimeStorage.clone())
         .initialize()
+        .await
         .map_err(HostError::new)?;
     let deviceInfo = PeerStateStore::new(runtimeStorage.clone())
         .deviceInfo(
@@ -181,6 +201,7 @@ fn runFirmware() -> operit_host_api::HostResult<()> {
         },
             false,
         )
+        .await
         .map_err(HostError::new)?;
     // Build the host before Wi-Fi so the board services are available to the
     // UI. mDNS itself is installed only after the station/AP network exists.
@@ -250,6 +271,7 @@ fn runFirmware() -> operit_host_api::HostResult<()> {
     // expire safely. Invalidate only unfinished pairings, not identities/peers.
     PeerStateStore::new(runtimeStorage.clone())
         .discardPendingPairingsForUnsynchronizedClock(currentTimeMillis())
+        .await
         .map_err(HostError::new)?;
     let edgeRouter = EdgePeerRouter::new(identity.nodeId.clone());
     let peerService = runtime_profile::create_peer_service(
@@ -262,12 +284,13 @@ fn runFirmware() -> operit_host_api::HostResult<()> {
     if saved.transports != peerTransports {
         saved.transports = peerTransports.clone();
         saved.updatedAt = currentTimeMillis();
-        peers.saveHostConfig(&saved).map_err(HostError::new)?;
+        peers.saveHostConfig(&saved).await.map_err(HostError::new)?;
     }
     let spaceService = operit_edge_sdk::runtime::NodeSpaceService::NodeSpaceService::new(
         runtimeStorage.clone(),
         peerService.clone(),
     )
+    .await
     .map_err(HostError::new)?;
     let mut spaceJoinUi = crate::space_join_ui::SpaceJoinUi::new(
         spaceService.clone(),
@@ -308,7 +331,7 @@ fn runFirmware() -> operit_host_api::HostResult<()> {
     let handler: Arc<operit_edge_sdk::device::EdgeCallHandler> = Arc::new(move |request| {
         let storage = configStorage.clone(); let node = configNode.clone(); let native = nativeHandler.clone();
         Box::pin(async move {
-            if let Some(response) = device_preferences::call(storage, &node, &request) { return Some(response); }
+            if let Some(response) = device_preferences::call(storage, &node, &request).await { return Some(response); }
             native(request).await
         })
     });
@@ -336,9 +359,6 @@ fn runFirmware() -> operit_host_api::HostResult<()> {
         let codes = pairingCodeSelection.select(&prompts);
         Ok((paired, codes))
     };
-    // Reuse the already-running Host scheduler. Creating a second Tokio
-    // runtime on the ESP32 main task causes a LoadProhibited panic after mDNS
-    // initialization, which looks like the board disappears during discovery.
     // After boot UART0 belongs to framed Link/debug traffic. Console writers
     // do not share its frame lock; diagnostics use explicit health/UI requests.
     log::set_max_level(log::LevelFilter::Off);
@@ -581,7 +601,7 @@ fn runFirmware() -> operit_host_api::HostResult<()> {
         // Unsolicited console telemetry can interleave with a binary OPS1 frame.
         // Inspect/click the REAL display state only on its owning UI thread.
         ui.pollSerialDebug(&serialDebug);
-        FreeRtos::delay_ms(1);
+        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
     }
 }
 

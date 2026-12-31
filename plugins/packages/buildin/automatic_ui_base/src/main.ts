@@ -1,9 +1,8 @@
 import { pointCursor, attachVoice, detachVoice, voiceInput, beginOperation, completeOperation, onAppLifecycle, onChatState, onToolLifecycle, INDICATOR_ROUTE } from "./indicator";
 import { indicatorScreen } from "./ui";
 import { automationMode } from "./freefall";
-import { quickScreen, QUICK_ROUTE } from "./quick";
 
-export { voiceInput, onAppLifecycle, onChatState, onToolLifecycle, indicatorScreen, quickScreen };
+export { voiceInput, onAppLifecycle, onChatState, onToolLifecycle, indicatorScreen };
 
 // Registration capture and runtime execution use different engines. IPC loads
 // this module without invoking registerToolPkg, so handlers belong at module scope.
@@ -38,7 +37,7 @@ async function menuDescription(locale: keyof typeof title): Promise<string> {
   return modeText + " · " + labels[virtualDisplay];
 }
 
-/** Toggles the shared tool subpackage while keeping its details and menu hook available. */
+/** Toggles the shared tool subpackage while keeping its menu hook available. */
 export async function onInputMenuToggle(event: ToolPkg.InputMenuToggleHookEvent): Promise<ToolPkg.InputMenuToggleObjectResult | null> {
   const { action, toggleId } = event.eventPayload;
   if (action !== "create" && !(action === "toggle" && toggleId === TOGGLE_ID)) return null;
@@ -58,8 +57,6 @@ export async function onInputMenuToggle(event: ToolPkg.InputMenuToggleHookEvent)
 export function registerToolPkg(): boolean {
   ToolPkg.registerInputMenuTogglePlugin({ id: TOGGLE_ID, function: onInputMenuToggle });
   ToolPkg.registerApi({ name: "chat.voice.input", function: voiceInput });
-  ToolPkg.registerUiRoute({ id: "quick", route: QUICK_ROUTE, runtime: "compose_dsl", screen: quickScreen, title });
-  ToolPkg.registerNavigationEntry({ id: "quick", route: QUICK_ROUTE, title, surface: "toolbox", icon: "TouchApp", order: 165 });
   ToolPkg.registerUiRoute({
     id: "indicator", route: INDICATOR_ROUTE, runtime: "compose_dsl", screen: indicatorScreen,
     title: { zh: "自动化运行提示", en: "Automation activity", ru: "Активность автоматизации" },

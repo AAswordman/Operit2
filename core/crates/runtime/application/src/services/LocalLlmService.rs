@@ -74,22 +74,22 @@ pub(crate) fn localLlmBindingKey(node: &str, modelBinding: &str) -> String {
 }
 
 /// Allocates a stable inference Binding on the device holding these weights.
-pub(crate) fn ensureLocalLlmBinding(
+pub(crate) async fn ensureLocalLlmBinding(
     storage: Arc<dyn RuntimeStorageHost>,
     modelBinding: &str,
 ) -> Result<String, String> {
     let node = CoreNodeIdentityStore::new(storage.clone())
-        .initialize()?
+        .initialize().await?
         .nodeId;
     let key = localLlmBindingKey(&node, modelBinding);
-    let store = CoreNodeBindingStore::new(storage)?;
+    let store = CoreNodeBindingStore::new(storage).await?;
     match store.bindingOptional(&key)? {
         Some(binding) if binding.nodeId != node => {
             return Err("Local inference Binding no longer belongs to this device".into())
         }
         Some(_) => {}
         None => {
-            store.create(&key, &node)?;
+            store.create(&key, &node).await?;
         }
     }
     Ok(key)
@@ -153,9 +153,9 @@ async fn generateWithRoute(
     }
     if !bindingKey.is_empty() {
         let node = CoreNodeIdentityStore::new(storage.clone())
-            .initialize()?
+            .initialize().await?
             .nodeId;
-        let binding = CoreNodeBindingStore::new(storage.clone())?.binding(&bindingKey)?;
+        let binding = CoreNodeBindingStore::new(storage.clone()).await?.binding(&bindingKey)?;
         if binding.nodeId != node {
             return Err(
                 "The model's inference device is unavailable; start its Core route connection"
@@ -311,8 +311,9 @@ mod tests {
             root.join("workspace"),
         ));
         CoreNodeBindingStore::new(storage.clone())
+            .await
             .unwrap()
-            .create("remote-model", "another-node")
+            .create("remote-model", "another-node").await
             .unwrap();
         let context = HostManager::default().withRuntimeStorageHost(storage);
         let error = generateWithRoute(

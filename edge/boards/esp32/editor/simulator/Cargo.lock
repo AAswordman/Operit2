@@ -2842,6 +2842,7 @@ version = "0.1.0"
 dependencies = [
  "fs2",
  "operit-host-contract",
+ "operit-host-native-scheduler",
  "rusqlite",
  "uuid",
  "windows-sys 0.59.0",
@@ -3139,7 +3140,7 @@ dependencies = [
 
 [[package]]
 name = "operit-runtime"
-version = "2.0.0-rc.5"
+version = "2.0.0-rc.6"
 dependencies = [
  "aes 0.8.4",
  "arc-swap",

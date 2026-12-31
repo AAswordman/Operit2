@@ -1,10 +1,8 @@
 package app.operit
 
 import android.content.Intent
-import android.os.Build
 import android.os.Bundle
 import android.util.Log
-import android.view.Display
 import app.operit.keep_alive.OperitKeepAlivePlugin
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -54,7 +52,6 @@ class MainActivity : FlutterActivity() {
         activeActivity = this
         recordLaunchActivation(intent)
         incomingFileChannel.receive(intent)
-        requestHighestRefreshRate()
     }
 
     /** Refreshes host activity state without overriding Flutter system bars. */
@@ -62,7 +59,6 @@ class MainActivity : FlutterActivity() {
         super.onResume()
         visibleBeforeLaunch = true
         activeActivity = this
-        requestHighestRefreshRate()
     }
 
     override fun onDestroy() {
@@ -138,12 +134,6 @@ class MainActivity : FlutterActivity() {
         incomingFileChannel.receive(intent)
     }
 
-    /** Rejects accidental local runtime creation from a module client process. */
-    fun ensureHostEventRuntimeHandle(): Long {
-        check(!isExternalRuntime) { "The module client does not own a local Core" }
-        return ensureRuntimeHost().ensureRuntimeHandle()
-    }
-
     fun handleRuntimeHostRequest(methodName: String, payloadJson: String): String {
         return ensureOwnerSystem(ensureRuntimeHost()).handleRuntimeHostRequest(methodName, payloadJson)
     }
@@ -212,45 +202,4 @@ class MainActivity : FlutterActivity() {
             pendingNotificationActivation = activation
         }
     }
-
-    private fun requestHighestRefreshRate() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
-            return
-        }
-        val display = currentDisplay() ?: return
-        val currentMode = display.mode ?: return
-        val preferredMode =
-            display.supportedModes
-                .filter {
-                    it.physicalWidth == currentMode.physicalWidth &&
-                        it.physicalHeight == currentMode.physicalHeight
-                }
-                .maxByOrNull { it.refreshRate }
-                ?: return
-
-        if (preferredMode.modeId == currentMode.modeId) {
-            return
-        }
-
-        val attributes = window.attributes
-        if (attributes.preferredDisplayModeId == preferredMode.modeId) {
-            return
-        }
-        attributes.preferredDisplayModeId = preferredMode.modeId
-        window.attributes = attributes
-        Log.i(
-            TAG,
-            "Requested display mode ${preferredMode.physicalWidth}x${preferredMode.physicalHeight}@${preferredMode.refreshRate}Hz",
-        )
-    }
-
-    @Suppress("DEPRECATION")
-    private fun currentDisplay(): Display? {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            display
-        } else {
-            windowManager.defaultDisplay
-        }
-    }
-
 }

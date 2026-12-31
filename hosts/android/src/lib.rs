@@ -35,6 +35,7 @@ mod service_discovery;
 mod system_operation;
 mod terminal;
 mod terminal_chroot;
+mod terminal_exit;
 #[cfg(target_os = "android")]
 pub use terminal_chroot::enter as androidEnterChroot;
 mod terminal_termux;

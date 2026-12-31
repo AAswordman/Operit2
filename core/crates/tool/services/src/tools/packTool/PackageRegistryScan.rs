@@ -35,13 +35,13 @@ impl PackageRegistryScanner {
             AppLogger::trace("PackageLoadTiming", &format!("source=registry stage={stage} elapsedMs={}", now.saturating_sub(last)));
             last = clock.monotonicTimeMillis().expect("Registry scanning requires the Host clock");
         };
-        let activation = PackageScanActivation::read(&self.extensionStore)?;
+        let activation = PackageScanActivation::read(&self.extensionStore).await?;
         phase("activation_read");
         let assets = self.scanBuiltInPackageAssets(&activation).await;
         phase("builtin_scan");
         let snapshot = self.scanExternalPackages(assets, &activation).await?;
         phase("external_scan");
-        let (mut snapshot, scopes) = self.prepareOwnership(snapshot, &activation);
+        let (mut snapshot, scopes) = self.prepareOwnership(snapshot, &activation).await;
         phase("ownership_prepare");
         let runtimes = self.runtimes.prepareRuntimeMaps(
             std::mem::take(&mut snapshot.toolPkgContainers),
@@ -71,7 +71,7 @@ impl PackageRegistryScanner {
             };
             let packageName = RuntimePackageManager::packageNameFromScanResult(&result);
             let selected = match packageName.as_deref() {
-                Some(name) => activation.acceptsBuiltin(name, &self.extensionStore),
+                Some(name) => activation.acceptsBuiltin(name, &self.extensionStore).await,
                 None => Ok(true),
             };
             match selected {
@@ -255,7 +255,7 @@ impl PackageRegistryScanner {
                 return Err("ToolPkg installation scope differs from its manifest".into());
             }
             result.registrationEnabled = activation.isEnabled(&package)
-                && (!isBuiltIn || activation.acceptsBuiltin(&package.name, &self.extensionStore)?);
+                && (!isBuiltIn || activation.acceptsBuiltin(&package.name, &self.extensionStore).await?);
             if result.registrationEnabled { beginPackageLoadProgress(sourcePath); }
             let catalog = archive.catalog(sourceType.clone(), sourcePath, isBuiltIn)?;
             if !result.registrationEnabled { return Ok(Some(catalog)); }
@@ -402,7 +402,7 @@ impl PackageRegistryScanner {
     }
 
     /// Registers an installation using the same settings schema as catalog discovery.
-    pub(super) fn registerScope(
+    pub(super) async fn registerScope(
         &self, id: &str, source: &str, builtin: bool, members: Vec<String>,
         scope: ToolPkgConfigScope, requiredScope: Option<ToolPkgConfigScope>,
     ) -> Result<ExtensionRecord, String> {
@@ -416,18 +416,18 @@ impl PackageRegistryScanner {
         let mut settings = serde_json::json!({
             "builtin": builtin, "members": members, "enabledNames": [], "disabledNames": [],
             "subpackageStates": {}, "order": 0,
-            "installationId": encodeMarketToolPkgInstallationId(&marketToolPkgInstallationId(&self.dataStore)?)
+            "installationId": encodeMarketToolPkgInstallationId(&marketToolPkgInstallationId(&self.dataStore).await?)
         });
         if let Some(required) = requiredScope {
             settings["installationScope"] =
                 serde_json::to_value(required).map_err(|error| error.to_string())?;
         }
-        store.registerInScope("package", id, source, settings, scope.as_str())?;
-        store.record("package", id)
+        store.registerInScope("package", id, source, settings, scope.as_str()).await?;
+        store.record("package", id).await
     }
 
     /// Validates and persists source ownership before publishing any live declarations.
-    pub(super) fn prepareOwnership(&self, mut snapshot: PackageScanSnapshot, activation: &PackageScanActivation) -> (PackageScanSnapshot, BTreeMap<String, ExtensionRecord>) {
+    pub(super) async fn prepareOwnership(&self, mut snapshot: PackageScanSnapshot, activation: &PackageScanActivation) -> (PackageScanSnapshot, BTreeMap<String, ExtensionRecord>) {
         let mut scopes = BTreeMap::new();
         let mut rejected = Vec::new();
         let mut records = activation.selection.records.iter().map(|record| (record.id.clone(), record.clone())).collect::<BTreeMap<_, _>>();
@@ -435,7 +435,7 @@ impl PackageRegistryScanner {
             if snapshot.toolPkgSubpackages.contains_key(name) {
                 continue;
             }
-            let registration = (|| -> Result<(), String> {
+            let registration: Result<(), String> = async {
                 let container = snapshot.toolPkgContainers.get(name);
                 let builtin = package.is_built_in;
                 let sourcePath = if builtin {
@@ -470,7 +470,7 @@ impl PackageRegistryScanner {
                             Some(container) if !builtin => self.installedPackageConfigScope(Path::new(&container.sourcePath))?,
                             _ => requiredScope.unwrap_or(ToolPkgConfigScope::Device),
                         };
-                        self.registerScope(name, &sourceName, builtin, members.clone(), scope, requiredScope)?
+                        self.registerScope(name, &sourceName, builtin, members.clone(), scope, requiredScope).await?
                     }
                 };
                 if requiredScope.is_some_and(|required| required.as_str() != record.scope) {
@@ -498,7 +498,7 @@ impl PackageRegistryScanner {
                     .filter_map(|member| snapshot.availablePackages.get(member))
                     .flat_map(|package| package.env.iter().map(|variable| variable.name.clone()))
                     .collect::<Vec<_>>();
-                store.initializePackageEnvironmentForScope(&record.id, &record.scope, &declaredEnvironment)?;
+                store.initializePackageEnvironmentForScope(&record.id, &record.scope, &declaredEnvironment).await?;
                 let mut settings = record.settings.clone();
                 settings["members"] =
                     serde_json::to_value(members).map_err(|error| error.to_string())?;
@@ -517,12 +517,12 @@ impl PackageRegistryScanner {
                     }
                 }
                 if record.settings != settings {
-                    store.setSettings("package", name, settings.clone())?;
+                    store.setSettings("package", name, settings.clone()).await?;
                     record.settings = settings;
                 }
                 scopes.insert(name.clone(), record);
                 Ok(())
-            })();
+            }.await;
             if let Err(error) = registration {
                 let ownsToolPkg = snapshot.toolPkgContainers.contains_key(name);
                 let market = snapshot

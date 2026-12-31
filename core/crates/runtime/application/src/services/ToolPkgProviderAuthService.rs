@@ -223,7 +223,7 @@ impl AuthState {
         gate
     }
 
-    fn clearProfiles(
+    async fn clearProfiles(
         &mut self,
         secretStore: &CoreNodeSecretStore,
         providerIds: &[String],
@@ -235,7 +235,7 @@ impl AuthState {
             for providerId in providerIds {
                 preferences.remove(&credentialKey(providerId));
             }
-        }).map_err(|error| error.to_string())?;
+        }).await.map_err(|error| error.to_string())?;
         self.flows.retain(|_, flow| !providerIds.contains(&flow.binding.profileId));
         Ok(())
     }
@@ -351,12 +351,12 @@ pub(crate) struct ProviderProfileEdit {
 
 impl ProviderProfileEdit {
     /// Persists a profile edit and removes credentials retired by that revision.
-    pub(crate) fn commit<T>(
+    pub(crate) async fn commit<T>(
         &mut self,
-        edit: impl FnOnce() -> Result<(T, Vec<String>), ModelConfigError>,
+        edit: impl std::future::Future<Output = Result<(T, Vec<String>), ModelConfigError>>,
     ) -> Result<T, ModelConfigError> {
-        let (result, staleProviderIds) = edit()?;
-        let cleanup = self.state.clearProfiles(&self.secrets, &staleProviderIds);
+        let (result, staleProviderIds) = edit.await?;
+        let cleanup = self.state.clearProfiles(&self.secrets, &staleProviderIds).await;
         if let Err(error) = cleanup {
             // The profile revision already revoked these attempts and credentials.
             self.state.flows.retain(|_, flow| !staleProviderIds.contains(&flow.binding.profileId));
@@ -421,7 +421,7 @@ impl ToolPkgProviderAuthService {
     pub async fn getAuthStatus(&self, providerId: &str) -> Result<ToolPkgProviderAuthStatus, String> {
         let _state = self.authState.lock().await;
         let manager = self.packageManager.load_full();
-        let binding = self.resolveBinding(&manager, providerId)?;
+        let binding = self.resolveBinding(&manager, providerId).await?;
         match binding.method.kind.as_str() {
             "none" => Ok(ToolPkgProviderAuthStatus { signedIn: true, accountLabel: None }),
             "api_key" => Ok(ToolPkgProviderAuthStatus::default()),
@@ -449,7 +449,7 @@ impl ToolPkgProviderAuthService {
         let binding = {
             let mut state = self.authState.lock().await;
             let manager = self.packageManager.load_full();
-            let binding = self.resolveBinding(&manager, &providerId)?;
+            let binding = self.resolveBinding(&manager, &providerId).await?;
             if !matches!(binding.method.kind.as_str(), "oauth" | "device_code") {
                 return Err(format!(
                     "ToolPkg provider auth method does not support interactive sign-in: {}",
@@ -494,7 +494,7 @@ impl ToolPkgProviderAuthService {
         {
             let mut state = self.authState.lock().await;
             let manager = self.packageManager.load_full();
-            self.requireCurrentBinding(&manager, &binding)?;
+            self.requireCurrentBinding(&manager, &binding).await?;
             binding.requireOwner(&manager, &session.owner)?;
             state.publish(&sessionId, session)?;
         }
@@ -518,7 +518,7 @@ impl ToolPkgProviderAuthService {
             let binding = binding.clone();
             let privateState = session.state.clone();
             let manager = self.packageManager.load_full();
-            let current = self.requireCurrentBinding(&manager, &binding)
+            let current = self.requireCurrentBinding(&manager, &binding).await
                 .and_then(|_| binding.requireOwner(&manager, &session.owner));
             if let Err(error) = current {
                 state.flows.remove(&sessionId);
@@ -544,7 +544,7 @@ impl ToolPkgProviderAuthService {
         let manager = self.packageManager.load_full();
         // The hook can outlive expiry, cancellation, or replacement by a newer start.
         let (_, session) = state.pending(&sessionId, currentTimeMillis())?;
-        let current = self.requireCurrentBinding(&manager, &binding)
+        let current = self.requireCurrentBinding(&manager, &binding).await
             .and_then(|_| binding.requireOwner(&manager, &session.owner));
         if let Err(error) = current {
             state.flows.remove(&sessionId);
@@ -554,7 +554,7 @@ impl ToolPkgProviderAuthService {
             HookAuthorizationResult::Pending => Ok(ToolPkgProviderAuthStatus::default()),
             HookAuthorizationResult::Authorized(authorized) => {
                 let credential = StoredToolPkgProviderCredential::new(&binding, authorized);
-                writeCredential(&self.secretStore, &credential, None)?;
+                writeCredential(&self.secretStore, &credential, None).await?;
                 state.flows.remove(&sessionId);
                 Ok(ToolPkgProviderAuthStatus { signedIn: true, accountLabel: credential.accountLabel })
             }
@@ -575,13 +575,13 @@ impl ToolPkgProviderAuthService {
     #[allow(non_snake_case)]
     pub async fn clearAuth(&self, providerId: &str) -> Result<(), String> {
         let mut state = self.authState.lock().await;
-        let profile = self.modelConfig().getProviderProfile(providerId).map_err(|error| error.to_string())?;
+        let profile = self.modelConfig().getProviderProfile(providerId).await.map_err(|error| error.to_string())?;
         if profile.providerType != ApiProviderType::OTHER
             || !ApiProviderType::isToolPkgProviderTypeId(&profile.providerTypeId)
         {
             return Err(format!("Provider profile is not a ToolPkg provider: {}", profile.providerTypeId));
         }
-        state.clearProfiles(&self.secretStore, &[providerId.to_string()])
+        state.clearProfiles(&self.secretStore, &[providerId.to_string()]).await
     }
 
     /// Resolves the credential used by provider execution. `None` means the legacy API-key path;
@@ -595,7 +595,7 @@ impl ToolPkgProviderAuthService {
     ) -> Result<Option<String>, String> {
         let binding = {
             let _state = self.authState.lock().await;
-            self.requireRequestBinding(providerTypeId, providerId, endpoint)?
+            self.requireRequestBinding(providerTypeId, providerId, endpoint).await?
         };
         self.credentialContext(binding).await.map(|auth| auth.accessToken)
     }
@@ -612,7 +612,7 @@ impl ToolPkgProviderAuthService {
         endpoint: &str,
     ) -> Result<ToolPkgProviderAuthFacts, String> {
         let _state = self.authState.lock().await;
-        let binding = self.requireRequestBinding(providerTypeId, providerId, endpoint)?;
+        let binding = self.requireRequestBinding(providerTypeId, providerId, endpoint).await?;
         let stored = loadCredential(&self.secretStore, providerId)?;
         let (account_label, plugin_data) = match stored.and_then(|(_, credential)| {
             credentialMatchesBinding(&credential, &binding).then_some(credential)
@@ -636,14 +636,14 @@ impl ToolPkgProviderAuthService {
     ) -> Result<ToolPkgProviderAuthContext, String> {
         let binding = {
             let _state = self.authState.lock().await;
-            self.requireRequestBinding(providerTypeId, providerId, endpoint)?
+            self.requireRequestBinding(providerTypeId, providerId, endpoint).await?
         };
         self.credentialContext(binding).await
     }
 
     /// Validates that a request still identifies the configured provider and endpoint.
-    fn requireRequestBinding(&self, providerTypeId: &str, providerId: &str, endpoint: &str) -> Result<AuthBinding, String> {
-        let binding = self.resolveBinding(&self.packageManager.load(), providerId)?;
+    async fn requireRequestBinding(&self, providerTypeId: &str, providerId: &str, endpoint: &str) -> Result<AuthBinding, String> {
+        let binding = self.resolveBinding(&self.packageManager.load_full(), providerId).await?;
         if !binding.providerTypeId.eq_ignore_ascii_case(providerTypeId.trim()) {
             return Err("ToolPkg provider type changed while resolving credentials".to_string());
         }
@@ -685,17 +685,17 @@ impl ToolPkgProviderAuthService {
         let binding = {
             let _state = self.authState.lock().await;
             let manager = self.packageManager.load_full();
-            self.resolveBinding(&manager, providerId)?
+            self.resolveBinding(&manager, providerId).await?
         };
         let auth = self.authContext(&binding.providerTypeId, &binding.profileId, &binding.endpoint).await?;
         // A key method reads the profile's own key; a signed-in method its access token.
         let access_token = match auth.accessToken {
             Some(token) => token,
-            None => self.modelConfig().getProviderProfile(providerId).map_err(|error| error.to_string())?.apiKey,
+            None => self.modelConfig().getProviderProfile(providerId).await.map_err(|error| error.to_string())?.apiKey,
         };
         let manager = self.packageManager.load_full();
         let context_key = binding.contextKey();
-        let engine = manager.getToolPkgExecutionEngine(&context_key, &binding.containerPackageName)
+        let engine = manager.getToolPkgExecutionEngine(&context_key, &binding.containerPackageName).await
             .map_err(|_| "ToolPkg provider hook failed".to_string())?;
         let owner = AuthOwner(Arc::downgrade(&engine));
         let mut payload = payload;
@@ -726,7 +726,7 @@ impl ToolPkgProviderAuthService {
         {
             let _state = self.authState.lock().await;
             let manager = self.packageManager.load_full();
-            self.requireCurrentBinding(&manager, &binding)?;
+            self.requireCurrentBinding(&manager, &binding).await?;
             binding.requireOwner(&manager, &owner)?;
         }
         let raw = pending.await.map_err(|_| "ToolPkg provider hook failed".to_string())?;
@@ -739,8 +739,8 @@ impl ToolPkgProviderAuthService {
     pub(crate) async fn binding_base_payload(&self, providerId: &str) -> Result<Value, String> {
         let _state = self.authState.lock().await;
         let manager = self.packageManager.load_full();
-        let binding = self.resolveBinding(&manager, providerId)?;
-        let profile = self.modelConfig().getProviderProfile(providerId).map_err(|error| error.to_string())?;
+        let binding = self.resolveBinding(&manager, providerId).await?;
+        let profile = self.modelConfig().getProviderProfile(providerId).await.map_err(|error| error.to_string())?;
         let mut payload = binding.baseProviderPayload();
         payload["config"] = serde_json::json!({
             "providerId": profile.id,
@@ -752,9 +752,9 @@ impl ToolPkgProviderAuthService {
     }
 
     /// Reads the active registration of a ToolPkg provider profile.
-    pub fn activeRegistration(&self, providerId: &str) -> Result<RegisteredToolPkgAiProvider, String> {
+    pub async fn activeRegistration(&self, providerId: &str) -> Result<RegisteredToolPkgAiProvider, String> {
         let manager = self.packageManager.load_full();
-        let binding = self.resolveBinding(&manager, providerId)?;
+        let binding = self.resolveBinding(&manager, providerId).await?;
         ToolPkgAiProviderRegistry::activeEntry(&manager, &binding.providerTypeId)
             .ok_or_else(|| format!("ToolPkg provider package is unavailable: {}", binding.providerTypeId))
     }
@@ -766,7 +766,7 @@ impl ToolPkgProviderAuthService {
         let (snapshot, credential) = {
             let _state = self.authState.lock().await;
             let manager = self.packageManager.load_full();
-            self.requireCurrentBinding(&manager, &binding)?;
+            self.requireCurrentBinding(&manager, &binding).await?;
             loadCredential(&self.secretStore, &binding.profileId)?
                 .ok_or_else(|| "ToolPkg provider authorization is required".to_string())?
         };
@@ -804,9 +804,9 @@ impl ToolPkgProviderAuthService {
 
         let _state = self.authState.lock().await;
         let manager = self.packageManager.load_full();
-        self.requireCurrentBinding(&manager, &binding)?;
+        self.requireCurrentBinding(&manager, &binding).await?;
         binding.requireOwner(&manager, &owner)?;
-        writeCredential(&self.secretStore, &refreshed, Some(&snapshot))?;
+        writeCredential(&self.secretStore, &refreshed, Some(&snapshot)).await?;
         Ok(refreshed)
     }
 
@@ -821,7 +821,7 @@ impl ToolPkgProviderAuthService {
         let contextKey = binding.contextKey();
         // Worker startup can call into the canonical package manager. Validate the
         // resulting realm against the current binding before dispatch.
-        let engine = manager.getToolPkgExecutionEngine(&contextKey, &binding.containerPackageName)
+        let engine = manager.getToolPkgExecutionEngine(&contextKey, &binding.containerPackageName).await
             .map_err(|_| "ToolPkg provider authorization hook failed".to_string())?;
         let owner = AuthOwner(Arc::downgrade(&engine));
         let event = attempt.event();
@@ -842,7 +842,7 @@ impl ToolPkgProviderAuthService {
         {
             let mut state = self.authState.lock().await;
             let manager = self.packageManager.load_full();
-            self.requireCurrentBinding(&manager, binding)?;
+            self.requireCurrentBinding(&manager, binding).await?;
             binding.requireOwner(&manager, &owner)?;
             match attempt {
                 AuthHookAttempt::Start(sessionId) => state.requireStarting(sessionId)?,
@@ -851,7 +851,7 @@ impl ToolPkgProviderAuthService {
                     binding.requireOwner(&manager, &session.owner)?;
                 }
                 AuthHookAttempt::Refresh(snapshot) => {
-                    let preferences = self.secretStore.data().map_err(|error| error.to_string())?;
+                    let preferences = self.secretStore.committedData().map_err(|error| error.to_string())?;
                     if !credentialSnapshotMatches(snapshot, preferences.get(&credentialKey(&binding.profileId))) {
                         return Err("ToolPkg provider authorization changed during refresh".to_string());
                     }
@@ -866,11 +866,11 @@ impl ToolPkgProviderAuthService {
 
 
 
-    pub(crate) fn resolveBinding(&self, manager: &RuntimePackageManager, providerId: &str) -> Result<AuthBinding, String> {
+    pub(crate) async fn resolveBinding(&self, manager: &RuntimePackageManager, providerId: &str) -> Result<AuthBinding, String> {
         if providerId.trim().is_empty() {
             return Err("ToolPkg provider profile id is empty".to_string());
         }
-        let (profile, profileRevision) = self.modelConfig().providerAuthProfile(providerId)
+        let (profile, profileRevision) = self.modelConfig().providerAuthProfile(providerId).await
             .map_err(|error| error.to_string())?;
         if profile.providerType != ApiProviderType::OTHER
             || !ApiProviderType::isToolPkgProviderTypeId(&profile.providerTypeId)
@@ -903,8 +903,8 @@ impl ToolPkgProviderAuthService {
         })
     }
 
-    fn requireCurrentBinding(&self, manager: &RuntimePackageManager, binding: &AuthBinding) -> Result<(), String> {
-        let current = self.resolveBinding(manager, &binding.profileId)?;
+    async fn requireCurrentBinding(&self, manager: &RuntimePackageManager, binding: &AuthBinding) -> Result<(), String> {
+        let current = self.resolveBinding(manager, &binding.profileId).await?;
         ensureSameBinding(binding, &current)
     }
 }
@@ -978,13 +978,13 @@ fn loadCredential(
     secretStore: &CoreNodeSecretStore,
     providerId: &str,
 ) -> Result<Option<(Value, StoredToolPkgProviderCredential)>, String> {
-    let preferences = secretStore.data().map_err(|error| error.to_string())?;
+    let preferences = secretStore.committedData().map_err(|error| error.to_string())?;
     let Some(snapshot) = preferences.get(&credentialKey(providerId)) else { return Ok(None); };
     let credential = serde_json::from_value(snapshot.clone()).map_err(|error| error.to_string())?;
     Ok(Some((snapshot.clone(), credential)))
 }
 
-fn writeCredential(
+async fn writeCredential(
     secretStore: &CoreNodeSecretStore,
     credential: &StoredToolPkgProviderCredential,
     expected: Option<&Value>,
@@ -997,7 +997,7 @@ fn writeCredential(
         }
         preferences.set(&key, encoded);
         true
-    }).map_err(|error| error.to_string())?;
+    }).await.map_err(|error| error.to_string())?;
     if !stored {
         return Err("ToolPkg provider authorization changed during refresh".to_string());
     }

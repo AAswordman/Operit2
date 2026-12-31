@@ -273,7 +273,7 @@ impl Automation {
         }
         if let Some(status) = status {
             if state.ready && status.success() {
-                return Err(HostError::new("The window preview was closed; select a window again or clear selection"));
+                return Err(HostError::new("UI_WINDOW_UNAVAILABLE: The window preview was closed; select a window again or clear selection"));
             }
             self.stop_preview();
         }
@@ -355,7 +355,7 @@ impl UiAutomationHost for ScriptUiAutomationHost {
     async fn begin_surface_control(&self) -> HostResult<String> {
         let _selection = self.automation.lock().await;
         let mut control = self.manual_control.lock().map_err(|_| HostError::new("Manual control lock is poisoned"))?;
-        if control.is_some() { return Err(HostError::new("Another page already controls this device")); }
+        if control.is_some() { return Err(HostError::new("UI_BUSY: Another page already controls this device")); }
         static NEXT_CONTROL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let id = NEXT_CONTROL.fetch_add(1, std::sync::atomic::Ordering::Relaxed).to_string();
         self.invoke_surface(&self.surface_input, &self.input_command, "interact_surface", serde_json::json!({
@@ -431,10 +431,14 @@ impl UiAutomationHost for ScriptUiAutomationHost {
 
     /// Captures the selected window independently of continuous video.
     async fn capture_screenshot(&self) -> HostResult<Vec<u8>> {
+        self.capture_screenshot_on(None).await
+    }
+    fn supports_window_targeting(&self) -> bool { true }
+    async fn capture_screenshot_on(&self, window_id: Option<&str>) -> HostResult<Vec<u8>> {
         let parameters = {
             let mut channel = self.automation.lock().await;
-            channel.check_preview()?;
-            match channel.selection.as_deref() {
+            if window_id.is_none() { channel.check_preview()?; }
+            match window_id.or(channel.selection.as_deref()) {
                 Some(id) => serde_json::json!({"window_id": id}),
                 None => serde_json::json!({}),
             }
@@ -445,6 +449,9 @@ impl UiAutomationHost for ScriptUiAutomationHost {
 
     /// Serializes an action against manual takeover before dispatching it once.
     async fn perform_action(&self, action: &UiAction) -> HostResult<()> {
+        self.perform_action_on(None, action).await
+    }
+    async fn perform_action_on(&self, window_id: Option<&str>, action: &UiAction) -> HostResult<()> {
         let mut channel = self.automation.clone().lock_owned().await;
         // Releasing selection dispatches no input and needs no provider task.
         if matches!(action, UiAction::FocusWindow { window_id: None, .. }) {
@@ -453,10 +460,11 @@ impl UiAutomationHost for ScriptUiAutomationHost {
             return Ok(());
         }
         if self.manual_control.lock().map_err(|_| HostError::new("Manual control lock is poisoned"))?.is_some() {
-            return Err(HostError::new("A user is controlling this device; release manual control before UI automation continues"));
+            return Err(HostError::new("UI_BUSY: A user is controlling this device; release manual control before UI automation continues"));
         }
         let action = action.clone();
-        operit_host_native_common::runNativeBlockingOperation("ui-input", move || channel.perform_action(&action)).await
+        let target = window_id.map(str::to_owned);
+        operit_host_native_common::runNativeBlockingOperation("ui-input", move || channel.perform_action(target.as_deref(), &action)).await
     }
 }
 
@@ -475,15 +483,15 @@ impl Automation {
         Ok(page)
     }
     /// Sends one input command to the same platform provider.
-    fn perform_action(&mut self, action: &UiAction) -> HostResult<()> {
+    fn perform_action(&mut self, window_id: Option<&str>, action: &UiAction) -> HostResult<()> {
         let envelope =
             serde_json::to_value(action).map_err(|error| HostError::new(error.to_string()))?;
         let operation = envelope["operation"]
             .as_str()
             .expect("UiAction operation is a string");
         let mut parameters = envelope["parameters"].clone();
-        if operation != "focus_window" && self.selection.is_some() { self.check_preview()?; }
-        if let Some(id) = self.selection.as_deref() {
+        if operation != "focus_window" && window_id.is_none() && self.selection.is_some() { self.check_preview()?; }
+        if let Some(id) = window_id.or(self.selection.as_deref()) {
             if operation != "focus_window" { parameters["window_id"] = id.into(); }
         }
         self.invoke(operation, parameters)?;
@@ -516,6 +524,7 @@ impl ScriptUiAutomationHost {
             let start = Instant::now();
             loop {
                 let mut channel = self.automation.lock().await;
+                if channel.preview.as_ref().is_none_or(|p| p.window_id != id) { break; }
                 channel.check_preview()?;
                 let Some(state) = channel.preview.as_ref().filter(|p| p.window_id == id) else { break };
                 if let Some(port) = state.frames.clone() {

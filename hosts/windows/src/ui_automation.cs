@@ -85,7 +85,7 @@ public static class OperitUiTree {
     public static string Read(IntPtr window, int ox, int oy, bool selected) {
         AutomationElement root;
         using (snapshot.Activate()) root = AutomationElement.FromHandle(window);
-        if (root == null) throw new ElementNotAvailableException("The selected window has no accessible root");
+        if (root == null) throw new ElementNotAvailableException("UI_NOT_READY: The selected window has no accessible root");
         var info = root.Cached;
         var focus = selected ? OperitUiInput.FocusedWindow(window) : window;
         using (var process = System.Diagnostics.Process.GetProcessById(info.ProcessId)) {
@@ -121,7 +121,7 @@ public static class OperitUiTree {
         }
         AutomationElement root;
         using (hitTest.Activate()) root = AutomationElement.FromHandle(window);
-        if (root == null) throw new ElementNotAvailableException("The selected window has no accessible root");
+        if (root == null) throw new ElementNotAvailableException("UI_NOT_READY: The selected window has no accessible root");
         var element = Hit(root, x + ox, y + oy);
         if (element == null) {
             OperitUiInput.WindowMouse(window, x, y, 2);
@@ -206,13 +206,13 @@ public static partial class OperitUiInput {
     /// Reads bounds in physical desktop coordinates.
     public static string Bounds(IntPtr window) {
         RECT rect;
-        if (!GetWindowRect(window, out rect)) throw new InvalidOperationException("Window bounds are unavailable");
+        if (!GetWindowRect(window, out rect)) throw new InvalidOperationException("UI_NOT_READY: Window bounds are unavailable");
         return String.Format("[{0},{1}][{2},{3}]", rect.left, rect.top, rect.right, rect.bottom);
     }
     /// Reads the exact frame used for local tree, input and screenshot coordinates.
     public static int[] Frame(IntPtr window) {
         RECT rect;
-        if (!GetWindowRect(window, out rect)) throw new InvalidOperationException("Window bounds are unavailable");
+        if (!GetWindowRect(window, out rect)) throw new InvalidOperationException("UI_NOT_READY: Window bounds are unavailable");
         return new[] { rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top };
     }
     /// Uses the exact visible DWM frame captured by Windows Graphics Capture, excluding invisible resize borders.
@@ -228,7 +228,7 @@ public static partial class OperitUiInput {
         RECT client;
         var origin = new POINT();
         if (!GetClientRect(preview, out client) || !ClientToScreen(preview, ref origin))
-            throw new InvalidOperationException("The selected window preview is unavailable");
+            throw new InvalidOperationException("UI_WINDOW_UNAVAILABLE: The selected window preview is unavailable");
         var frame = ClientSize(window);
         double scale = Math.Min((double)client.right / frame[2], (double)client.bottom / frame[3]);
         int width = Math.Max(1, (int)(frame[2] * scale)), height = Math.Max(1, (int)(frame[3] * scale));
@@ -248,7 +248,7 @@ public static partial class OperitUiInput {
     /// Reads the source client area so preview chrome never adds a second system title bar.
     public static int[] ClientSize(IntPtr window) {
         RECT rect;
-        if (!GetClientRect(window, out rect)) throw new InvalidOperationException("The selected window client area is unavailable");
+        if (!GetClientRect(window, out rect)) throw new InvalidOperationException("UI_NOT_READY: The selected window client area is unavailable");
         return new[] { 0, 0, rect.right, rect.bottom };
     }
     /// Reads the last focused control in the target thread without adopting foreground input.
@@ -256,7 +256,7 @@ public static partial class OperitUiInput {
         uint process;
         uint thread = GetWindowThreadProcessId(window, out process);
         var info = new GUIINFO { size = (uint)Marshal.SizeOf(typeof(GUIINFO)) };
-        if (!GetGUIThreadInfo(thread, ref info)) throw new InvalidOperationException("Target input focus is unavailable");
+        if (!GetGUIThreadInfo(thread, ref info)) throw new InvalidOperationException("UI_FOCUS_REQUIRED: Target input focus is unavailable");
         return info.focus != IntPtr.Zero && (info.focus == window || IsChild(window, info.focus)) ? info.focus : window;
     }
     /// Resolves the native child at a source-local point without hit-testing the user's desktop.
@@ -305,13 +305,13 @@ public static partial class OperitUiInput {
     /// Converts a coordinate in a capture frame to a physical desktop point.
     private static POINT SurfacePoint(int[] frame, int x, int y) {
         if (x < 0 || y < 0 || x >= frame[2] || y >= frame[3])
-            throw new InvalidOperationException("Input coordinate is outside the selected surface");
+            throw new InvalidOperationException("UI_INVALID_COORDINATES: Input coordinate is outside the selected surface");
         return new POINT { x = frame[0] + x, y = frame[1] + y };
     }
     /// Encodes signed coordinates in the format used by Windows mouse messages.
     private static int MessagePoint(POINT point) {
         if (point.x < short.MinValue || point.x > short.MaxValue || point.y < short.MinValue || point.y > short.MaxValue)
-            throw new InvalidOperationException("Target input coordinates exceed Windows message limits");
+            throw new InvalidOperationException("UI_INVALID_COORDINATES: Target input coordinates exceed Windows message limits");
         return (point.y & 0xffff) << 16 | (point.x & 0xffff);
     }
     /// Queues input on the selected native window and reports OS rejection.
@@ -329,7 +329,7 @@ public static partial class OperitUiInput {
             case 1816: reason = "\u76ee\u6807\u7a97\u53e3\u7684\u8f93\u5165\u961f\u5217\u5df2\u6ee1\uff0c\u8bf7\u7b49\u5f85\u8be5\u5e94\u7528\u6062\u590d\u54cd\u5e94\u540e\u91cd\u65b0\u63a5\u7ba1\u3002"; break;
             default: reason = "Windows \u62d2\u7edd\u4e86\u7a97\u53e3\u8f93\u5165\uff08\u9519\u8bef " + error + "\uff09\uff1a" + new System.ComponentModel.Win32Exception(error).Message; break;
         }
-        throw new InvalidOperationException(reason + " [hwnd=" + target + ", win32=" + error + "]");
+        throw new InvalidOperationException((error == 5 ? "UI_PERMISSION_DENIED: " : "UI_INPUT_REJECTED: ") + reason + " [hwnd=" + target + ", win32=" + error + "]");
     }
     private static IntPtr validatedSurfaceWindow;
     /// Checks the locked window's responsiveness and input privilege before accepting its batch.
@@ -390,7 +390,7 @@ public static partial class OperitUiInput {
 
         IntPtr input = OpenInputDesktop(0, false, GENERIC_ALL);
         if (input == IntPtr.Zero)
-            throw new InvalidOperationException("Windows denied access to the active input desktop (error " + Marshal.GetLastWin32Error() + "); grant administrator authorization for lock screen input");
+            throw new InvalidOperationException("UI_PERMISSION_DENIED: Windows denied access to the active input desktop (error " + Marshal.GetLastWin32Error() + "); grant administrator authorization for lock screen input");
         if (!SetThreadDesktop(input)) {
             int error = Marshal.GetLastWin32Error();
             CloseDesktop(input);
@@ -403,7 +403,7 @@ public static partial class OperitUiInput {
     private static void Send(INPUT[] events) {
         SelectInputDesktop();
         if (SendInput((uint)events.Length, events, Marshal.SizeOf(typeof(INPUT))) != events.Length)
-            throw new InvalidOperationException("Windows rejected UI input; check target process privileges and the interactive desktop");
+            throw new InvalidOperationException("UI_INPUT_REJECTED: Windows rejected UI input; check target process privileges and the interactive desktop");
     }
     /// Sends a pointer button transition after the caller positions the cursor.
     public static void Mouse(uint flags) {
@@ -484,7 +484,7 @@ public static partial class OperitUiInput {
             {83,0x45},{84,0x135},{85,0x37},{86,0x4A},{87,0x4E},{88,0x11C},{89,0x4F},{90,0x50},{91,0x51},{92,0x4B},{93,0x4C},{94,0x4D},{95,0x47},{96,0x48},{97,0x49},{98,0x52},{99,0x53},{100,0x56},
             {224,0x1D},{225,0x2A},{226,0x38},{227,0x15B},{228,0x11D},{229,0x36},{230,0x138},{231,0x15C} };
         ushort code;
-        if (!codes.TryGetValue(usage, out code)) throw new InvalidOperationException("Unsupported USB keyboard usage: " + usage);
+        if (!codes.TryGetValue(usage, out code)) throw new InvalidOperationException("UI_UNSUPPORTED_KEY: Unsupported USB keyboard usage: " + usage);
         return code;
     }
     /// Sends a key to the locked hierarchy or to the full desktop's physical input queue.
@@ -497,7 +497,7 @@ public static partial class OperitUiInput {
                 var target = FocusedWindow(window);
                 uint process;
                 uint thread = GetWindowThreadProcessId(target, out process);
-                if (thread == 0 || !IsWindowTarget(window, target)) throw new InvalidOperationException("Target input focus is unavailable");
+                if (thread == 0 || !IsWindowTarget(window, target)) throw new InvalidOperationException("UI_FOCUS_REQUIRED: Target input focus is unavailable");
                 var scan = SurfaceKeyCode(usage);
                 uint nativeScan = (uint)(scan & 0xff) | ((scan & 0x100) != 0 ? 0xe000u : 0u);
                 int virtualKey = usage == 72 ? 0x13 : (int)MapVirtualKeyEx(nativeScan, 3, GetKeyboardLayout(thread));
@@ -521,7 +521,7 @@ public static partial class OperitUiInput {
     public static Rectangle DisplayFrame(string identity) {
         if (String.IsNullOrEmpty(identity)) return Screen.PrimaryScreen.Bounds;
         foreach (var screen in Screen.AllScreens) if (screen.DeviceName == identity) return screen.Bounds;
-        throw new InvalidOperationException("The selected display has disconnected; refresh the screen list");
+        throw new InvalidOperationException("UI_WINDOW_UNAVAILABLE: The selected display has disconnected; refresh the screen list");
     }
     /// Delivers pointer transitions to the source HWND or the selected monitor.
     public static void SurfacePointer(IntPtr window, int x, int y, string phase, int button, string displayId) {
@@ -549,7 +549,7 @@ public static partial class OperitUiInput {
     /// Scrolls at a point relative to the window frame.
     public static void Scroll(IntPtr window, int x, int y, int dx, int dy) {
         if (!WindowWheel(window, SurfacePoint(Frame(window), x, y), dx, dy))
-            throw new InvalidOperationException("No scroll target at this point");
+            throw new InvalidOperationException("UI_INPUT_TARGET: No scroll target at this point");
     }
     public static void SurfaceScroll(IntPtr window, int x, int y, int dx, int dy, string displayId) {
         if (window != IntPtr.Zero) {
@@ -607,7 +607,7 @@ public static partial class OperitUiInput {
     public static string SurfaceFrame(IntPtr window, int maxWidth, long quality, string displayId) {
         var desktop = DisplayFrame(displayId);
         var frame = window == IntPtr.Zero ? new[] {desktop.Left,desktop.Top,desktop.Width,desktop.Height} : Frame(window);
-        if (frame[2] <= 0 || frame[3] <= 0) throw new InvalidOperationException("The surface has no drawable pixels");
+        if (frame[2] <= 0 || frame[3] <= 0) throw new InvalidOperationException("UI_NOT_READY: The surface has no drawable pixels");
         using (var source = new Bitmap(frame[2], frame[3], PixelFormat.Format24bppRgb)) {
             CapturePixels(window, frame, source);
             int width = Math.Min(maxWidth, source.Width), height = Math.Max(1, (int)((long)source.Height * width / source.Width));
@@ -680,7 +680,7 @@ public sealed class OperitWindowPreview : System.Windows.Forms.Form {
     /// Changes only preview geometry; the application's native content size remains stable.
     private void SetPreviewWidth(int width) {
         var client = OperitUiInput.ClientSize(source);
-        if (client[2] <= 0 || client[3] <= 0) throw new InvalidOperationException("The source has no drawable client area");
+        if (client[2] <= 0 || client[3] <= 0) throw new InvalidOperationException("UI_NOT_READY: The source has no drawable client area");
         var area = (Visible ? Screen.FromControl(this) : Screen.PrimaryScreen).WorkingArea;
         double dpi = DisplayScale;
         int margin = (int)Math.Round(16 * dpi);
@@ -725,7 +725,7 @@ public sealed class OperitWindowPreview : System.Windows.Forms.Form {
         if (thumbnail == null) return;
         var client = OperitUiInput.ClientSize(source);
         var size = new System.Drawing.Size(client[2], client[3]);
-        if (size.Width <= 0 || size.Height <= 0) throw new InvalidOperationException("The source window has no drawable frame");
+        if (size.Width <= 0 || size.Height <= 0) throw new InvalidOperationException("UI_NOT_READY: The source window has no drawable frame");
         double scale = Math.Min((double)ClientSize.Width / size.Width, (double)ClientSize.Height / size.Height);
         int width = Math.Max(1, (int)(size.Width * scale)), height = Math.Max(1, (int)(size.Height * scale));
         var destination = new Rectangle((ClientSize.Width - width) / 2, (ClientSize.Height - height) / 2, width, height);

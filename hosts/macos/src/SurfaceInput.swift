@@ -39,10 +39,10 @@ final class DeviceSurfaceInput {
         guard CGDisplayIsActive(id) != 0 else {
             throw failure(identity == nil
                 ? "macOS has no active primary display; wake this Mac or reconnect a display and retry"
-                : "The selected display has disconnected; refresh the screen list")
+                : "UI_WINDOW_UNAVAILABLE: The selected display has disconnected; refresh the screen list")
         }
         let frame = CGDisplayBounds(id)
-        guard frame.width > 0, frame.height > 0 else { throw failure("The selected display has no drawable frame") }
+        guard frame.width > 0, frame.height > 0 else { throw failure("UI_NOT_READY: The selected display has no drawable frame") }
         return frame
     }
 
@@ -72,7 +72,7 @@ final class DeviceSurfaceInput {
         guard CFGetTypeID(position) == AXValueGetTypeID(), CFGetTypeID(size) == AXValueGetTypeID(),
               AXValueGetValue(position as! AXValue, .cgPoint, &origin),
               AXValueGetValue(size as! AXValue, .cgSize, &dimensions), dimensions.width > 0, dimensions.height > 0 else {
-            throw failure("The selected window has no drawable frame")
+            throw failure("UI_NOT_READY: The selected window has no drawable frame")
         }
         return CGRect(origin: origin, size: dimensions)
     }
@@ -82,7 +82,7 @@ final class DeviceSurfaceInput {
     static func window(_ identity: String) throws -> (pid_t, AXUIElement) {
         let parts = identity.split(separator: ":", omittingEmptySubsequences: false)
         guard parts.count == 2, let pid = pid_t(parts[0]), pid > 0, let hash = UInt(parts[1]) else {
-            throw failure("Invalid native window identity")
+            throw failure("UI_WINDOW_UNAVAILABLE: Invalid native window identity")
         }
         let owner = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(owner, 0.25)
@@ -91,7 +91,7 @@ final class DeviceSurfaceInput {
         var actual: pid_t = 0
         guard matches.count == 1,
               let target = matches.first, AXUIElementGetPid(target, &actual) == .success, actual == pid else {
-            throw failure("The selected window has closed or is ambiguous; refresh the window list")
+            throw failure("UI_WINDOW_UNAVAILABLE: The selected window has closed or is ambiguous; refresh the window list")
         }
         return (pid, target)
     }
@@ -140,7 +140,7 @@ final class DeviceSurfaceInput {
         post = { event in
             if event.type == .keyDown || event.type == .keyUp || event.type == .flagsChanged {
                 let focused = try Self.attribute(AXUIElementCreateApplication(pid), kAXFocusedWindowAttribute)
-                guard CFEqual(focused, window) else { throw Self.failure("No keyboard destination in the selected window") }
+                guard CFEqual(focused, window) else { throw Self.failure("UI_FOCUS_REQUIRED: No keyboard destination in the selected window") }
                 event.postToPid(pid)
                 return
             }
@@ -210,7 +210,7 @@ final class DeviceSurfaceInput {
     }()
 
     private func key(_ usage: Int, down: Bool) throws {
-        guard let code = Self.keyCodes[usage] else { throw Self.failure("Unsupported physical USB keyboard usage: \(usage)") }
+        guard let code = Self.keyCodes[usage] else { throw Self.failure("UI_UNSUPPORTED_KEY: Unsupported physical USB keyboard usage: \(usage)") }
         if usage == 57 && down && !keys.contains(usage) { capsLock.toggle() }
         if down { keys.insert(usage) } else { keys.remove(usage) }
         try emit(CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down))
@@ -281,7 +281,7 @@ final class DeviceSurfaceInput {
         let active = inputs.contains { $0["type"] as? String != "release" }
         if active || parameters["check_permissions"] as? Bool == true {
             guard permitted() else {
-                throw Self.failure("Grant Accessibility permission to Operit in System Settings → Privacy & Security → Accessibility, then retry taking control")
+                throw Self.failure("UI_PERMISSION_DENIED: Grant Accessibility permission to Operit in System Settings → Privacy & Security → Accessibility, then retry taking control")
             }
         }
         // A release must never depend on a still-connected source or on permission still being granted.
@@ -399,20 +399,20 @@ final class DeviceSurfaceInput {
             try pointer(end, phase: "up", button: 0)
         case "press_key":
             guard let name = params["key_code"] as? String, let usage = Self.usages[name.uppercased()] else {
-                throw Self.failure("Unsupported UI key: " + (params["key_code"] as? String ?? "?") + ". Supported: " + Self.systemKeys.joined(separator: ", "))
+                throw Self.failure("UI_UNSUPPORTED_KEY: Unsupported UI key: " + (params["key_code"] as? String ?? "?") + ". Supported: " + Self.systemKeys.joined(separator: ", "))
             }
             try key(usage, down: true); try key(usage, down: false)
         case "set_input_text":
             guard let value = params["text"] as? String else { throw Self.failure("Invalid input text") }
             let element: AXUIElement
             if let identifier = params["resource_id"] as? String {
-                guard let target = target else { throw Self.failure("Select a window before using a resource ID") }
+                guard let target = target else { throw Self.failure("UI_SELECTION_REQUIRED: Select a window before using a resource ID") }
                 var pending = [target], matches: [AXUIElement] = []
                 while let next = pending.popLast() {
                     if (try? Self.attribute(next, kAXIdentifierAttribute)) as? String == identifier { matches.append(next) }
                     if let children = (try? Self.attribute(next, kAXChildrenAttribute)) as? [AXUIElement] { pending.append(contentsOf: children) }
                 }
-                guard matches.count == 1 else { throw Self.failure("Select one unique input resource ID") }
+                guard matches.count == 1 else { throw Self.failure("UI_INPUT_TARGET: Select one unique input resource ID") }
                 element = matches[0]
             } else {
                 var owner = AXUIElementCreateSystemWide()
@@ -429,22 +429,22 @@ final class DeviceSurfaceInput {
                     for delay in [20, 40, 80, 160, 320, 400] {
                         try await Task.sleep(nanoseconds: UInt64(delay) * 1_000_000)
                         let current = try Self.attribute(owner, kAXFocusedWindowAttribute)
-                        guard CFEqual(current, target) else { throw Self.failure("Focus an input in the selected window") }
+                        guard CFEqual(current, target) else { throw Self.failure("UI_INPUT_TARGET: Focus an input in the selected window") }
                         field = try? Self.attribute(owner, kAXFocusedUIElementAttribute)
                         if field != nil { break }
                     }
                 }
                 guard let focused = field, CFGetTypeID(focused) == AXUIElementGetTypeID() else {
-                    throw Self.failure("No focused editable element in the selected window")
+                    throw Self.failure("UI_INPUT_TARGET: No focused editable element in the selected window")
                 }
                 element = focused as! AXUIElement
                 if let target = target {
                     guard let window = try? Self.attribute(element, kAXWindowAttribute), CFEqual(window, target)
-                    else { throw Self.failure("Focus an input in the selected window") }
+                    else { throw Self.failure("UI_INPUT_TARGET: Focus an input in the selected window") }
                 }
             }
             guard AXUIElementSetAttributeValue(element, kAXValueAttribute as CFString, value as CFString) == .success else {
-                throw Self.failure("The selected accessibility value is not editable")
+                throw Self.failure("UI_INPUT_TARGET: The selected accessibility value is not editable")
             }
         default: throw Self.failure("Unsupported semantic action for the locked device surface")
         }

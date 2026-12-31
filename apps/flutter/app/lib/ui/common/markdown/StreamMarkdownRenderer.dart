@@ -129,6 +129,7 @@ class StreamMarkdownRenderer extends StatefulWidget {
     this.scrollController,
     this.scrollPhysics,
     this.scrollPadding = EdgeInsets.zero,
+    this.shrinkWrap = false,
     required this.splitMarkdownContent,
   });
 
@@ -158,6 +159,7 @@ class StreamMarkdownRenderer extends StatefulWidget {
   final ScrollController? scrollController;
   final ScrollPhysics? scrollPhysics;
   final EdgeInsetsGeometry scrollPadding;
+  final bool shrinkWrap;
   final MarkdownContentSplitter splitMarkdownContent;
 
   @override
@@ -518,6 +520,7 @@ class _StreamMarkdownRendererState extends State<StreamMarkdownRenderer> {
       scrollController: widget.scrollController,
       scrollPhysics: widget.scrollPhysics,
       scrollPadding: widget.scrollPadding,
+      shrinkWrap: widget.shrinkWrap,
     );
     final inheritedFootnotes = MarkdownFootnoteScope.maybeOf(context);
     final scopedContent = MarkdownFootnoteScope(
@@ -597,6 +600,7 @@ class MarkdownNodeColumn extends StatefulWidget {
     required this.scrollController,
     required this.scrollPhysics,
     required this.scrollPadding,
+    this.shrinkWrap = false,
     this.nodeAnimationStates,
     this.onLinkClick,
     this.nodeRenderer,
@@ -619,6 +623,7 @@ class MarkdownNodeColumn extends StatefulWidget {
   final ScrollController? scrollController;
   final ScrollPhysics? scrollPhysics;
   final EdgeInsetsGeometry scrollPadding;
+  final bool shrinkWrap;
   final Map<String, bool>? nodeAnimationStates;
   final void Function(String url)? onLinkClick;
   final Widget Function(int index)? nodeRenderer;
@@ -1089,6 +1094,7 @@ class _MarkdownNodeColumnState extends State<MarkdownNodeColumn> {
         controller: widget.scrollController,
         physics: widget.scrollPhysics,
         padding: widget.scrollPadding,
+        shrinkWrap: widget.shrinkWrap,
         itemCount: builders.length,
         itemBuilder: (context, index) => builders[index](),
       );

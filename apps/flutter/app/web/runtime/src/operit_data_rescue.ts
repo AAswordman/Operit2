@@ -128,7 +128,8 @@ function publishLocalStorage(identity: unknown, changes: unknown): void {
 /** Completes worker publication and preserves its structured operation result. */
 async function executeWorker(request: Record<string, unknown>): Promise<Record<string, unknown>> {
   const plugins = request.operation === 'listRescuePlugins' || request.operation === 'setRescuePlugin';
-  if (plugins && (openedWorker === null || openedWorker !== maintenanceWorker)) {
+  const identities = ['createIdentity', 'switchIdentity', 'deleteIdentity'].includes(request.operation as string);
+  if ((plugins || identities) && (openedWorker === null || openedWorker !== maintenanceWorker)) {
     throw new Error('Open browser data rescue first');
   }
   const target = worker();
@@ -136,6 +137,14 @@ async function executeWorker(request: Record<string, unknown>): Promise<Record<s
   if (request.operation === 'open' && response.ok === true && maintenanceWorker === target) openedWorker = target;
   if (response.ok === true && typeof response.value === 'object' && response.value !== null) {
     const result = response.value as Record<string, unknown>;
+    if (identities) {
+      const key = 'operit2.client.runtime.local_storage';
+      if (target !== openedWorker || typeof result.next !== 'string' || localStorage.getItem(key) !== result.previous) {
+        throw new Error('The identity registry changed. Reopen data rescue.');
+      }
+      localStorage.setItem(key, result.next);
+      return { ok: true, value: { identities: result.identities, activeIdentityId: result.activeIdentityId } };
+    }
     if (request.operation === 'diagnosticLogs') {
       try {
         const client = localStorage.getItem('operit2.client.log');
@@ -183,7 +192,7 @@ async function execute(encoded: string): Promise<string> {
     if (job !== null) throw new Error('A maintenance job is already active');
     if (request.operation === 'start') {
       const operation = request.request as Record<string, unknown>;
-      if (!['export', 'inspect', 'restore', 'resumeRestore', 'diagnosticLogs', 'configureAutomatic', 'listRescuePlugins', 'setRescuePlugin'].includes(operation.operation as string)) throw new Error('Unsupported background maintenance operation');
+      if (!['export', 'inspect', 'restore', 'resumeRestore', 'diagnosticLogs', 'configureAutomatic', 'createIdentity', 'switchIdentity', 'deleteIdentity', 'listRescuePlugins', 'setRescuePlugin'].includes(operation.operation as string)) throw new Error('Unsupported background maintenance operation');
       let complete!: () => void;
       const completion = new Promise<void>(resolve => { complete = resolve; });
       const started: Job = { id: ++nextJob, requestId: 0, progress: null, done: false, completion };

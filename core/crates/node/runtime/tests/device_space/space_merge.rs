@@ -6,14 +6,14 @@ async fn source_space_chain_merges_all_members_profiles_policy_and_routes() {
     use operit_store::CoreSpaceStore::CoreSpaceLinkAdvertisement;
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
-    let nodes = [
+    let nodes = futures_util::future::join_all([
         "merge-a", "merge-b", "merge-c", "merge-d", "merge-e", "merge-f", "merge-g",
     ]
-    .map(approvalService);
+    .map(approvalService)).await;
     let routers = nodes.iter().map(|(router, _)| router).collect::<Vec<_>>();
     let services = nodes.iter().map(|(_, service)| service).collect::<Vec<_>>();
-    mergedChainFixture(&[routers[1], routers[0]]);
-    mergedChainFixture(&routers[2..]);
+    mergedChainFixture(&[routers[1], routers[0]]).await;
+    mergedChainFixture(&routers[2..]).await;
     let sourceId = services[2].deviceSpace().unwrap().spaceId;
     let peers = routers
         .iter()
@@ -33,7 +33,7 @@ async fn source_space_chain_merges_all_members_profiles_policy_and_routes() {
             .unwrap()
             .into_iter()
             .collect::<Vec<_>>();
-        router.spaceStore.setDirectPeers(adjacent.clone()).unwrap();
+        router.spaceStore.setDirectPeers(adjacent.clone()).await.unwrap();
         let now = operit_host_api::TimeUtils::currentTimeMillis();
         for node in adjacent {
             router
@@ -47,7 +47,7 @@ async fn source_space_chain_merges_all_members_profiles_policy_and_routes() {
                     congestionPermille: 0,
                     measuredAt: now,
                     expiresAt: now + 600_000,
-                })
+                }).await
                 .unwrap();
         }
     }
@@ -60,7 +60,7 @@ async fn source_space_chain_merges_all_members_profiles_policy_and_routes() {
         for router in group {
             router
                 .spaceStore
-                .importTopologyRecords(topology.clone())
+                .importTopologyRecords(topology.clone()).await
                 .unwrap();
         }
     }
@@ -94,7 +94,7 @@ async fn source_space_chain_merges_all_members_profiles_policy_and_routes() {
         .observePeerSpaceSnapshot(
             &routers[3].localNodeId(),
             services[3].peerSpaceSnapshot().unwrap(),
-        )
+        ).await
         .unwrap();
     assert_eq!(services[2].deviceSpace().unwrap().spaceId, mergedId);
     for &(from, to) in &[(1, 0), (2, 3), (3, 4), (3, 5), (5, 6)] {
@@ -142,20 +142,20 @@ async fn source_space_chain_merges_all_members_profiles_policy_and_routes() {
 async fn incomplete_space_merge_snapshot_does_not_change_membership() {
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
-    let (sourceRouter, source) = approvalService("incomplete-source");
-    let (targetRouter, target) = approvalService("incomplete-target");
+    let (sourceRouter, source) = approvalService("incomplete-source").await;
+    let (targetRouter, target) = approvalService("incomplete-target").await;
     let before = source.deviceSpace().unwrap();
     targetRouter
         .networkControlStore
         .admitSpace(
             before.spaceId.clone(),
             before.members.iter().map(|node| (node.clone(), "user".into())).collect(),
-        )
+        ).await
         .unwrap();
     let mut snapshot = target.peerSpaceSnapshot().unwrap();
     snapshot.space.members.push(sourceRouter.localNodeId());
     let error = source
-        .observePeerSpaceSnapshot(&targetRouter.localNodeId(), snapshot)
+        .observePeerSpaceSnapshot(&targetRouter.localNodeId(), snapshot).await
         .unwrap_err();
     assert_eq!(
         error,

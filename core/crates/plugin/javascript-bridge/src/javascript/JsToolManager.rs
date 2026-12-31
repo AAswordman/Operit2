@@ -90,7 +90,7 @@ impl JsToolManager {
         });
         let engine = match idleEngine {
             Some(engine) => engine,
-            None => self.executionEngineFactory.createExecutionEngine()
+            None => self.executionEngineFactory.createExecutionEngine().await
                 .map_err(JsExecutionError::initialization)?,
         };
         let lease = JsEngineLease {
@@ -112,7 +112,7 @@ impl JsToolManager {
             let contextKey = format!("toolpkg_main:{}", runtime.containerPackageName);
             let engine = self
                 .packageRuntime
-                .toolpkg_execution_engine(&contextKey, &runtime.containerPackageName)
+                .toolpkg_execution_engine(&contextKey, &runtime.containerPackageName).await
                 .map_err(JsExecutionError::initialization)?;
             return block(engine).await;
         }
@@ -353,7 +353,7 @@ impl JsToolManager {
         };
         let selection = self
             .packageRuntime
-            .select_tool(&packageName, &functionName)
+            .select_tool(&packageName, &functionName).await
             .map_err(JsExecutionError::invalid_request)?;
         let request = JsPackageToolCallRequest {
             tool_name: format!("{packageName}:{functionName}"),
@@ -392,7 +392,7 @@ impl JsToolManager {
             );
         };
 
-        let selection = match self.packageRuntime.select_tool(&packageName, &functionName) {
+        let selection = match self.packageRuntime.select_tool(&packageName, &functionName).await {
             Ok(selection) => selection,
             Err(error) => return Self::failure(&request.tool_name, error),
         };
@@ -410,7 +410,11 @@ impl JsToolManager {
             .await;
         match result {
             Ok(value) => Self::success(&request.tool_name, value),
-            Err(error) => Self::failure(&request.tool_name, error.message),
+            Err(error) => {
+                let mut result = Self::failure(&request.tool_name, error.message);
+                if let Some(details) = error.details { result.result = details.to_string(); }
+                result
+            }
         }
     }
 
@@ -507,8 +511,11 @@ mod tests {
         }
 
         /// Returns an empty catalog for tests that do not install runtime tools.
-        fn get_tool_catalog(&self) -> Result<Value, String> {
-            Ok(serde_json::json!({ "tools": [] }))
+        fn get_tool_catalog(&self) -> operit_plugin_sdk::javascript::JsExecutionFuture<Result<Value, String>> {
+            let result = (|| {
+                Ok(serde_json::json!({ "tools": [] }))
+            })();
+            Box::pin(std::future::ready(result))
         }
 
         /// Rejects unexpected host tool calls from package execution tests.
@@ -534,8 +541,8 @@ mod tests {
         }
 
         /// Reports no environment value in manager tests.
-        fn prepare_environment(&self, _owner: &operit_plugin_sdk::javascript::JsEnvironmentOwner, _declared_names: &[String]) -> Result<(), String> {
-            Ok(())
+        fn prepare_environment(&self, _owner: &operit_plugin_sdk::javascript::JsEnvironmentOwner, _declared_names: &[String]) -> operit_plugin_sdk::javascript::JsExecutionFuture<Result<(), String>> {
+            Box::pin(async { Ok(()) })
         }
 
         /// Returns the environment value selected by the test host.
@@ -544,8 +551,8 @@ mod tests {
         }
 
         /// Ignores environment writes in manager tests.
-        fn write_environment_variable(&self, _owner: &operit_plugin_sdk::javascript::JsEnvironmentOwner, _key: &str, _value: &str) -> Result<(), String> {
-            Ok(())
+        fn write_environment_variable(&self, _owner: &operit_plugin_sdk::javascript::JsEnvironmentOwner, _key: &str, _value: &str) -> operit_plugin_sdk::javascript::JsExecutionFuture<Result<(), String>> {
+            Box::pin(async { Ok(()) })
         }
 
         /// Rejects plugin configuration access in manager tests.
@@ -639,8 +646,10 @@ mod tests {
         }
 
         /// Reports no imported packages in manager tests.
-        fn is_package_imported(&self, _package_name: &str) -> Result<bool, String> {
-            Ok(false)
+        fn is_package_imported(&self, _package_name: &str) -> operit_plugin_sdk::javascript::JsExecutionFuture<Result<bool, String>> {
+            Box::pin(async move {
+                Ok(false)
+            })
         }
 
         /// Rejects package import in manager tests.
@@ -659,8 +668,10 @@ mod tests {
         }
 
         /// Returns the empty imported package list used by manager tests.
-        fn list_imported_packages(&self) -> Result<Vec<String>, String> {
-            Ok(Vec::new())
+        fn list_imported_packages(&self) -> operit_plugin_sdk::javascript::JsExecutionFuture<Result<Vec<String>, String>> {
+            Box::pin(async move {
+                Ok(Vec::new())
+            })
         }
 
         /// Returns the requested tool name in manager tests.
@@ -687,10 +698,12 @@ mod tests {
     impl ToolPkgExecutionEngineFactory for TestExecutionEngineFactory {
         /// Creates a generic isolated JavaScript engine for manager tests.
         #[allow(non_snake_case)]
-        fn createExecutionEngine(&self) -> Result<Arc<dyn JsExecutionEngine>, String> {
-            operit_host_api::HostManager::setDefaultHostJavaScriptRuntimeHost(Arc::new(operit_host_native_scheduler::NativeHostJavaScriptRuntimeHost::new()));
-            operit_host_api::HostManager::setDefaultHostRuntimeTaskSchedulerHost(Arc::new(operit_host_native_scheduler::NativeHostRuntimeTaskSchedulerHost::new()));
-            JsEngine::new(Arc::new(TestJsExecutionHost)).map(|engine| Arc::new(engine) as Arc<dyn JsExecutionEngine>).map_err(|error| error.to_string())
+        fn createExecutionEngine(&self) -> operit_plugin_sdk::javascript::JsExecutionCompletion<Result<Arc<dyn JsExecutionEngine>, String>> {
+            Box::pin(async move {
+                operit_host_api::HostManager::setDefaultHostJavaScriptRuntimeHost(Arc::new(operit_host_native_scheduler::NativeHostJavaScriptRuntimeHost::new()));
+                operit_host_api::HostManager::setDefaultHostRuntimeTaskSchedulerHost(Arc::new(operit_host_native_scheduler::NativeHostRuntimeTaskSchedulerHost::new()));
+                JsEngine::new(Arc::new(TestJsExecutionHost)).await.map(|engine| Arc::new(engine) as Arc<dyn JsExecutionEngine>).map_err(|error| error.to_string())
+            })
         }
 
         /// Creates a ToolPkg JavaScript engine with its bound package context.
@@ -698,11 +711,13 @@ mod tests {
         fn createToolPkgExecutionEngine(
             &self,
             context: ToolPkgExecutionContext,
-        ) -> Result<Arc<dyn JsExecutionEngine>, String> {
-            JsEngine::new_toolpkg_execution_engine(
-                Arc::new(TestJsExecutionHost),
-                context,
-            ).map(|engine| Arc::new(engine) as Arc<dyn JsExecutionEngine>).map_err(|error| error.to_string())
+        ) -> operit_plugin_sdk::javascript::JsExecutionCompletion<Result<Arc<dyn JsExecutionEngine>, String>> {
+            Box::pin(async move {
+                JsEngine::new_toolpkg_execution_engine(
+                    Arc::new(TestJsExecutionHost),
+                    context,
+                ).await.map(|engine| Arc::new(engine) as Arc<dyn JsExecutionEngine>).map_err(|error| error.to_string())
+            })
         }
 
         /// Completes the asynchronous factory contract with this consumer's explicit engine implementation.
@@ -710,8 +725,7 @@ mod tests {
         fn acquireToolPkgExecutionEngine(
             &self, context: ToolPkgExecutionContext,
         ) -> operit_plugin_sdk::javascript::JsExecutionFuture<Result<Arc<dyn JsExecutionEngine>, String>> {
-            let result = self.createToolPkgExecutionEngine(context);
-            Box::pin(async move { result })
+            self.createToolPkgExecutionEngine(context)
         }
     }
 
@@ -1245,7 +1259,7 @@ mod tests {
         let source_path = "/marketplace/downloaded/market_flow_toolpkg.toolpkg";
         let host = DownloadedToolPkgFileSystemHost::new(source_path, downloaded_bytes);
         let filesystem = test_filesystem(Arc::new(host));
-        let registration_engine = JsEngine::new(Arc::new(TestJsExecutionHost)).expect("registration fixture must initialize");
+        let registration_engine = JsEngine::new(Arc::new(TestJsExecutionHost)).await.expect("registration fixture must initialize");
         let load_errors = Mutex::new(Vec::<String>::new());
         let bytes = filesystem.readFileBytes("/operitapp/data/marketplace/downloaded/market_flow_toolpkg.toolpkg").unwrap();
         let mut archive = zip::ZipArchive::new(std::io::Cursor::new(&bytes)).unwrap();
@@ -1346,25 +1360,28 @@ mod tests {
             &self,
             package_name: &str,
             function_name: &str,
-        ) -> Result<JsPackageToolSelection, String> {
-            let manager = self
-                .package_manager
-                .lock()
-                .map_err(|error| error.to_string())?;
-            let package = manager
-                .package(package_name)
-                .ok_or_else(|| format!("Package not registered: {package_name}"))?;
-            Ok(JsPackageToolSelection {
-                api_version: package.api_version.clone(),
-                definition: operit_plugin_sdk::javascript::select_registered_package_tool(
-                    package,
-                    function_name,
-                )?,
-                active_state_id: manager.activePackageStateId(package_name),
-                toolpkg_runtime: manager
-                    .toolPkgManager()
-                    .resolveToolPkgSubpackageRuntimeInternal(package_name),
-            })
+        ) -> operit_plugin_sdk::javascript::JsExecutionCompletion<Result<JsPackageToolSelection, String>> {
+            let result = (|| {
+                let manager = self
+                    .package_manager
+                    .lock()
+                    .map_err(|error| error.to_string())?;
+                let package = manager
+                    .package(package_name)
+                    .ok_or_else(|| format!("Package not registered: {package_name}"))?;
+                Ok(JsPackageToolSelection {
+                    api_version: package.api_version.clone(),
+                    definition: operit_plugin_sdk::javascript::select_registered_package_tool(
+                        package,
+                        function_name,
+                    )?,
+                    active_state_id: manager.activePackageStateId(package_name),
+                    toolpkg_runtime: manager
+                        .toolPkgManager()
+                        .resolveToolPkgSubpackageRuntimeInternal(package_name),
+                })
+            })();
+            Box::pin(std::future::ready(result))
         }
 
         /// Returns the shared execution engine for one explicitly owned ToolPkg context.
@@ -1372,12 +1389,17 @@ mod tests {
             &self,
             context_key: &str,
             container_package_name: &str,
-        ) -> Result<Arc<dyn JsExecutionEngine>, String> {
-            self.package_manager
+        ) -> operit_plugin_sdk::javascript::JsExecutionCompletion<Result<Arc<dyn JsExecutionEngine>, String>> {
+            let engines = self.package_manager
                 .lock()
                 .expect("test package manager mutex poisoned")
                 .toolPkgManager()
-                .getToolPkgExecutionEngine(context_key, container_package_name)
+                .clone();
+            let context_key = context_key.to_owned();
+            let container_package_name = container_package_name.to_owned();
+            Box::pin(async move {
+                engines.getToolPkgExecutionEngine(&context_key, &container_package_name).await
+            })
         }
     }
 
@@ -1696,7 +1718,7 @@ mod tests {
         "#;
         let (manager, package_runtime) = toolpkg_manager(script);
         let engine =
-            package_runtime.toolpkg_execution_engine("toolpkg_main:test_toolpkg", "test_toolpkg").expect("fixture engine must initialize");
+            package_runtime.toolpkg_execution_engine("toolpkg_main:test_toolpkg", "test_toolpkg").await.expect("fixture engine must initialize");
         let seed_script = r#"
             exports.seed = function(_params) {
                 globalThis.__toolpkg_engine_marker = "same-engine";

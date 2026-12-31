@@ -54,16 +54,16 @@ async fn attachment_names_worker() {
     };
     let transfer = AttachmentTransferManager::getInstance(&host).unwrap();
     let manager =
-        operit_store::repository::ChatHistoryManager::ChatHistoryManager::getInstanceWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(), operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost(), operit_store::RuntimeStorePaths::RuntimeStorePaths::default()).unwrap();
+        operit_store::repository::ChatHistoryManager::ChatHistoryManager::getInstanceWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(), operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost(), operit_store::RuntimeStorePaths::RuntimeStorePaths::default()).await.unwrap();
     let draft = manager
         .newChatDraft(
             "Portable attachments".into(),
             Default::default(),
             None,
             None,
-        )
+        ).await
         .unwrap();
-    let chat = manager.commitChatDraft(draft, None).unwrap().id;
+    let chat = manager.commitChatDraft(draft, None).await.unwrap().id;
     let original = "_cgi-bin_mmwebwx-bin_webwxgetmsgimg??&MsgID=123&skey=example&mmweb_appid=wx_webfilehelper.jpg";
     let filesystem = host.vfs().unwrap();
     let bytes = [1, 2, 3];
@@ -95,7 +95,7 @@ async fn attachment_names_worker() {
         );
         written.unwrap();
         let attachment = transfer
-            .completeSelectedAttachment(chat.clone(), id, name.clone(), Some(3))
+            .completeSelectedAttachment(chat.clone(), id, name.clone(), Some(3)).await
             .unwrap();
         let expected = if name == "需求文档.pdf" {
             "需求文档.pdf"
@@ -159,7 +159,7 @@ async fn attachment_names_worker() {
             .createReferenceAttachment(
                 chat.clone(),
                 String::from_utf8(reference.bytes().unwrap()).unwrap(),
-            )
+            ).await
             .unwrap();
         let expected = if name == original {
             "attachment.jpg"
@@ -192,7 +192,7 @@ async fn attachment_names_worker() {
         let source_path = format!("runtime/data/{original}");
         storage.writeBytes(&source_path, &bytes).unwrap();
         let attachment = transfer
-            .importNativeAttachment(chat.clone(), format!("/operitapp/data/data/{original}"))
+            .importNativeAttachment(chat.clone(), format!("/operitapp/data/data/{original}")).await
             .unwrap();
         assert_eq!(attachment.fileName, "attachment.jpg");
         assert_eq!(

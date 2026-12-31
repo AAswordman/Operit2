@@ -8,7 +8,7 @@ use operit_store::CoreSpaceStore::CoreSpaceDeviceConnection;
 use operit_store::NetworkControlStore::{NetworkControlCommand, NetworkControlCommandRecord};
 use operit_store::PreferencesDataStore::{CoreNodeStateStore, stringPreferencesKey};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::sync::Mutex;
+use tokio::sync::Mutex;
 #[path = "space_join_projection.rs"]
 mod projection;
 use projection::{ConsentProjection, JoinReply, MembershipReceipt};
@@ -21,7 +21,7 @@ pub(crate) const INBOX: &str = RUNTIME_SPACE_MERGE_REVIEW_INBOX_PATH;
 pub(crate) const RESULTS: &str = RUNTIME_SPACE_MERGE_REVIEW_RESULTS_PATH;
 const LIFETIME_MS: i64 = 15 * 60 * 1000;
 const OFFLINE_GRACE_MS: i64 = 30_000;
-static MUTATION: Mutex<()> = Mutex::new(());
+pub(crate) static MUTATION: Mutex<()> = Mutex::const_new(());
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct Record<S = PeerSpaceSnapshot> {
@@ -103,7 +103,7 @@ fn load(service: &dyn NodeSpaceContext, path: &str, id: &str) -> Result<Box<Reco
     Ok(Box::new(record.withSource(source)))
 }
 /// Persists evidence only for live consent; accepted policy remains in the shared control log.
-pub(crate) fn saveRecord(service: &dyn NodeSpaceContext, path: &str, id: &str, record: &Record) -> Result<(), String> {
+pub(crate) async fn saveRecord(service: &dyn NodeSpaceContext, path: &str, id: &str, record: &Record) -> Result<(), String> {
     let source = &record.source;
     let constrained = service.storage().nodeLocalApplicationHistoryLimit().is_some();
     let live = active(&record.request.status);
@@ -112,7 +112,7 @@ pub(crate) fn saveRecord(service: &dyn NodeSpaceContext, path: &str, id: &str, r
     // another copy of its authority log. Outgoing submissions retain that log.
     let compactSource = constrained && path == INBOUND;
     if live && !compactSource {
-        return store(service).putRecord(path, id, record);
+        return store(service).putRecord(path, id, record).await;
     }
     #[derive(Serialize)]
     struct Snapshot<'a> {
@@ -160,8 +160,8 @@ pub(crate) fn saveRecord(service: &dyn NodeSpaceContext, path: &str, id: &str, r
         cancelRequested: if constrained && !record.cancelRequested { None } else { Some(record.cancelRequested) },
         submitted: record.submitted,
     };
-    if compactSource { store(service).putCompactRecord(path, id, &durable) }
-    else { store(service).putRecord(path, id, &durable) }
+    if compactSource { store(service).putCompactRecord(path, id, &durable).await }
+    else { store(service).putRecord(path, id, &durable).await }
 }
 /// Checks current local authority and device review capability.
 fn canReview(service: &dyn NodeSpaceContext, node: &str) -> Result<bool, String> {
@@ -202,18 +202,18 @@ fn hopDistances(source: &str, edges: &[CoreSpaceDeviceConnection], transit: &BTr
 /// log. The log, not any local receipt, is the authority: every replica
 /// replaying the shared history determines this identically, which is what
 /// makes commit-based pinning and recovery safe across crashes.
-pub(crate) fn admissionCommitted(service: &dyn NodeSpaceContext, record: &Record) -> Result<bool, String> {
-    committedAdmission(service, &record.request, &record.sourceSpaceId, &record.targetSpaceId, &record.source.space.members)
+pub(crate) async fn admissionCommitted(service: &dyn NodeSpaceContext, record: &Record) -> Result<bool, String> {
+    committedAdmission(service, &record.request, &record.sourceSpaceId, &record.targetSpaceId, &record.source.space.members).await
 }
 
 /// Compares consent correlation facts against the authoritative immutable admission operation.
-fn committedAdmission(service: &dyn NodeSpaceContext, request: &SpaceJoinRequest, sourceSpaceId: &str,
+async fn committedAdmission(service: &dyn NodeSpaceContext, request: &SpaceJoinRequest, sourceSpaceId: &str,
     targetSpaceId: &str, sourceMembers: &[String]) -> Result<bool, String> {
     let Some(reviewer) = request.reviewerDeviceId.as_deref() else { return Ok(false); };
     let id = format!("control-review-{}-{}", request.requestId, request.assignmentVersion);
     let members = sourceMembers.iter().cloned().collect::<BTreeSet<_>>();
-    let currentSpaceId = service.spaceStore().initialize()?.spaceId;
-    Ok(service.networkControlStore().spaceControlOperation(&currentSpaceId, &id, reviewer)?
+    let currentSpaceId = service.spaceStore().initialize().await?.spaceId;
+    Ok(service.networkControlStore().spaceControlOperation(&currentSpaceId, &id, reviewer).await?
         .is_some_and(|operation| {
             NetworkControlCommandRecord::deserialize(&operation.payload).is_ok_and(|command| {
                 command.spaceId == targetSpaceId && command.issuerNodeId == operation.originDeviceId
@@ -223,18 +223,18 @@ fn committedAdmission(service: &dyn NodeSpaceContext, request: &SpaceJoinRequest
     }))
 }
 /// Assigns review ownership using consent facts and the current authoritative admission.
-pub(crate) fn assign(service: &dyn NodeSpaceContext, record: &mut Record, now: i64) -> Result<(), String> {
-    let committed = record.request.status == SpaceJoinStatus::Approving && admissionCommitted(service, record)?;
-    assignReviewer(service, &mut record.request, &mut record.unavailableSince, committed, now)
+pub(crate) async fn assign(service: &dyn NodeSpaceContext, record: &mut Record, now: i64) -> Result<(), String> {
+    let committed = record.request.status == SpaceJoinStatus::Approving && admissionCommitted(service, record).await?;
+    assignReviewer(service, &mut record.request, &mut record.unavailableSince, committed, now).await
 }
 
 /// Updates a reviewer lease without materializing applicant profiles or policy evidence.
 #[inline(never)]
-fn assignReviewer(service: &dyn NodeSpaceContext, request: &mut SpaceJoinRequest,
+async fn assignReviewer(service: &dyn NodeSpaceContext, request: &mut SpaceJoinRequest,
     unavailableSince: &mut Option<i64>, committed: bool, now: i64) -> Result<(), String> {
     if !matches!(request.status, SpaceJoinStatus::Pending | SpaceJoinStatus::Approving) || committed { return Ok(()); }
     let local = service.localNodeId();
-    let space = service.spaceStore().initialize()?;
+    let space = service.spaceStore().initialize().await?;
     let capable = |node: &str| -> Result<bool, String> {
         Ok(space.members.iter().any(|n| n == node) && canReview(service, node)?)
     };
@@ -284,20 +284,20 @@ fn assignReviewer(service: &dyn NodeSpaceContext, request: &mut SpaceJoinRequest
 /// the result record. Membership already exists in the replayed policy; this
 /// only rebuilds the projection and the applicant-facing receipt.
 #[inline(never)]
-fn recoverCommittedApproval(service: &dyn NodeSpaceContext, record: &mut Record, current: &CoreSpace) -> Result<(), String> {
+async fn recoverCommittedApproval(service: &dyn NodeSpaceContext, record: &mut Record, current: &CoreSpace) -> Result<(), String> {
     if record.request.status != SpaceJoinStatus::Approving || record.approvedDecision != Some(true) { return Ok(()); }
-    if !admissionCommitted(service, record)? { return Ok(()); }
+    if !admissionCommitted(service, record).await? { return Ok(()); }
     // Publish approval only when replay still admits every source member. A
     // later policy change that excluded them leaves the record pinned for the
     // reviewer's own retry; doctor reports it instead of inventing approval.
     let state = service.networkControlStore().currentState()?;
     if !record.source.space.members.iter().all(|node| state.memberNodeIds.contains(node)) { return Ok(()); }
     drop(state);
-    restoreClaimedMemberProfiles(service, record, current)?;
+    restoreClaimedMemberProfiles(service, record, current).await?;
     // The projection rebuild needs the applicant's own presentation facts;
     // restoreClaimedMemberProfiles only covers members already projected.
-    service.spaceStore().importDeviceProfiles(record.source.deviceProfiles.clone())?;
-    service.spaceStore().importTopologyRecords(record.source.topology.clone())?;
+    service.spaceStore().importDeviceProfiles(record.source.deviceProfiles.clone()).await?;
+    service.spaceStore().importTopologyRecords(record.source.topology.clone()).await?;
     let mut joined = current.clone();
     joined.members.extend(record.source.space.members.iter().cloned());
     joined.members.sort();
@@ -305,18 +305,18 @@ fn recoverCommittedApproval(service: &dyn NodeSpaceContext, record: &mut Record,
     if let Some(revision) = record.decisionRevision {
         joined.spaceRevision = joined.spaceRevision.max(revision);
     }
-    service.spaceStore().adoptAt(joined, record.request.createdAt)?;
+    service.spaceStore().adoptAt(joined, record.request.createdAt).await?;
     record.request.status = SpaceJoinStatus::Approved;
     Ok(())
 }
 /// Reconciles expiry, committed admission and reviewer ownership.
 #[inline(never)]
-pub(crate) fn reconcile(service: &dyn NodeSpaceContext, record: &mut Record) -> Result<(), String> {
+pub(crate) async fn reconcile(service: &dyn NodeSpaceContext, record: &mut Record) -> Result<(), String> {
     let now = currentTimeMillis();
-    let current = service.spaceStore().initialize()?;
+    let current = service.spaceStore().initialize().await?;
     expire(&mut record.request, &record.targetSpaceId, now, &current.spaceId);
-    recoverCommittedApproval(service, record, &current)?;
-    assign(service, record, now)
+    recoverCommittedApproval(service, record, &current).await?;
+    assign(service, record, now).await
 }
 
 /// Reports whether the replayed control log already carries a removal command
@@ -354,7 +354,7 @@ pub(crate) const REMOVAL_EFFECTS_PATH: &str = RUNTIME_SPACE_REMOVAL_EFFECTS_PATH
 /// effects to the operation rather than to one delivery path is what keeps a
 /// fresh pairing for re-admission out of reach — the removal only revokes the
 /// generation it was issued against.
-pub(crate) fn applyRemovedMemberLocalEffects(service: &dyn NodeSpaceContext, operations: &[SyncOperation]) -> Result<(), String> {
+pub(crate) async fn applyRemovedMemberLocalEffects(service: &dyn NodeSpaceContext, operations: &[SyncOperation]) -> Result<(), String> {
     let local = service.localNodeId();
     let spaceId = service.spaceStore().space()?.spaceId;
     // Most exchanges contain only admissions or grants. They cannot revoke a
@@ -369,6 +369,8 @@ pub(crate) fn applyRemovedMemberLocalEffects(service: &dyn NodeSpaceContext, ope
             }
         })
     }) { return Ok(()); }
+    let joinMutation = MUTATION.lock().await;
+    if service.spaceStore().space()?.spaceId != spaceId { return Ok(()); }
     let state = service.networkControlStore().currentState()?;
     let applied = removalEffectsApplied(service)?;
     let mut removed = Vec::new();
@@ -398,7 +400,7 @@ pub(crate) fn applyRemovedMemberLocalEffects(service: &dyn NodeSpaceContext, ope
     }
     for nodeId in &removed {
         // No-op when the device is absent or was admitted again since.
-        service.spaceStore().removeRemoteMember(nodeId.clone())?;
+        service.spaceStore().removeRemoteMember(nodeId.clone()).await?;
     }
     if !revocations.is_empty() {
         let paired = service.peers()?.pairedPeers().map_err(|error| error.to_string())?
@@ -411,10 +413,10 @@ pub(crate) fn applyRemovedMemberLocalEffects(service: &dyn NodeSpaceContext, ope
             // Dropping credentials is the step the ledger records: a failed
             // forget leaves the removals unprocessed for the next round.
             let peers = service.peers()?;
-            peers.forgetPairingRecords(&forgotten).map_err(|error| error.to_string())?;
+            peers.forgetPairingRecords(&joinMutation, &forgotten).await.map_err(|error| error.to_string())?;
         }
     }
-    markRemovalEffectsApplied(service, &completed)
+    markRemovalEffectsApplied(service, &completed).await
 }
 
 /// Decides whether the evaluated removals forget one pairing. Each removal
@@ -434,32 +436,33 @@ fn removalForgetsPairing(paired: Option<&str>, revoked: &[Option<String>]) -> bo
 /// Reads the removal operation ids whose local effects were already applied.
 fn removalEffectsApplied(service: &dyn NodeSpaceContext) -> Result<BTreeSet<String>, String> {
     let store = CoreNodeStateStore::newWithStorage(service.storage(), REMOVAL_EFFECTS_PATH);
-    let preferences = store.data().map_err(|error| error.to_string())?;
+    let preferences = store.committedData().map_err(|error| error.to_string())?;
     Ok(preferences.iterEntries().map(|(opId, _)| opId.to_owned()).collect())
 }
 
 /// Records removals whose local effects were applied, so no later delivery
 /// applies them a second time.
-fn markRemovalEffectsApplied(service: &dyn NodeSpaceContext, operationIds: &[String]) -> Result<(), String> {
+async fn markRemovalEffectsApplied(service: &dyn NodeSpaceContext, operationIds: &[String]) -> Result<(), String> {
     if operationIds.is_empty() { return Ok(()); }
     let store = CoreNodeStateStore::newWithStorage(service.storage(), REMOVAL_EFFECTS_PATH);
-    let mut preferences = store.data().map_err(|error| error.to_string())?;
+    let mut preferences = store.data().await.map_err(|error| error.to_string())?;
     for operationId in operationIds {
         preferences.set(&stringPreferencesKey(operationId), "applied".to_string());
     }
-    store.replaceRecoverably(preferences).map_err(|error| error.to_string())
+    store.replaceRecoverably(preferences).await.map_err(|error| error.to_string())
 }
 
 /// Drops pairing credentials in the very step that changes the member state.
 /// Deferring this cannot tell an old pairing from one the device created by
 /// pairing again for re-admission, because pairing records carry no instance
 /// identity, so a late sweep would delete the fresh edge as well.
-pub(crate) fn forgetPairingRecords(service: &dyn NodeSpaceContext, nodeIds: &[String]) {
+pub(crate) async fn forgetPairingRecords(service: &dyn NodeSpaceContext, nodeIds: &[String]) {
     if nodeIds.is_empty() { return; }
-    let result = service
-        .peers()
-        .map_err(|error| error.to_string())
-        .and_then(|peers| peers.forgetPairingRecords(nodeIds).map_err(|error| error.to_string()));
+    let joinMutation = MUTATION.lock().await;
+    let result = match service.peers() {
+        Ok(peers) => peers.forgetPairingRecords(&joinMutation, nodeIds).await.map_err(|error| error.to_string()),
+        Err(error) => Err(error),
+    };
     if let Err(error) = result {
         operit_util::AppLogger::AppLogger::w(
             "SpaceJoin",
@@ -472,7 +475,7 @@ pub(crate) fn forgetPairingRecords(service: &dyn NodeSpaceContext, nodeIds: &[St
 /// replay-based, never a peer's word: a removal may arrive as a direct notice,
 /// a control exchange or a snapshot, and each one only takes effect after the
 /// local log proves it. Returns the Space id it left.
-pub(crate) fn retireRemovedLocalDevice(service: &dyn NodeSpaceContext, keepPeer: Option<&str>) -> Result<Option<String>, String> {
+pub(crate) async fn retireRemovedLocalDevice(service: &dyn NodeSpaceContext, keepPeer: Option<&str>) -> Result<Option<String>, String> {
     let local = service.localNodeId();
     let state = service.networkControlStore().currentState()?;
     // The decision reads the replayed current state, never the mere presence of
@@ -483,7 +486,7 @@ pub(crate) fn retireRemovedLocalDevice(service: &dyn NodeSpaceContext, keepPeer:
     // A device with an application in flight is re-joining on purpose: the join
     // flow reconciles the freshest truth (and retires at that point), while a
     // partially recovered log can transiently look like a removal.
-    if outgoing(service)?.iter().any(|request| active(&request.status)) { return Ok(None); }
+    if outgoing(service).await?.iter().any(|request| active(&request.status)) { return Ok(None); }
     if !memberRemovalCommitted(service, &local)? { return Ok(None); }
     let previous = service.spaceStore().space()?.spaceId;
     let devices = service
@@ -494,42 +497,42 @@ pub(crate) fn retireRemovedLocalDevice(service: &dyn NodeSpaceContext, keepPeer:
         .map(|peer| peer.nodeId)
         .filter(|nodeId| Some(nodeId.as_str()) != keepPeer)
         .collect::<Vec<_>>();
-    leave(service)?;
+    leave(service).await?;
     // Mutual forgetting happens now, not in a later sweep: a deferred delete
     // would also match the pairing the device just made to re-join.
-    forgetPairingRecords(service, &devices);
+    forgetPairingRecords(service, &devices).await;
     Ok(Some(previous))
 }
 
 /// Local ownership recovery is independent of direct pairing. Serialize it
 /// with approval mutations so a decision cannot restore the Space being left.
-pub(crate) fn leave(service: &dyn NodeSpaceContext) -> Result<CoreSpace, String> {
-    let _lock = MUTATION.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    leaveLocked(service)
+pub(crate) async fn leave(service: &dyn NodeSpaceContext) -> Result<CoreSpace, String> {
+    let _lock = MUTATION.lock().await;
+    leaveLocked(service).await
 }
 
 /// A crash can land between persisting the exit and switching the local Space.
 /// Finish only that committed transition; historical exits never undo admission.
-pub(crate) fn recoverLocalDeparture(service: &dyn NodeSpaceContext) -> Result<(), String> {
-    let _lock = MUTATION.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    if service.networkControlStore().committedLocalDeparture()?.is_some() { leaveLocked(service)?; }
+pub(crate) async fn recoverLocalDeparture(service: &dyn NodeSpaceContext) -> Result<(), String> {
+    let _lock = MUTATION.lock().await;
+    if service.networkControlStore().committedLocalDeparture()?.is_some() { leaveLocked(service).await?; }
     Ok(())
 }
 
-fn leaveLocked(service: &dyn NodeSpaceContext) -> Result<CoreSpace, String> {
+async fn leaveLocked(service: &dyn NodeSpaceContext) -> Result<CoreSpace, String> {
     // Notification is best effort. A device owns its local exit even when the
     // old Space, its approval receipts or its peers cannot be read.
-    if let Err(error) = super::super::fault_isolation::run("prepare Space departure", || space_departure::prepare(service)) {
+    if let Err(error) = super::super::fault_isolation::operation("prepare Space departure", space_departure::prepare(service)).await {
         operit_util::AppLogger::AppLogger::w("SpaceJoin", &error);
-        let _ = CoreNodeStateStore::newWithStorage(service.storage(), RUNTIME_SPACE_DEPARTURES_PATH).delete();
+        let _ = CoreNodeStateStore::newWithStorage(service.storage(), RUNTIME_SPACE_DEPARTURES_PATH).delete().await;
     }
-    if let Err(error) = store(service).clearSpaceApprovals() {
+    if let Err(error) = store(service).clearSpaceApprovals().await {
         operit_util::AppLogger::AppLogger::w("SpaceJoin", &format!("Exit Space: clear approvals: {error}"));
     }
-    let space = service.spaceStore().leave()?;
+    let space = service.spaceStore().leave().await?;
     for (operation, result) in [
-        ("reset old control projection", super::super::fault_isolation::run("reset control projection", || service.networkControlStore().resetLocalProjection())),
-        ("initialize new local policy", super::super::fault_isolation::run("initialize local policy", || service.networkControlStore().initializeCurrentSpace().map(|_| ()))) ,
+        ("reset old control projection", super::super::fault_isolation::operation("reset control projection", service.networkControlStore().resetLocalProjection()).await),
+        ("initialize new local policy", super::super::fault_isolation::operation("initialize local policy", async { service.networkControlStore().initializeCurrentSpace().await.map(|_| ()) }).await) ,
     ] {
         if let Err(error) = result {
             operit_util::AppLogger::AppLogger::w("SpaceJoin", &format!("Space {}: {operation}: {error}", space.spaceId));
@@ -537,16 +540,16 @@ fn leaveLocked(service: &dyn NodeSpaceContext) -> Result<CoreSpace, String> {
     }
     // Once local membership has switched, ancillary failures cannot turn a
     // completed exit into an error or keep the user attached to the old Space.
-    if let Err(error) = super::super::fault_isolation::run("refresh pairing generation after Space exit", || {
-        let incarnation = store(service).renewPairingIncarnation()?;
+    if let Err(error) = super::super::fault_isolation::operation("refresh pairing generation after Space exit", async {
+        let incarnation = store(service).renewPairingIncarnation().await?;
         if let Some(profile) = service.spaceStore().deviceProfiles()?.remove(&service.localNodeId()) {
             if let Some(coreVersion) = profile.coreVersion {
                 service.spaceStore().writeLocalDeviceProfile(profile.displayName, profile.platform,
-                    profile.model, coreVersion, Some(incarnation))?;
+                    profile.model, coreVersion, Some(incarnation)).await?;
             }
         }
         Ok(())
-    }) {
+    }).await {
         operit_util::AppLogger::AppLogger::w("SpaceJoin", &error);
     }
     Ok(space)
@@ -563,12 +566,12 @@ async fn prepareRequest(service: &dyn NodeSpaceContext, deviceId: String) -> Res
     let mut retiredStaleSplit = false;
     loop {
         paired(service, &deviceId, crate::NodeServices::PairingDirection::Either)?;
-        if let Some(old) = outgoing(service)?.into_iter().find(|r| r.targetDeviceId == deviceId && active(&r.status)) {
+        if let Some(old) = outgoing(service).await?.into_iter().find(|r| r.targetDeviceId == deviceId && active(&r.status)) {
             return Ok(old.requestId);
         }
         let snapshot: PeerSpaceSnapshot = Box::pin(joinSnapshot(service, &deviceId)).await?;
         if !snapshot.space.members.contains(&deviceId) { return Err("Target is not in its advertised Space".into()); }
-        space_departure::observe(service, &deviceId, &snapshot.departures, &snapshot.controlOperations)?;
+        space_departure::observe(service, &deviceId, &snapshot.departures, &snapshot.controlOperations).await?;
         let mut source = peerSpaceSnapshot(service)?;
         source.departures = space_departure::pending(service, &deviceId)?;
         let local = source.space.clone();
@@ -597,7 +600,7 @@ async fn prepareRequest(service: &dyn NodeSpaceContext, deviceId: String) -> Res
                 retiredStaleSplit = true;
                 // The pairing this application arrived on is the transport of the
                 // application itself, so the retirement keeps it.
-                retireRemovedLocalDevice(service, Some(&deviceId))?;
+                retireRemovedLocalDevice(service, Some(&deviceId)).await?;
                 continue;
             }
             return Err(format!(
@@ -607,19 +610,19 @@ async fn prepareRequest(service: &dyn NodeSpaceContext, deviceId: String) -> Res
                 if reconciled.localIsMember { "a member" } else { "not a member" }
             ));
         }
-        return prepareSubmission(service, deviceId, source, snapshot);
+        return prepareSubmission(service, deviceId, source, snapshot).await;
     }
 }
 
 /// Persists the immutable consent source and releases both snapshots before the network response phase.
-fn prepareSubmission(service: &dyn NodeSpaceContext, deviceId: String, source: PeerSpaceSnapshot, snapshot: PeerSpaceSnapshot) -> Result<String, String> {
-    let _lock = MUTATION.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+async fn prepareSubmission(service: &dyn NodeSpaceContext, deviceId: String, source: PeerSpaceSnapshot, snapshot: PeerSpaceSnapshot) -> Result<String, String> {
+    let _lock = MUTATION.lock().await;
     paired(service, &deviceId, crate::NodeServices::PairingDirection::Either)?;
     let current = service.spaceStore().space()?;
     if current.spaceId != source.space.spaceId || current.spaceRevision != source.space.spaceRevision {
         return Err("Source Space changed while preparing the join request".into());
     }
-    if let Some(existing) = outgoing(service)?.into_iter().find(|request| request.targetDeviceId == deviceId && active(&request.status)) {
+    if let Some(existing) = outgoing(service).await?.into_iter().find(|request| request.targetDeviceId == deviceId && active(&request.status)) {
         return Ok(existing.requestId);
     }
     let localId = service.localNodeId();
@@ -638,7 +641,7 @@ fn prepareSubmission(service: &dyn NodeSpaceContext, deviceId: String, source: P
         sourceSpaceId: local.spaceId.clone(), sourceRevision: local.spaceRevision,
         targetSpaceId: snapshot.space.spaceId, profile, source, unavailableSince: None, approvedDecision: None, decisionRevision: None, cancelRequested: false, submitted: false,
     };
-    saveRecord(service, OUTBOUND, &record.request.requestId, &record)?;
+    saveRecord(service, OUTBOUND, &record.request.requestId, &record).await?;
     Ok(record.request.requestId)
 }
 
@@ -676,8 +679,8 @@ fn consent(service: &dyn NodeSpaceContext, path: &str, id: &str) -> Result<Conse
 }
 
 /// Reads the outgoing list without materializing source evidence or membership receipts.
-pub(crate) fn outgoing(service: &dyn NodeSpaceContext) -> Result<Vec<SpaceJoinRequest>, String> {
-    let mut records: Vec<_> = store(service).independentRecords::<ConsentProjection>(OUTBOUND)?.into_values().map(|r| r.request).collect();
+pub(crate) async fn outgoing(service: &dyn NodeSpaceContext) -> Result<Vec<SpaceJoinRequest>, String> {
+    let mut records: Vec<_> = store(service).independentRecords::<ConsentProjection>(OUTBOUND).await?.into_values().map(|r| r.request).collect();
     // Do not expire locally: a lost reply may hide a completed remote approval.
     records.sort_by_key(|r| r.createdAt);
     Ok(records)
@@ -686,11 +689,12 @@ pub(crate) fn outgoing(service: &dyn NodeSpaceContext) -> Result<Vec<SpaceJoinRe
 /// Retires application/review state when the pairing that authorized it is
 /// explicitly forgotten. A re-paired peer must submit a new request, never
 /// reuse an old admission that may already have been revoked by Space policy.
-pub(crate) fn purgeDevice(service: &dyn NodeSpaceContext, deviceId: &str) -> Result<(), String> {
-    purgePeerRecords(&store(service), deviceId)
+pub(crate) async fn purgeDevice(service: &dyn NodeSpaceContext, deviceId: &str) -> Result<(), String> {
+    let _lock = MUTATION.lock().await;
+    purgePeerRecords(&store(service), deviceId).await
 }
 
-pub(crate) fn purgePeerRecords(store: &PeerStateStore, deviceId: &str) -> Result<(), String> {
+pub(crate) async fn purgePeerRecords(store: &PeerStateStore, deviceId: &str) -> Result<(), String> {
     #[derive(Deserialize)]
     struct RequestPeers {
         applicantDeviceId: String,
@@ -701,7 +705,6 @@ pub(crate) fn purgePeerRecords(store: &PeerStateStore, deviceId: &str) -> Result
         request: RequestPeers,
     }
 
-    let _lock = MUTATION.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     // Read only identities, not complete source snapshots. Validate every
     // request file before deleting anything, preserving unrelated requests.
     let records = [INBOUND, OUTBOUND, INBOX]
@@ -726,44 +729,39 @@ pub(crate) fn purgePeerRecords(store: &PeerStateStore, deviceId: &str) -> Result
         .flat_map(|(_, ids)| ids)
         .collect::<BTreeSet<_>>()
     {
-        store.deleteRecord(RESULTS, id)?;
+        store.deleteRecord(RESULTS, id).await?;
     }
     for (path, ids) in records {
         for id in ids {
-            store.deleteRecord(path, &id)?;
+            store.deleteRecord(path, &id).await?;
         }
     }
     Ok(())
 }
 
 /// Receives one applicant command and returns only its status and membership projection.
-pub(crate) fn receive(service: &dyn NodeSpaceContext, peer: &str, request: CoreCallRequest) -> Result<CoreValue, String> {
-    let _lock = MUTATION.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+pub(crate) async fn receive(service: &dyn NodeSpaceContext, peer: &str, request: CoreCallRequest) -> Result<CoreValue, String> {
     paired(service, peer, crate::NodeServices::PairingDirection::Either)?;
-    let current = service.spaceStore().initialize()?;
-    let summary = match request.methodName.as_str() {
+    let reply = match request.methodName.as_str() {
         "requestJoin" | "cancelJoin" => {
             let input: Box<Submission> = fromCoreValue(request.args).map_err(|e| e.to_string())?;
-            receiveCommand(service, peer, &current, input, request.methodName == "cancelJoin")?
+            receiveCommand(service, peer, input, request.methodName == "cancelJoin").await?
         }
-        "joinStatus" => receiveStatus(service, peer, &current, fromCoreValue(request.args).map_err(|e| e.to_string())?)?,
+        "joinStatus" => receiveStatusForPeer(service, peer, fromCoreValue(request.args).map_err(|e| e.to_string())?).await?,
         _ => return Err("Unknown Space join method".into()),
     };
-    toCoreValue(membershipReply(service, summary, &service.spaceStore().space()?)?).map_err(|error| error.to_string())
+    toCoreValue(reply).map_err(|error| error.to_string())
 }
 
 /// Decodes one command before taking the mutation lock and loading current authority.
-pub(crate) fn receiveEncoded(service: &dyn NodeSpaceContext, peer: &str, bytes: &mut Vec<u8>, method: &str)
+pub(crate) async fn receiveEncoded(service: &dyn NodeSpaceContext, peer: &str, bytes: &mut Vec<u8>, method: &str)
     -> Result<JoinReply, String> {
     let input = decodeApplicantCommand(bytes, method)?;
-    let _lock = MUTATION.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     paired(service, peer, crate::NodeServices::PairingDirection::Either)?;
-    let current = service.spaceStore().initialize()?;
-    let summary = match input {
-        ApplicantCommand::Submit(input) => receiveCommand(service, peer, &current, input, method == "cancelJoin")?,
-        ApplicantCommand::Status(id) => receiveStatus(service, peer, &current, id)?,
-    };
-    membershipReply(service, summary, &service.spaceStore().space()?)
+    match input {
+        ApplicantCommand::Submit(input) => receiveCommand(service, peer, input, method == "cancelJoin").await,
+        ApplicantCommand::Status(id) => receiveStatusForPeer(service, peer, id).await,
+    }
 }
 
 /// Typed applicant inputs keep immutable command evidence separate from status requests.
@@ -805,25 +803,41 @@ fn decodeSubmission(args: &[u8]) -> Result<Box<Submission>, String> {
 }
 
 /// Reconciles an applicant's selected status without decoding its submission evidence.
-fn receiveStatus(service: &dyn NodeSpaceContext, peer: &str, current: &CoreSpace, id: String) -> Result<ConsentProjection, String> {
+async fn receiveStatus(service: &dyn NodeSpaceContext, peer: &str, current: &CoreSpace, id: String) -> Result<ConsentProjection, String> {
     let mut summary = consent(service, INBOUND, &id)?;
     if summary.request.applicantDeviceId != peer { return Err("Join request belongs to another device".into()); }
-    reconcileProjection(service, &mut summary, current)?;
+    reconcileProjection(service, &mut summary, current).await?;
     Ok(summary)
+}
+
+/// Reads applicant status with the same serialization as review mutations.
+async fn receiveStatusForPeer(service: &dyn NodeSpaceContext, peer: &str, id: String) -> Result<JoinReply, String> {
+    let _lock = MUTATION.lock().await;
+    paired(service, peer, crate::NodeServices::PairingDirection::Either)?;
+    let current = service.spaceStore().initialize().await?;
+    membershipReply(service, receiveStatus(service, peer, &current, id).await?, &current).await
 }
 
 /// Applies a typed command and releases evidence before constructing its reply.
 // Keep validation, policy replay and evidence decoding out of the same device stack frame.
 #[inline(never)]
-fn receiveCommand(service: &dyn NodeSpaceContext, peer: &str, current: &CoreSpace, input: Box<Submission>,
-    cancellation: bool) -> Result<ConsentProjection, String> {
-    let mut record = receiveSubmission(service, peer, current, input, cancellation)?;
+async fn receiveCommand(service: &dyn NodeSpaceContext, peer: &str, input: Box<Submission>,
+    cancellation: bool) -> Result<JoinReply, String> {
+    paired(service, peer, crate::NodeServices::PairingDirection::Either)?;
+    let before = service.spaceStore().initialize().await?;
+    validateSubmission(peer, &before, &input, cancellation)?;
+    space_departure::observe(service, peer, &input.source.departures, &input.source.controlOperations).await?;
+    let _lock = MUTATION.lock().await;
+    paired(service, peer, crate::NodeServices::PairingDirection::Either)?;
+    let current = service.spaceStore().initialize().await?;
+    if current.spaceId != before.spaceId { validateSubmission(peer, &current, &input, cancellation)?; }
+    let mut record = receiveSubmission(service, peer, &current, input, cancellation).await?;
     if cancellation {
         if record.request.status == SpaceJoinStatus::Pending { record.request.status = SpaceJoinStatus::Cancelled; }
     } else {
-        reconcile(service, &mut record)?;
+        reconcile(service, &mut record).await?;
     }
-    saveRecord(service, INBOUND, &record.request.requestId, &record)?;
+    saveRecord(service, INBOUND, &record.request.requestId, &record).await?;
     let local = service.localNodeId();
     if !cancellation && matches!(record.request.status, SpaceJoinStatus::Pending | SpaceJoinStatus::Approving)
         && record.request.reviewerDeviceId.as_deref() == Some(local.as_str()) && canReview(service, &local)?
@@ -833,15 +847,14 @@ fn receiveCommand(service: &dyn NodeSpaceContext, peer: &str, current: &CoreSpac
         let id = record.request.requestId.clone();
         let version = record.request.assignmentVersion;
         drop(record);
-        record = decideLocally(service, &id, version, true)?;
+        record = decideLocally(service, &id, version, true).await?;
     }
-    Ok(ConsentProjection::from(record.as_ref()))
+    membershipReply(service, ConsentProjection::from(record.as_ref()), &service.spaceStore().space()?).await
 }
 
-/// Validates immutable applicant evidence while retaining only headers for unrelated requests.
+/// Validates immutable applicant evidence against the receiver’s current Space.
 #[inline(never)]
-fn receiveSubmission(service: &dyn NodeSpaceContext, peer: &str, current: &CoreSpace,
-    input: Box<Submission>, cancellation: bool) -> Result<Box<Record>, String> {
+fn validateSubmission(peer: &str, current: &CoreSpace, input: &Submission, cancellation: bool) -> Result<(), String> {
     if !cancellation {
         CoreSpaceStore::validateSpaceProfiles(&input.source.space, &input.source.deviceProfiles)?;
         if input.source.space.spaceId != input.sourceSpaceId || input.source.space.spaceRevision != input.sourceRevision
@@ -858,9 +871,15 @@ fn receiveSubmission(service: &dyn NodeSpaceContext, peer: &str, current: &CoreS
     if !cancellation && input.sourceSpaceId == current.spaceId {
         return Err("Join request must merge a distinct source Space, not the target itself".into());
     }
-    space_departure::observe(service, peer, &input.source.departures, &input.source.controlOperations)?;
-    let mut records: Vec<_> = store(service).independentRecords::<ConsentProjection>(INBOUND)?.into_values().collect();
-    pruneCompletedRequests(service, &mut records)?;
+    Ok(())
+}
+
+/// Applies one validated submission while retaining only headers for unrelated requests.
+#[inline(never)]
+async fn receiveSubmission(service: &dyn NodeSpaceContext, peer: &str, current: &CoreSpace,
+    input: Box<Submission>, cancellation: bool) -> Result<Box<Record>, String> {
+    let mut records: Vec<_> = store(service).independentRecords::<ConsentProjection>(INBOUND).await?.into_values().collect();
+    pruneCompletedRequests(service, &mut records).await?;
     if let Some(old) = records.iter().find(|record| record.request.requestId == input.requestId) {
         if old.request.applicantDeviceId != peer || old.targetSpaceId != input.targetSpaceId
             || old.sourceSpaceId != input.sourceSpaceId || old.sourceRevision != input.sourceRevision {
@@ -875,7 +894,7 @@ fn receiveSubmission(service: &dyn NodeSpaceContext, peer: &str, current: &CoreS
                 && active(&summary.request.status) && summary.sourceSpaceId != input.sourceSpaceId {
                 let mut record = load(service, INBOUND, &summary.request.requestId)?;
                 record.request.status = SpaceJoinStatus::Cancelled;
-                saveRecord(service, INBOUND, &record.request.requestId, &record)?;
+                saveRecord(service, INBOUND, &record.request.requestId, &record).await?;
                 summary.request.status = SpaceJoinStatus::Cancelled;
             }
         }
@@ -904,11 +923,11 @@ fn receiveSubmission(service: &dyn NodeSpaceContext, peer: &str, current: &CoreS
 
 /// Projects membership only after matching the decision to the current authoritative admission.
 #[inline(never)]
-fn membershipReply(service: &dyn NodeSpaceContext, summary: ConsentProjection, current: &CoreSpace) -> Result<JoinReply, String> {
+async fn membershipReply(service: &dyn NodeSpaceContext, summary: ConsentProjection, current: &CoreSpace) -> Result<JoinReply, String> {
     let accepted = if summary.request.status == SpaceJoinStatus::Approved {
         if summary.approvedDecision != Some(true) || summary.decisionRevision.is_none()
             || summary.targetSpaceId != current.spaceId
-            || !committedAdmission(service, &summary.request, &summary.sourceSpaceId, &summary.targetSpaceId, &summary.source.space.members)? {
+            || !committedAdmission(service, &summary.request, &summary.sourceSpaceId, &summary.targetSpaceId, &summary.source.space.members).await? {
             return Err("Approved join has no committed admission".into());
         }
         let state = service.networkControlStore().currentState()?;
@@ -923,27 +942,27 @@ fn membershipReply(service: &dyn NodeSpaceContext, summary: ConsentProjection, c
 }
 
 /// Reconciles a read model and loads evidence only for an actual state change or committed recovery.
-fn reconcileProjection(service: &dyn NodeSpaceContext, summary: &mut ConsentProjection, current: &CoreSpace) -> Result<(), String> {
+async fn reconcileProjection(service: &dyn NodeSpaceContext, summary: &mut ConsentProjection, current: &CoreSpace) -> Result<(), String> {
     let before = (summary.request.clone(), summary.unavailableSince);
     let now = currentTimeMillis();
     expire(&mut summary.request, &summary.targetSpaceId, now, &current.spaceId);
     let committed = summary.request.status == SpaceJoinStatus::Approving
-        && committedAdmission(service, &summary.request, &summary.sourceSpaceId, &summary.targetSpaceId, &summary.source.space.members)?;
+        && committedAdmission(service, &summary.request, &summary.sourceSpaceId, &summary.targetSpaceId, &summary.source.space.members).await?;
     if committed && summary.approvedDecision == Some(true) {
         let mut record = load(service, INBOUND, &summary.request.requestId)?;
-        reconcile(service, &mut record)?;
+        reconcile(service, &mut record).await?;
         if record.request != before.0 || record.unavailableSince != before.1 {
-            saveRecord(service, INBOUND, &record.request.requestId, &record)?;
+            saveRecord(service, INBOUND, &record.request.requestId, &record).await?;
         }
         *summary = ConsentProjection::from(record.as_ref());
         return Ok(());
     }
-    assignReviewer(service, &mut summary.request, &mut summary.unavailableSince, committed, now)?;
+    assignReviewer(service, &mut summary.request, &mut summary.unavailableSince, committed, now).await?;
     if summary.request != before.0 || summary.unavailableSince != before.1 {
         let mut record = load(service, INBOUND, &summary.request.requestId)?;
         record.request = summary.request.clone();
         record.unavailableSince = summary.unavailableSince;
-        saveRecord(service, INBOUND, &record.request.requestId, &record)?;
+        saveRecord(service, INBOUND, &record.request.requestId, &record).await?;
     }
     Ok(())
 }
@@ -952,7 +971,7 @@ fn reconcileProjection(service: &dyn NodeSpaceContext, summary: &mut ConsentProj
 async fn approvalCall<T: serde::de::DeserializeOwned>(service: &dyn NodeSpaceContext, node: &str, method: &str, args: CoreValue) -> Result<T, String> {
     let request = CoreCallRequest::new(format!("space-approval-{}", uuid::Uuid::new_v4()), NODE_SPACE_APPROVAL_TARGET, method, args);
     let value = if node == service.localNodeId() {
-        receiveApproval(service, node, request)?
+        receiveApproval(service, node, request).await?
     } else {
         service.callNode(node.to_owned(), request).await.result.map_err(|e| e.to_string())?
     };
@@ -960,22 +979,22 @@ async fn approvalCall<T: serde::de::DeserializeOwned>(service: &dyn NodeSpaceCon
 }
 /// Every reviewer pulls only its assignments from reachable same-Space gateways.
 /// No applicant data is replicated/broadcast and no other admin gets a popup.
-pub(crate) fn hasInbound(service: &dyn NodeSpaceContext) -> Result<bool, String> {
-    Ok(!store(service).independentRecords::<ConsentProjection>(INBOUND)?.is_empty())
+pub(crate) async fn hasInbound(service: &dyn NodeSpaceContext) -> Result<bool, String> {
+    Ok(!store(service).independentRecords::<ConsentProjection>(INBOUND).await?.is_empty())
 }
 
 /// Read-only review-state summary for diagnostics, judged through the shared
 /// commit predicate so every replica describes stuck records identically.
-pub(crate) fn doctorSummaries(service: &dyn NodeSpaceContext) -> Result<Vec<space_doctor::JoinHealth>, String> {
+pub(crate) async fn doctorSummaries(service: &dyn NodeSpaceContext) -> Result<Vec<space_doctor::JoinHealth>, String> {
     let now = currentTimeMillis();
     let mut summaries = Vec::new();
     let mut seen = BTreeSet::new();
     for path in [INBOUND, INBOX] {
-        for record in store(service).independentRecords::<ConsentProjection>(path)?.into_values() {
+        for record in store(service).independentRecords::<ConsentProjection>(path).await?.into_values() {
             if !seen.insert(record.request.requestId.clone()) { continue; }
             let committed = record.request.status == SpaceJoinStatus::Approving
                 && record.approvedDecision == Some(true)
-                && committedAdmission(service, &record.request, &record.sourceSpaceId, &record.targetSpaceId, &record.source.space.members)?;
+                && committedAdmission(service, &record.request, &record.sourceSpaceId, &record.targetSpaceId, &record.source.space.members).await?;
             let recoverable = if committed {
                 let state = service.networkControlStore().currentState()?;
                 record.source.space.members.iter().all(|node| state.memberNodeIds.contains(node))
@@ -1002,11 +1021,11 @@ pub(crate) async fn incoming(service: &dyn NodeSpaceContext) -> Result<Vec<Space
     let local = service.localNodeId();
     if !canReview(service, &local)? { return Ok(Vec::new()); }
     let mut result = Vec::new();
-    for node in service.spaceStore().initialize()?.members {
+    for node in service.spaceStore().initialize().await?.members {
         if !service.nodeIsReachable(&node)? { continue; }
         let fetched = if node == local {
-            let _lock = MUTATION.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            assignedRequests(service, &local, &localDecisionContext(service)?)
+            let _lock = MUTATION.lock().await;
+            assignedRequests(service, &local, &localDecisionContext(service).await?).await
         } else { approvalCall::<Vec<ConsentProjection>>(service, &node, "assigned", CoreValue::Null).await };
         let records = match fetched {
             Ok(records) => records,
@@ -1017,10 +1036,10 @@ pub(crate) async fn incoming(service: &dyn NodeSpaceContext) -> Result<Vec<Space
         };
         for mut record in records {
             if record.request.targetDeviceId != node || record.request.reviewerDeviceId.as_deref() != Some(local.as_str())
-                || record.targetSpaceId != service.spaceStore().initialize()?.spaceId { continue; }
+                || record.targetSpaceId != service.spaceStore().initialize().await?.spaceId { continue; }
             record.request.canApprove = true;
             if record.request.targetDeviceId != local {
-                store(service).putRecord(INBOX, &record.request.requestId, &record)?;
+                store(service).putRecord(INBOX, &record.request.requestId, &record).await?;
             }
             result.push(record.request);
         }
@@ -1033,7 +1052,7 @@ pub(crate) async fn incoming(service: &dyn NodeSpaceContext) -> Result<Vec<Space
 fn validateAssignment(service: &dyn NodeSpaceContext, record: &Record, origin: &str, decision: &Decision) -> Result<(), String> {
     if record.request.reviewerDeviceId.as_deref() != Some(origin)
         || record.request.assignmentVersion != decision.assignmentVersion
-        || record.targetSpaceId != service.spaceStore().initialize()?.spaceId
+        || record.targetSpaceId != service.spaceStore().space()?.spaceId
         || !canReview(service, origin)? {
         return Err("Join assignment changed or this device has no approval permission".into());
     }
@@ -1042,26 +1061,26 @@ fn validateAssignment(service: &dyn NodeSpaceContext, record: &Record, origin: &
 /// Endpoint NVS holds consent in flight and two recent terminal receipts, not
 /// an unbounded application archive. Active claims and approved handoffs stay
 /// durable; a retired request cannot be replayed without fresh user consent.
-fn pruneCompletedRequests(service: &dyn NodeSpaceContext, records: &mut Vec<ConsentProjection>) -> Result<(), String> {
+async fn pruneCompletedRequests(service: &dyn NodeSpaceContext, records: &mut Vec<ConsentProjection>) -> Result<(), String> {
     let Some(limit) = service.storage().nodeLocalApplicationHistoryLimit() else { return Ok(()); };
     let mut terminal: Vec<_> = records.iter().filter(|record| !active(&record.request.status))
         .map(|record| (record.request.createdAt, record.request.requestId.clone())).collect();
     terminal.sort_by(|left, right| right.cmp(left));
     for (_, id) in terminal.into_iter().skip(limit) {
-        store(service).deleteRecord(RESULTS, &id)?;
-        store(service).deleteRecord(INBOUND, &id)?;
+        store(service).deleteRecord(RESULTS, &id).await?;
+        store(service).deleteRecord(INBOUND, &id).await?;
         records.retain(|record| record.request.requestId != id);
     }
     Ok(())
 }
 /// Reconciles live gateway records individually and returns only their review projections.
-fn assignedRequests(service: &dyn NodeSpaceContext, origin: &str, current: &CoreSpace) -> Result<Vec<ConsentProjection>, String> {
-    let mut summaries: Vec<_> = store(service).independentRecords::<ConsentProjection>(INBOUND)?.into_values().collect();
-    pruneCompletedRequests(service, &mut summaries)?;
+async fn assignedRequests(service: &dyn NodeSpaceContext, origin: &str, current: &CoreSpace) -> Result<Vec<ConsentProjection>, String> {
+    let mut summaries: Vec<_> = store(service).independentRecords::<ConsentProjection>(INBOUND).await?.into_values().collect();
+    pruneCompletedRequests(service, &mut summaries).await?;
     let mut assigned = Vec::new();
     for mut summary in summaries {
         if !matches!(summary.request.status, SpaceJoinStatus::Pending | SpaceJoinStatus::Approving) { continue; }
-        if let Err(error) = crate::fault_isolation::run("join assignment", || reconcileProjection(service, &mut summary, current)) {
+        if let Err(error) = crate::fault_isolation::operation("join assignment", reconcileProjection(service, &mut summary, current)).await {
             operit_util::AppLogger::AppLogger::w("SpaceJoin", &format!("request={}: {error}", summary.request.requestId));
             continue;
         }
@@ -1075,22 +1094,22 @@ fn assignedRequests(service: &dyn NodeSpaceContext, origin: &str, current: &Core
 }
 
 /// Dispatches reviewer commands while keeping assignment queries free of application evidence.
-pub(crate) fn receiveApproval(service: &dyn NodeSpaceContext, origin: &str, request: CoreCallRequest) -> Result<CoreValue, String> {
-    let _lock = MUTATION.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let current = service.spaceStore().initialize()?;
+pub(crate) async fn receiveApproval(service: &dyn NodeSpaceContext, origin: &str, request: CoreCallRequest) -> Result<CoreValue, String> {
+    let _lock = MUTATION.lock().await;
+    let current = service.spaceStore().initialize().await?;
     if !current.members.iter().any(|n| n == origin) || service.networkControlStore().nodeIsDisconnected(origin)? {
         return Err("Approval requires an active member of this Space".into());
     }
     match request.methodName.as_str() {
-        "assigned" => toCoreValue(assignedRequests(service, origin, &current)?).map_err(|e| e.to_string()),
+        "assigned" => toCoreValue(assignedRequests(service, origin, &current).await?).map_err(|e| e.to_string()),
         "claim" => {
             let decision: Decision = fromCoreValue(request.args).map_err(|e| e.to_string())?;
-            toCoreValue(claimDecision(service, origin, decision, current)?).map_err(|e| e.to_string())
+            toCoreValue(claimDecision(service, origin, decision, current).await?).map_err(|e| e.to_string())
         }
         "complete" => {
             let outcome: Box<Outcome> = fromCoreValue(request.args).map_err(|e| e.to_string())?;
-            let record = completeDecision(service, origin, outcome, current)?;
-            toCoreValue(membershipReply(service, ConsentProjection::from(record.as_ref()), &service.spaceStore().space()?)?).map_err(|e| e.to_string())
+            let record = completeDecision(service, origin, outcome, current).await?;
+            toCoreValue(membershipReply(service, ConsentProjection::from(record.as_ref()), &service.spaceStore().space()?).await?).map_err(|e| e.to_string())
         }
         _ => Err("Unknown Space approval method".into()),
     }
@@ -1100,29 +1119,29 @@ pub(crate) fn receiveApproval(service: &dyn NodeSpaceContext, origin: &str, requ
 /// admission is authoritative. Missing profiles must not prevent resuming a
 /// membership prefix written before the final approval receipt.
 #[inline(never)]
-fn restoreClaimedMemberProfiles(service: &dyn NodeSpaceContext, record: &Record, current: &CoreSpace) -> Result<(), String> {
+async fn restoreClaimedMemberProfiles(service: &dyn NodeSpaceContext, record: &Record, current: &CoreSpace) -> Result<(), String> {
     if record.approvedDecision != Some(true)
         || !matches!(record.request.status, SpaceJoinStatus::Approving | SpaceJoinStatus::Approved) {
         return Ok(());
     }
     let profiles = service.spaceStore().deviceProfiles()?;
     if current.members.iter().all(|node| profiles.contains_key(node)) { return Ok(()); }
-    if !admissionCommitted(service, record)? { return Ok(()); }
+    if !admissionCommitted(service, record).await? { return Ok(()); }
     CoreSpaceStore::validateSpaceProfiles(&record.source.space, &record.source.deviceProfiles)?;
     service.spaceStore().importDeviceProfiles(record.source.deviceProfiles.iter()
         .filter(|profile| current.members.contains(&profile.nodeId) && !profiles.contains_key(&profile.nodeId))
-        .cloned().collect())
+        .cloned().collect()).await
 }
 
 /// Applies the same claim transition to local and authenticated remote reviewers.
 #[inline(never)]
-fn claimDecision(service: &dyn NodeSpaceContext, origin: &str, decision: Decision, current: CoreSpace) -> Result<Box<Claim>, String> {
+async fn claimDecision(service: &dyn NodeSpaceContext, origin: &str, decision: Decision, current: CoreSpace) -> Result<Box<Claim>, String> {
             let mut record = load(service, INBOUND, &decision.requestId)?;
             let before = (record.request.clone(), record.unavailableSince);
-            reconcile(service, &mut record)?;
+            reconcile(service, &mut record).await?;
             // Persist real reassignment or expiry even for a stale reviewer.
             if record.request != before.0 || record.unavailableSince != before.1 {
-                saveRecord(service, INBOUND, &decision.requestId, &record)?;
+                saveRecord(service, INBOUND, &decision.requestId, &record).await?;
             }
             validateAssignment(service, &record, origin, &decision)?;
             if record.request.status == SpaceJoinStatus::Pending {
@@ -1130,16 +1149,16 @@ fn claimDecision(service: &dyn NodeSpaceContext, origin: &str, decision: Decisio
                 record.request.status = SpaceJoinStatus::Approving;
                 record.approvedDecision = Some(decision.approve);
                 record.request.decisionApprove = Some(decision.approve);
-                saveRecord(service, INBOUND, &decision.requestId, &record)?;
+                saveRecord(service, INBOUND, &decision.requestId, &record).await?;
             } else if record.approvedDecision != Some(decision.approve)
                 || !matches!(record.request.status, SpaceJoinStatus::Approving | SpaceJoinStatus::Approved | SpaceJoinStatus::Rejected) {
                 return Err("Join request is no longer awaiting this decision".into());
             }
     if record.request.status == SpaceJoinStatus::Approving && record.decisionRevision.is_none() {
         record.decisionRevision = Some(current.spaceRevision.max(record.sourceRevision).checked_add(1).ok_or("Space revision overflow")?);
-        saveRecord(service, INBOUND, &decision.requestId, &record)?;
+        saveRecord(service, INBOUND, &decision.requestId, &record).await?;
     }
-    restoreClaimedMemberProfiles(service, &record, &current)?;
+    restoreClaimedMemberProfiles(service, &record, &current).await?;
     Ok(Box::new(Claim { record, current: PeerSpaceJoin { space: current,
         deviceProfiles: service.spaceStore().deviceProfilesForCurrentSpace()?,
         topology: service.spaceStore().topologyRecords()?.into_values().collect(),
@@ -1150,7 +1169,7 @@ fn claimDecision(service: &dyn NodeSpaceContext, origin: &str, decision: Decisio
 }
 /// Completes one claimed decision and returns the owned durable application record.
 #[inline(never)]
-fn completeDecision(service: &dyn NodeSpaceContext, origin: &str, outcome: Box<Outcome>, current: CoreSpace) -> Result<Box<Record>, String> {
+async fn completeDecision(service: &dyn NodeSpaceContext, origin: &str, outcome: Box<Outcome>, current: CoreSpace) -> Result<Box<Record>, String> {
             let mut record = load(service, INBOUND, &outcome.decision.requestId)?;
             validateAssignment(service, &record, origin, &outcome.decision)?;
             if record.approvedDecision != Some(outcome.decision.approve) { return Err("Decision does not match its claim".into()); }
@@ -1174,27 +1193,27 @@ fn completeDecision(service: &dyn NodeSpaceContext, origin: &str, outcome: Box<O
                 // This validated log is no longer needed when publishing the
                 // member projection and returning the approval facts.
                 drop(operations);
-                service.spaceStore().importDeviceProfiles(record.source.deviceProfiles.clone())?;
-                service.spaceStore().importTopologyRecords(record.source.topology.clone())?;
-                service.networkControlStore().applyBootstrapOperation(operation)?;
+                service.spaceStore().importDeviceProfiles(record.source.deviceProfiles.clone()).await?;
+                service.spaceStore().importTopologyRecords(record.source.topology.clone()).await?;
+                service.networkControlStore().applyBootstrapOperation(operation).await?;
                 let mut joined = current;
                 joined.members.extend(record.source.space.members.clone());
                 joined.members.sort();
                 joined.members.dedup();
                 joined.spaceRevision = joined.spaceRevision.max(outcome.revision).max(record.decisionRevision.ok_or("Approval has no claimed revision")?);
-                service.spaceStore().adoptAt(joined, record.request.createdAt)?;
+                service.spaceStore().adoptAt(joined, record.request.createdAt).await?;
                 record.request.status = SpaceJoinStatus::Approved;
             } else {
                 if outcome.admission.is_some() { return Err("Rejection must not contain an admission".into()); }
                 record.request.status = SpaceJoinStatus::Rejected;
             }
-            saveRecord(service, INBOUND, &record.request.requestId, &record)?;
+            saveRecord(service, INBOUND, &record.request.requestId, &record).await?;
     Ok(record)
 }
 /// Requires current local membership before constructing a decision context.
 #[inline(never)]
-fn localDecisionContext(service: &dyn NodeSpaceContext) -> Result<CoreSpace, String> {
-    let current = service.spaceStore().initialize()?;
+async fn localDecisionContext(service: &dyn NodeSpaceContext) -> Result<CoreSpace, String> {
+    let current = service.spaceStore().initialize().await?;
     let local = service.localNodeId();
     if !current.members.contains(&local) || service.networkControlStore().nodeIsDisconnected(&local)? {
         return Err("Approval requires an active member of this Space".into());
@@ -1202,8 +1221,7 @@ fn localDecisionContext(service: &dyn NodeSpaceContext) -> Result<CoreSpace, Str
     Ok(current)
 }
 
-// Synchronous phases release their record/authority frames before the next
-// await. Only boxed workflow records remain in the approval future's poll frame.
+// Only boxed workflow records are retained between review phases.
 #[inline(never)]
 fn decisionReview(service: &dyn NodeSpaceContext, id: &str, local: &str) -> Result<Box<ConsentProjection>, String> {
     let records = store(service);
@@ -1223,8 +1241,8 @@ pub(crate) async fn decide(service: &dyn NodeSpaceContext, id: String, version: 
     if !canReview(service, &local)? { return Err("This device cannot approve Space join requests".into()); }
     let inbox = decisionReview(service, &id, &local)?;
     if inbox.request.targetDeviceId == local {
-        let _lock = MUTATION.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        return Ok(decideLocally(service, &id, version, approve)?.request);
+        let _lock = MUTATION.lock().await;
+        return Ok(decideLocally(service, &id, version, approve).await?.request);
     }
     let decision = Decision { requestId: id.clone(), assignmentVersion: version, approve };
     let claim: Box<Claim> = approvalCall(service, &inbox.request.targetDeviceId, "claim", toCoreValue(decision).map_err(|e| e.to_string())?).await?;
@@ -1235,7 +1253,7 @@ pub(crate) async fn decide(service: &dyn NodeSpaceContext, id: String, version: 
     let expected = inbox.identity().map(str::to_owned);
     let expectedRevision = inbox.sourceRevision;
     drop(inbox);
-    let outcome = prepareOutcome(service, &id, version, approve, false, claim)?;
+    let outcome = prepareOutcome(service, &id, version, approve, false, claim).await?;
     let reply: Box<JoinReply> = approvalCall(service, &expected[2], "complete", toCoreValue(outcome).map_err(|e| e.to_string())?).await?;
     if expected.each_ref().map(String::as_str) != projection::identity(&reply.request, &reply.sourceSpaceId, &reply.targetSpaceId)
         || expectedRevision != reply.sourceRevision {
@@ -1246,17 +1264,17 @@ pub(crate) async fn decide(service: &dyn NodeSpaceContext, id: String, version: 
 
 /// Runs the same durable local decision for explicit review and QR admission under MUTATION.
 #[inline(never)]
-fn decideLocally(service: &dyn NodeSpaceContext, id: &str, version: u64, approve: bool) -> Result<Box<Record>, String> {
+async fn decideLocally(service: &dyn NodeSpaceContext, id: &str, version: u64, approve: bool) -> Result<Box<Record>, String> {
     let local = service.localNodeId();
-    let claim = claimDecision(service, &local, Decision { requestId: id.into(), assignmentVersion: version, approve }, localDecisionContext(service)?)?;
+    let claim = claimDecision(service, &local, Decision { requestId: id.into(), assignmentVersion: version, approve }, localDecisionContext(service).await?).await?;
     if matches!(claim.record.request.status, SpaceJoinStatus::Approved | SpaceJoinStatus::Rejected) { return Ok(claim.record); }
-    let outcome = prepareOutcome(service, id, version, approve, true, claim)?;
-    completeDecision(service, &local, outcome, localDecisionContext(service)?)
+    let outcome = prepareOutcome(service, id, version, approve, true, claim).await?;
+    completeDecision(service, &local, outcome, localDecisionContext(service).await?).await
 }
 
-/// Consumes command evidence synchronously so completion retains only the decision outcome.
+/// Consumes command evidence so completion retains only the decision outcome.
 #[inline(never)]
-fn prepareOutcome(service: &dyn NodeSpaceContext, id: &str, version: u64, approve: bool,
+async fn prepareOutcome(service: &dyn NodeSpaceContext, id: &str, version: u64, approve: bool,
     onGateway: bool, claim: Box<Claim>) -> Result<Box<Outcome>, String> {
     let saved = store(service).record::<Box<Outcome>>(RESULTS, id)?;
     if let Some(saved) = saved {
@@ -1266,10 +1284,10 @@ fn prepareOutcome(service: &dyn NodeSpaceContext, id: &str, version: u64, approv
         let revision = claim.record.decisionRevision.ok_or("Claim has no decision revision")?;
         let admission = if approve {
             CoreSpaceStore::validateSpaceProfiles(&claim.current.space, &claim.current.deviceProfiles)?;
-            service.spaceStore().importDeviceProfiles(claim.current.deviceProfiles)?;
-            service.spaceStore().importTopologyRecords(claim.current.topology)?;
-            if !onGateway { for operation in claim.current.controlOperations { service.networkControlStore().applyBootstrapOperation(&operation)?; } }
-            let mut joined = service.spaceStore().initialize()?;
+            service.spaceStore().importDeviceProfiles(claim.current.deviceProfiles).await?;
+            service.spaceStore().importTopologyRecords(claim.current.topology).await?;
+            if !onGateway { for operation in claim.current.controlOperations { service.networkControlStore().applyBootstrapOperation(&operation).await?; } }
+            let mut joined = service.spaceStore().initialize().await?;
             if joined.spaceId != claim.record.targetSpaceId { return Err("Reviewer changed Space".into()); }
             for node in claim.current.space.members { if !joined.members.contains(&node) { joined.members.push(node); } }
             CoreSpaceStore::validateSpaceProfiles(&claim.record.source.space, &claim.record.source.deviceProfiles)?;
@@ -1283,21 +1301,21 @@ fn prepareOutcome(service: &dyn NodeSpaceContext, id: &str, version: u64, approv
                     Ok((nodeId.clone(), if profile.coreVersion.is_some() { "user" } else { "edge" }.into()))
                 })
                 .collect::<Result<_, String>>()?;
-            service.spaceStore().importDeviceProfiles(claim.record.source.deviceProfiles)?;
-            service.spaceStore().importTopologyRecords(claim.record.source.topology)?;
+            service.spaceStore().importDeviceProfiles(claim.record.source.deviceProfiles).await?;
+            service.spaceStore().importTopologyRecords(claim.record.source.topology).await?;
             let operation = service.networkControlStore().admitSpaceForReview(claim.record.sourceSpaceId,
-                identities, &format!("{id}-{version}"))?;
+                identities, &format!("{id}-{version}")).await?;
             joined.members.extend(claim.record.source.space.members);
             joined.members.sort();
             joined.members.dedup();
             joined.spaceRevision = revision;
-            if !onGateway { service.spaceStore().adoptAt(joined, claim.record.request.createdAt)?; }
+            if !onGateway { service.spaceStore().adoptAt(joined, claim.record.request.createdAt).await?; }
             Some(operation)
         } else { None };
         let outcome = Box::new(Outcome { decision: Decision { requestId: id.to_owned(), assignmentVersion: version, approve }, admission, revision });
         // Local retries recover their stable admission from the shared log;
         // only remote reviewers need a durable outbound completion result.
-        if !onGateway { store(service).putRecord(RESULTS, id, &outcome)?; }
+        if !onGateway { store(service).putRecord(RESULTS, id, &outcome).await?; }
         Ok(outcome)
     }
 }
@@ -1330,7 +1348,7 @@ pub(crate) async fn refresh(service: &dyn NodeSpaceContext, id: String) -> Resul
         remote.request.status = SpaceJoinStatus::Joined;
     }
     remote.request.canApprove = false;
-    let published = publishOutgoingResponse(service, &id, &remote, false)?;
+    let published = publishOutgoingResponse(service, &id, &remote, false).await?;
     if published.status == SpaceJoinStatus::Joined {
         if let Err(e) = service.afterJoined(local.request.targetDeviceId).await {
             operit_util::AppLogger::AppLogger::w("SpaceJoin", &format!("Join approved; post-join synchronization failed: {e}"));
@@ -1342,7 +1360,7 @@ pub(crate) async fn refresh(service: &dyn NodeSpaceContext, id: String) -> Resul
 /// Verifies current target authority in its own phase before adopting any projected membership.
 async fn adoptApprovedMembership(service: &dyn NodeSpaceContext, local: &ConsentProjection,
     accepted: &MembershipReceipt) -> Result<(), String> {
-    let current = service.spaceStore().initialize()?;
+    let current = service.spaceStore().initialize().await?;
     if accepted.space.spaceId != local.targetSpaceId
         || !accepted.space.members.contains(&service.localNodeId())
         || !accepted.space.members.contains(&local.request.targetDeviceId) {
@@ -1365,16 +1383,16 @@ async fn adoptApprovedMembership(service: &dyn NodeSpaceContext, local: &Consent
     if !currentMembers.is_subset(&approvedMembers) {
         return Err("Source Space gained members after approval; submit a new merge request".into());
     }
-    service.spaceStore().importDeviceProfiles(snapshot.deviceProfiles)?;
-    service.spaceStore().importTopologyRecords(snapshot.topology)?;
-    for operation in snapshot.controlOperations { service.networkControlStore().applyBootstrapOperation(&operation)?; }
-    service.spaceStore().adopt(snapshot.space)?;
+    service.spaceStore().importDeviceProfiles(snapshot.deviceProfiles).await?;
+    service.spaceStore().importTopologyRecords(snapshot.topology).await?;
+    for operation in snapshot.controlOperations { service.networkControlStore().applyBootstrapOperation(&operation).await?; }
+    service.spaceStore().adopt(snapshot.space).await?;
     Ok(())
 }
 
 /// Publishes a changed status while retaining only the applicant's original immutable evidence.
-fn publishOutgoingResponse(service: &dyn NodeSpaceContext, id: &str, remote: &JoinReply, cancellationAcknowledged: bool) -> Result<SpaceJoinRequest, String> {
-    let _lock = MUTATION.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+async fn publishOutgoingResponse(service: &dyn NodeSpaceContext, id: &str, remote: &JoinReply, cancellationAcknowledged: bool) -> Result<SpaceJoinRequest, String> {
+    let _lock = MUTATION.lock().await;
     let summary = consent(service, OUTBOUND, id)?;
     remote.validate(&summary)?;
     if preserveOutgoingStatus(&summary.request.status, &remote.request.status)
@@ -1392,7 +1410,7 @@ fn publishOutgoingResponse(service: &dyn NodeSpaceContext, id: &str, remote: &Jo
     current.decisionRevision = remote.decisionRevision;
     current.submitted = true;
     if cancellationAcknowledged { current.cancelRequested = false; }
-    saveRecord(service, OUTBOUND, id, &current)?;
+    saveRecord(service, OUTBOUND, id, &current).await?;
     Ok(current.request)
 }
 
@@ -1409,19 +1427,19 @@ async fn cancelRemote(service: &dyn NodeSpaceContext, local: &ConsentProjection)
     let remote: JoinReply = callPeerSpace(service, &local.request.targetDeviceId, "cancelJoin",
         submissionValue(service, &local.request.requestId)?).await?;
     remote.validate(local)?;
-    publishOutgoingResponse(service, &local.request.requestId, &remote, true)
+    publishOutgoingResponse(service, &local.request.requestId, &remote, true).await
 }
 
 /// Persists cancellation intent before sending it to the gateway.
 pub(crate) async fn cancel(service: &dyn NodeSpaceContext, id: String) -> Result<SpaceJoinRequest, String> {
     let local = {
-        let _lock = MUTATION.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _lock = MUTATION.lock().await;
         let mut current = load(service, OUTBOUND, &id)?;
         if !active(&current.request.status) { return Ok(current.request); }
         // Record intent without overwriting a concurrently published decision.
         if !current.cancelRequested {
             current.cancelRequested = true;
-            saveRecord(service, OUTBOUND, &id, &current)?;
+            saveRecord(service, OUTBOUND, &id, &current).await?;
         }
         ConsentProjection::from(current.as_ref())
     };

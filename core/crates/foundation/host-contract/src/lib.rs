@@ -2134,6 +2134,8 @@ pub trait TerminalHost: Send + Sync {
     fn writePtySession(&self, sessionId: &str, data: &[u8]) -> HostResult<usize>;
     fn resizePtySession(&self, sessionId: &str, rows: u16, cols: u16) -> HostResult<()>;
     fn pollPtyExitCode(&self, sessionId: &str) -> HostResult<Option<i32>>;
+    /// Resolves when the owning process exits, independently of PTY output and EOF.
+    fn waitPtyExitCode<'a>(&'a self, sessionId: &'a str) -> HostOperationFuture<'a, i32>;
     fn closePtySession(&self, sessionId: &str) -> HostResult<()>;
     fn listSessions(&self) -> HostResult<Vec<TerminalSessionListEntry>>;
     /// Creates or reuses a named session in the host's configured default terminal.
@@ -2233,10 +2235,21 @@ pub struct RuntimeStorageEntry {
 }
 
 pub trait RuntimeStorageHost: Send + Sync {
-    /// Completes each independent file operation once before returning to the storage owner.
-    fn runFileBatch(&self, files: &mut [Box<dyn FnMut() + Send + '_>]) -> HostResult<()> {
-        for file in files { file(); }
-        Ok(())
+    /// Persistent hosts admit the entire operation, including its post-commit continuation.
+    /// In-memory hosts have no separate I/O owner and can poll it directly.
+    fn submitStorageTask(&self, _name: &'static str, task: HostRuntimePooledTask) -> HostRuntimeTurnFuture {
+        Box::pin(async move { task.await; Ok(()) })
+    }
+
+    /// Give other runtime work a turn between bounded storage batches.
+    fn yieldStorageTurn(&self) -> HostRuntimeTurnFuture {
+        let mut yielded = false;
+        Box::pin(std::future::poll_fn(move |cx| {
+            if yielded { return std::task::Poll::Ready(Ok(())); }
+            yielded = true;
+            cx.waker().wake_by_ref();
+            std::task::Poll::Pending
+        }))
     }
 
     /// Excludes Host-private storage from portable snapshots before traversal or replacement.
@@ -2255,6 +2268,12 @@ pub trait RuntimeStorageHost: Send + Sync {
     /// Opens a transaction journal in this storage namespace.
     fn openTransactionDatabase(&self, _path: &str) -> HostResult<Box<dyn RuntimeSqliteConnection>> {
         Err(HostError::new("This storage host does not provide a SQL transaction journal"))
+    }
+
+    /// Opens a separate journal connection for committed snapshot reads.
+    /// Hosts with detached database images refresh the reader between snapshots.
+    fn openTransactionReader(&self, path: &str) -> HostResult<Box<dyn RuntimeSqliteConnection>> {
+        self.openTransactionDatabase(path)
     }
 
     /// Whether parsed preferences should remain cached. Constrained hosts may
@@ -2331,6 +2350,14 @@ pub trait RuntimeStorageHost: Send + Sync {
     /// Host-owned write staging files are private and must not be exposed.
     fn list(&self, prefix: &str) -> HostResult<Vec<RuntimeStorageEntry>>;
 
+    /// Reclaims unpublished files on hosts that stage writes beside their targets.
+    fn pruneAbandonedWrites(&self, _beforeMicros: i64) -> HostResult<()> { Ok(()) }
+
+    /// Lists committed entries and reclaims inactive private writes older than the cutoff in microseconds.
+    fn listAndPruneWrites(&self, prefix: &str, _beforeMicros: i64) -> HostResult<Vec<RuntimeStorageEntry>> {
+        self.list(prefix)
+    }
+
     /// Lists file stamps in the same units as modifiedAt, keeping errors local to each file.
     fn listForScan(&self, prefix: &str) -> HostResult<Vec<(RuntimeStorageEntry, HostResult<i64>)>> {
         Ok(self.list(prefix)?.into_iter().map(|entry| {
@@ -2344,86 +2371,47 @@ pub trait RuntimeStorageHost: Send + Sync {
 /// Keeping delegation here prevents platform hosts from missing new streaming APIs.
 #[macro_export]
 macro_rules! delegate_runtime_storage {
+    (@forward $field:ident; $($method:ident($($arg:ident: $ty:ty),*) -> $result:ty;)*) => {
+        $(
+            #[doc = concat!("Delegate `", stringify!($method), "` to the storage owner.")]
+            fn $method(&self, $($arg: $ty),*) -> $result {
+                $crate::RuntimeStorageHost::$method(&self.$field, $($arg),*)
+            }
+        )*
+    };
     ($host:ty, $field:ident) => {
         impl $crate::RuntimeStorageHost for $host {
-            /// Uses the storage host's file concurrency and publication boundary.
-            fn runFileBatch(&self, files: &mut [Box<dyn FnMut() + Send + '_>]) -> $crate::HostResult<()> {
-                $crate::RuntimeStorageHost::runFileBatch(&self.$field, files)
-            }
-            /// Delegates portable snapshot ownership to the underlying storage Host.
-            fn isSnapshotExcludedPath(&self, path: &str) -> bool {
-                $crate::RuntimeStorageHost::isSnapshotExcludedPath(&self.$field, path)
-            }
-            /// Keeps the underlying identity's secret ownership across storage wrappers.
-            fn sharesSnapshotSecrets(&self) -> $crate::HostResult<bool> {
-                $crate::RuntimeStorageHost::sharesSnapshotSecrets(&self.$field)
-            }
-            fn openWriteSession(&self, path: &str) -> $crate::HostResult<Option<Box<dyn $crate::RuntimeStorageWriteSession>>> {
-                $crate::RuntimeStorageHost::openWriteSession(&self.$field, path)
-            }
+            $crate::delegate_runtime_storage!(@forward $field;
+                submitStorageTask(name: &'static str, task: $crate::HostRuntimePooledTask) -> $crate::HostRuntimeTurnFuture;
+                yieldStorageTurn() -> $crate::HostRuntimeTurnFuture;
+                isSnapshotExcludedPath(path: &str) -> bool;
+                sharesSnapshotSecrets() -> $crate::HostResult<bool>;
+                openWriteSession(path: &str) -> $crate::HostResult<Option<Box<dyn $crate::RuntimeStorageWriteSession>>>;
+                runtimeRootDir() -> Option<std::path::PathBuf>;
+                workspaceRootDir() -> Option<std::path::PathBuf>;
+                localWorkspaceRootDir() -> $crate::HostResult<std::path::PathBuf>;
+                readBytes(path: &str) -> $crate::HostResult<Vec<u8>>;
+                readBytesRange(path: &str, offset: u64, length: usize) -> $crate::HostResult<Vec<u8>>;
+                writeBytes(path: &str, content: &[u8]) -> $crate::HostResult<()>;
+                modifiedAt(path: &str) -> $crate::HostResult<i64>;
+                setModifiedAt(path: &str, modified: i64) -> $crate::HostResult<()>;
+                writeBytesAtomically(path: &str, content: &[u8]) -> $crate::HostResult<()>;
+                publishFile(source: &str, target: &str) -> $crate::HostResult<()>;
+                appendBytes(path: &str, content: &[u8]) -> $crate::HostResult<()>;
+                writeSyncedFile(path: &str, content: &[u8], modified: Option<i64>) -> $crate::HostResult<()>;
+                flushFile(path: &str) -> $crate::HostResult<()>;
+                flushFiles(paths: &[&str]) -> $crate::HostResult<()>;
+                flushDirectories(paths: &[&str]) -> $crate::HostResult<()>;
+                delete(path: &str, recursive: bool) -> $crate::HostResult<()>;
+                exists(path: &str) -> $crate::HostResult<bool>;
+                list(prefix: &str) -> $crate::HostResult<Vec<$crate::RuntimeStorageEntry>>;
+                pruneAbandonedWrites(beforeMicros: i64) -> $crate::HostResult<()>;
+                listAndPruneWrites(prefix: &str, beforeMicros: i64) -> $crate::HostResult<Vec<$crate::RuntimeStorageEntry>>;
+                listForScan(prefix: &str) -> $crate::HostResult<Vec<($crate::RuntimeStorageEntry, $crate::HostResult<i64>)>>;
+            );
+            /// Open transactions through the platform's SQLite host.
             fn openTransactionDatabase(&self, path: &str) -> $crate::HostResult<Box<dyn $crate::RuntimeSqliteConnection>> {
                 $crate::RuntimeSqliteHost::openSqliteDatabase(self, path)
-            }
-            fn runtimeRootDir(&self) -> Option<std::path::PathBuf> {
-                $crate::RuntimeStorageHost::runtimeRootDir(&self.$field)
-            }
-            fn workspaceRootDir(&self) -> Option<std::path::PathBuf> {
-                $crate::RuntimeStorageHost::workspaceRootDir(&self.$field)
-            }
-            /// Delegates local project placement to the identity-owned storage Host.
-            fn localWorkspaceRootDir(&self) -> $crate::HostResult<std::path::PathBuf> {
-                $crate::RuntimeStorageHost::localWorkspaceRootDir(&self.$field)
-            }
-            fn readBytes(&self, path: &str) -> $crate::HostResult<Vec<u8>> {
-                $crate::RuntimeStorageHost::readBytes(&self.$field, path)
-            }
-            fn readBytesRange(&self, path: &str, offset: u64, length: usize) -> $crate::HostResult<Vec<u8>> {
-                $crate::RuntimeStorageHost::readBytesRange(&self.$field, path, offset, length)
-            }
-            fn writeBytes(&self, path: &str, content: &[u8]) -> $crate::HostResult<()> {
-                $crate::RuntimeStorageHost::writeBytes(&self.$field, path, content)
-            }
-            fn modifiedAt(&self, path: &str) -> $crate::HostResult<i64> {
-                $crate::RuntimeStorageHost::modifiedAt(&self.$field, path)
-            }
-            fn setModifiedAt(&self, path: &str, modified: i64) -> $crate::HostResult<()> {
-                $crate::RuntimeStorageHost::setModifiedAt(&self.$field, path, modified)
-            }
-            fn writeBytesAtomically(&self, path: &str, content: &[u8]) -> $crate::HostResult<()> {
-                $crate::RuntimeStorageHost::writeBytesAtomically(&self.$field, path, content)
-            }
-            /// Publishes a staged file through the owning host.
-            fn publishFile(&self, source: &str, target: &str) -> $crate::HostResult<()> {
-                $crate::RuntimeStorageHost::publishFile(&self.$field, source, target)
-            }
-            fn appendBytes(&self, path: &str, content: &[u8]) -> $crate::HostResult<()> {
-                $crate::RuntimeStorageHost::appendBytes(&self.$field, path, content)
-            }
-            /// Forward the complete publication to the backing host.
-            fn writeSyncedFile(&self, path: &str, content: &[u8], modified: Option<i64>) -> $crate::HostResult<()> {
-                $crate::RuntimeStorageHost::writeSyncedFile(&self.$field, path, content, modified)
-            }
-            fn flushFile(&self, path: &str) -> $crate::HostResult<()> {
-                $crate::RuntimeStorageHost::flushFile(&self.$field, path)
-            }
-            fn flushFiles(&self, paths: &[&str]) -> $crate::HostResult<()> {
-                $crate::RuntimeStorageHost::flushFiles(&self.$field, paths)
-            }
-            fn flushDirectories(&self, paths: &[&str]) -> $crate::HostResult<()> {
-                $crate::RuntimeStorageHost::flushDirectories(&self.$field, paths)
-            }
-            fn delete(&self, path: &str, recursive: bool) -> $crate::HostResult<()> {
-                $crate::RuntimeStorageHost::delete(&self.$field, path, recursive)
-            }
-            fn exists(&self, path: &str) -> $crate::HostResult<bool> {
-                $crate::RuntimeStorageHost::exists(&self.$field, path)
-            }
-            fn list(&self, prefix: &str) -> $crate::HostResult<Vec<$crate::RuntimeStorageEntry>> {
-                $crate::RuntimeStorageHost::list(&self.$field, prefix)
-            }
-            /// Preserve the storage backend's single-pass metadata enumeration.
-            fn listForScan(&self, prefix: &str) -> $crate::HostResult<Vec<($crate::RuntimeStorageEntry, $crate::HostResult<i64>)>> {
-                $crate::RuntimeStorageHost::listForScan(&self.$field, prefix)
             }
         }
         impl $crate::RuntimeSqliteHost for $host {
@@ -2608,8 +2596,8 @@ pub trait RuntimeSqliteConnection: Send {
     }
     fn lastInsertRowId(&self) -> HostResult<i64>;
     fn beginTransaction(&mut self) -> HostResult<Box<dyn RuntimeSqliteTransaction + '_>>;
-    /// Start a read snapshot without reserving SQLite's writer slot.
-    fn beginReadTransaction(&mut self) -> HostResult<Box<dyn RuntimeSqliteTransaction + '_>> {
+    /// Start a read snapshot without reserving SQLite's writer slot. Dropping it rolls it back.
+    fn beginReadTransaction(&mut self) -> HostResult<Box<dyn RuntimeSqliteTransaction + Send + '_>> {
         Err(HostError::new("SQLite host does not support read snapshots"))
     }
 }
@@ -2872,6 +2860,10 @@ pub struct HostJavaScriptRuntimeStateHandle {
     pub id: u64,
 }
 
+/// Resolves creation of an affine JavaScript runtime state.
+pub type HostJavaScriptRuntimeStateCreationFuture =
+    Pin<Box<dyn Future<Output = HostResult<HostJavaScriptRuntimeStateHandle>> + Send + 'static>>;
+
 /// Stores one caller-defined state beside its host-owned JavaScript runtime.
 pub type HostJavaScriptRuntimeState = Box<dyn Any + 'static>;
 
@@ -2930,15 +2922,21 @@ pub trait HostJavaScriptRuntimeHost: Send + Sync {
         taskName: &str,
         kind: HostJavaScriptRuntimeStateKind,
         factory: HostJavaScriptRuntimeStateFactory,
-    ) -> HostResult<HostJavaScriptRuntimeStateHandle>;
+    ) -> HostJavaScriptRuntimeStateCreationFuture;
 
-    /// Executes one blocking operation against an affine JavaScript runtime state.
+    /// Queues a synchronous operation on its affine owner and awaits its result.
     fn executeHostJavaScriptRuntimeStateTask(
         &self,
         handle: HostJavaScriptRuntimeStateHandle,
         interrupt: HostJavaScriptExecutionInterrupt,
         task: HostJavaScriptRuntimeStateTask,
-    ) -> HostResult<HostJavaScriptRuntimeStateOutput>;
+    ) -> HostJavaScriptRuntimeStateOutputFuture {
+        self.executeHostJavaScriptRuntimeStateAsyncTask(
+            handle,
+            interrupt,
+            Box::new(move |state, interrupt| Box::pin(async move { task(state, interrupt) })),
+        )
+    }
 
     /// Enqueues one asynchronous continuation directly on its owner without waiting for completion.
     fn enqueueHostJavaScriptRuntimeStateTask(
@@ -3015,6 +3013,13 @@ pub trait HostRuntimeTaskSchedulerHost: Send + Sync {
         task: HostRuntimeAsyncTask,
     ) -> HostResult<()> {
         self.scheduleHostRuntimeAsyncTask(taskName, task)
+    }
+
+    /// Admit a background synchronization job. Native workers reserve separate capacity
+    /// so a database replay cannot occupy a foreground request worker.
+    #[track_caller]
+    fn scheduleSynchronizationTask(&self, taskName: &str, task: HostRuntimeAsyncTask) -> HostResult<()> {
+        self.scheduleHostRuntimeBlockingAsyncTask(taskName, task)
     }
 
     /// Schedules a nonblocking task on the host's reusable affine executor.
@@ -3879,6 +3884,9 @@ pub trait SystemOperationHost: Send + Sync {
     /// Installs a file reference, resolving its native location inside the platform provider.
     async fn installApp(&self, source: &dyn FileSource, timing: AppInstallTiming) -> HostResult<AppOperationData>;
     async fn uninstallApp(&self, packageName: &str) -> HostResult<AppOperationData>;
+    /// Advertise system operations independently from whole-device UI input.
+    fn supports_app_management(&self) -> bool { false }
+    fn screenshot_scope(&self) -> &'static str { "none" }
     async fn listInstalledApps(&self, includeSystemApps: bool) -> HostResult<AppListData>;
     async fn startApp(&self, packageName: &str) -> HostResult<AppOperationData>;
     async fn startAppWithActivity(&self, packageName: &str, activity: Option<&str>) -> HostResult<AppOperationData> {

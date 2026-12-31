@@ -65,16 +65,16 @@ impl CoreNodeIdentityStore {
     }
 
     /// Creates the stable identity only when the shared record has not been initialized.
-    pub fn initialize(&self) -> Result<CoreNodeIdentity, String> {
+    pub async fn initialize(&self) -> Result<CoreNodeIdentity, String> {
         // Read the typed record on the normal path. Presentation metadata can
         // be deeply nested; identity checks do not need a generic JSON tree.
         if let Ok(identity) = self.identity() { return Ok(identity); }
-        self.initializeMissing()
+        self.initializeMissing().await
     }
 
     /// Recheck the record inside the edit so concurrent creators share one identity.
     #[inline(never)]
-    fn initializeMissing(&self) -> Result<CoreNodeIdentity, String> {
+    async fn initializeMissing(&self) -> Result<CoreNodeIdentity, String> {
         self.dataStore().edit_result(|preferences| {
             let key = stringPreferencesKey(CORE_NODE_IDENTITY_RECORD_KEY);
             if let Some(encoded) = preferences.get(&key) {
@@ -89,11 +89,11 @@ impl CoreNodeIdentityStore {
             record.insert("deviceId".into(), serde_json::Value::String(identity.nodeId.clone()));
             preferences.set(&key, serde_json::Value::Object(record));
             identity
-        }).map_err(|error| error.to_string())
+        }).await.map_err(|error| error.to_string())
     }
 
     /// Rewrites only the identifier in the latest Link Access presentation record.
-    pub fn writeNodeId(&self, nodeId: String) -> Result<(), String> {
+    pub async fn writeNodeId(&self, nodeId: String) -> Result<(), String> {
         validateNodeId(&nodeId)?;
         self.dataStore().try_edit_result(|preferences| {
             let key = stringPreferencesKey(CORE_NODE_IDENTITY_RECORD_KEY);
@@ -106,7 +106,7 @@ impl CoreNodeIdentityStore {
             record.insert("deviceId".into(), serde_json::Value::String(nodeId));
             preferences.set(&key, serde_json::Value::Object(record));
             Ok(())
-        }).map_err(|error: PreferencesDataStoreError| error.to_string())
+        }).await.map_err(|error: PreferencesDataStoreError| error.to_string())
     }
 
     /// Creates the node-local datastore that contains identity and Link Access presentation data.

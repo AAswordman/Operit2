@@ -5,7 +5,7 @@ use super::*;
 async fn concurrent_join_preparation_does_not_create_two_active_requests() {
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
-    let pair = IndependentPair::new("concurrent-prepare");
+    let pair = IndependentPair::new("concurrent-prepare").await;
     let (arrived, release) = pair.aPeer.pauseResponse("snapshotHeader");
     let (first, second) = tokio::join!(
         pair.applicant.requestDeviceSpaceJoin(pair.b.localNodeId()),
@@ -18,7 +18,7 @@ async fn concurrent_join_preparation_does_not_create_two_active_requests() {
     );
     let first = first.unwrap();
     assert_eq!(first.requestId, second.requestId);
-    assert_eq!(pair.applicant.outgoingDeviceSpaceJoins().unwrap().len(), 1);
+    assert_eq!(pair.applicant.outgoingDeviceSpaceJoins().await.unwrap().len(), 1);
     let incoming = pair.receiver.incomingDeviceSpaceJoins().await.unwrap();
     assert_eq!(incoming.len(), 1);
     assert_eq!(incoming[0].requestId, first.requestId);
@@ -29,8 +29,8 @@ async fn concurrent_join_preparation_does_not_create_two_active_requests() {
 async fn independent_space_join_is_pending_then_only_explicit_approval_admits() {
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
-    let (macRouter, mac) = approvalService("approval-mac");
-    let (iosRouter, ios) = approvalService("approval-ios");
+    let (macRouter, mac) = approvalService("approval-mac").await;
+    let (iosRouter, ios) = approvalService("approval-ios").await;
     let _link = installTestPeer(
         &macRouter,
         iosRouter.localNodeId(),
@@ -98,8 +98,8 @@ async fn independent_space_join_is_pending_then_only_explicit_approval_admits() 
 async fn rejection_cancel_and_stale_assignment_do_not_admit_or_change_applicant_space() {
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
-    let (macRouter, mac) = approvalService("reject-mac");
-    let (iosRouter, ios) = approvalService("reject-ios");
+    let (macRouter, mac) = approvalService("reject-mac").await;
+    let (iosRouter, ios) = approvalService("reject-ios").await;
     let _link = installTestPeer(
         &macRouter,
         iosRouter.localNodeId(),
@@ -162,8 +162,8 @@ async fn rejection_cancel_and_stale_assignment_do_not_admit_or_change_applicant_
 async fn leaving_joined_space_initializes_admin_and_rejoining_requires_approval() {
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
-    let (macRouter, mac) = approvalService("leave-mac");
-    let (iosRouter, ios) = approvalService("leave-ios");
+    let (macRouter, mac) = approvalService("leave-mac").await;
+    let (iosRouter, ios) = approvalService("leave-ios").await;
     let _link = installTestPeer(
         &macRouter,
         iosRouter.localNodeId(),
@@ -186,8 +186,8 @@ async fn leaving_joined_space_initializes_admin_and_rejoining_requires_approval(
         .networkControlStore
         .nodeHasCapability("leave-mac", "network.approval", None)
         .unwrap());
-    let macSpace = mac.leaveDeviceSpace().unwrap();
-    let iosSpace = ios.leaveDeviceSpace().unwrap();
+    let macSpace = mac.leaveDeviceSpace().await.unwrap();
+    let iosSpace = ios.leaveDeviceSpace().await.unwrap();
     assert_ne!(macSpace.spaceId, joined.spaceId);
     assert_ne!(iosSpace.spaceId, joined.spaceId);
     assert_ne!(macSpace.spaceId, iosSpace.spaceId);
@@ -256,14 +256,14 @@ async fn leaving_joined_space_initializes_admin_and_rejoining_requires_approval(
 async fn repeated_leave_initializes_each_new_space_once_without_changing_old_policy() {
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
-    let (router, service) = approvalService("repeat-leave");
+    let (router, service) = approvalService("repeat-leave").await;
     let old = service.deviceSpace().unwrap();
     let oldOperations = controlOperationsForSpace(&router, &old.spaceId);
-    let first = service.leaveDeviceSpace().unwrap();
+    let first = service.leaveDeviceSpace().await.unwrap();
     assert_ne!(first.spaceId, old.spaceId);
     let firstOperations = controlOperationsForSpace(&router, &first.spaceId);
     assert_eq!(firstOperations.len(), 1);
-    let second = service.leaveDeviceSpace().unwrap();
+    let second = service.leaveDeviceSpace().await.unwrap();
     assert_ne!(second.spaceId, first.spaceId);
     assert_eq!(controlOperationsForSpace(&router, &second.spaceId).len(), 1);
     assert!(router
@@ -287,8 +287,8 @@ async fn repeated_leave_initializes_each_new_space_once_without_changing_old_pol
 async fn two_applicants_withdraw_one_approve_other_without_cross_request_mutation() {
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
-    let pair = IndependentPair::new("two-applicants");
-    let (third, thirdService) = approvalService("two-applicants-c");
+    let pair = IndependentPair::new("two-applicants").await;
+    let (third, thirdService) = approvalService("two-applicants-c").await;
     let thirdPeer = ApprovalMeshPeer::new(third.localNodeId());
     thirdPeer.link(&pair.b);
     pair.bPeer.link(&third);
@@ -351,14 +351,14 @@ async fn two_applicants_withdraw_one_approve_other_without_cross_request_mutatio
 async fn lost_submission_reply_reuses_request_and_does_not_duplicate_receiver_inbox() {
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
-    let pair = IndependentPair::new("lost-initial-response");
+    let pair = IndependentPair::new("lost-initial-response").await;
     pair.aPeer.failNext("requestJoin", true);
     assert!(pair
         .applicant
         .requestDeviceSpaceJoin(pair.b.localNodeId())
         .await
         .is_err());
-    let outgoing = pair.applicant.outgoingDeviceSpaceJoins().unwrap();
+    let outgoing = pair.applicant.outgoingDeviceSpaceJoins().await.unwrap();
     assert_eq!(outgoing.len(), 1);
     let recovered = pair
         .restartApplicant()
@@ -387,7 +387,7 @@ async fn lost_submission_reply_reuses_request_and_does_not_duplicate_receiver_in
 async fn join_request_retires_stale_membership_and_applies_as_its_own_space() {
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
-    let pair = IndependentPair::new("split-join");
+    let pair = IndependentPair::new("split-join").await;
     // Diverge the member tables on one shared space identity: the applicant's
     // projection carries the receiver's space identity while the receiver's own
     // snapshot still lists only itself, so neither side admits the applicant.
@@ -399,7 +399,7 @@ async fn join_request_retires_stale_membership_and_applies_as_its_own_space() {
             spaceName: receiverSpace.spaceName.clone(),
             spaceRevision: receiverSpace.spaceRevision + 1,
             members: vec![pair.a.localNodeId()],
-        })
+        }).await
         .unwrap();
     let request = pair
         .applicant
@@ -447,12 +447,12 @@ async fn join_request_retires_stale_membership_and_applies_as_its_own_space() {
 async fn reconciliation_restores_members_the_shared_log_admits() {
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
-    let pair = IndependentPair::new("reconcile-restore");
+    let pair = IndependentPair::new("reconcile-restore").await;
     // The shared Space's policy already admits the applicant; only its record
     // projection forked away from the shared identity.
     pair.b
         .networkControlStore
-        .admitMember(pair.a.localNodeId())
+        .admitMember(pair.a.localNodeId()).await
         .unwrap();
     let shared = pair.b.spaceStore.space().unwrap();
     pair.a
@@ -462,7 +462,7 @@ async fn reconciliation_restores_members_the_shared_log_admits() {
             spaceName: shared.spaceName.clone(),
             spaceRevision: shared.spaceRevision + 1,
             members: vec![pair.a.localNodeId()],
-        })
+        }).await
         .unwrap();
     let error = pair
         .applicant
@@ -491,7 +491,7 @@ async fn reconciliation_restores_members_the_shared_log_admits() {
         .contains(&pair.a.localNodeId()));
     assert!(pair
         .applicant
-        .outgoingDeviceSpaceJoins()
+        .outgoingDeviceSpaceJoins().await
         .unwrap()
         .is_empty());
     assert!(protocolRecords(&pair.b, INBOUND_RECORDS).is_empty());
@@ -504,7 +504,7 @@ async fn reconciliation_restores_members_the_shared_log_admits() {
 async fn gateway_rejects_a_submission_whose_source_equals_the_target_space() {
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
-    let pair = IndependentPair::new("self-merge");
+    let pair = IndependentPair::new("self-merge").await;
     let targetSpaceId = pair.b.spaceStore.space().unwrap().spaceId;
     let applicant = pair.a.localNodeId();
     let profile = serde_json::json!({
@@ -545,8 +545,8 @@ async fn gateway_rejects_a_submission_whose_source_equals_the_target_space() {
 async fn rejoin_after_only_the_applicant_leaves_starts_a_fresh_review() {
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
-    let (macRouter, mac) = approvalService("rejoin-mac");
-    let (iosRouter, ios) = approvalService("rejoin-ios");
+    let (macRouter, mac) = approvalService("rejoin-mac").await;
+    let (iosRouter, ios) = approvalService("rejoin-ios").await;
     let _link = installTestPeer(
         &macRouter,
         iosRouter.localNodeId(),
@@ -570,7 +570,7 @@ async fn rejoin_after_only_the_applicant_leaves_starts_a_fresh_review() {
     );
     // Only the applicant leaves; the target keeps hosting the same Space.
     let targetSpace = ios.deviceSpace().unwrap();
-    mac.leaveDeviceSpace().unwrap();
+    mac.leaveDeviceSpace().await.unwrap();
     assert_eq!(ios.deviceSpace().unwrap(), targetSpace);
     // The stale admission is retired, so the new application is accepted...
     let second = mac

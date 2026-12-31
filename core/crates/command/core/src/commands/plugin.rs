@@ -263,7 +263,7 @@ async fn load_more_plugin(
     output: &mut CoreCommandOutput,
 ) -> Result<(), String> {
     let package_manager = package_manager(&tool_handler);
-    let message = RuntimePackageManager::edit(&package_manager, |owner| owner.importBundledExternalPackage(name)).await;
+    let message = package_manager.load_full().importBundledExternalPackage(name).await;
     output.push_stdout_line(format!("Plugin loaded: {name}"));
     output.push_stdout_line(message.clone());
     output.setJsonStdout(serde_json::json!({
@@ -281,7 +281,7 @@ async fn delete_plugin(
     output: &mut CoreCommandOutput,
 ) -> Result<(), String> {
     let package_manager = package_manager(&tool_handler);
-    if !RuntimePackageManager::edit(&package_manager, |owner| owner.deletePackage(name)).await {
+    if !package_manager.load_full().deletePackage(name).await {
         return Err(format!("Failed to delete plugin: {name}"));
     }
     output.push_stdout_line(format!("Plugin deleted: {name}"));
@@ -334,7 +334,7 @@ async fn set_plugin_enabled(
         let enabled = RuntimePackageManager::edit(&package_manager, |owner| owner.enableToolPkgContainer(name)).await;
         enabled.await
     } else {
-        RuntimePackageManager::edit(&package_manager, |owner| owner.disableToolPkgContainer(name)).await
+        package_manager.load_full().disableToolPkgContainer(name).await
     };
     output.push_stdout_line(format!("Plugin {}: {name}", enabled_status(enabled)));
     output.push_stdout_line(message.clone());

@@ -1,3 +1,9 @@
+/// Return the shared 24-hour cutoff in the same Unix microseconds as RuntimeStorageHost::modifiedAt.
+pub fn stagingCutoffMicros() -> i64 {
+    const DAY_MILLIS: i64 = 24 * 60 * 60 * 1000;
+    (crate::TimeUtils::currentTimeMillis() - DAY_MILLIS) * 1000
+}
+
 /// Identifies the data ownership class of one registered runtime storage path.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RuntimeStorageOwnership {

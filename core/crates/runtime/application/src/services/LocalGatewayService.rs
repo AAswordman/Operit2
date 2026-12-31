@@ -15,26 +15,26 @@ use operit_store::{
 use std::sync::Arc;
 
 /// Pins a newly created gateway to the device on which it was configured.
-pub(crate) fn createBinding(
+pub(crate) async fn createBinding(
     storage: Arc<dyn RuntimeStorageHost>,
     provider: &ProviderProfile,
 ) -> Result<(), String> {
     protocol(&provider.endpoint)?;
     let node = CoreNodeIdentityStore::new(storage.clone())
-        .initialize()?
+        .initialize().await?
         .nodeId;
-    let store = CoreNodeBindingStore::new(storage)?;
+    let store = CoreNodeBindingStore::new(storage).await?;
     match store.bindingOptional(&provider.id)? {
         Some(binding) if binding.nodeId != node => {
             Err("Local gateway already belongs to another device".into())
         }
         Some(_) => Ok(()),
-        None => store.create(&provider.id, &node).map(|_| ()),
+        None => store.create(&provider.id, &node).await.map(|_| ()),
     }
 }
 
 /// Requires the routed device to own a configured gateway before opening localhost traffic.
-pub(crate) fn requireOwner(
+pub(crate) async fn requireOwner(
     context: &HostManager,
     binding: &str,
 ) -> Result<ProviderProfile, String> {
@@ -43,13 +43,13 @@ pub(crate) fn requireOwner(
         .clone()
         .ok_or("Local gateway requires runtime storage")?;
     let node = CoreNodeIdentityStore::new(storage.clone())
-        .initialize()?
+        .initialize().await?
         .nodeId;
-    if CoreNodeBindingStore::new(storage.clone())?.binding(binding)?.nodeId != node {
+    if CoreNodeBindingStore::new(storage.clone()).await?.binding(binding)?.nodeId != node {
         return Err("Local gateway device is unavailable; start its Core route connection".into());
     }
     let provider = crate::data::preferences::ModelConfigManager::ModelConfigManager::withStorage(storage.clone())
-        .getProviderProfile(binding)
+        .getProviderProfile(binding).await
         .map_err(|error| error.to_string())?;
     if provider.providerType != ApiProviderType::LOCAL_GATEWAY {
         return Err("Binding does not identify a local gateway provider".into());
@@ -58,12 +58,12 @@ pub(crate) fn requireOwner(
 }
 
 /// Opens a single-use HTTP response source whose cancellation closes the owning Host request.
-pub(crate) fn response(
+pub(crate) async fn response(
     context: HostManager,
     binding: String,
     requestJson: String,
 ) -> Result<CoreStream<serde_json::Value>, String> {
-    let provider = requireOwner(&context, &binding)?;
+    let provider = requireOwner(&context, &binding).await?;
     let request: GatewayRequest =
         serde_json::from_str(&requestJson).map_err(|error| error.to_string())?;
     let endpoint = EndpointCompleter::completeEndpointForProviderType(

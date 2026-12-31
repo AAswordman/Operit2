@@ -7,6 +7,10 @@ use operit_host_api::{
 };
 use std::sync::{Mutex, OnceLock};
 
+tokio::task_local! {
+    static SYNCHRONIZATION: ();
+}
+
 thread_local! {
     static HOST_RUNTIME_WORKER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
@@ -23,17 +27,14 @@ pub(crate) fn setManagedWorkerStack(managed: bool) {
 
 /// Publishes only successful initialization; a resource error never poisons future submissions.
 fn runtimeTaskQueue(class: ExecutionClass) -> HostResult<RuntimeTaskQueue> {
-    static EXECUTOR: Mutex<Option<RuntimeTaskQueue>> = Mutex::new(None);
-    let mut executor = EXECUTOR
-        .lock()
-        .expect("native Host executor initialization");
-    if executor.is_none() {
-        *executor = Some(RuntimeTaskQueue::native()?);
+    static EXECUTOR: OnceLock<RuntimeTaskQueue> = OnceLock::new();
+    if let Some(queue) = EXECUTOR.get() { return Ok(queue.forClass(class)); }
+    static INITIALIZE: Mutex<()> = Mutex::new(());
+    let _initializing = INITIALIZE.lock().expect("native Host executor initialization");
+    if EXECUTOR.get().is_none() {
+        let _ = EXECUTOR.set(RuntimeTaskQueue::native()?);
     }
-    Ok(executor
-        .as_ref()
-        .expect("initialized Host executor")
-        .forClass(class))
+    Ok(EXECUTOR.get().expect("initialized Host executor").forClass(class))
 }
 
 /// Adds diagnostics and asynchronously admits one task to the common Host queue.
@@ -90,6 +91,20 @@ impl NativeHostRuntimeTaskSchedulerHost {
         {
             schedule(ExecutionClass::Cooperative, name, task)
         }
+    }
+
+    /// Preserve the caller's execution class across the asynchronous storage handoff.
+    /// Background synchronization cannot consume the workers serving foreground SQL and files.
+    pub fn scheduleStorageTask(&self, name: &'static str, task: HostRuntimePooledTask) -> HostRuntimeTurnFuture {
+        let background = SYNCHRONIZATION.try_with(|_| ()).is_ok();
+        let class = if background { ExecutionClass::Synchronization } else { ExecutionClass::Dependency };
+        Box::pin(async move {
+            let queue = runtimeTaskQueue(class)?;
+            queue.sendStorage(Box::new(move || Box::pin(async move {
+                let _span = operit_host_api::profile::Span::new("task", name, None);
+                if background { SYNCHRONIZATION.scope((), task).await; } else { task.await; }
+            }))).await
+        })
     }
 
     /// Admits owner callbacks with dependency capacity available to synchronous Host callers.
@@ -250,15 +265,9 @@ impl HostRuntimeTaskSchedulerHost for NativeHostRuntimeTaskSchedulerHost {
 
     /// Admits synchronous work without blocking task submission or cooperative execution.
     fn scheduleHostRuntimeTask(&self, name: &str, task: HostRuntimeTask) -> HostResult<()> {
-        schedule(
-            ExecutionClass::Blocking,
-            name,
-            Box::new(move || {
-                Box::pin(async move {
-                    task();
-                })
-            }),
-        )
+        runtimeTaskQueue(ExecutionClass::Blocking)?
+            .send(crate::task_poll_monitor::blockingTask(name, task)?)
+            .map_err(|_| HostError::new(format!("Host task admission capacity exhausted: {name}")))
     }
 
     /// Admits an affine asynchronous factory to the common cooperative queue.
@@ -277,6 +286,13 @@ impl HostRuntimeTaskSchedulerHost for NativeHostRuntimeTaskSchedulerHost {
         task: HostRuntimeAsyncTask,
     ) -> HostResult<()> {
         schedule(ExecutionClass::Blocking, name, task)
+    }
+
+    /// Keep long synchronization polls off workers that own foreground calls.
+    fn scheduleSynchronizationTask(&self, name: &str, task: HostRuntimeAsyncTask) -> HostResult<()> {
+        schedule(ExecutionClass::Synchronization, name, Box::new(move || {
+            Box::pin(SYNCHRONIZATION.scope((), async move { task().await }))
+        }))
     }
 
     /// Uses the same admission path as ordinary asynchronous and network work.
@@ -310,17 +326,10 @@ impl HostRuntimeTaskSchedulerHost for NativeHostRuntimeTaskSchedulerHost {
         delayMs: u64,
         task: HostRuntimeTask,
     ) -> HostResult<()> {
-        let factory = Box::new(
-            move || -> std::pin::Pin<Box<dyn std::future::Future<Output = ()>>> {
-                Box::pin(async move {
-                    task();
-                })
-            },
-        );
         runtimeTaskQueue(ExecutionClass::Blocking)?.sendDelayed(
             name,
             delayMs,
-            crate::task_poll_monitor::monitorTask(name, factory)?,
+            crate::task_poll_monitor::blockingTask(name, task)?,
         )
     }
 
@@ -357,8 +366,8 @@ mod state_scheduler_tests {
     }
 
     /// Exercises the actual Host state mailbox and V8 across asynchronous suspension and teardown.
-    #[test]
-    fn v8_state_execution_and_destruction_keep_the_shared_worker_owner() {
+    #[tokio::test]
+    async fn v8_state_execution_and_destruction_keep_the_shared_worker_owner() {
         let host = crate::NativeHostJavaScriptRuntimeHost::new();
         let factory = host.clone();
         let (dropped, destroyed) = mpsc::channel();
@@ -373,7 +382,7 @@ mod state_scheduler_tests {
                         dropped,
                     }))
                 }),
-            )
+            ).await
             .unwrap();
         let worker = host.clone();
         let (sent, received) = mpsc::channel();

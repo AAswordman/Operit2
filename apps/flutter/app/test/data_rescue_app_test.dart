@@ -368,6 +368,103 @@ void main() {
     expect(find.textContaining('中断的导入已完成'), findsOneWidget);
   });
 
+  /// Changes the startup registry separately from browsing a damaged identity.
+  testWidgets('manages startup identities without entering Core', (
+    tester,
+  ) async {
+    final host = _MaintenanceHost();
+    await tester.pumpWidget(
+      DataRescueApp(request: host.request, startupError: 'broken database'),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('删除身份'), findsNothing);
+    await tester.tap(find.text('新建身份'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), '新身份');
+    await tester.tap(find.text('新建并切换'));
+    await tester.pumpAndSettle();
+    expect(host.operations.last, 'createIdentity');
+    expect(find.text('broken database'), findsNothing);
+    await tester.tap(find.byType(DropdownButton<String>));
+    await tester.pumpAndSettle();
+    await tester.tap(find.textContaining('identity-b').last);
+    await tester.pumpAndSettle();
+    expect(host.operations.last, 'createIdentity');
+    await tester.tap(find.text('切换身份'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, '切换身份'));
+    await tester.pumpAndSettle();
+    expect(host.operations.last, 'switchIdentity');
+    await tester.tap(find.byType(DropdownButton<String>));
+    await tester.pumpAndSettle();
+    await tester.tap(find.textContaining('identity-a').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('删除身份'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('本地文件会保留'), findsOneWidget);
+    await tester.tap(find.text('删除'));
+    await tester.pumpAndSettle();
+    expect(host.operations.last, 'deleteIdentity');
+    expect(find.textContaining('identity-b'), findsOneWidget);
+  });
+
+  /// A two GiB backup must not start with one GiB of staging space.
+  testWidgets('rescue storage warns before an oversized export', (
+    tester,
+  ) async {
+    final host = _MaintenanceHost()..storage = true;
+    await tester.pumpWidget(DataRescueApp(request: host.request));
+    await tester.pumpAndSettle();
+    expect(find.text('5.0 GiB'), findsOneWidget);
+    expect(find.text('1.0 GiB'), findsOneWidget);
+    expect(find.text('2.0 GiB'), findsOneWidget);
+    expect(find.textContaining('预计还需 1.0 GiB'), findsOneWidget);
+    final export = find.widgetWithText(FilledButton, '导出完整快照');
+    await tester.drag(find.byType(ListView).first, const Offset(0, -650));
+    await tester.pumpAndSettle();
+    expect(tester.widget<FilledButton>(export).onPressed, isNull);
+    expect(host.operations, isNot(contains('export')));
+  });
+
+  /// Abandoning a pending import requires confirmation and restores pre-import data.
+  testWidgets('pending import can be abandoned after explicit confirmation', (
+    tester,
+  ) async {
+    final host = _MaintenanceHost(pending: true);
+    await tester.pumpWidget(DataRescueApp(request: host.request));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('放弃导入并恢复旧数据'));
+    await tester.tap(find.text('放弃导入并恢复旧数据'));
+    await tester.pumpAndSettle();
+    // Cancel first: no operation may run without confirmation.
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    expect(host.operations, ['open', 'configureAutomatic']);
+    await tester.tap(find.text('放弃导入并恢复旧数据'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('放弃并恢复'));
+    await tester.pumpAndSettle();
+    expect(host.operations, ['open', 'configureAutomatic', 'abortRestore']);
+    expect(find.textContaining('已放弃导入'), findsOneWidget);
+    // The abandon button disappears once no import is pending.
+    expect(find.text('放弃导入并恢复旧数据'), findsNothing);
+  });
+
+  /// A failed resume keeps the abandon escape hatch available.
+  testWidgets('failed resume leaves the abandon option available', (
+    tester,
+  ) async {
+    final host = _MaintenanceHost(pending: true);
+    host.failResume = true;
+    await tester.pumpWidget(DataRescueApp(request: host.request));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('完成中断的导入'));
+    await tester.tap(find.text('完成中断的导入'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('备份完整性检查失败'), findsOneWidget);
+    expect(find.text('放弃导入并恢复旧数据'), findsOneWidget);
+  });
+
   testWidgets(
     'shows location errors and retries Host preparation without requesting paths',
     (tester) async {
@@ -692,6 +789,7 @@ class _MaintenanceHost {
   int resumePoll = 0;
   bool measureResume = false;
   bool failResume = false;
+  bool storage = false;
   int uploaded = 0;
   bool failUpload = false;
   bool configured = false;
@@ -760,6 +858,7 @@ class _MaintenanceHost {
         }
         return <String, Object?>{
           'commitPending': pending,
+          'rescueStorage': storage,
           'identities': [
             {'id': 'identity-a', 'name': '个人'},
             {'id': 'identity-b', 'name': '工作'},
@@ -825,6 +924,36 @@ class _MaintenanceHost {
         expect(request['identityId'], 'identity-b');
         if (failResume) throw StateError('备份完整性检查失败');
         return <String, Object?>{'restored': true};
+      case 'createIdentity':
+      case 'switchIdentity':
+      case 'deleteIdentity':
+        if (operation == 'createIdentity') {
+          expect((request['identity'] as Map)['name'], '新身份');
+        } else {
+          expect(
+            request['identityId'],
+            operation == 'switchIdentity' ? 'identity-b' : 'identity-a',
+          );
+        }
+        return {
+          'activeIdentityId': operation == 'createIdentity'
+              ? 'identity-new'
+              : 'identity-b',
+          'identities': [
+            if (operation != 'deleteIdentity')
+              {'id': 'identity-a', 'name': '个人'},
+            {'id': 'identity-b', 'name': '工作'},
+            {'id': 'identity-new', 'name': '新身份'},
+          ],
+        };
+      case 'rescueStorage':
+        return {
+          'usedBytes': 5 << 30,
+          'backupBytes': 2 << 30,
+          'availableBytes': 1 << 30,
+        };
+      case 'abortRestore':
+        return <String, Object?>{'aborted': true};
       default:
         throw StateError(
           'Unexpected operation in standalone maintenance UI: $operation',

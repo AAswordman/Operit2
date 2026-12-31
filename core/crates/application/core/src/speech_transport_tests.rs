@@ -87,7 +87,8 @@ fn profile(nodeId: String) -> operit_store::CoreSpaceStore::CoreSpaceDeviceProfi
         updatedAt: 1,
     }
 }
-fn listener(storage: Arc<dyn RuntimeStorageHost>) {
+/// Persists the loopback listener configuration before starting the peer.
+async fn listener(storage: Arc<dyn RuntimeStorageHost>) {
     PeerStateStore::new(storage)
         .saveHostConfig(&PeerHostConfig {
             discovery: None,
@@ -97,6 +98,7 @@ fn listener(storage: Arc<dyn RuntimeStorageHost>) {
             portMode: PeerHostPortMode::Automatic,
             updatedAt: 1,
         })
+        .await
         .unwrap();
 }
 pub(super) async fn verify(
@@ -111,7 +113,7 @@ pub(super) async fn verify(
         .runtimeStorageHost
         .clone()
         .unwrap();
-    listener(core_storage);
+    listener(core_storage).await;
     let peer = operit_node_runtime::HostRuntimePeerService::HostRuntimePeerService::new(
         Arc::new(core.localClient().hostManager().clone()),
         &core.nodeRouter,
@@ -119,15 +121,17 @@ pub(super) async fn verify(
     )
     .unwrap();
     core.installNodeServices(NodeServices::new(peer.clone()))
+        .await
         .unwrap();
     peer.startListening(&[PeerTransport::Tcp]).await.unwrap();
     let storage = Arc::new(NativeRuntimeStorageHost::new(
         root.join("speech-edge/runtime"),
         root.join("speech-edge/workspaces"),
     ));
-    listener(storage.clone());
+    listener(storage.clone()).await;
     let id = operit_store::CoreNodeIdentityStore::CoreNodeIdentityStore::new(storage.clone())
         .initialize()
+        .await
         .unwrap()
         .nodeId;
     let edge_router = operit_node_edge::PeerRouter::EdgePeerRouter::new(id.clone());
@@ -147,8 +151,9 @@ pub(super) async fn verify(
         storage.clone(),
         edge_peer.clone(),
     )
+    .await
     .unwrap();
-    space.initialize(profile(id.clone())).unwrap();
+    space.initialize(profile(id.clone())).await.unwrap();
     edge_router.installSpace(space.clone()).unwrap();
     let speech = device_speech::DeviceSpeech::default();
     let (output, input) = speech.handlers();
@@ -197,18 +202,18 @@ pub(super) async fn verify(
         "id":"","name":"Speech TTS","providerType":"HTTP_TTS","endpoint":"https://speech.test/tts","apiKey":"",
         "model":"test","voice":"test","responseFormat":"wav","speed":1.0,"httpMethod":"POST",
         "requestBody":"{\"input\":\"{text}\"}","contentType":"application/json","headers":[],"responsePipeline":[],"createdAt":0,"updatedAt":0})).unwrap();
-    let config = tts.createTtsConfig(config).unwrap();
-    tts.setCurrentTtsConfigId(&config.id).unwrap();
+    let config = tts.createTtsConfig(config).await.unwrap();
+    tts.setCurrentTtsConfigId(&config.id).await.unwrap();
     let stt = operit_runtime::data::preferences::SttConfigManager::SttConfigManager::newWithStorage(operit_store::RuntimeStorePaths::RuntimeStorePaths::default(), operit_store::RuntimeStorageHost::defaultRuntimeStorageHost());
     let config=serde_json::from_value(serde_json::json!({"id":"","name":"Speech STT","providerType":"OPENAI_COMPATIBLE",
         "endpoint":"https://speech.test/stt","apiKey":"","model":"test","fileFieldName":"file","modelFieldName":"model",
         "languageFieldName":"language","responseTextJsonPath":"$.text","headers":[],"createdAt":0,"updatedAt":0})).unwrap();
-    let config = stt.createSttConfig(config).unwrap();
-    stt.setCurrentSttConfigId(&config.id).unwrap();
+    let config = stt.createSttConfig(config).await.unwrap();
+    stt.setCurrentSttConfigId(&config.id).await.unwrap();
     let engine = handler
         .runtimeDependencies()
         .js_execution_provider()
-        .create_execution_engine(Arc::new(handler.clone()))
+        .create_execution_engine(Arc::new(handler.clone())).await
         .unwrap();
     let processor = include_str!(
         "../../../../../plugins/packages/examples/device_speech_processor/dist/processor.js"

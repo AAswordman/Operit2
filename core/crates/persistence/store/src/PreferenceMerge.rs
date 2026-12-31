@@ -1,5 +1,5 @@
 //! Executes the shared preference merge declarations for Rust owners and plugins.
-use std::cell::LazyCell;
+use tokio::sync::OnceCell;
 use std::rc::Rc;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -269,19 +269,19 @@ pub struct PreferenceMergeOutcome {
 }
 
 /// Applies each dataset independently; stable references do not join commit or failure boundaries.
-pub fn applyIndependentOperations<F>(
+pub async fn applyIndependentOperations<F>(
     storage: Arc<dyn RuntimeStorageHost>, schema: &PreferenceMergeSchema,
     history: &[SyncOperation], incoming: &[SyncOperation], retain: F,
 ) -> Vec<PreferenceMergeOutcome>
 where F: Fn(&str, &str) -> bool + Copy {
-    let result = (|| {
-        let registry = registry(storage.clone(), schema, history.iter().chain(incoming), retain)?;
-        registry.journal.appendOperations(history).map_err(|e|e.to_string())?;
-        let mut report = registry.receive(incoming)?;
+    let result = async {
+        let registry = registry(storage.clone(), schema, history.iter().chain(incoming), retain).await?;
+        registry.journal.appendOperations(history).await.map_err(|e|e.to_string())?;
+        let mut report = registry.receive(incoming).await?;
         if incoming.is_empty() {
             // Retry pending work and explicitly supplied history; prepare only requested files.
             let replay = history.iter().map(|op| registry.target(op)).collect::<Result<BTreeSet<_>, _>>()?;
-            let skipped = registry.skipped()?;
+            let skipped = registry.skipped().await?;
             let requested = registry.owners.keys().chain(replay.iter()).collect::<BTreeSet<_>>();
             for path in requested {
                 if report.outcomes.contains_key(path) || skipped.contains_key(path) { continue; }
@@ -290,14 +290,14 @@ where F: Fn(&str, &str) -> bool + Copy {
                 let store = (declaration.open)(storage.clone(), path);
                 // A current projection does not imply that the local compaction index was seeded.
                 if independentHistory(&store, std::iter::once(&declaration)) && !path.starts_with("runtime/plugin_data/") {
-                    if let Err(error) = (owner.prepare)() {
+                    if let Err(error) = owner.prepare.run().await {
                         report.outcomes.insert(path.clone(), Err(error.to_string()));
                         continue;
                     }
                 }
                 if !replay.contains(path) && !storage.exists(path).map_err(|e|e.to_string())? { continue; }
-                if replay.contains(path) || !store.isSyncPrepared().map_err(|e|e.to_string())? {
-                    report.outcomes.insert(path.clone(), (owner.apply)(&[], &report.aliases).map_err(|e|e.to_string()));
+                if replay.contains(path) || !store.isSyncPrepared().await.map_err(|e|e.to_string())? {
+                    report.outcomes.insert(path.clone(), owner.apply.run(&[], &report.aliases).await.map_err(|e|e.to_string()));
                 }
             }
         }
@@ -308,16 +308,16 @@ where F: Fn(&str, &str) -> bool + Copy {
                 paths: BTreeSet::from([path]), skipped, result,
             }
         }).collect::<Vec<_>>())
-    })();
+    }.await;
     result.unwrap_or_else(|error| vec![PreferenceMergeOutcome { paths: BTreeSet::new(),operations: incoming.to_vec(),skipped: false,result: Err(error) }])
 }
 
 /// Apply the Space retention boundary only to prepared owners with no outstanding work.
 #[cfg(feature = "sqlite-journal")]
-pub fn seal_expired_transactions(storage: Arc<dyn RuntimeStorageHost>, schema: &PreferenceMergeSchema,
+pub async fn seal_expired_transactions(storage: Arc<dyn RuntimeStorageHost>, schema: &PreferenceMergeSchema,
     cutoff: i64, pending: &BTreeSet<String>) -> Result<usize, String> {
     let registry = sourceRegistry(storage.clone())?;
-    let candidates = registry.journal.withJournal(|j| j.expired_preference_paths(cutoff)).map_err(|e| e.to_string())?;
+    let candidates = registry.journal.readJournalTask(move |reader| reader.expired_preference_paths(cutoff)).await.map_err(|e| e.to_string())?;
     let mut sealed = 0;
     let mut seen = BTreeSet::new();
     for source in candidates {
@@ -325,30 +325,48 @@ pub fn seal_expired_transactions(storage: Arc<dyn RuntimeStorageHost>, schema: &
         if pending.contains(&path) || registry.is_retired(&path) || !seen.insert(path.clone()) { continue; }
         let Some(owner) = schema.owner(&path)? else { continue; };
         let store = (owner.open)(storage.clone(), &path);
-        if crate::Transaction::preference::seal_expired(&store, cutoff).map_err(|e| format!("{path}: {e}"))? {
+        if crate::Transaction::preference::seal_expired(&store, cutoff).await.map_err(|e| format!("{path}: {e}"))? {
             sealed += 1;
         }
     }
     Ok(sealed)
 }
 
+/// Shares a lazily initialized value and its error across one registry's callbacks.
+struct Deferred<T, F> {
+    value: OnceCell<T>,
+    initialize: F,
+}
+
+impl<T, F: AsyncFn() -> T> Deferred<T, F> {
+    /// Defers storage access until a callback needs the value.
+    fn new(initialize: F) -> Self {
+        Self { value: OnceCell::new(), initialize }
+    }
+
+    /// Waits for initialization, sharing its result with other callbacks.
+    async fn get(&self) -> &T {
+        self.value.get_or_init(|| (self.initialize)()).await
+    }
+}
+
 /// The owner registry is shared by ordinary synchronization and final comparison/correction.
-pub fn registry<'a, 'op, F>(storage: Arc<dyn RuntimeStorageHost>, schema: &'a PreferenceMergeSchema,
+pub async fn registry<'a, 'op, F>(storage: Arc<dyn RuntimeStorageHost>, schema: &'a PreferenceMergeSchema,
     operations: impl IntoIterator<Item=&'op SyncOperation>, retain: F) -> Result<crate::Transaction::kernel::Registry<'a>,String>
 where F: Fn(&str,&str)->bool + Copy + 'a {
-    registryForPath(storage, schema, operations, retain, None)
+    registryForPath(storage, schema, operations, retain, None).await
 }
 
 /// Opens the same participants while limiting a single-owner request to its target path.
-pub fn registryForPath<'a, 'op, F>(storage: Arc<dyn RuntimeStorageHost>, schema: &'a PreferenceMergeSchema,
+pub async fn registryForPath<'a, 'op, F>(storage: Arc<dyn RuntimeStorageHost>, schema: &'a PreferenceMergeSchema,
     operations: impl IntoIterator<Item=&'op SyncOperation>, retain: F, target: Option<&str>) -> Result<crate::Transaction::kernel::Registry<'a>,String>
 where F: Fn(&str,&str)->bool + Copy + 'a {
-    use crate::Transaction::kernel::{ApplyError,Registry,Participant};
+    use crate::Transaction::kernel::{ApplyError, Participant, Project};
     validateSchema(schema)?;
     let mut registry = sourceRegistry(storage.clone())?;
     let mut paths = schema.stores.iter().map(|owner|owner.path.clone()).collect::<BTreeSet<_>>();
-    paths.extend(registry.journal.preferenceDatasets().map_err(|e|e.to_string())?.into_keys());
-    for path in registry.journal.preferenceOwnerPaths().map_err(|e|e.to_string())? {
+    paths.extend(registry.journal.preferenceDatasets().await.map_err(|e|e.to_string())?.into_keys());
+    for path in registry.journal.preferenceOwnerPaths().await.map_err(|e|e.to_string())? {
         paths.insert(crate::Transaction::Migrations::resolve_path(&registry.routes,&path)?);
     }
     let pluginPath = |path: &str| path.starts_with("runtime/plugin_data/");
@@ -364,9 +382,9 @@ where F: Fn(&str,&str)->bool + Copy + 'a {
     }
     let journal = registry.journal.clone();
     let routes = registry.routes.clone();
-    let history = Rc::new(LazyCell::new(move || {
+    let history = Rc::new(Deferred::new(async move || {
         let mut grouped = BTreeMap::<String, Vec<SyncOperation>>::new();
-        for operation in journal.preferenceMergeHistory().map_err(|error| error.to_string())? {
+        for operation in journal.preferenceMergeHistory().await.map_err(|error| error.to_string())? {
             let Ok(path) = PreferencesSyncedEntry::operationPath(&operation) else { continue; };
             let Ok(path) = crate::Transaction::Migrations::resolve_path(&routes, &path) else { continue; };
             if pluginPath(&path) { grouped.entry(path).or_default().push(operation); }
@@ -376,7 +394,7 @@ where F: Fn(&str,&str)->bool + Copy + 'a {
     for path in paths {
         if target.is_some_and(|target| path != target) || registry.is_retired(&path) { continue; }
         let Some(owner) = schema.owner(&path)? else {
-            registry.journal.ignoreFileOperations("preferences", &path).map_err(|e|e.to_string())?;
+            registry.journal.ignoreFileOperations("preferences", &path).await.map_err(|e|e.to_string())?;
             continue;
         };
         let store = (owner.open)(storage.clone(), &path);
@@ -388,30 +406,31 @@ where F: Fn(&str,&str)->bool + Copy + 'a {
         let projectsFromIncoming = incoming.iter().any(isMergeMetadata);
         let journal = registry.journal.clone();
         let ownerHistory = history.clone();
-        let prepared = Rc::new(LazyCell::new(move || {
-            let mut store = store;
-            let ready = (|| {
+        let prepared = Rc::new(Deferred::new(async move || {
+            let mut store = store.clone();
+            let ready = async {
                 if plugin {
-                    let history = LazyCell::force(&ownerHistory).as_ref().map_err(|e| ApplyError::Retry(e.clone()))?;
+                    let history = ownerHistory.get().await.as_ref().map_err(|e| ApplyError::Retry(e.clone()))?;
                     let incoming = crate::PluginPreferenceSchema::contract(history.get(&owner.path).into_iter().flatten().chain(&incoming))?;
-                    let local = crate::PluginPreferenceSchema::read(&store)?;
+                    let local = crate::PluginPreferenceSchema::read(&store).await?;
                     let contract = match (local, incoming) {
                         (Some(a), Some(b)) => Some(crate::PluginPreferenceSchema::combine(&a, &b)?),
                         (local, incoming) => local.or(incoming),
                     };
                     if let Some(contract) = contract { store = crate::PluginPreferenceSchema::configure(store.clone(), contract)?; }
                 }
-                let version = store.syncSchemaVersion()?;
+                let version = store.syncSchemaVersion().await?;
                 let safe = independentHistory(&store, std::iter::once(&owner));
-                let changed = journal.withJournal(|j| j.set_compaction(&owner.path, version, safe))
+                let ownerPath = owner.path.clone();
+                let changed = journal.writeJournal(move |j| j.set_compaction(&ownerPath, version, safe)).await
                     .map_err(|e| ApplyError::Retry(e.to_string()))?;
                 if changed && safe && (store.storageHost.exists(&owner.path).map_err(|e| ApplyError::Retry(e.to_string()))?
-                    || !journal.archivedPreferenceHistory(&owner.path).map_err(|e| ApplyError::Retry(e.to_string()))?.is_empty()) {
+                    || !journal.archivedPreferenceHistory(&owner.path).await.map_err(|e| ApplyError::Retry(e.to_string()))?.is_empty()) {
                     // Upgrade/reindex existing data without creating a missing owner before file repair.
-                    applyDeclaredOperations(&store, schema, &[], &BTreeMap::new(), retain, true, BTreeMap::new())?;
+                    applyDeclaredOperations(&store, schema, &[], &BTreeMap::new(), retain, true, BTreeMap::new()).await?;
                 }
                 Ok::<_, ApplyError>(version)
-            })();
+            }.await;
             (store, ready)
         }));
         let (preparation, validation, application, projection, snapshot, manifest, repair) =
@@ -421,7 +440,7 @@ where F: Fn(&str,&str)->bool + Copy + 'a {
         let validated = Rc::new(std::cell::RefCell::new(BTreeMap::new()));
         let checkpoints = validated.clone();
         registry.register(Participant { validate: Some(Box::new(move |operation| {
-                let version = LazyCell::force(&validation).1.clone()?;
+                let version = validation.value.get().expect("Owner is prepared before validation").1.clone()?;
                 if let Some(initialization) = crate::Transaction::compaction::Initialization::decode(operation).map_err(ApplyError::Capability)? {
                     if initialization.data.owner.backend != crate::Transaction::Backend::DataStore {
                         return Err(ApplyError::Capability("Preference initialization requires DataStore data".into()));
@@ -436,29 +455,32 @@ where F: Fn(&str,&str)->bool + Copy + 'a {
                 if catalog { declaredAliases(schema, std::slice::from_ref(&entry)).map(|_| ()).map_err(ApplyError::Capability) }
                 else { Ok(()) }
             })), path,
-            prepare: Box::new(move || LazyCell::force(&preparation).1.clone().map(drop)),
-            apply: Box::new(move |operations, aliases| {
-                let (store, ready) = LazyCell::force(&application);
+            prepare: Box::new(async move || preparation.get().await.1.clone().map(drop)),
+            apply: Box::new(async move |operations: &[SyncOperation], aliases: &BTreeMap<String, String>| {
+                let (store, ready) = application.get().await;
                 ready.clone()?;
-                applyDeclaredOperations(store, schema, operations, aliases, retain, false, checkpoints.take()).map_err(Into::into)
+                let checkpoints = checkpoints.take();
+                applyDeclaredOperations(store, schema, operations, aliases, retain, false, checkpoints).await.map_err(Into::into)
             }),
             project: (projects || plugin).then(|| {
                 let history = history.clone();
-                Box::new(move |aliases: &BTreeMap<String, String>| {
-                    if !projects && !projectsFromIncoming && !LazyCell::force(&history).as_ref().map_err(Clone::clone)?.contains_key(&projectionPath) {
+                Box::new(async move |aliases: &BTreeMap<String, String>| {
+                    if !projects && !projectsFromIncoming && !history.get().await.as_ref().map_err(Clone::clone)?.contains_key(&projectionPath) {
                         return Ok(());
                     }
-                    let (store, ready) = LazyCell::force(&projection);
+                    let (store, ready) = projection.get().await;
                     ready.as_ref().map_err(|e| e.to_string())?;
-                    applyDeclaredOperations(store, schema, &[], aliases, retain, false, BTreeMap::new()).map(drop).map_err(|e| e.to_string())
-                }) as Box<dyn Fn(&BTreeMap<String,String>)->Result<(),String> + 'a>
+                    applyDeclaredOperations(store, schema, &[], aliases, retain, false, BTreeMap::new()).await.map(drop).map_err(|e| e.to_string())
+                }) as Box<dyn Project + 'a>
             }),
-            snapshot: Some(Box::new(move || LazyCell::force(&snapshot).0.syncSnapshot().map_err(|e|e.to_string()))),
-            manifest: Some(Box::new(move || LazyCell::force(&manifest).0.syncSnapshot().map_err(|e|e.to_string())?.manifest())),
+            snapshot: Some(Box::new(async move || snapshot.get().await.0.syncSnapshot().await.map_err(|e|e.to_string()))),
+            manifest: Some(Box::new(async move || manifest.get().await.0.syncSnapshot().await.map_err(|e|e.to_string())?.manifest())),
             definition: None,
-            coverage: Box::new(move || crate::Transaction::preference::coverage(&coverage).map_err(|e|e.to_string())),
+            coverage: Box::new(async move || crate::Transaction::preference::coverage(&coverage).await.map_err(|e|e.to_string())),
             content_summary: crate::Transaction::Snapshot::content_summary,
-            repair: Some(Box::new(move |expected, source, file, _| crate::Transaction::preference::repair_file(&LazyCell::force(&repair).0,expected,source,file).map_err(|e|e.to_string()))),
+            repair: Some(Box::new(async move |expected: &str, source: &crate::Transaction::Snapshot, file: Option<&str>, _: Option<&Value>| {
+                crate::Transaction::preference::repair_file(&repair.get().await.0, expected, source, file).await.map_err(|e|e.to_string())
+            })),
         })?;
     }
     Ok(registry)
@@ -476,7 +498,7 @@ pub fn sourceRegistry<'a>(storage: Arc<dyn RuntimeStorageHost>) -> Result<crate:
 }
 
 /// Applies all requested datasets while preserving a separate durable commit for each owner.
-pub fn applyOperations<F>(
+pub async fn applyOperations<F>(
     storage: Arc<dyn RuntimeStorageHost>,
     schema: &PreferenceMergeSchema,
     history: &[SyncOperation],
@@ -488,7 +510,7 @@ where
 {
     let mut references = BTreeMap::new();
     let mut errors = Vec::new();
-    for outcome in applyIndependentOperations(storage, schema, history, incoming, retain) {
+    for outcome in applyIndependentOperations(storage, schema, history, incoming, retain).await {
         match outcome.result {
             Ok(map) => references.extend(map),
             Err(error) => errors.push(format!(
@@ -535,7 +557,7 @@ fn declaredAliases(
 }
 
 /// Replays one dataset and commits its business state, original identities and archive intent together.
-pub(crate) fn applyDeclaredOperations<F>(
+pub(crate) async fn applyDeclaredOperations<F>(
     store: &PreferencesDataStore, schema: &PreferenceMergeSchema,
     incoming: &[SyncOperation], externalAliases: &BTreeMap<String,String>, retain: F, reindex: bool,
     checkpoints: BTreeMap<String, crate::Transaction::compaction::Initialization>,
@@ -554,16 +576,27 @@ where F: Fn(&str,&str)->bool {
         let declared = schema.stores.iter().find(|owner| owner.path == path);
         if let Some(declared) = declared {
             if let Some(mut aliases) = crate::Transaction::preference::covered_aliases(store, |values|
-                aliasesAbsorbed(declared, values, &externalAliases))? {
+                aliasesAbsorbed(declared, values, &externalAliases)).await? {
                 aliases.retain(|key, _| ownsAlias(key));
                 return Ok(aliases);
             }
         }
     }
+    let rule = declaredRule(store, schema, externalAliases, retain).await?;
+    Box::pin(crate::Transaction::preference::apply(store, incoming, reindex, checkpoints, rule)).await
+}
+
+/// Compile the same business rule for ordinary delivery, schema reindexing and reference projection.
+async fn declaredRule<'a, F>(store: &'a PreferencesDataStore, schema: &'a PreferenceMergeSchema,
+    externalAliases: BTreeMap<String, String>, retain: F) -> Result<impl AsyncFn(
+        &mut Preferences, &[&SyncOperation], Option<&mut BTreeSet<String>>,
+    ) -> Result<(BTreeMap<String, String>, BTreeSet<String>), PreferencesDataStoreError> + 'a, PreferencesDataStoreError>
+where F: Fn(&str, &str) -> bool + 'a {
+    let path = store.path().to_str().ok_or_else(||PreferencesDataStoreError::Message("Invalid preference path".into()))?;
     let encrypted = schema.owner(path).map_err(PreferencesDataStoreError::Message)?.ok_or_else(||PreferencesDataStoreError::Message("Preference owner is not registered".into()))?.encrypted;
-    let version = store.syncSchemaVersion()?;
-    crate::Transaction::preference::apply(store, incoming, reindex, checkpoints,
-        |preferences, originals, replaced| {
+    let version = store.syncSchemaVersion().await?;
+    Ok(async move |preferences: &mut Preferences, originals: &[&SyncOperation], replaced: Option<&mut BTreeSet<String>>| {
+        let ownsAlias = |key: &String| key.split_once('\u{1f}').is_some_and(|(owner, _)| owner == path);
         let mut owner = PreferenceMergeSchema { stores: schema.stores.iter().filter(|store| store.path == path).cloned().collect() };
         if let Some(value) = preferences.get(&stringPreferencesKey(PLUGIN_MERGE_DECLARATION_KEY)) {
             owner.declarePlugin(path, serde_json::from_value(value.clone())?).map_err(PreferencesDataStoreError::Message)?;
@@ -604,7 +637,7 @@ where F: Fn(&str,&str)->bool {
                 Ok(())
             })?;
         }
-        store.migrateSyncedEntries(version, preferences, &mut entries)?;
+        store.migrateSyncedEntries(version, preferences, &mut entries).await?;
         let schema = &owner;
         if entries.iter().any(|entry| entry.storagePath() != path)
             || schema.stores.iter().any(|store| store.path != path || store.encrypted != encrypted) {
@@ -633,10 +666,10 @@ where F: Fn(&str,&str)->bool {
             }
         }
         let compact = independentHistory(store, &schema.stores);
-        let mut retired = PreferencesSyncedEntry::replay(&entries, preferences, compact, store, replaced)?;
+        let mut retired = PreferencesSyncedEntry::replay(&entries, preferences, compact, store, replaced).await?;
         if compact {
             let journal = crate::SyncOperationStore::SyncOperationStore::new(store.storageHost.clone(), operit_util::RuntimeStorageLayout::RUNTIME_SYNC_DIR_PATH);
-            let mut candidates = journal.archivedPreferenceEdits(path)?.iter().map(PreferencesSyncedEntry::fromOperation)
+            let mut candidates = journal.archivedPreferenceEdits(path).await?.iter().map(PreferencesSyncedEntry::fromOperation)
                 .collect::<Result<Vec<_>, _>>()?;
             candidates.extend(entries.iter().cloned());
             let transactions = candidates.iter().map(PreferencesSyncedEntry::transaction).collect::<Result<Vec<_>, _>>()?

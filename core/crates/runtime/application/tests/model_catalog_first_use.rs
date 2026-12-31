@@ -24,7 +24,7 @@ use std::time::Duration;
 
 use operit_host_api::*;
 use operit_host_native_storage::NativeRuntimeStorageHost;
-use operit_model::ModelConfigData::{ApiProviderType, ModelProfile, ProviderProfile};
+use operit_model::ModelConfigData::{ApiProviderType, ModelCatalogStatus, ModelProfile, ProviderProfile};
 
 const PROVIDERS: &[u8] = br#"{
     "openai": {"models": {"gpt-5": {
@@ -117,6 +117,12 @@ impl HttpHost for CatalogHttpHost {
     }
 }
 
+/// Runs the catalog download on its dedicated thread.
+#[tokio::main(flavor = "current_thread")]
+async fn refresh_catalog_on_download_thread() -> ModelCatalogStatus {
+    catalog::refreshCatalog().await
+}
+
 /// Exercises offline first use, background replacement, retry delays and persisted precedence.
 #[tokio::test]
 async fn bundled_catalog_is_immediate_and_downloaded_catalog_replaces_it() {
@@ -191,10 +197,7 @@ async fn bundled_catalog_is_immediate_and_downloaded_catalog_replaces_it() {
         gate: Some((entered, release.clone())),
     });
     http.respond("models.json", Ok(b"{}".to_vec()));
-    let download = std::thread::spawn(|| {
-        tokio::runtime::Builder::new_current_thread()
-            .build().unwrap().block_on(catalog::refreshCatalog())
-    });
+    let download = std::thread::spawn(refresh_catalog_on_download_thread);
     downloadStarted
         .recv_timeout(Duration::from_secs(5))
         .unwrap();

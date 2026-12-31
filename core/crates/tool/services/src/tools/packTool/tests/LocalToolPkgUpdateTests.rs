@@ -389,7 +389,7 @@ impl LocalUpdateFixture {
         self.import("previous.toolpkg", &bytes).await.unwrap();
         let enable = RuntimePackageManager::edit(&self.manager, |manager| manager.enablePackage(TEST_ID)).await;
         enable.await;
-        assert!(self.manager.load().isPackageEnabled(TEST_ID));
+        assert!(self.manager.load().isPackageEnabled(TEST_ID).await);
     }
 
     async fn probe(&self, payload: Value) -> Value {
@@ -400,47 +400,48 @@ impl LocalUpdateFixture {
     }
 
     /// Fails archive validation only after the replacement runtime has been published.
-    fn failNextPublication(&self) {
+    async fn failNextPublication(&self) {
         let registry = self.manager.load().toolPkgManager().clone();
+        let suffix = self.nativeSuffix().await;
         *self.filesystem.failAfterPublication.lock().unwrap() =
-            Some((self.nativeSuffix(), registry, "2.0.0".into()));
+            Some((suffix, registry, "2.0.0".into()));
     }
 
-    fn record(&self) -> ExtensionRecord {
-        ExtensionStore::new(self.storage.clone()).record("package", TEST_ID).unwrap()
+    async fn record(&self) -> ExtensionRecord {
+        ExtensionStore::new(self.storage.clone()).record("package", TEST_ID).await.unwrap()
     }
 
-    fn descriptorKey(&self) -> String {
-        let record = self.record();
+    async fn descriptorKey(&self) -> String {
+        let record = self.record().await;
         operit_store::ExtensionStore::recordPath("package", TEST_ID, &record.scope).unwrap()
     }
 
-    fn archiveKey(&self) -> String {
-        let record = self.record();
+    async fn archiveKey(&self) -> String {
+        let record = self.record().await;
         format!("{}/{}", ExtensionStore::root("package", &record.scope).unwrap(), record.sourceName)
     }
 
-    fn nativeSuffix(&self) -> String {
-        format!("/{}", self.archiveKey().strip_prefix("runtime/").unwrap())
+    async fn nativeSuffix(&self) -> String {
+        format!("/{}", self.archiveKey().await.strip_prefix("runtime/").unwrap())
     }
 
-    fn temporaryFiles(&self) -> Vec<String> {
-        let record = self.record();
+    async fn temporaryFiles(&self) -> Vec<String> {
+        let record = self.record().await;
         self.storage.list(&ExtensionStore::root("package", &record.scope).unwrap()).unwrap().into_iter()
             .filter(|entry| entry.path.contains(".local-toolpkg-update-"))
             .map(|entry| entry.path).collect()
     }
 
-    fn latestFileBytes(&self, key: &str) -> Vec<u8> {
+    async fn latestFileBytes(&self, key: &str) -> Vec<u8> {
         let operations = SyncOperationStore::new(self.storage.clone(), RUNTIME_SYNC_DIR_PATH)
-            .operationsSince(&SyncClock::empty(), &[], 10_000).unwrap();
+            .operationsSince(&SyncClock::empty(), &[], 10_000).await.unwrap();
         let operation = operations.iter().filter(|operation| operation.entityId == key
             && operation.domain == "runtime_file" && operation.operation == "upsert")
             .max_by_key(|operation| operation.sequence)
             .expect("canonical Space file must have an explicit synchronization snapshot");
         let reference = RuntimeFileSyncStore::requiredBlob(operation).unwrap().unwrap();
         RuntimeFileSyncStore::new(self.storage.clone(), RUNTIME_SYNC_DIR_PATH)
-            .readBlobChunk(&reference.contentHash, 0, reference.size).unwrap()
+            .readBlobChunk(&reference.contentHash, 0, reference.size).await.unwrap()
     }
 }
 
@@ -465,7 +466,7 @@ impl InstallationSnapshot {
     async fn capture(fixture: &LocalUpdateFixture) -> Self {
         let saved = fixture.probe(json!({"write": true, "value": "saved preference"})).await;
         assert_eq!(saved["preference"], "saved preference");
-        let record = fixture.record();
+        let record = fixture.record().await;
         let config = ExtensionStore::configPathForScope(TEST_ID, &record.scope).unwrap();
         let namespace = operit_util::OperitPaths::pluginConfigDirName("kept.child").unwrap();
         let paths = [
@@ -485,8 +486,8 @@ impl InstallationSnapshot {
         let environment = format!("{config}/environment.json");
         sentinels.push((environment.clone(), fixture.storage.readBytes(&environment).unwrap()));
         Self {
-            record, descriptor: fixture.storage.readBytes(&fixture.descriptorKey()).unwrap(),
-            archive: fixture.storage.readBytes(&fixture.archiveKey()).unwrap(), sentinels,
+            record, descriptor: fixture.storage.readBytes(&fixture.descriptorKey().await).unwrap(),
+            archive: fixture.storage.readBytes(&fixture.archiveKey().await).unwrap(), sentinels,
         }
     }
 
@@ -497,11 +498,11 @@ impl InstallationSnapshot {
     }
 
     async fn assertRollback(&self, fixture: &LocalUpdateFixture) {
-        assert_eq!(fixture.record(), self.record);
-        assert_eq!(fixture.storage.readBytes(&fixture.descriptorKey()).unwrap(), self.descriptor);
-        assert_eq!(fixture.storage.readBytes(&fixture.archiveKey()).unwrap(), self.archive);
+        assert_eq!(fixture.record().await, self.record);
+        assert_eq!(fixture.storage.readBytes(&fixture.descriptorKey().await).unwrap(), self.descriptor);
+        assert_eq!(fixture.storage.readBytes(&fixture.archiveKey().await).unwrap(), self.archive);
         self.assertData(fixture);
-        assert!(fixture.temporaryFiles().is_empty());
+        assert!(fixture.temporaryFiles().await.is_empty());
         let read = fixture.probe(json!({})).await;
         assert_eq!(read["preference"], "saved preference");
         assert_eq!(read["codeVersion"], "v1");
@@ -570,19 +571,19 @@ async fn owner_check_skips_extension_scan_until_an_a2a_package_is_published() {
     fixture.install("device").await;
     let manager = fixture.manager.load();
     let repository = A2ARepository::new(manager.context.as_ref().clone()).unwrap();
-    repository.save("test-agent", A2AConfig { url: "https://example.invalid/".into(), ..Default::default() }).unwrap();
+    repository.save("test-agent", A2AConfig { url: "https://example.invalid/".into(), ..Default::default() }).await.unwrap();
     let listings = &fixture.storage.extensionRecordListings;
     let before = listings.load(Ordering::Relaxed);
     manager.requireEnabledToolPkgContainer(TEST_ID).unwrap();
     assert_eq!(listings.load(Ordering::Relaxed), before);
-    assert!(!manager.isPackageEnabled("a2a.test-agent"));
+    assert!(!manager.isPackageEnabled("a2a.test-agent").await);
 
     drop(manager);
-    RuntimePackageManager::edit(&fixture.manager, |manager| manager.reloadA2APackages()).await;
+    fixture.manager.load_full().reloadA2APackages().await;
     let manager = fixture.manager.load();
-    assert!(manager.isPackageEnabled("a2a.test-agent"));
-    repository.set_enabled("test-agent", false).unwrap();
-    assert!(!manager.isPackageEnabled("a2a.test-agent"));
+    assert!(manager.isPackageEnabled("a2a.test-agent").await);
+    repository.set_enabled("test-agent", false).await.unwrap();
+    assert!(!manager.isPackageEnabled("a2a.test-agent").await);
     manager.requireEnabledToolPkgContainer(TEST_ID).unwrap();
 }
 
@@ -595,7 +596,7 @@ async fn local_same_id_update_preserves_configuration_and_scope() {
         let snapshot = InstallationSnapshot::capture(&fixture).await;
         let replacement = nextArchive(None);
         let result = fixture.import("different-filename.toolpkg", &replacement).await.unwrap();
-        let record = fixture.record();
+        let record = fixture.record().await;
         assert_eq!(result.packageName, TEST_ID);
         assert_eq!(record.sourceName, snapshot.record.sourceName);
         assert_eq!(record.scope, scope);
@@ -603,16 +604,16 @@ async fn local_same_id_update_preserves_configuration_and_scope() {
             assert_eq!(record.settings[key], snapshot.record.settings[key]);
         }
         snapshot.assertData(&fixture);
-        assert!(fixture.temporaryFiles().is_empty());
+        assert!(fixture.temporaryFiles().await.is_empty());
         let read = fixture.probe(json!({})).await;
         assert_eq!(read["preference"], "saved preference");
         assert_eq!(read["codeVersion"], "v2");
         let manager = fixture.manager.load();
-        assert!(manager.isPackageEnabled("kept.child"));
-        assert!(!manager.isPackageEnabled("new.child"));
+        assert!(manager.isPackageEnabled("kept.child").await);
+        assert!(!manager.isPackageEnabled("new.child").await);
         assert_eq!(manager.getToolPkgContainerRuntime(TEST_ID).unwrap().version, "2.0.0");
         drop(manager);
-        if scope == "space" { assert_eq!(fixture.latestFileBytes(&fixture.archiveKey()), replacement); }
+        if scope == "space" { assert_eq!(fixture.latestFileBytes(&fixture.archiveKey().await).await, replacement); }
     }
 }
 
@@ -626,30 +627,34 @@ impl ToolRuntimeSupport for TestPackageRuntimeSupport {
     fn coreNodeRouteState(&self) -> Result<RuntimeCoreNodeRouteState, String> { panic!("Unexpected runtime service: coreNodeRouteState") }
     fn bindCoreRouteChangeHandler(&self, handler: CoreRouteChangeHandler) -> Result<(), String> { panic!("Unexpected runtime service: bindCoreRouteChangeHandler") }
     fn requestCoreRouteChange<'a>(&'a self, chatId: String, targetNodeId: String, resumeContext: CoreRouteResumeContext) -> ToolRuntimeSupportFuture<'a, Result<(), String>> { panic!("Unexpected runtime service: requestCoreRouteChange") }
-    fn listModelSummaries(&self) -> Result<Vec<operit_plugin_sdk::js_sdk::models::ModelsSummary>, String> { panic!("Unexpected runtime service: listModelSummaries") }
+    fn listModelSummaries(
+        &self,
+    ) -> futures_util::future::BoxFuture<'_, Result<Vec<operit_plugin_sdk::js_sdk::models::ModelsSummary>, String>> { panic!("Unexpected runtime service: listModelSummaries") }
     fn speakSpeech(&self, _request: operit_plugin_sdk::js_sdk::tts::TtsSpeakRequest, _owner: Option<String>) -> futures_util::future::BoxFuture<'_, Result<operit_plugin_sdk::js_sdk::results::TtsSpeakResultData, String>> { panic!("Unexpected runtime service: speakSpeech") }
-    fn listTtsConfigs(&self) -> Result<Vec<operit_plugin_sdk::js_sdk::tts::TtsConfig>, String> { panic!("Unexpected runtime service: listTtsConfigs") }
-    fn listThemeConfigs(&self) -> Result<Vec<operit_plugin_sdk::js_sdk::theme::ThemeConfig>, String> { panic!("Unexpected runtime service: listThemeConfigs") }
-    fn applyThemeConfig(&self, id: String) -> Result<operit_plugin_sdk::js_sdk::theme::ThemeConfig, String> { panic!("Unexpected runtime service: applyThemeConfig") }
+    fn listTtsConfigs(
+        &self,
+    ) -> futures_util::future::BoxFuture<'_, Result<Vec<operit_plugin_sdk::js_sdk::tts::TtsConfig>, String>> { panic!("Unexpected runtime service: listTtsConfigs") }
+    fn listThemeConfigs(&self) -> futures_util::future::BoxFuture<'_, Result<Vec<operit_plugin_sdk::js_sdk::theme::ThemeConfig>, String>> { panic!("Unexpected runtime service: listThemeConfigs") }
+    fn applyThemeConfig(&self, id: String) -> futures_util::future::BoxFuture<'_, Result<operit_plugin_sdk::js_sdk::theme::ThemeConfig, String>> { panic!("Unexpected runtime service: applyThemeConfig") }
     fn getCurrentTtsConfigId(&self) -> Result<String, String> { panic!("Unexpected runtime service: getCurrentTtsConfigId") }
-    fn setCurrentTtsConfigId(&self, id: String) -> Result<String, String> { panic!("Unexpected runtime service: setCurrentTtsConfigId") }
+    fn setCurrentTtsConfigId(&self, id: String) -> futures_util::future::BoxFuture<'_, Result<String, String>> { panic!("Unexpected runtime service: setCurrentTtsConfigId") }
     fn readToolSourceCatalog<'a>(&'a self)
         -> Pin<Box<dyn Future<Output = Result<operit_plugin_sdk::js_sdk::catalog::CatalogToolSources, String>> + Send + 'a>> {
         panic!("Unexpected runtime service: readToolSourceCatalog")
     }
-    fn readEnvironmentVariable(&self, packageName: &str, key: &str) -> Result<Option<String>, String> { panic!("Unexpected runtime service: readEnvironmentVariable") }
-    fn writeEnvironmentVariable(&self, packageName: &str, key: &str, value: &str) -> Result<(), String> { panic!("Unexpected runtime service: writeEnvironmentVariable") }
-    fn removeEnvironmentVariable(&self, packageName: &str, key: &str) -> Result<(), String> { panic!("Unexpected runtime service: removeEnvironmentVariable") }
+    fn readEnvironmentVariable<'a>(&'a self, packageName: &'a str, key: &'a str) -> futures_util::future::BoxFuture<'a, Result<Option<String>, String>> { panic!("Unexpected runtime service: readEnvironmentVariable") }
+    fn writeEnvironmentVariable<'a>(&'a self, packageName: &'a str, key: &'a str, value: &'a str) -> futures_util::future::BoxFuture<'a, Result<(), String>> { panic!("Unexpected runtime service: writeEnvironmentVariable") }
+    fn removeEnvironmentVariable<'a>(&'a self, packageName: &'a str, key: &'a str) -> futures_util::future::BoxFuture<'a, Result<(), String>> { panic!("Unexpected runtime service: removeEnvironmentVariable") }
     fn buildBuiltinAndInternalCategories(&self, useEnglish: bool, hostEnvironment: &HostEnvironmentDescriptor) -> Vec<SystemToolPromptCategory> { Vec::new() }
     fn builtinPluginAssets(&self) -> &'static [RuntimePluginAsset] { self.builtin }
     fn bundledExternalPluginAssets(&self) -> &'static [RuntimePluginAsset] { self.bundled }
     fn builtinSkillNames(&self) -> &'static [&'static str] { &[] }
     fn bundledExternalSkillAssets(&self) -> &'static [RuntimeBundledExternalSkillAsset] { &[] }
-    fn isSkillVisibleToAi(&self, skillName: &str) -> bool { panic!("Unexpected runtime service: isSkillVisibleToAi") }
-    fn setSkillVisibleToAi(&self, skillName: &str, visible: bool) -> Result<(), String> { panic!("Unexpected runtime service: setSkillVisibleToAi") }
+    fn isSkillVisibleToAi<'a>(&'a self, skillName: &'a str) -> futures_util::future::BoxFuture<'a, bool> { panic!("Unexpected runtime service: isSkillVisibleToAi") }
+    fn setSkillVisibleToAi<'a>(&'a self, skillName: &'a str, visible: bool) -> futures_util::future::BoxFuture<'a, Result<(), String>> { panic!("Unexpected runtime service: setSkillVisibleToAi") }
     fn generateMcpPluginDescription<'a>(&'a self, pluginName: &'a str, toolDescriptions: &'a [String]) -> ToolRuntimeSupportFuture<'a, Result<String, String>> { panic!("Unexpected runtime service: generateMcpPluginDescription") }
-    fn startChatServices(&self) -> Result<(), String> { panic!("Unexpected runtime service: startChatServices") }
-    fn stopChatServices(&self) -> Result<(), String> { panic!("Unexpected runtime service: stopChatServices") }
+    fn startChatServices(&self) -> futures_util::future::BoxFuture<'_, Result<(), String>> { panic!("Unexpected runtime service: startChatServices") }
+    fn stopChatServices(&self) -> futures_util::future::BoxFuture<'_, Result<(), String>> { panic!("Unexpected runtime service: stopChatServices") }
     fn chatAgentStatus(&self, chatId: &str) -> Result<operit_plugin_sdk::js_sdk::results::AgentStatusResultData, String> { panic!("Unexpected runtime service: chatAgentStatus") }
     fn switchMainChat<'a>(&'a self, chatId: &'a str) -> ToolRuntimeSupportFuture<'a, Result<(), String>> { panic!("Unexpected runtime service: switchMainChat") }
     fn createChatRuntime<'a>(&'a self, setAsCurrentChat: bool, sourceChatId: Option<String>, parentChatId: Option<String>, input: Option<serde_json::Value>) -> ToolRuntimeSupportFuture<'a, Result<String, String>> { panic!("Unexpected runtime service: createChatRuntime") }
@@ -663,10 +668,25 @@ impl ToolRuntimeSupport for TestPackageRuntimeSupport {
     fn cancelScheduledChatMessage<'a>(&'a self, owner: &'a str, id: String)
         -> futures_util::future::BoxFuture<'a, Result<operit_plugin_sdk::js_sdk::results::ChatCancelScheduledMessageResultData, String>> { panic!("Unexpected prepared chat runtime access") }
 
-    fn readChatExtension(&self, owner: &str, target: &operit_plugin_sdk::js_sdk::chat::ChatExtensionTarget) -> Result<Option<operit_plugin_sdk::js_sdk::core::JsonObject>, String> { panic!("Unexpected runtime service: readChatExtension") }
-    fn writeChatExtension(&self, owner: &str, target: &operit_plugin_sdk::js_sdk::chat::ChatExtensionTarget, value: operit_plugin_sdk::js_sdk::core::JsonObject) -> Result<operit_plugin_sdk::js_sdk::core::JsonObject, String> { panic!("Unexpected runtime service: writeChatExtension") }
-    fn deleteChatExtension(&self, owner: &str, target: &operit_plugin_sdk::js_sdk::chat::ChatExtensionTarget) -> Result<bool, String> { panic!("Unexpected runtime service: deleteChatExtension") }
-    fn openPluginChatMessage(&self, owner: &str, request: operit_plugin_sdk::js_sdk::chat::ChatSendRequest, observeParts: bool) -> Result<operit_plugin_sdk::js_sdk::JsAsyncIterable<operit_plugin_sdk::js_sdk::chat::ChatSendEvent>, String> { panic!("Unexpected runtime service: openPluginChatMessage") }
+    fn readChatExtension<'a>(
+        &'a self,
+        owner: &'a str,
+        target: &'a operit_plugin_sdk::js_sdk::chat::ChatExtensionTarget,
+    ) -> futures_util::future::BoxFuture<'a, Result<Option<operit_plugin_sdk::js_sdk::core::JsonObject>, String>> { panic!("Unexpected runtime service: readChatExtension") }
+    fn writeChatExtension<'a>(
+        &'a self,
+        owner: &'a str,
+        target: &'a operit_plugin_sdk::js_sdk::chat::ChatExtensionTarget,
+        value: operit_plugin_sdk::js_sdk::core::JsonObject,
+    ) -> futures_util::future::BoxFuture<'a, Result<operit_plugin_sdk::js_sdk::core::JsonObject, String>> { panic!("Unexpected runtime service: writeChatExtension") }
+    fn deleteChatExtension<'a>(
+        &'a self,
+        owner: &'a str,
+        target: &'a operit_plugin_sdk::js_sdk::chat::ChatExtensionTarget,
+    ) -> futures_util::future::BoxFuture<'a, Result<bool, String>> { panic!("Unexpected runtime service: deleteChatExtension") }
+    fn openPluginChatMessage<'a>(
+        &'a self, owner: &'a str, request: operit_plugin_sdk::js_sdk::chat::ChatSendRequest, observeParts: bool,
+    ) -> futures_util::future::BoxFuture<'a, Result<operit_plugin_sdk::js_sdk::JsAsyncIterable<operit_plugin_sdk::js_sdk::chat::ChatSendEvent>, String>> { panic!("Unexpected runtime service: openPluginChatMessage") }
     fn requestPluginChatCancellation(&self, owner: &str, chatId: &str) -> Result<operit_plugin_sdk::js_sdk::chat::ChatCancelResult, String> { panic!("Unexpected runtime service: requestPluginChatCancellation") }
     fn sendChatMessage<'a>(&'a self, request: RuntimeChatSendRequest) -> ToolRuntimeSupportFuture<'a, Result<operit_plugin_sdk::js_sdk::results::MessageSendResultData, String>> { panic!("Unexpected runtime service: sendChatMessage") }
     fn callChatModel<'a>(&'a self, request: RuntimeChatCallRequest) -> ToolRuntimeSupportFuture<'a, Result<String, String>> { panic!("Unexpected runtime service: callChatModel") }
@@ -779,10 +799,10 @@ async fn transaction_file_failures_restore_the_old_installation() {
         fixture.install("device").await;
         let snapshot = InstallationSnapshot::capture(&fixture).await;
         let (oldEngine, oldLease) = fixture.manager.load().toolPkgManager()
-            .leaseToolPkgMainExecutionEngine(TEST_ID).unwrap();
-        let suffix = fixture.nativeSuffix();
+            .leaseToolPkgMainExecutionEngine(TEST_ID).await.unwrap();
+        let suffix = fixture.nativeSuffix().await;
         if phase == "publication" {
-            fixture.failNextPublication();
+            fixture.failNextPublication().await;
         } else {
             let fault = match phase {
                 "staging" => Fault::new("write", ".staging", false),
@@ -831,7 +851,7 @@ async fn registration_and_publication_failures_restore_old_code() {
         fixture.install("device").await;
         let snapshot = InstallationSnapshot::capture(&fixture).await;
         if phase == "registration" { fixture.provider.failRegistration(1); }
-        else { fixture.failNextPublication(); }
+        else { fixture.failNextPublication().await; }
         assert!(fixture.import("replacement.toolpkg", &nextArchive(None)).await.is_err(), "{phase}");
         if phase == "registration" {
             assert_eq!(fixture.provider.failAt.load(Ordering::SeqCst), 0, "fault was not exercised");
@@ -877,7 +897,7 @@ async fn registration_load_issues_are_logged_without_relogging_ui_reads() {
             ToolPkg.registerUiRoute({id: 'studio', screen: studio});
         };
     "#.into();
-    fixture.storage.writeBytes(&fixture.archiveKey(), &archiveEntries(entries)).unwrap();
+    fixture.storage.writeBytes(&fixture.archiveKey().await, &archiveEntries(entries)).unwrap();
     RuntimePackageManager::reloadRegistry(Arc::clone(&fixture.manager)).await.unwrap();
     let manager = fixture.manager.load();
     let issue = manager.getToolPkgLoadIssues().into_iter()
@@ -915,14 +935,14 @@ async fn partial_descriptor_write_is_restored_from_original_bytes() {
             let fixture = LocalUpdateFixture::new().await;
             fixture.install(scope).await;
             let snapshot = InstallationSnapshot::capture(&fixture).await;
-            let mut fault = Fault::new("store_write", fixture.descriptorKey(), true);
+            let mut fault = Fault::new("store_write", fixture.descriptorKey().await, true);
             fault.partial = partial;
             fixture.storage.faults.arm(fault);
             assert!(fixture.import("replacement.toolpkg", &nextArchive(None)).await.is_err());
             snapshot.assertRollback(&fixture).await;
             if scope == "space" {
-                assert_eq!(fixture.latestFileBytes(&fixture.archiveKey()), snapshot.archive);
-                assert_eq!(fixture.latestFileBytes(&fixture.descriptorKey()), snapshot.descriptor);
+                assert_eq!(fixture.latestFileBytes(&fixture.archiveKey().await).await, snapshot.archive);
+                assert_eq!(fixture.latestFileBytes(&fixture.descriptorKey().await).await, snapshot.descriptor);
             }
         }
     }
@@ -935,11 +955,11 @@ async fn space_archive_write_failure_restores_and_publishes_previous_bytes() {
         let fixture = LocalUpdateFixture::new().await;
         fixture.install("space").await;
         let snapshot = InstallationSnapshot::capture(&fixture).await;
-        fixture.storage.faults.arm(Fault::new("store_write", fixture.archiveKey(), after));
+        fixture.storage.faults.arm(Fault::new("store_write", fixture.archiveKey().await, after));
         assert!(fixture.import("replacement.toolpkg", &nextArchive(None)).await.is_err());
         snapshot.assertRollback(&fixture).await;
-        assert_eq!(fixture.latestFileBytes(&fixture.archiveKey()), snapshot.archive);
-        assert_eq!(fixture.latestFileBytes(&fixture.descriptorKey()), snapshot.descriptor);
+        assert_eq!(fixture.latestFileBytes(&fixture.archiveKey().await).await, snapshot.archive);
+        assert_eq!(fixture.latestFileBytes(&fixture.descriptorKey().await).await, snapshot.descriptor);
     }
 }
 
@@ -967,17 +987,17 @@ async fn disabled_parent_and_restarts_do_not_enable_new_children() {
     let fixture = LocalUpdateFixture::new().await;
     fixture.install("device").await;
     let snapshot = InstallationSnapshot::capture(&fixture).await;
-    RuntimePackageManager::edit(&fixture.manager, |manager| manager.disablePackage(TEST_ID)).await;
+    fixture.manager.load_full().disablePackage(TEST_ID).await;
     fixture.import("replacement.toolpkg", &nextArchive(None)).await.unwrap();
     {
         let manager = fixture.manager.load();
-        assert!(!manager.isPackageEnabled(TEST_ID));
-        assert!(!manager.isPackageEnabled("new.child"));
+        assert!(!manager.isPackageEnabled(TEST_ID).await);
+        assert!(!manager.isPackageEnabled("new.child").await);
     }
     let enable = RuntimePackageManager::edit(&fixture.manager, |manager| manager.enablePackage(TEST_ID)).await;
     enable.await;
-    assert!(fixture.manager.load().isPackageEnabled("kept.child"));
-    assert!(!fixture.manager.load().isPackageEnabled("new.child"));
+    assert!(fixture.manager.load().isPackageEnabled("kept.child").await);
+    assert!(!fixture.manager.load().isPackageEnabled("new.child").await);
     {
         let context = fixture.handler.getContext();
         let restarted = AIToolHandler::new(context, fixture.handler.runtimeDependencies());
@@ -985,8 +1005,8 @@ async fn disabled_parent_and_restarts_do_not_enable_new_children() {
         assert!(shared.load().claimInitialPackageRegistryLoad().unwrap());
         RuntimePackageManager::reloadRegistry(Arc::clone(&shared)).await.unwrap();
         let manager = shared.load();
-        assert!(manager.isPackageEnabled(TEST_ID));
-        assert!(!manager.isPackageEnabled("new.child"));
+        assert!(manager.isPackageEnabled(TEST_ID).await);
+        assert!(!manager.isPackageEnabled("new.child").await);
         let shutdown = manager.executionEngineShutdown();
         drop(manager);
         shutdown();
@@ -1019,13 +1039,13 @@ async fn failed_restoration_reports_both_errors_and_keeps_recovery_backups() {
     let fixture = LocalUpdateFixture::new().await;
     fixture.install("device").await;
     let snapshot = InstallationSnapshot::capture(&fixture).await;
-    fixture.filesystem.faults.arm(Fault::new("move", fixture.nativeSuffix(), true));
-    fixture.filesystem.faults.arm(Fault::new("write", fixture.nativeSuffix(), false));
+    fixture.filesystem.faults.arm(Fault::new("move", fixture.nativeSuffix().await, true));
+    fixture.filesystem.faults.arm(Fault::new("write", fixture.nativeSuffix().await, false));
     let error = fixture.import("replacement.toolpkg", &nextArchive(None)).await.unwrap_err();
     assert!(error.contains("injected move failure"), "{error}");
     assert!(error.contains("injected write failure"), "{error}");
     assert!(error.contains("rollback failed"), "{error}");
-    let backups = fixture.temporaryFiles();
+    let backups = fixture.temporaryFiles().await;
     assert!(backups.iter().any(|path| path.ends_with(".backup")));
     assert!(backups.iter().any(|path| path.ends_with(".record-backup")));
     assert!(!backups.iter().any(|path| path.ends_with(".staging")));
@@ -1043,21 +1063,21 @@ async fn builtin_and_customized_owners_keep_their_existing_import_flow() {
     let _serial = serialTest().await;
     let bytes = packageArchive(TEST_ID, Some("device"), "1.0.0", "v1", &[]);
     let fixture = LocalUpdateFixture::withAssets(bundledAsset("builtin-fixture.toolpkg", bytes), &[]).await;
-    let before = fixture.record();
+    let before = fixture.record().await;
     assert_eq!(before.settings["builtin"], true);
     let preview = RuntimePackageManager::readToolPkgImportManifest(&nextArchive(None)).unwrap();
-    assert!(fixture.manager.load().localToolPkgUpdateTarget(&preview).unwrap().is_none());
-    assert_eq!(fixture.record(), before, "the ordinary replacement gate must not customize a builtin");
+    assert!(fixture.manager.load().localToolPkgUpdateTarget(&preview).await.unwrap().is_none());
+    assert_eq!(fixture.record().await, before, "the ordinary replacement gate must not customize a builtin");
     drop(fixture);
 
     let fixture = LocalUpdateFixture::new().await;
     fixture.install("device").await;
-    let mut settings = fixture.record().settings;
+    let mut settings = fixture.record().await.settings;
     settings["customized"] = json!(true);
-    ExtensionStore::new(fixture.storage.clone()).setSettings("package", TEST_ID, settings).unwrap();
-    let before = fixture.record();
-    assert!(fixture.manager.load().localToolPkgUpdateTarget(&preview).unwrap().is_none());
-    assert_eq!(fixture.record(), before);
+    ExtensionStore::new(fixture.storage.clone()).setSettings("package", TEST_ID, settings).await.unwrap();
+    let before = fixture.record().await;
+    assert!(fixture.manager.load().localToolPkgUpdateTarget(&preview).await.unwrap().is_none());
+    assert_eq!(fixture.record().await, before);
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -1065,7 +1085,7 @@ async fn bundled_source_cannot_be_replaced_by_local_import() {
     let _serial = serialTest().await;
     let bytes = packageArchive(TEST_ID, Some("device"), "1.0.0", "v1", &[("kept.child", true)]);
     let fixture = LocalUpdateFixture::withAssets(&[], bundledAsset("bundled-fixture.toolpkg", bytes)).await;
-    let imported = RuntimePackageManager::edit(&fixture.manager, |manager| manager.importBundledExternalToolPkgContainer(TEST_ID)).await;
+    let imported = fixture.manager.load_full().importBundledExternalToolPkgContainer(TEST_ID).await;
     assert!(imported.starts_with("Successfully imported"), "{imported}");
     RuntimePackageManager::reloadRegistry(Arc::clone(&fixture.manager)).await.unwrap();
     let enable = RuntimePackageManager::edit(&fixture.manager, |manager| manager.enablePackage(TEST_ID)).await;
@@ -1101,7 +1121,7 @@ async fn market_and_mismatched_runtime_owners_are_rejected_without_staging() {
         assert!(fixture.import("replacement.toolpkg", &nextArchive(None)).await.is_err(), "{mismatch}");
         assert_eq!(fixture.provider.registrations.load(Ordering::SeqCst), 0);
         assert!(fixture.filesystem.faults.mutations.lock().unwrap().is_empty());
-        assert_eq!(fixture.record(), snapshot.record);
+        assert_eq!(fixture.record().await, snapshot.record);
         snapshot.assertData(&fixture);
         RuntimePackageManager::edit(&fixture.manager, |manager| manager.toolPkgManagerMut().replaceRuntimeMaps(original, children)).await;
     }
@@ -1112,16 +1132,16 @@ async fn legacy_external_market_seal_cannot_use_ordinary_replacement() {
     let _serial = serialTest().await;
     let fixture = LocalUpdateFixture::new().await;
     fixture.install("device").await;
-    let before = fixture.record();
-    let archive = fixture.storage.readBytes(&fixture.archiveKey()).unwrap();
+    let before = fixture.record().await;
+    let archive = fixture.storage.readBytes(&fixture.archiveKey().await).unwrap();
     let identity = decodeMarketToolPkgInstallationId(before.settings["installationId"].as_str().unwrap()).unwrap();
     let sealed = ToolPkgProtection::attachMarketInstallSeal(&archive, &identity).unwrap();
-    fixture.storage.writeBytes(&fixture.archiveKey(), &sealed).unwrap();
+    fixture.storage.writeBytes(&fixture.archiveKey().await, &sealed).unwrap();
     fixture.provider.failRegistration(0);
     assert!(fixture.import("replacement.toolpkg", &nextArchive(None)).await.is_err());
     assert_eq!(fixture.provider.registrations.load(Ordering::SeqCst), 0);
-    assert_eq!(fixture.storage.readBytes(&fixture.archiveKey()).unwrap(), sealed);
-    assert_eq!(fixture.record(), before);
+    assert_eq!(fixture.storage.readBytes(&fixture.archiveKey().await).unwrap(), sealed);
+    assert_eq!(fixture.record().await, before);
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -1131,7 +1151,7 @@ async fn missing_archive_and_directory_sources_cannot_be_updated() {
         let fixture = LocalUpdateFixture::new().await;
         fixture.install("device").await;
         let snapshot = InstallationSnapshot::capture(&fixture).await;
-        let key = fixture.archiveKey();
+        let key = fixture.archiveKey().await;
         fixture.storage.delete(&key, false).unwrap();
         if directory {
             let native = fixture.storage.inner.runtimeRootDir().unwrap()
@@ -1141,9 +1161,9 @@ async fn missing_archive_and_directory_sources_cannot_be_updated() {
         fixture.provider.failRegistration(0);
         assert!(fixture.import("replacement.toolpkg", &nextArchive(None)).await.is_err());
         assert_eq!(fixture.provider.registrations.load(Ordering::SeqCst), 0);
-        assert_eq!(fixture.record(), snapshot.record);
+        assert_eq!(fixture.record().await, snapshot.record);
         snapshot.assertData(&fixture);
-        assert!(fixture.temporaryFiles().is_empty());
+        assert!(fixture.temporaryFiles().await.is_empty());
     }
 }
 
@@ -1153,12 +1173,12 @@ async fn standalone_owner_cannot_be_replaced_by_a_toolpkg() {
     let fixture = LocalUpdateFixture::new().await;
     let script = format!("/* METADATA {{\"name\":\"{TEST_ID}\",\"tools\":[]}} */");
     fixture.import("standalone.js", script.as_bytes()).await.unwrap();
-    let before = fixture.record();
-    let key = fixture.archiveKey();
+    let before = fixture.record().await;
+    let key = fixture.archiveKey().await;
     fixture.provider.failRegistration(0);
     assert!(fixture.import("replacement.toolpkg", &nextArchive(None)).await.is_err());
     assert_eq!(fixture.provider.registrations.load(Ordering::SeqCst), 0);
-    assert_eq!(fixture.record(), before);
+    assert_eq!(fixture.record().await, before);
     assert_eq!(fixture.storage.readBytes(&key).unwrap(), script.as_bytes());
 }
 
@@ -1168,8 +1188,8 @@ async fn duplicated_scope_records_are_not_merged_or_overwritten() {
     let fixture = LocalUpdateFixture::new().await;
     fixture.install("device").await;
     let snapshot = InstallationSnapshot::capture(&fixture).await;
-    let originalKey = fixture.descriptorKey();
-    let originalArchiveKey = fixture.archiveKey();
+    let originalKey = fixture.descriptorKey().await;
+    let originalArchiveKey = fixture.archiveKey().await;
     let mut duplicate = snapshot.record.clone();
     duplicate.scope = "space".into();
     duplicate.sourceName = "shadow.toolpkg".into();
@@ -1237,7 +1257,7 @@ async fn toolpkg_cache_restart_reclaims_only_abandoned_revisions() {
     assert!(shared.load().claimInitialPackageRegistryLoad().unwrap());
     RuntimePackageManager::reloadRegistry(shared.clone()).await.unwrap();
     shared.load().packageRegistryReadiness().require_ready().unwrap();
-    assert!(shared.load().isPackageEnabled(TEST_ID));
+    assert!(shared.load().isPackageEnabled(TEST_ID).await);
     assert!(fs.fileExists(&vfsPathString(&orphan)).unwrap().exists);
     fixture.scheduler.runNotificationsInReverse();
     assert_eq!(fs.listFiles(&vfsPathString(root)).unwrap().len(), preserved.len() + 1);
@@ -1256,14 +1276,16 @@ async fn same_version_size_and_mtime_update_refreshes_resources_and_syncs_bytes(
         let snapshot = InstallationSnapshot::capture(&fixture).await;
         let bytes = packageArchive(TEST_ID, Some(scope), "1.0.0", "v2", &[("kept.child", true)]);
         assert_eq!(bytes.len(), snapshot.archive.len());
-        let record = fixture.record();
-        let archivePath = RuntimeStorePaths::default().runtime_storage_path(&fixture.archiveKey());
+        let record = fixture.record().await;
+        let archivePath = RuntimeStorePaths::default().runtime_storage_path(&fixture.archiveKey().await);
         let info = fixture.manager.load().filesystem.fileInfo(&vfsPathString(&archivePath)).unwrap();
-        *fixture.filesystem.frozen.lock().unwrap() = Some((fixture.nativeSuffix(), info.size, info.lastModified));
-        let stamp = fixture.storage.inner.modifiedAt(&fixture.archiveKey()).unwrap();
-        fixture.storage.frozen.lock().unwrap().insert(fixture.archiveKey(), stamp);
+        let suffix = fixture.nativeSuffix().await;
+        *fixture.filesystem.frozen.lock().unwrap() = Some((suffix, info.size, info.lastModified));
+        let stamp = fixture.storage.inner.modifiedAt(&fixture.archiveKey().await).unwrap();
+        let archiveKey = fixture.archiveKey().await;
+        fixture.storage.frozen.lock().unwrap().insert(archiveKey, stamp);
         let (oldEngine, lease) = fixture.manager.load().toolPkgManager()
-            .leaseToolPkgMainExecutionEngine(TEST_ID).unwrap();
+            .leaseToolPkgMainExecutionEngine(TEST_ID).await.unwrap();
         fixture.import("same-version.toolpkg", &bytes).await.unwrap();
         let read = fixture.probe(json!({})).await;
         assert_eq!(read["preference"], "saved preference");
@@ -1272,10 +1294,10 @@ async fn same_version_size_and_mtime_update_refreshes_resources_and_syncs_bytes(
             .findToolPkgExecutionEngine(&format!("toolpkg_main:{TEST_ID}"), TEST_ID).unwrap();
         assert!(!Arc::ptr_eq(&oldEngine, &current));
         drop(lease);
-        assert_eq!(fixture.record().sourceName, record.sourceName);
+        assert_eq!(fixture.record().await.sourceName, record.sourceName);
         snapshot.assertData(&fixture);
-        assert!(fixture.temporaryFiles().is_empty());
-        if scope == "space" { assert_eq!(fixture.latestFileBytes(&fixture.archiveKey()), bytes); }
+        assert!(fixture.temporaryFiles().await.is_empty());
+        if scope == "space" { assert_eq!(fixture.latestFileBytes(&fixture.archiveKey().await).await, bytes); }
     }
 }
 
@@ -1294,7 +1316,7 @@ async fn rollback_does_not_deliver_uncommitted_new_runtime_notifications() {
         }
     }));
     observed.lock().unwrap().clear();
-    fixture.failNextPublication();
+    fixture.failNextPublication().await;
     let error = fixture.import("replacement.toolpkg", &nextArchive(None)).await.unwrap_err();
     assert!(error.contains("injected post-publication validation failure"), "{error}");
     assert!(fixture.filesystem.failAfterPublication.lock().unwrap().is_none(), "validation fault did not run");
@@ -1309,21 +1331,21 @@ async fn removed_children_drop_state_but_keep_configuration_namespaces() {
     let _serial = serialTest().await;
     let fixture = LocalUpdateFixture::new().await;
     fixture.install("device").await;
-    let mut settings = fixture.record().settings;
+    let mut settings = fixture.record().await.settings;
     settings["enabledNames"] = json!([TEST_ID, "kept.child", "new.child"]);
     settings["disabledNames"] = json!(["kept.child", "new.child"]);
     settings["subpackageStates"] = json!({"kept.child": true, "new.child": true});
-    ExtensionStore::new(fixture.storage.clone()).setSettings("package", TEST_ID, settings).unwrap();
+    ExtensionStore::new(fixture.storage.clone()).setSettings("package", TEST_ID, settings).await.unwrap();
     RuntimePackageManager::reloadRegistry(Arc::clone(&fixture.manager)).await.unwrap();
     let snapshot = InstallationSnapshot::capture(&fixture).await;
     let bytes = packageArchive(TEST_ID, None, "2.0.0", "v2", &[("new.child", true)]);
     fixture.import("without-old-child.toolpkg", &bytes).await.unwrap();
-    let record = fixture.record();
+    let record = fixture.record().await;
     assert_eq!(record.settings["members"], json!([TEST_ID, "new.child"]));
     assert_eq!(record.settings["enabledNames"], json!([TEST_ID]));
     assert_eq!(record.settings["disabledNames"], json!([]));
     assert_eq!(record.settings["subpackageStates"], json!({"new.child": false}));
-    assert!(!fixture.manager.load().isPackageEnabled("new.child"));
+    assert!(!fixture.manager.load().isPackageEnabled("new.child").await);
     assert!(fixture.manager.load().getToolPkgContainerRuntime(TEST_ID).unwrap()
         .subpackages.iter().all(|child| child.packageName != "kept.child"));
     snapshot.assertData(&fixture);

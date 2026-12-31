@@ -1187,7 +1187,7 @@ mod tests {
     }
 
     /// Creates a local proxy with isolated storage for TUI stream tests.
-    fn test_local_proxy() -> Arc<LocalCoreProxy> {
+    async fn test_local_proxy() -> Arc<LocalCoreProxy> {
         let mut hostManager = HostManager::withFileSystemHost(Arc::new(TestFileSystemHost));
         let sequence = TEST_RUNTIME_ROOT_SEQUENCE.fetch_add(1, Ordering::Relaxed);
         let root = std::env::temp_dir().join(format!(
@@ -1209,7 +1209,7 @@ mod tests {
             Some(Arc::new(NativeHostRuntimeTaskSchedulerHost::new()));
         Arc::new(LocalCoreProxy::new(OperitApplication::newWithContext(
             hostManager,
-        )))
+        ).await))
     }
 
     /// Collects embedded content stream chunks using the same batched drain shape as the TUI loop.
@@ -1278,7 +1278,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn tui_core_opens_embedded_content_stream_from_message_flow() {
         let mut tui = tui_core(
-            CliCoreBackend::Local(SharedLocalCore(test_local_proxy())),
+            CliCoreBackend::Local(SharedLocalCore(test_local_proxy().await)),
             None,
         );
         let target_route = LocalCoreProxy::generatedTargetForSchema("chatRuntimeHolderMain")

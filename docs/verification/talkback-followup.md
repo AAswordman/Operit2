@@ -221,3 +221,26 @@ fvm flutter test --no-pub test/usage_statistics_detail_screen_test.dart \
 - `node plugins/packages/buildin/character_cards/node_modules/typescript/bin/tsc -p plugins/packages/external/voice_assistant/tsconfig.json` 通过。
 - `node --test --test-timeout=20000 plugins/packages/external/voice_assistant/tests/assistant.test.mjs`：7 项通过，0 项失败。包含四语光球阶段名称、麦克风电平不改变名称及单一展开手势的节点属性断言。
 - 本轮未做插件完整同步、Flutter 测试、APK 构建或 TalkBack 真机验收；Node 测试不代表设备端播报或渲染验证。
+
+
+## 2027-01-01 同步 main 至 RC6 build 85：保留用量报告语义分组（PR #753）
+
+本轮基于原 PR HEAD `8de85dbde569f61260b1265bdb0596f72252ed20`，合入上游 `7403290a5a08f525ed480082279dc3de59e06725`。唯一文本冲突为 `UsageStatisticsDetailScreen.dart`：上游将配额中心改为 `FutureBuilder<_QuotaData>` 按需加载，原 PR 在同一位置增加了报表语义边界。
+
+合并后完整保留上游报表的数据查询、配额异步加载、加载提示、图表、动画、布局和手势；报表主体仍由无 label/action 的 `Semantics(container: true, explicitChildNodes: true)` 分组，KPI 仍各自有独立语义边界。没有用旧配额调用覆盖上游实现，也没有把热力图逐数据点可访问性记为已解决。
+
+本次检查直接针对该冲突应保留的行为：
+
+- 先核对原 PR 的生产文件：移除既有两处语义包装后，与本次 merge-base 完全一致，确认没有应保留而遗漏的其他 PR 实现。
+- 对当前解决后的生产文件执行相同还原断言：仅移除两处语义包装及其注释/缩进后，与 `7403290a5` 的完整文件逐字节一致；断言通过。同步检查新的 `FutureBuilder` / `_quota ??= _loadQuota()` 以及既有 `keeps report text out of the large list item semantics` 回归用例仍保留。
+- 上述结果证明生产源码在语义包装以外的上游实现不变，不等于 Dart 编译、渲染截图对比或真实读屏命中验证。
+- 本机 `command -v fvm/flutter/dart/cargo` 均未找到可执行文件，因此本轮未执行 Flutter 回归用例、Dart 分析/格式化、插件完整同步、原生构建或 TalkBack/天坦真机验收。既有 Flutter 回归用例由 Git 自动合并保留，未把用例存在记为通过。
+
+在具备仓库固定 SDK 和生成资源的环境，相关最小运行检查为：
+
+```sh
+cd apps/flutter/app
+fvm flutter test --no-pub test/usage_statistics_detail_screen_test.dart
+```
+
+格式检查范围：整个合并的 `git diff --cached --check` 报告 `ChatVoiceInputSession.dart` 八处行末空白；已比对 index 与 `7403290a5` 的 blob SHA 完全相同，属于本轮原样合入的上游内容，未为消除此既有问题顺便修改语音输入实现。本轮手工处理的报表文件及新增验证记录另作定向差异格式检查。

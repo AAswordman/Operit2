@@ -111,19 +111,19 @@ class OperitCoreService : Service() {
             schedule = schedule,
             firedAtMillis = firedAtMillis,
             submitBackground = { fired, atMillis ->
-                runtimeHost.runBackground {
+                runtimeHost.runBackgroundAsync {
                     val outcome = HostEventHandoff.completeDelivery(
                         schedule = fired,
                         firedAtMillis = atMillis,
                         emit = {
-                            val response = JSONObject(OperitRuntimeNative.emitHostRuntimeEventSchedule(
-                                runtimeHost.ensureRuntimeHandle(),
-                                fired.scheduleId,
-                                fired.nextFireAtMillis,
-                                atMillis,
-                            ))
-                            check(response.getBoolean("ok")) {
-                                response.optString("error", "Core rejected Android host event schedule")
+                            runtimeHost.withRuntimeHandle { handle ->
+                                val response = JSONObject(OperitRuntimeNative.emitHostRuntimeEventSchedule(
+                                    handle,
+                                    fired.scheduleId,
+                                    fired.nextFireAtMillis,
+                                    atMillis,
+                                ))
+                                check(response.getBoolean("ok")) { response.getString("error") }
                             }
                         },
                         retain = retain,
@@ -150,16 +150,12 @@ class OperitCoreService : Service() {
 
     /** Starts Runtime initialization once and installs system event receivers. */
     private fun ensureRuntimeStarted() {
-        if (!runtimeHost.isStorageConfigured()) {
-            Log.i(TAG, "Core Runtime startup waiting for Flutter storage roots")
-            return
-        }
         if (!runtimeStartRequested.compareAndSet(false, true)) {
             return
         }
-        runtimeHost.runBackground {
+        runtimeHost.runBackgroundAsync {
             try {
-                runtimeHost.ensureRuntimeHandle()
+                runtimeHost.withRuntimeHandle { Unit }
                 mainHandler.post {
                     if (!destroyed.get()) {
                         AndroidHostEventScheduler.startLocalTimer(applicationContext, deliver = ::deliverScheduledEvent)

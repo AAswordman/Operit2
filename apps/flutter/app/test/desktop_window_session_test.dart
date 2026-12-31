@@ -117,6 +117,35 @@ void main() {
       );
       expect(saved.restore, ['identity-c']);
       expect(saved.owners, isEmpty);
+
+      await windows.claim(() async => config);
+      final withPeer = DesktopWindowSession.fromJson(
+        jsonDecode(await file.readAsString()) as Map<String, dynamic>,
+      );
+      // Keep the peer entry live without starting another Flutter process.
+      withPeer.owners['identity-d'] = pid;
+      await file.writeAsString(jsonEncode(withPeer));
+      var shutdowns = 0;
+      await windows.leave(
+        onLastWindow: () async {
+          shutdowns++;
+        },
+      );
+      expect(shutdowns, 0);
+      final withOnlyPeer = DesktopWindowSession.fromJson(
+        jsonDecode(await file.readAsString()) as Map<String, dynamic>,
+      );
+      expect(withOnlyPeer.owners, {'identity-d': pid});
+
+      withOnlyPeer.release('identity-d');
+      await file.writeAsString(jsonEncode(withOnlyPeer));
+      await windows.claim(() async => config);
+      await windows.leave(
+        onLastWindow: () async {
+          shutdowns++;
+        },
+      );
+      expect(shutdowns, 1);
     },
   );
 }

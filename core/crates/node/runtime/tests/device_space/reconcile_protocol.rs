@@ -8,25 +8,25 @@ use operit_store::SyncOperationStore::{SyncClock, SyncOperation};
 const CAPS_PATH: &str = "runtime/link_access/space_reconcile_caps.preferences.json";
 
 /// Two nodes sharing one Space identity with separate journals and a mesh link.
-fn reconcilablePair(tag: &str) -> ((CoreNodeRouter, RuntimeRemoteLinkService), (CoreNodeRouter, RuntimeRemoteLinkService)) {
-    let (aRouter, aService) = approvalService(&format!("{tag}-a"));
-    let (bRouter, bService) = approvalService(&format!("{tag}-b"));
+async fn reconcilablePair(tag: &str) -> ((CoreNodeRouter, RuntimeRemoteLinkService), (CoreNodeRouter, RuntimeRemoteLinkService)) {
+    let (aRouter, aService) = approvalService(&format!("{tag}-a")).await;
+    let (bRouter, bService) = approvalService(&format!("{tag}-b")).await;
     let profiles: Vec<_> = [&aRouter, &bRouter]
         .iter()
         .flat_map(|router| router.spaceStore.deviceProfilesForCurrentSpace().unwrap())
         .collect();
-    aRouter.networkControlStore.admitMember(bRouter.localNodeId()).unwrap();
-    let mut space = aRouter.spaceStore.initialize().unwrap();
+    aRouter.networkControlStore.admitMember(bRouter.localNodeId()).await.unwrap();
+    let mut space = aRouter.spaceStore.initialize().await.unwrap();
     space.members.push(bRouter.localNodeId());
     space.members.sort();
     space.spaceRevision += 1;
-    aRouter.spaceStore.adopt(space.clone()).unwrap();
-    bRouter.spaceStore.adopt(space).unwrap();
+    aRouter.spaceStore.adopt(space.clone()).await.unwrap();
+    bRouter.spaceStore.adopt(space).await.unwrap();
     for operation in aRouter.networkControlStore.currentSpaceOperations().unwrap() {
-        bRouter.networkControlStore.applyBootstrapOperation(&operation).unwrap();
+        bRouter.networkControlStore.applyBootstrapOperation(&operation).await.unwrap();
     }
     for router in [&aRouter, &bRouter] {
-        router.spaceStore.importDeviceProfiles(profiles.clone()).unwrap();
+        router.spaceStore.importDeviceProfiles(profiles.clone()).await.unwrap();
     }
     let peers: Vec<Arc<ApprovalMeshPeer>> = [&aRouter, &bRouter]
         .iter()
@@ -60,16 +60,16 @@ fn commandSet(router: &CoreNodeRouter) -> std::collections::BTreeSet<String> {
 async fn paged_reconciliation_converges_over_multiple_rounds() {
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
-    let ((aRouter, aService), (bRouter, _)) = reconcilablePair("page");
+    let ((aRouter, aService), (bRouter, _)) = reconcilablePair("page").await;
     // Seed the capability cache so the initiator pages immediately.
     PeerStateStore::new(aService.storage())
-        .putRecord(CAPS_PATH, &bRouter.localNodeId(), &2u32)
+        .putRecord(CAPS_PATH, &bRouter.localNodeId(), &2u32).await
         .unwrap();
     // One page is 6KB; ~120 distinct policy commands need several pages.
     for index in 0..120 {
         aRouter
             .networkControlStore
-            .updatePolicy(format!("paging-policy-{index}"), format!("v{index}"))
+            .updatePolicy(format!("paging-policy-{index}"), format!("v{index}")).await
             .unwrap();
     }
     let aBefore = commandSet(&aRouter);
@@ -88,11 +88,11 @@ async fn paged_reconciliation_converges_over_multiple_rounds() {
 async fn first_contact_full_offer_discovers_v2_and_converges() {
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
-    let ((aRouter, aService), (bRouter, bService)) = reconcilablePair("first");
+    let ((aRouter, aService), (bRouter, bService)) = reconcilablePair("first").await;
     for index in 0..10 {
         aRouter
             .networkControlStore
-            .updatePolicy(format!("first-policy-{index}"), "v1".into())
+            .updatePolicy(format!("first-policy-{index}"), "v1".into()).await
             .unwrap();
     }
     let result = space_reconcile::reconcile(&aService, &bRouter.localNodeId()).await.unwrap();
@@ -110,17 +110,17 @@ async fn first_contact_full_offer_discovers_v2_and_converges() {
 async fn legacy_offer_receives_full_reply() {
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
-    let ((aRouter, _), (bRouter, bService)) = reconcilablePair("legacy");
+    let ((aRouter, _), (bRouter, bService)) = reconcilablePair("legacy").await;
     // History from either side ends up in the gateway's merged reply.
     for index in 0..5 {
         aRouter
             .networkControlStore
-            .updatePolicy(format!("legacy-policy-{index}"), "v1".into())
+            .updatePolicy(format!("legacy-policy-{index}"), "v1".into()).await
             .unwrap();
     }
     // Exactly the fields a v1 binary serializes: nothing else.
     let offer = serde_json::json!({
-        "spaceId": aRouter.spaceStore.initialize().unwrap().spaceId,
+        "spaceId": aRouter.spaceStore.initialize().await.unwrap().spaceId,
         "operations": [],
         "deviceProfiles": [],
     });
@@ -130,7 +130,7 @@ async fn legacy_offer_receives_full_reply() {
         "reconcileSharedSpace",
         toCoreValue(&offer).unwrap(),
     );
-    let reply = space_reconcile::receive(&bService, &aRouter.localNodeId(), request).unwrap();
+    let reply = space_reconcile::receive(&bService, &aRouter.localNodeId(), request).await.unwrap();
     let outcome: serde_json::Value = fromCoreValue(reply).unwrap();
     // The v1 reply carries the merged log and members; paging fields stay unset.
     assert!(outcome["more"].is_null());
@@ -145,7 +145,7 @@ async fn legacy_offer_receives_full_reply() {
 async fn oversize_offer_is_refused_and_counted() {
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
-    let ((aRouter, _), (bRouter, bService)) = reconcilablePair("oversize");
+    let ((aRouter, _), (bRouter, bService)) = reconcilablePair("oversize").await;
     let mut flood: Vec<SyncOperation> = Vec::new();
     for index in 0..5000i64 {
         flood.push(SyncOperation {
@@ -165,7 +165,7 @@ async fn oversize_offer_is_refused_and_counted() {
     let before = crate::NodeSpaceService::space_doctor::readCounters(&bService)
         .oversizeOffersRefused;
     let offer = serde_json::json!({
-        "spaceId": bRouter.spaceStore.initialize().unwrap().spaceId,
+        "spaceId": bRouter.spaceStore.initialize().await.unwrap().spaceId,
         "operations": flood,
         "deviceProfiles": [],
     });
@@ -175,7 +175,7 @@ async fn oversize_offer_is_refused_and_counted() {
         "reconcileSharedSpace",
         toCoreValue(&offer).unwrap(),
     );
-    let error = space_reconcile::receive(&bService, &aRouter.localNodeId(), request).unwrap_err();
+    let error = space_reconcile::receive(&bService, &aRouter.localNodeId(), request).await.unwrap_err();
     assert!(error.contains("ceiling"), "unexpected error: {error}");
     let after = crate::NodeSpaceService::space_doctor::readCounters(&bService).oversizeOffersRefused;
     assert_eq!(after, before + 1);
@@ -188,15 +188,15 @@ async fn oversize_offer_is_refused_and_counted() {
 async fn oversized_id_sets_still_terminate_as_converged() {
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
-    let ((aRouter, aService), (bRouter, _)) = reconcilablePair("bigset");
+    let ((aRouter, aService), (bRouter, _)) = reconcilablePair("bigset").await;
     PeerStateStore::new(aService.storage())
-        .putRecord(CAPS_PATH, &bRouter.localNodeId(), &2u32)
+        .putRecord(CAPS_PATH, &bRouter.localNodeId(), &2u32).await
         .unwrap();
     // ~200 op ids overflow the 6KB id-set budget on both sides.
     for index in 0..200 {
         aRouter
             .networkControlStore
-            .updatePolicy(format!("bigset-policy-{index}"), format!("v{index}"))
+            .updatePolicy(format!("bigset-policy-{index}"), format!("v{index}")).await
             .unwrap();
     }
     let started = std::time::Instant::now();

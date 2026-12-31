@@ -125,19 +125,20 @@ fn check_identity<'a>(
 
 /// Keeps the owner, scheduler and Flutter connections alive across embedded Core changes.
 #[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
-pub(crate) fn switch_identity(
+pub(crate) async fn switch_embedded_identity(
     bridge: &crate::OperitFlutterBridge,
     runtime: &Path,
     workspace: &Path,
 ) -> Result<String, String> {
+    let _switch = bridge.identitySwitch.lock().await;
     let identity = check_identity(bridge, runtime, workspace)?;
     let active = bridge.localCore.application().ok_or("Missing embedded Core owner")?;
     let (core, device) = embedded_core(&BridgeStartup {
         runtimeRoot: runtime.to_owned(),
         workspaceRoot: workspace.to_owned(),
         metadata: bridge.startup.metadata.clone(),
-    })?;
-    let next = crate::OperitFlutterBridge::startApplication(core, device, Some(&active))?;
+    }).await?;
+    let next = crate::OperitFlutterBridge::startApplication(core, device, Some(&active)).await?;
     bridge.platform.beforeShutdown(bridge);
     bridge.localCore.replaceApplication(next);
     Ok(identity.to_owned())
@@ -154,16 +155,16 @@ pub(crate) fn start_core(
 
 /// Constructs the embedded Core on platforms without desktop gateway attachment.
 #[cfg(not(any(windows, target_os = "macos", all(target_os = "linux", not(target_env = "ohos")))))]
-pub(crate) fn start_core(
+pub(crate) async fn start_core(
     startup: BridgeStartup,
 ) -> Result<crate::OperitFlutterBridge, String> {
-    let (core, device) = embedded_core(&startup)?;
-    crate::OperitFlutterBridge::start(core, device, startup)
+    let (core, device) = embedded_core(&startup).await?;
+    crate::OperitFlutterBridge::start(core, device, startup).await
 }
 
 /// Assembles the platform hosts for exactly one pair of identity roots.
 #[cfg(not(any(windows, target_os = "macos", all(target_os = "linux", not(target_env = "ohos")))))]
-fn embedded_core(
+async fn embedded_core(
     startup: &BridgeStartup,
 ) -> Result<(operit_proxy_local::LocalCoreProxy, operit_link::LinkDeviceInfo), String> {
     let context = operit_runtime::services::OwnerViewHosts::installOwnerViewHosts(
@@ -172,9 +173,9 @@ fn embedded_core(
     let device = selected::startup_device_info(&context, &startup.metadata)?;
     Ok((
         operit_proxy_local::LocalCoreProxy::new(
-            operit_runtime::core::application::OperitApplication::OperitApplication::newWithContext(
-                context,
-            ),
+            Box::pin(
+                operit_runtime::core::application::OperitApplication::OperitApplication::newWithContext(context),
+            ).await,
         ),
         device,
     ))

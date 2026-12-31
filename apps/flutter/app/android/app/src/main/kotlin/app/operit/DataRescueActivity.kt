@@ -269,8 +269,10 @@ class DataRescueActivity : FlutterActivity() {
             val alreadyReleased = released
             rescueRequests.execute {
                 if (!alreadyReleased) closeSession()
-                storageHost.destroy()
-                runOnUiThread { if (sessionOwner === this) sessionOwner = null }
+                storageHost.runBackgroundAsync {
+                    storageHost.destroy()
+                    if (sessionOwner === this) sessionOwner = null
+                }
             }
         }
         super.onDestroy()

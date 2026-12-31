@@ -22,7 +22,12 @@ namespace Operit.Installer
                 Check(RmRegisterResources(session, (uint)files.Length, files, 0, IntPtr.Zero, 0, null));
                 log("正在关闭占用此安装副本文件的进程，登记文件数：" + files.Length);
                 // RmForceShutdown lets Windows close applications that do not respond to session shutdown.
-                Check(RmShutdown(session, 1, IntPtr.Zero));
+                uint result = RmShutdown(session, 1, IntPtr.Zero);
+                const uint accessDenied = 5;
+                const uint failShutdown = 351;
+                if (result == accessDenied || result == failShutdown)
+                    log("OperitCloseApplicationsRequiresElevation");
+                Check(result);
                 log("Windows Restart Manager 已完成关闭应用。");
             }
             finally { RmEndSession(session); }

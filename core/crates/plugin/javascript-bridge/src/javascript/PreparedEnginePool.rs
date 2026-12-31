@@ -4,12 +4,12 @@ use std::sync::Arc;
 use arc_swap::ArcSwap;
 use super::AtomicState::{TakeOnce, update};
 
-use operit_host_api::HostRuntimeTask;
+use operit_host_api::HostRuntimeAsyncTask;
 use tokio::sync::oneshot;
 
 const READY_ENGINE_COUNT: usize = 4;
-type Schedule = Arc<dyn Fn(HostRuntimeTask) -> Result<(), String> + Send + Sync>;
-type Create<T> = Arc<dyn Fn() -> Result<T, String> + Send + Sync>;
+type Schedule = Arc<dyn Fn(HostRuntimeAsyncTask) -> Result<(), String> + Send + Sync>;
+type Create<T> = Arc<dyn Fn() -> operit_plugin_sdk::javascript::JsExecutionCompletion<Result<T, String>> + Send + Sync>;
 
 /// Keeps one execution wave of pristine resources ready using bounded Host tasks.
 pub(super) struct PreparedEnginePool<T: Send> {
@@ -89,10 +89,13 @@ impl<T: Send + 'static> PreparedEnginePool<T> {
         for _ in 0..slots {
             let weak = Arc::downgrade(self);
             let scheduled = (self.schedule)(Box::new(move || {
-                // The provider may have shut down before this Host task started.
-                if let Some(pool) = weak.upgrade() {
-                    pool.complete((pool.create)());
-                }
+                Box::pin(async move {
+                    // The provider may have shut down before this Host task started.
+                    if let Some(pool) = weak.upgrade() {
+                        let result = (pool.create)().await;
+                        pool.complete(result);
+                    }
+                })
             }));
             if let Err(error) = scheduled {
                 self.complete(Err(error));
@@ -157,23 +160,30 @@ impl<T: Send + 'static> PreparedEnginePool<T> {
 mod tests {
     use super::*;
     use std::sync::Mutex;
+
+    /// Polls an immediate preparation fixture once.
+    fn run_task(task: HostRuntimeAsyncTask) {
+        let mut future = task();
+        let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+        assert!(future.as_mut().poll(&mut context).is_ready());
+    }
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     struct Fixture {
         pool: Arc<PreparedEnginePool<usize>>,
-        tasks: Arc<Mutex<VecDeque<HostRuntimeTask>>>,
+        tasks: Arc<Mutex<VecDeque<HostRuntimeAsyncTask>>>,
         creations: Arc<AtomicUsize>,
     }
 
     impl Fixture {
         /// Uses a deterministic task queue to exercise the production pool state machine.
         fn new() -> Self {
-            let tasks = Arc::new(Mutex::new(VecDeque::<HostRuntimeTask>::new()));
+            let tasks = Arc::new(Mutex::new(VecDeque::<HostRuntimeAsyncTask>::new()));
             let creations = Arc::new(AtomicUsize::new(0));
             let queue = tasks.clone();
             let count = creations.clone();
             let pool = PreparedEnginePool::new(
-                Arc::new(move || Ok(count.fetch_add(1, Ordering::SeqCst))),
+                Arc::new(move || Box::pin(std::future::ready(Ok(count.fetch_add(1, Ordering::SeqCst))))),
                 Arc::new(move |task| {
                     queue.lock().unwrap().push_back(task);
                     Ok(())
@@ -194,7 +204,7 @@ mod tests {
                 .unwrap()
                 .pop_front()
                 .expect("Expected a scheduled preparation");
-            task();
+            run_task(task);
         }
     }
 
@@ -238,10 +248,10 @@ mod tests {
     /// Preparation failures reject current and future requests without hidden retries.
     #[test]
     fn preparation_error_is_retained_and_reported() {
-        let tasks = Arc::new(Mutex::new(VecDeque::<HostRuntimeTask>::new()));
+        let tasks = Arc::new(Mutex::new(VecDeque::<HostRuntimeAsyncTask>::new()));
         let queue = tasks.clone();
         let pool = PreparedEnginePool::<usize>::new(
-            Arc::new(|| Err("bootstrap failed".into())),
+            Arc::new(|| Box::pin(std::future::ready(Err("bootstrap failed".into())))),
             Arc::new(move |task| {
                 queue.lock().unwrap().push_back(task);
                 Ok(())
@@ -249,14 +259,14 @@ mod tests {
         );
         let mut waiting = pool.request();
         let task = tasks.lock().unwrap().pop_front().unwrap();
-        task();
+        run_task(task);
         assert_eq!(waiting.try_recv().unwrap().unwrap_err(), "bootstrap failed");
         assert_eq!(
             pool.request().try_recv().unwrap().unwrap_err(),
             "bootstrap failed"
         );
         while let Some(task) = { tasks.lock().unwrap().pop_front() } {
-            task();
+            run_task(task);
         }
         assert!(tasks.lock().unwrap().is_empty());
         assert_eq!(pool.state.load().creating, 0);
@@ -266,7 +276,7 @@ mod tests {
     #[test]
     fn scheduling_error_rejects_acquisition() {
         let pool = PreparedEnginePool::<usize>::new(
-            Arc::new(|| Ok(0)),
+            Arc::new(|| Box::pin(std::future::ready(Ok(0)))),
             Arc::new(|_| Err("scheduler stopped".into())),
         );
         assert_eq!(
@@ -288,12 +298,12 @@ mod tests {
     /// Cancelled ready delivery and provider shutdown both destroy owned resources.
     #[test]
     fn cancellation_and_shutdown_release_ready_resources() {
-        let tasks = Arc::new(Mutex::new(VecDeque::<HostRuntimeTask>::new()));
+        let tasks = Arc::new(Mutex::new(VecDeque::<HostRuntimeAsyncTask>::new()));
         let destroyed = Arc::new(AtomicUsize::new(0));
         let queue = tasks.clone();
         let drops = destroyed.clone();
         let pool = PreparedEnginePool::new(
-            Arc::new(move || Ok(DropProbe(drops.clone()))),
+            Arc::new(move || Box::pin(std::future::ready(Ok(DropProbe(drops.clone()))))),
             Arc::new(move |task| {
                 queue.lock().unwrap().push_back(task);
                 Ok(())
@@ -301,14 +311,14 @@ mod tests {
         );
         for _ in 0..READY_ENGINE_COUNT {
             let task = tasks.lock().unwrap().pop_front().unwrap();
-            task();
+            run_task(task);
         }
         drop(pool.request());
         assert_eq!(destroyed.load(Ordering::SeqCst), 1);
         drop(pool);
         assert_eq!(destroyed.load(Ordering::SeqCst), READY_ENGINE_COUNT);
         let task = tasks.lock().unwrap().pop_front().unwrap();
-        task();
+        run_task(task);
         assert_eq!(destroyed.load(Ordering::SeqCst), READY_ENGINE_COUNT);
     }
 
@@ -323,7 +333,7 @@ mod tests {
         } = fixture;
         drop(pool);
         while let Some(task) = { tasks.lock().unwrap().pop_front() } {
-            task();
+            run_task(task);
         }
         assert_eq!(creations.load(Ordering::SeqCst), 0);
     }

@@ -1,8 +1,19 @@
 //! Final materialized-content correction also seals originals that cannot be replayed.
 use super::*;
 use operit_store::Transaction::{compare_manifests, digest, Manifest, Source};
-use operit_store::RuntimeFileSyncStore::{FileCorrectionReference, SnapshotSource};
+use operit_store::RuntimeFileSyncStore::{FileCorrectionReference, FileCoverage, SnapshotSource};
 use operit_store::SyncOperationStore::SyncReceipt;
+
+/// Retain the exact receiver view and payload across retries of this initialization.
+#[derive(Clone)]
+pub(super) struct InitializationTransfer {
+    space: String,
+    local: bool,
+    original: RuntimeFileSyncReference,
+    coverage: RuntimeFileSyncReference,
+    frozen: RuntimeFileSyncReference,
+    delta: RuntimeFileSyncReference,
+}
 
 /// A stale comparison has no verdict on the contents of the next exchange.
 #[derive(PartialEq, Eq)]
@@ -82,7 +93,7 @@ impl SpacePersistenceSyncService {
                 };
                 let (body, superseded) = self.prepareSnapshot(target, choice == Source::Local,
                     &current(source), other.map(current).as_ref()).await?;
-                self.synchronizeBlobReferences(target, vec![body.clone()], &BTreeMap::new()).await?;
+                self.synchronizeBlobReferences(target, vec![body.clone()], &BTreeMap::new(), BlobPurpose::Files).await?;
                 let reference = FileCorrectionReference {
                     source: body, superseded,
                     skipped: local.skipped.get(&source.owner.path).into_iter().chain(remote.skipped.get(&source.owner.path)).chain(failed.get(&source.owner.path))
@@ -133,12 +144,19 @@ impl SpacePersistenceSyncService {
             Some(peer) => self.callSide(target, !local, PeerSyncMethod::SyncReadCoverage, json!({"source":peer})).await?,
         };
         if let Some(base) = &coverage {
-            self.synchronizeBlobReferences(target, vec![base.clone()], &BTreeMap::new()).await?;
+            self.synchronizeBlobReferences(target, vec![base.clone()], &BTreeMap::new(), BlobPurpose::Coverage).await?;
         } else if matches!(receiver, Some(SnapshotSource::Current { .. })) {
             return Err("Missing correction coverage".into());
         }
+        if matches!(source, SnapshotSource::Initialization { operation } if operation.domain == "chat") {
+            self.state.progress.checked(target, SpaceSyncStage::ChatHistory);
+            self.state.progress.stage(target, SpaceSyncStage::PreparingBaseline);
+        }
         let body: RuntimeFileSyncReference = self.callSide(target, local, PeerSyncMethod::SyncReadSnapshot,
             json!({"source":source, "superseded":coverage})).await?;
+        if matches!(source, SnapshotSource::Initialization { operation } if operation.domain == "chat") {
+            self.state.progress.checked(target, SpaceSyncStage::PreparingBaseline);
+        }
         let (path, kind) = match source {
             SnapshotSource::Current { owner, .. } => (&owner.path, "correction"),
             SnapshotSource::Initialization { operation } => (&operation.entityId, "initialization"),
@@ -152,13 +170,52 @@ impl SpacePersistenceSyncService {
     /// Stage a partition delta immediately. A full immutable original travels with its page.
     pub(super) async fn prepareInitialization(&self, target: &str, local: bool,
         operation: &SyncOperation, original: &RuntimeFileSyncReference) -> Result<bool, String> {
+        let chat = operation.domain == "chat";
+        self.state.progress.stage(target, if chat { SpaceSyncStage::ChatHistory } else { SpaceSyncStage::FileList });
         if self.blobPresence(target, std::slice::from_ref(original), !local).await?.remove(0)? {
             return Ok(false);
         }
-        let source = SnapshotSource::Initialization { operation: operation.clone() };
-        let (delta, coverage) = self.prepareSnapshot(target, local, &source, Some(&source)).await?;
+        let space = self.state.spaceStore.space()?.spaceId;
+        let cached = self.state.peerGates.load().get(target).and_then(|gate| gate.initializations.get(&operation.opId).cloned())
+            .filter(|t| t.space == space && t.local == local && &t.original == original);
+        let mut resume = None;
+        let mut delivered = false;
+        if let Some(t) = cached {
+            let refs = [&t.coverage, &t.frozen, &t.delta];
+            let available = self.blobPresence(target, &refs, !local).await?.into_iter()
+                .collect::<Result<Vec<_>, _>>()?;
+            if available[0] && available[1] {
+                delivered = available[2];
+                if delivered || self.blobPresence(target, std::slice::from_ref(&t.delta), local).await?.remove(0)? {
+                    resume = Some((t.delta, Some(t.coverage)));
+                }
+            }
+        }
+        let (delta, coverage) = if let Some(pair) = resume {
+            pair
+        } else {
+            let source = SnapshotSource::Initialization { operation: operation.clone() };
+            let pair = self.prepareSnapshot(target, local, &source, Some(&source)).await?;
+            if let (delta, Some(coverage)) = &pair {
+                let files = RuntimeFileSyncStore::new(self.state.localRuntime.runtimeStorageHost(), RUNTIME_SYNC_DIR_PATH);
+                let view: FileCoverage = files.readJsonBlob(coverage).await?;
+                let transfer = InitializationTransfer {
+                    space, local, original: original.clone(),
+                    coverage: coverage.clone(), delta: delta.clone(),
+                    frozen: view.frozen.ok_or("Missing initialization base")?,
+                };
+                self.updateGate(target, |gate| { gate.initializations.insert(operation.opId.clone(), transfer.clone()); });
+            }
+            pair
+        };
         if let Some(coverage) = coverage {
-            self.synchronizeBlobReferences(target, vec![delta.clone()], &BTreeMap::new()).await?;
+            if delivered {
+                self.state.progress.verifiedFiles(target, &BTreeSet::from([delta.contentHash.as_str()]));
+            } else {
+                self.synchronizeBlobReferences(target, vec![delta.clone()], &BTreeMap::new(),
+                    if chat { BlobPurpose::Baseline } else { BlobPurpose::Files }).await?;
+            }
+            self.state.progress.stage(target, if chat { SpaceSyncStage::Installing } else { SpaceSyncStage::Records });
             self.callSide::<()>(target, !local, PeerSyncMethod::SyncStageInitialization,
                 json!({"operation":operation,"coverage":coverage,"delta":delta})).await?;
             return Ok(false);

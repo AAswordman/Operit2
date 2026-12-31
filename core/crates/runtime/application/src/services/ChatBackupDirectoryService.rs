@@ -63,12 +63,12 @@ pub struct ChatBackupDirectoryService {
 
 impl ChatBackupDirectoryService {
     /// Binds directory operations to the local runtime's storage and VFS.
-    pub fn getInstance(host: &HostManager) -> Result<Self, String> {
+    pub async fn getInstance(host: &HostManager) -> Result<Self, String> {
         let sqlite = host.runtimeSqliteHost.clone().ok_or("Backup SQLite Host is unavailable")?;
         let database = AppDatabase::getDatabaseWithStorage(
             sqlite.clone(),
             RuntimeStorePaths::default(),
-        ).map_err(|error| error.to_string())?;
+        ).await.map_err(|error| error.to_string())?;
         Ok(Self {
             database,
             sqlite,
@@ -205,68 +205,49 @@ impl ChatBackupDirectoryService {
     }
 
     /// Resolves only private picker files. Opening a missing path would create a blank SQLite file.
-    fn openBackup(&self, path: &str) -> Result<(AppDatabase, i64), String> {
+    async fn openBackup(&self, path: &str) -> Result<(AppDatabase, i64), String> {
         let key = selectionStoragePath(path)?;
         let file = self.files.fileExists(path)?;
         let lower = path.to_ascii_lowercase();
         if !file.exists || file.isDirectory || file.size == 0 || !(lower.ends_with(".sqlite") || lower.ends_with(".gz")) {
             return Err("Select a non-empty Operit database backup (.sqlite or .sqlite.gz)".into());
         }
-        let database = AppDatabase::openBackup(self.sqlite.clone(), &key).map_err(|e| e.to_string())?;
+        let database = AppDatabase::openBackup(self.sqlite.clone(), &key).await.map_err(|e| e.to_string())?;
         Ok((database, file.size))
     }
 
     /// Reads the original counts without scanning or migrating the file on cancellation.
-    pub fn inspectBackup(&self, path: String) -> Result<ChatBackupPreview, String> {
+    pub async fn inspectBackup(&self, path: String) -> Result<ChatBackupPreview, String> {
         if path.to_ascii_lowercase().ends_with(".gz") {
             self.unpackSelection(&path)?;
         }
-        let (database, bytes) = self.openBackup(&path)?;
-        let (chats, messages) = database.chatCounts().map_err(|e| e.to_string())?;
+        let (database, bytes) = self.openBackup(&path).await?;
+        let (chats, messages) = database.chatCounts().await.map_err(|e| e.to_string())?;
         Ok(ChatBackupPreview { chats, messages, bytes })
     }
 
     /// Installs the confirmed private copy and verifies it before publishing a sync baseline.
-    pub fn restoreSelectedFile(&self, path: String, preview: ChatBackupPreview) -> Result<(), String> {
-        let (backup, bytes) = self.openBackup(&path)?;
+    pub async fn restoreSelectedFile(&self, path: String, preview: ChatBackupPreview) -> Result<(), String> {
+        let (backup, bytes) = self.openBackup(&path).await?;
         if bytes != preview.bytes {
             return Err("The selected backup changed during confirmation".into());
         }
-        backup.prepareRestore().map_err(|e| e.to_string())?;
+        backup.prepareRestore().await.map_err(|e| e.to_string())?;
         drop(backup);
         let database = &self.database;
         let store = database.store();
-        let live = store.path().to_string_lossy();
-        let saved = format!("{live}.previous-{}", uuid::Uuid::new_v4().simple());
         let sync = || SqlChatSyncStore::newWithStorage(self.storage.clone(), RuntimeStorePaths::default(), database);
-        let previous = sync().and_then(|store| store.restoration()).map_err(|e| e.to_string())?;
-        store.withIdleConversations(|| {
-            let mut preserved = false;
-            let result = store.withDatabaseFile(|| {
-                self.files.copyFile(&live, &saved, false).map_err(SqliteStoreError::Message)?;
-                preserved = true;
-                self.files.moveFile(&path, &live).map_err(SqliteStoreError::Message)
-            }).and_then(|_| {
-                if database.chatCounts()? != (preview.chats, preview.messages) {
-                    return Err(SqliteStoreError::Message("Restored database counts do not match the backup".into()));
-                }
-                sync().and_then(|store| store.establishRestoreBaseline(previous))
-                    .map_err(|e| SqliteStoreError::Message(e.to_string()))
-            });
-            if let Err(error) = result {
-                if preserved {
-                    store.undoFileReplacement(|| self.files.moveFile(&saved, &live).map_err(SqliteStoreError::Message))
-                        .map_err(|undo| SqliteStoreError::Message(format!("{error}; cannot restore original database from {saved}: {undo}")))?;
-                } else {
-                    self.removeTemporary(&saved);
-                }
-                return Err(error);
+        let previous = sync().await.map_err(|e| e.to_string())?.restoration().await.map_err(|e| e.to_string())?;
+        store.replaceDatabaseFile(&selectionStoragePath(&path)?, async {
+            if database.chatCounts().await? != (preview.chats, preview.messages) {
+                return Err(SqliteStoreError::Message("Restored database counts do not match the backup".into()));
             }
-            self.removeTemporary(&saved);
-            Ok(())
-        }).map_err(|e| e.to_string())?;
-        store.notifyInvalidated().map_err(|e| e.to_string())?;
-        self.clearUnavailableCurrentChatSelection()
+            sync().await.map_err(|e| SqliteStoreError::Message(e.to_string()))?
+                .establishRestoreBaseline(previous).await
+                .map_err(|e| SqliteStoreError::Message(e.to_string()))
+        }).await.map_err(|e| e.to_string())?;
+        store.notifyInvalidated().await.map_err(|e| e.to_string())?;
+        self.clearUnavailableCurrentChatSelection().await
     }
 
     /// Retires a private copy without reporting an already committed restore as failed.
@@ -280,13 +261,13 @@ impl ChatBackupDirectoryService {
     }
 
     /// Clears a missing selection in the restored runtime, matching history startup.
-    fn clearUnavailableCurrentChatSelection(&self) -> Result<(), String> {
+    async fn clearUnavailableCurrentChatSelection(&self) -> Result<(), String> {
         let manager = ChatHistoryManager::getInstanceWithStorage(
             self.storage.clone(), self.sqlite.clone(), RuntimeStorePaths::default(),
-        ).map_err(|e| e.to_string())?;
+        ).await.map_err(|e| e.to_string())?;
         if let Some(chatId) = manager.currentChatIdFlow().map_err(|e| e.to_string())? {
-            if !manager.chatExists(chatId).map_err(|e| e.to_string())? {
-                manager.clearCurrentChatId().map_err(|e| e.to_string())?;
+            if !manager.chatExists(chatId).await.map_err(|e| e.to_string())? {
+                manager.clearCurrentChatId().await.map_err(|e| e.to_string())?;
             }
         }
         Ok(())

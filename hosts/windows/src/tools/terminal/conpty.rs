@@ -24,7 +24,7 @@ use windows_sys::Win32::{
 /// Owns the pseudoconsole until its process has stopped and output has drained.
 pub(super) struct Process {
     console: Arc<Console>,
-    _exitWait: ProcessExitWait,
+    exitWait: ProcessExitWait,
     child: OwnedHandle,
     pub rows: u16,
     pub cols: u16,
@@ -58,17 +58,22 @@ impl Drop for Console {
 /// Uses the Windows thread-pool process signal without a polling timer or waiter thread.
 struct ProcessExitWait {
     wait: usize,
-    _context: Box<Arc<Console>>,
+    context: Box<ExitContext>,
+}
+
+struct ExitContext {
+    console: Arc<Console>,
+    exited: tokio::sync::watch::Sender<bool>,
 }
 
 impl ProcessExitWait {
     /// Keeps callback state alive until native wait cancellation has completed.
     fn new(child: &OwnedHandle, console: Arc<Console>) -> HostResult<Self> {
-        let mut context = Box::new(console);
+        let mut context = Box::new(ExitContext { console, exited: tokio::sync::watch::Sender::new(false) });
         let mut wait = std::ptr::null_mut();
         check(unsafe { RegisterWaitForSingleObject(&mut wait, child.as_raw_handle(), Some(processExited),
-            (&mut *context as *mut Arc<Console>).cast(), INFINITE, WT_EXECUTEONLYONCE) })?;
-        Ok(Self { wait: wait as usize, _context: context })
+            (&mut *context as *mut ExitContext).cast(), INFINITE, WT_EXECUTEONLYONCE) })?;
+        Ok(Self { wait: wait as usize, context })
     }
 }
 
@@ -79,8 +84,9 @@ impl Drop for ProcessExitWait {
 
 /// Ends the pseudoconsole output stream only after the interpreter has exited.
 unsafe extern "system" fn processExited(context: *mut std::ffi::c_void, _: u8) {
-    let console = unsafe { &*context.cast::<Arc<Console>>() };
-    console.close();
+    let exit = unsafe { &*context.cast::<ExitContext>() };
+    exit.exited.send_replace(true);
+    exit.console.close();
 }
 
 /// Releases native process attribute storage on both successful and failed launches.
@@ -162,7 +168,7 @@ impl Process {
                 return Err(error);
             }
         };
-        Ok((Self { console, child, _exitWait: exitWait, rows, cols }, writer, output))
+        Ok((Self { console, child, exitWait, rows, cols }, writer, output))
     }
 
     /// Resizes the same pseudoconsole and retains the dimensions used by screen rendering.
@@ -170,6 +176,11 @@ impl Process {
         self.console.resize(rows, cols)?;
         (self.rows, self.cols) = (rows, cols);
         Ok(())
+    }
+
+    /// Subscribes to the existing Windows process wait, including an already recorded exit.
+    pub fn exitSignal(&self) -> tokio::sync::watch::Receiver<bool> {
+        self.exitWait.context.exited.subscribe()
     }
 
     /// Returns only a completed process status without creating a waiter thread.

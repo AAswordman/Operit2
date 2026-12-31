@@ -8,6 +8,7 @@ use super::{
 };
 use crate::{
     RuntimeFileSyncStore::{RuntimeFileSyncReference as Blob, RuntimeFileSyncStore as Files},
+    RuntimeStorageHost::storageOperation,
     SqliteStore::{SqliteRowGet, SqliteStore, SqliteStoreError, SqliteTransaction},
     SyncOperationStore::SyncOperation,
     sqliteParams,
@@ -157,11 +158,12 @@ fn prepare(tx: &mut SqliteTransaction<'_>) -> DbResult<()> {
 
 /// Read a bounded page at a time; never keep a chat transaction open during blob I/O.
 /// SQLite integer division truncates towards zero, including times before the epoch.
-fn encode(
+async fn encode(
     store: &SqliteStore,
+    files: &Files,
     chat: &str,
     slot: i64,
-    mut emit: impl FnMut(Vec<u8>) -> DbResult<()>,
+    mut emit: impl AsyncFnMut(Vec<u8>) -> DbResult<()>,
 ) -> DbResult<()> {
     let base = slot * HOUR;
     let low = if slot <= 0 {
@@ -181,12 +183,12 @@ fn encode(
         );
         let mut offset = 0i64;
         loop {
-            let rows = store.queryRows(&sql, sqliteParams![chat, low, high, offset])?;
+            let rows = store.queryRows(&sql, sqliteParams![chat, low, high, offset]).await?;
             let count = rows.len();
             for row in rows {
                 let encoded = sql_snapshot::encode_row(row.values).map_err(sql_error)?;
                 if !buf.is_empty() && buf.len() + encoded.len() + 2 > BLOCK {
-                    emit(std::mem::take(&mut buf))?;
+                    emit(std::mem::take(&mut buf)).await?;
                 }
                 buf.push(b'0' + tag as u8);
                 buf.extend_from_slice(encoded.as_bytes());
@@ -196,22 +198,24 @@ fn encode(
                 break;
             }
             offset += count as i64;
+            files.yieldStorageTurn().await?;
         }
     }
     if !buf.is_empty() {
-        emit(buf)?;
+        emit(buf).await?;
     }
     Ok(())
 }
 
 /// Cache a group only if no row in it changed during paged reads or publication.
-fn refresh(store: &SqliteStore, files: &Files) -> DbResult<()> {
-    store.transaction(prepare)?;
+async fn refresh(store: &SqliteStore, files: &Files) -> DbResult<()> {
+    store.runTransaction(prepare).await?;
     let dirty = store.queryRows(
         "SELECT chat,slot,stamp FROM _operit_chat_blocks WHERE refs IS NULL ORDER BY chat,slot",
         vec![],
-    )?;
-    for group in dirty.chunks(GROUP_BATCH) {
+    ).await?;
+    for (index, group) in dirty.chunks(GROUP_BATCH).enumerate() {
+        if index > 0 { files.yieldStorageTurn().await?; }
         let mut ready = Vec::new();
         let mut pending = Vec::new();
         let mut bytes = 0;
@@ -220,17 +224,16 @@ fn refresh(store: &SqliteStore, files: &Files) -> DbResult<()> {
             let chat: String = row.get(0)?;
             let slot: i64 = row.get(1)?;
             let start = blocks.len() + pending.len();
-            encode(store, &chat, slot, |block| {
+            encode(store, files, &chat, slot, async |block| {
                 // One busy hour can span many blocks. Never buffer the whole group.
                 if bytes + block.len() > WRITE_BATCH_BYTES {
-                    blocks.extend(files.storeChatBlocks(&pending).map_err(sql_error)?);
-                    pending.clear();
+                    blocks.extend(files.storeChatBlocks(std::mem::take(&mut pending)).await.map_err(sql_error)?);
                     bytes = 0;
                 }
                 bytes += block.len();
                 pending.push(block);
                 Ok(())
-            })?;
+            }).await?;
             ready.push((
                 chat,
                 slot,
@@ -238,8 +241,8 @@ fn refresh(store: &SqliteStore, files: &Files) -> DbResult<()> {
                 start..blocks.len() + pending.len(),
             ));
         }
-        blocks.extend(files.storeChatBlocks(&pending).map_err(sql_error)?);
-        store.transaction(|tx| {
+        blocks.extend(files.storeChatBlocks(pending).await.map_err(sql_error)?);
+        store.runTransaction(move |tx| {
             for (chat, slot, stamp, range) in ready {
                 if range.is_empty() {
                     tx.execute("DELETE FROM _operit_chat_blocks WHERE chat=?1 AND slot=?2 AND stamp=?3",
@@ -251,7 +254,7 @@ fn refresh(store: &SqliteStore, files: &Files) -> DbResult<()> {
                 }
             }
             Ok(())
-        })?;
+        }).await?;
     }
     Ok(())
 }
@@ -322,17 +325,17 @@ fn anchor(tx: &mut SqliteTransaction<'_>) -> DbResult<Option<String>> {
 
 impl<'a> ChatSeal<'a> {
     /// Reuse a complete baseline when only its already captured suffix has expired.
-    pub(crate) fn prepare(
+    pub(crate) async fn prepare(
         dataset: SqlDataset<'a>,
         cutoff: i64,
         files: &Files,
     ) -> Result<Option<Self>, String> {
-        if !dataset.has_expired(CANDIDATES, cutoff)? {
+        if !dataset.has_expired(CANDIDATES, cutoff).await? {
             return Ok(None);
         }
         let existing = dataset
             .store
-            .transaction(|tx| {
+            .runTransaction(move |tx| {
                 let coverage = Coverage::read(tx)?;
                 for row in tx.queryRows(CANDIDATES, sqliteParams![cutoff])? {
                     if !coverage.contains(&row.get::<_, String>(0)?) {
@@ -344,6 +347,7 @@ impl<'a> ChatSeal<'a> {
                 };
                 Ok(Some((op, anchor(tx)?)))
             })
+            .await
             .map_err(|e| e.to_string())?;
         let (operation, anchor, replacement, blobs) = if let Some((op, anchor)) = existing {
             let blobs = match references(&op)? {
@@ -352,14 +356,14 @@ impl<'a> ChatSeal<'a> {
             };
             (op, anchor, None, blobs)
         } else {
-            let Some((anchor, metadata, manifest)) = capture(&dataset, files)? else {
+            let Some((anchor, metadata, manifest)) = capture(&dataset, files).await? else {
                 return Ok(None);
             };
             let op = operation(&metadata.data, &manifest, MANIFEST_VERSION)?;
             (op, anchor, Some(metadata), manifest.into_blobs())
         };
         // Pin every carrier, including reused blocks, before retiring originals.
-        for present in files.blobPresence(&blobs)? {
+        for present in files.blobPresence(&blobs).await? {
             if !present? {
                 return Err("Missing chat initialization blob".into());
             }
@@ -374,32 +378,32 @@ impl<'a> ChatSeal<'a> {
     }
 
     /// Recheck both the immutable base and every newly eligible ID after delivery resumes.
-    pub fn commit(self) -> Result<bool, String> {
-        self.dataset.commit_expired(self.cutoff, CANDIDATES, RETIRE, |tx, expired, previous| {
-            if anchor(tx)? != self.anchor { return Ok(false); }
-            let op = &self.operation;
-            let Some(metadata) = &self.replacement else {
+    pub async fn commit(self) -> Result<bool, String> {
+        let Self { dataset, cutoff, anchor: expected_anchor, operation, replacement } = self;
+        dataset.commit_expired(cutoff, CANDIDATES, RETIRE, move |dataset, tx, expired, previous| {
+            if anchor(tx)? != expected_anchor { return Ok(false); }
+            let op = &operation;
+            let Some(metadata) = &replacement else {
                 return Ok(previous.covers(expired) && tx.queryOne(
                     "SELECT 1 FROM _operit_transaction_initialization WHERE id=1 AND operation_id=?1",
                     sqliteParams![op.opId])?.is_some());
             };
             if !metadata.coverage.covers(expired) || !current(tx, op)? { return Ok(false); }
-            self.dataset.discard_frozen(tx)?;
+            dataset.discard_frozen(tx)?;
             compaction::save_indexed_initialization(tx, op, &metadata.coverage, &metadata.data)?;
             Ok(true)
-        })
+        }).await
     }
 }
 
 /// Take replay metadata and the complete immutable block list at one SQL boundary.
-fn capture(
+async fn capture(
     dataset: &SqlDataset<'_>,
     files: &Files,
 ) -> Result<Option<(Option<String>, Metadata, Manifest)>, String> {
-    refresh(dataset.store, files).map_err(|e| e.to_string())?;
+    refresh(dataset.store, files).await.map_err(|e| e.to_string())?;
     let view = dataset
-        .store
-        .transaction(|tx| {
+        .run_transaction(move |dataset, tx| {
             let Some(blocks) = image(tx)? else {
                 return Ok(None);
             };
@@ -410,12 +414,13 @@ fn capture(
             let replay = Metadata { data: snapshot.data, coverage };
             Ok(Some((anchor(tx)?, replay, columns(tx)?, blocks)))
         })
+            .await
         .map_err(|e| e.to_string())?;
     let Some((anchor, replay, columns, blocks)) = view else {
         return Ok(None);
     };
     replay.coverage.validate_manifest()?;
-    let metadata = files.storeJsonBlob(&replay)?;
+    let (metadata, replay) = files.storeJsonBlobRetainingValue(replay).await?;
     let manifest = Manifest { columns, metadata, blocks };
     manifest.validate()?;
     Ok(Some((anchor, replay, manifest)))
@@ -466,16 +471,16 @@ pub(crate) fn references(op: &SyncOperation) -> Result<Option<Vec<Blob>>, String
 }
 
 /// Verify all blobs and typed cells in private staging before the normal installation/replay CAS.
-pub(crate) fn decode(
+pub(crate) async fn decode(
     storage: Arc<dyn RuntimeStorageHost>,
     op: &SyncOperation,
 ) -> Result<Initialization, String> {
     let manifest = parse(op)?;
     let files = Files::new(storage.clone(), "runtime/sync");
     let mut init: Initialization = if op.schemaVersion == 2 {
-        files.readJsonBlob(&manifest.metadata)?
+        files.readJsonBlob(&manifest.metadata).await?
     } else {
-        let Metadata { data, coverage } = files.readJsonBlob(&manifest.metadata)?;
+        let Metadata { data, coverage } = files.readJsonBlob(&manifest.metadata).await?;
         coverage.validate_manifest()?;
         Initialization {
             data,
@@ -489,36 +494,42 @@ pub(crate) fn decode(
     {
         return Err("Invalid chat block initialization".into());
     }
-    let mut stage = SqlSnapshot::new(storage)?;
-    stage.columns = manifest.columns;
-    stage
-        .store()
-        .executeBatch("BEGIN")
-        .map_err(|e| e.to_string())?;
+    let mut blocks = Vec::with_capacity(manifest.blocks.len());
     for blob in manifest.blocks {
-        let bytes = files.readBlob(&blob)?;
-        if bytes.last() != Some(&b'\n') {
-            return Err("Incomplete chat block".into());
-        }
-        for line in bytes[..bytes.len() - 1].split(|b| *b == b'\n') {
-            let (&tag, row) = line.split_first().ok_or("Empty chat block row")?;
-            let name = TABLES
-                .get(tag.wrapping_sub(b'0') as usize)
-                .ok_or("Invalid chat block table")?
-                .0;
-            let cells: Vec<Cell> = serde_json::from_slice(row).map_err(|e| e.to_string())?;
-            if cells.len() != stage.columns[name].len()
-                || serde_json::to_vec(&cells).map_err(|e| e.to_string())? != row
-            {
-                return Err("Invalid chat block row".into());
-            }
-            stage.insert(name, &cells)?;
-        }
+        let path = files.blobReadPath(&blob.contentHash).await?;
+        blocks.push((blob, path));
     }
-    stage
-        .store()
-        .executeBatch("COMMIT")
-        .map_err(|e| e.to_string())?;
-    init.data.sql = Some(Arc::new(stage));
+    // The private writer belongs to the storage task and never takes the live database lock.
+    let host = storage.clone();
+    let stage = storageOperation(storage.as_ref(), "decode chat blocks", move || -> Result<_, String> {
+        let (mut stage, mut writer) = SqlSnapshot::new(host.clone())?;
+        stage.columns = manifest.columns;
+        SqliteTransaction::run(writer.as_mut(), |tx| {
+            for (blob, path) in blocks {
+                let bytes = host.readBytes(&path).map_err(|error| sql_error(format!("blob {}: {error}", blob.contentHash)))?;
+                crate::SyncBlobIo::verifyBlob(&blob, &bytes).map_err(sql_error)?;
+                if bytes.last() != Some(&b'\n') {
+                    return Err(sql_error("Incomplete chat block"));
+                }
+                for line in bytes[..bytes.len() - 1].split(|b| *b == b'\n') {
+                    let (&tag, row) = line.split_first().ok_or_else(|| sql_error("Empty chat block row"))?;
+                    let name = TABLES
+                        .get(tag.wrapping_sub(b'0') as usize)
+                        .ok_or_else(|| sql_error("Invalid chat block table"))?
+                        .0;
+                    let cells: Vec<Cell> = serde_json::from_slice(row).map_err(sql_error)?;
+                    if cells.len() != stage.columns[name].len()
+                        || serde_json::to_vec(&cells).map_err(sql_error)? != row
+                    {
+                        return Err(sql_error("Invalid chat block row"));
+                    }
+                    SqlSnapshot::insert(tx, name, &cells)?;
+                }
+            }
+            Ok(())
+        }).map_err(|error| error.to_string())?;
+        Ok(Arc::new(stage))
+    }).await.map_err(|error| error.to_string())??;
+    init.data.sql = Some(stage);
     Ok(init)
 }

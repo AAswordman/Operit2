@@ -423,24 +423,24 @@ class CoreApplicationService with WidgetsBindingObserver {
     );
   }
 
-  /// Handles the tray's explicit stop-core exit: shuts the gateway down (best
-  /// effort — a gateway that is already gone must not block quitting) and
-  /// then quits through the native residency owner. Plain frontend exits
-  /// never touch the gateway; it keeps serving whatever attaches next.
+  /// Quits the frontend and stops the gateway when the final desktop owner exits.
   Future<void> _handleTrayExitAction(KeepAliveExitRequest action) async {
     switch (action.mode) {
       case KeepAliveExitMode.stopCore:
         ClientLogger.i('tray exit requested mode=stopCore', tag: _logTag);
-        await _runtimeManager.leaveDesktopWindow();
-        try {
-          await platformCoreProxy.stopGateway();
-        } catch (error) {
-          ClientLogger.e(
-            'gateway stop during tray exit failed',
-            tag: _logTag,
-            error: error,
-          );
-        }
+        await _runtimeManager.leaveDesktopWindow(
+          onLastWindow: () async {
+            try {
+              await platformCoreProxy.stopGateway();
+            } catch (error) {
+              ClientLogger.e(
+                'gateway stop during tray exit failed',
+                tag: _logTag,
+                error: error,
+              );
+            }
+          },
+        );
         await OperitKeepAlive.instance.quit();
     }
   }

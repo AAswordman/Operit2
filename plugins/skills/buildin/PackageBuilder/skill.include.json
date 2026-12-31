@@ -13,6 +13,14 @@
       "target": "references/TOOLPKG_FORMAT_GUIDE.md"
     },
     {
+      "source": "../../../docs/FLOATING_WINDOWS.md",
+      "target": "FLOATING_WINDOWS.md"
+    },
+    {
+      "source": "../../../docs/TOOL_PERMISSIONS.md",
+      "target": "TOOL_PERMISSIONS.md"
+    },
+    {
       "source": "../../../types/v201",
       "target": "types"
     }

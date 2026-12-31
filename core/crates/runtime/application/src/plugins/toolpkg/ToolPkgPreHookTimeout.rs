@@ -13,9 +13,9 @@ pub struct ToolPkgPreHookTimeout {
 
 impl ToolPkgPreHookTimeout {
     /// Reads the per-plugin allowance from the persisted ToolPkg pre-hook timeout preference.
-    pub fn fromPreferences(manager: &RuntimePackageManager) -> Result<Self, String> {
+    pub async fn fromPreferences(manager: &RuntimePackageManager) -> Result<Self, String> {
         let seconds = ApiPreferences::withStorage(manager.storageHost())
-            .getToolPkgPreHookTimeoutSeconds()
+            .getToolPkgPreHookTimeoutSeconds().await
             .map_err(|error| format!("Before-hook timeout preference read failed: {error}"))?;
         Ok(Self::fromSeconds(seconds))
     }
@@ -47,9 +47,9 @@ impl ToolPkgPreHookTimeout {
     }
 
     /// Creates a budget only for explicitly declared pre-action hook stages.
-    pub fn forStage(stage: &str, manager: &RuntimePackageManager) -> Result<Option<Self>, String> {
+    pub async fn forStage(stage: &str, manager: &RuntimePackageManager) -> Result<Option<Self>, String> {
         if Self::stageCreatesDeadline(stage) {
-            Self::fromPreferences(manager).map(Some)
+            Self::fromPreferences(manager).await.map(Some)
         } else {
             Ok(None)
         }

@@ -3,8 +3,12 @@ package app.operit
 import android.os.Binder
 import android.os.IBinder
 import android.os.Looper
+import android.os.MessageQueue.OnFileDescriptorEventListener
 import android.os.Parcel
 import android.os.ParcelFileDescriptor
+import android.system.ErrnoException
+import android.system.Os
+import android.system.OsConstants
 import android.util.Log
 import app.operit.embeddedshizuku.DirectProcessBinder
 import org.json.JSONObject
@@ -45,8 +49,13 @@ internal class AndroidTerminalProcess(private val ownerUid: Int) : Binder() {
 
     private var owner: IBinder? = null
     private val sessions = mutableMapOf<Int, Session>()
+    private var nextSession = 1
+    private var stopping = false
+    private val closing = mutableSetOf<ParcelFileDescriptor>()
     private data class Session(
+        val pid: Int,
         val descriptor: ParcelFileDescriptor?,
+        val exitSocket: ParcelFileDescriptor?,
         val streams: List<Closeable>,
         var exitCode: Int? = null,
         var workspace: DocumentTerminalBridge? = null,
@@ -66,6 +75,7 @@ internal class AndroidTerminalProcess(private val ownerUid: Int) : Binder() {
         var descriptors: List<ParcelFileDescriptor> = emptyList()
         var startedPid: Int? = null
         try {
+            check(!stopping) { "Terminal process is stopping" }
             val request = JSONObject(checkNotNull(data.readString()))
             val token = checkNotNull(data.readStrongBinder())
             if (owner == null) {
@@ -95,8 +105,9 @@ internal class AndroidTerminalProcess(private val ownerUid: Int) : Binder() {
                     val session = checkNotNull(sessions[pid]) { "Shizuku PTY does not exist: $pid" }
                     when (operation) {
                         "poll" -> {
+                            check(session.exitSocket == null) { "PTY exits use the status descriptor" }
                             if (session.exitCode == null) {
-                                val result = nativeOperation(request)
+                                val result = nativeOperation(request.put("pid", session.pid))
                                 if (!result.isNull("exitCode")) {
                                     session.exitCode = result.getInt("exitCode")
                                     session.workspace?.close()
@@ -108,7 +119,7 @@ internal class AndroidTerminalProcess(private val ownerUid: Int) : Binder() {
                         "resize" -> nativeOperation(
                             request.put("fd", checkNotNull(session.descriptor) { "Shizuku exec session has no PTY" }.fd),
                         )
-                        else -> { sessions.remove(pid); closeSession(pid, session); JSONObject() }
+                        else -> { sessions.remove(pid); closeSession(session); JSONObject() }
                     }
                 }
                 else -> throw IllegalArgumentException("Unsupported terminal operation: $operation")
@@ -123,7 +134,7 @@ internal class AndroidTerminalProcess(private val ownerUid: Int) : Binder() {
             reply.writeString(response.toString())
             descriptors.forEach { reply.writeTypedObject(it, 0) }
         } catch (error: Exception) {
-            startedPid?.let { pid -> sessions.remove(pid)?.let { closeSession(pid, it) } }
+            startedPid?.let { pid -> sessions.remove(pid)?.let { closeSession(it) } }
             throw error
         } finally {
             descriptors.forEach { it.close() }
@@ -136,8 +147,11 @@ internal class AndroidTerminalProcess(private val ownerUid: Int) : Binder() {
         val result = nativeOperation(request)
         val pid = result.getInt("pid")
         val master = ParcelFileDescriptor.adoptFd(result.getInt("fd"))
-        val resources = mutableListOf<Closeable>(master)
+        val exit = ParcelFileDescriptor.adoptFd(result.getInt("exitFd"))
+        val resources = mutableListOf<Closeable>(master, exit)
         try {
+            val exitReader = ParcelFileDescriptor.dup(exit.fileDescriptor)
+            resources.add(exitReader)
             val input = ParcelFileDescriptor.createPipe()
             resources.addAll(input)
             val output = ParcelFileDescriptor.createPipe()
@@ -148,17 +162,19 @@ internal class AndroidTerminalProcess(private val ownerUid: Int) : Binder() {
             resources.add(ptyWriter)
             val pipeReader = ParcelFileDescriptor.AutoCloseInputStream(input[0])
             val pipeWriter = ParcelFileDescriptor.AutoCloseOutputStream(output[1])
-            val session = Session(master, listOf(ptyReader, ptyWriter, pipeReader, pipeWriter))
+            val session = Session(pid, master, exit, listOf(ptyReader, ptyWriter, pipeReader, pipeWriter))
             HostTaskScheduler.executeServices(arrayOf(
                 Runnable { relay(pipeReader, ptyWriter) },
                 Runnable { relay(ptyReader, pipeWriter) },
             ))
-            sessions[pid] = session
+            val handle = nextSession++
+            sessions[handle] = session
+            result.put("pid", handle)
             result.remove("fd")
-            return result to listOf(output[0], input[1])
+            result.remove("exitFd")
+            return result to listOf(output[0], input[1], exitReader)
         } catch (error: Exception) {
-            try { nativeOperation(JSONObject().put("operation", "close").put("pid", pid)) }
-            finally { resources.forEach { runCatching { it.close() } } }
+            resources.forEach { runCatching { it.close() } }
             throw error
         }
     }
@@ -175,7 +191,9 @@ internal class AndroidTerminalProcess(private val ownerUid: Int) : Binder() {
             runCatching { nativeOperation(JSONObject().put("operation", "close").put("pid", pid)) }
             throw error
         }
-        sessions[pid] = Session(null, emptyList())
+        val handle = nextSession++
+        sessions[handle] = Session(pid, null, null, emptyList())
+        result.put("pid", handle)
         result.remove("stdoutFd")
         result.remove("stderrFd")
         return result to listOf(stdout, stderr)
@@ -194,27 +212,61 @@ internal class AndroidTerminalProcess(private val ownerUid: Int) : Binder() {
         return result
     }
 
-    /** Avoids signaling a recycled PID after its exit was already reaped. */
-    private fun closeSession(pid: Int, session: Session) {
+    /** Requests PTY teardown through the status socket owned by the native child supervisor. */
+    private fun closeSession(session: Session) {
         try {
-            if (session.exitCode == null) nativeOperation(JSONObject().put("operation", "close").put("pid", pid))
+            val exit = session.exitSocket
+            if (exit != null) {
+                closePty(exit)
+            } else if (session.exitCode == null) {
+                nativeOperation(JSONObject().put("operation", "close").put("pid", session.pid))
+            }
         } finally {
-            (session.streams + listOfNotNull(session.descriptor, session.workspace)).forEach { runCatching { it.close() } }
+            (session.streams + listOfNotNull(session.descriptor, session.workspace))
+                .forEach { runCatching { it.close() } }
         }
     }
 
-    /** Stops accepting work and exits after reclaiming children on the main process thread. */
+    /** Keeps the service alive until the native supervisor has signalled the child tree. */
+    private fun closePty(exit: ParcelFileDescriptor) {
+        try {
+            Os.shutdown(exit.fileDescriptor, OsConstants.SHUT_WR)
+        } catch (error: ErrnoException) {
+            exit.close()
+            if (error.errno != OsConstants.ENOTCONN) throw error
+            return
+        }
+        val queue = Looper.getMainLooper().queue
+        closing.add(exit)
+        queue.addOnFileDescriptorEventListener(exit.fileDescriptor, OnFileDescriptorEventListener.EVENT_ERROR) { fd, _ ->
+            val finished = synchronized(this) {
+                // Unregister before closing so the loop cannot observe a reused descriptor.
+                queue.removeOnFileDescriptorEventListener(fd)
+                closing.remove(exit)
+                runCatching { exit.close() }
+                stopping && closing.isEmpty()
+            }
+            if (finished) kotlin.system.exitProcess(0)
+            0
+        }
+    }
+
+    /** Stops accepting work and exits after the remaining native close notifications. */
     private fun shutdown() {
         android.os.Handler(Looper.getMainLooper()).post {
-            synchronized(this) { closeAll() }
-            kotlin.system.exitProcess(0)
+            val finished = synchronized(this) {
+                stopping = true
+                closeAll()
+                closing.isEmpty()
+            }
+            if (finished) kotlin.system.exitProcess(0)
         }
     }
 
     /** Reclaims all children and descriptors when the app dies or closes the direct process. */
     private fun closeAll() {
         sessions.forEach { (pid, session) ->
-            runCatching { closeSession(pid, session) }
+            runCatching { closeSession(session) }
                 .onFailure { Log.w("OperitTerminal", "Failed to close Shizuku PTY $pid", it) }
         }
         sessions.clear()

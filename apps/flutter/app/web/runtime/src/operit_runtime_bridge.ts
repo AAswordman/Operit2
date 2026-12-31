@@ -66,6 +66,13 @@ type SqlJsFactory = (config: SqlJsFactoryConfig) => Promise<SqlJsModule>;
 interface SqliteConnection {
   path: string;
   db: SqlDatabase;
+  reader?: { version: object | undefined };
+  inTransaction?: boolean;
+}
+
+interface SqliteTransaction {
+  connection: SqliteConnection;
+  readOnly: boolean;
 }
 
 interface FileStorageEntry {
@@ -119,7 +126,7 @@ interface RuntimeBridge {
 
 interface WasmBridgeModule {
   default(options: { module_or_path: string | URL }): Promise<{ memory: WebAssembly.Memory }>;
-  OperitFlutterBridgeWasm: new () => RuntimeBridge;
+  OperitFlutterBridgeWasm: { create(): Promise<RuntimeBridge> };
 }
 
 interface WebDeviceInfo {
@@ -441,6 +448,8 @@ interface V86Module {
 
 type LinuxVmSessionState = "starting" | "running" | "failed" | "closed";
 
+type LinuxVmProcessExit = { code: number } | { error: string };
+
 interface LinuxVmSession {
   launch: { directory: string; command: string | null } | null;
   processRecord: number[];
@@ -453,6 +462,8 @@ interface LinuxVmSession {
   output: Uint8Array;
   outputLength: number;
   outputWaiters: Set<Int32Array>;
+  processExit: LinuxVmProcessExit | null;
+  processExitWaiters: Set<(result: LinuxVmProcessExit) => void>;
   inputQueue: Uint8Array[];
   startupText: string;
   lastDownloadProgress: string | null;
@@ -535,6 +546,7 @@ interface RuntimeGlobals {
 }
 
 interface RuntimeWorkerStorageBridge {
+  contentVersion(prefix: string, path: string): object | undefined;
   modifiedAt(prefix: string, path: string): number;
   setModifiedAt(prefix: string, path: string, modifiedAt: number): void;
   read(prefix: string, path: string): Uint8Array;
@@ -835,7 +847,7 @@ interface ModelInstallWorkerError {
   const workerChangedSecretKeys = new Set<string>();
   const fileDirectories = new Set<string>();
   const sqliteConnections = new Map<string, SqliteConnection>();
-  const sqliteTransactions = new Map<string, SqliteConnection>();
+  const sqliteTransactions = new Map<string, SqliteTransaction>();
   let sqliteConnectionIndex = 0;
   let sqliteTransactionIndex = 0;
   let sqliteModulePromise: Promise<void> | null = null;
@@ -1446,6 +1458,7 @@ interface ModelInstallWorkerError {
     return storage.readRange(address.prefix, address.path, offset, length);
   }
 
+  /** Persists bytes, borrowing the supplied view only for the synchronous OPFS write. */
   function storageWrite(prefix: string, path: string, content: Uint8Array | ArrayBuffer): void {
     if (isRuntimeWorker()) {
       const storage = runtimeGlobal.__operitRuntimeWorkerStorage;
@@ -1453,7 +1466,8 @@ interface ModelInstallWorkerError {
         throw new Error("runtime worker OPFS storage is not installed");
       }
       const address = workerStorageAddress(prefix, path);
-      storage.write(address.prefix, address.path, new Uint8Array(content));
+      const bytes = ArrayBuffer.isView(content) ? content : new Uint8Array(content);
+      storage.write(address.prefix, address.path, bytes);
       return;
     }
     const itemKey = key(prefix, path);
@@ -1807,8 +1821,45 @@ interface ModelInstallWorkerError {
     await sqliteModulePromise;
   }
 
-  function sqliteKey(path: string): string {
-    return key(runtimePrefix, path);
+  /** Identifies the current storage image without reading database pages. */
+  function sqliteImageVersion(path: string): object | undefined {
+    if (isRuntimeWorker()) {
+      const storage = runtimeGlobal.__operitRuntimeWorkerStorage;
+      if (storage === undefined) throw new Error("runtime worker OPFS storage is not installed");
+      const address = workerStorageAddress(runtimePrefix, path);
+      return storage.contentVersion(address.prefix, address.path);
+    }
+    return storageCache.get(key(runtimePrefix, path));
+  }
+
+  /** Loads a standalone image from the database's storage path. */
+  function loadSqliteImage(path: string): SqlDatabase {
+    if (!SQLite) throw new Error("sqlite host is not initialized");
+    const bytes = storageRead(runtimePrefix, path);
+    return bytes.byteLength === 0 ? new SQLite.Database() : new SQLite.Database(bytes);
+  }
+
+  /** Reuses the image until storage publishes another version at this path. */
+  function refreshSqliteReader(connection: SqliteConnection): void {
+    if (connection.reader === undefined) return;
+    const version = sqliteImageVersion(connection.path);
+    if (version === connection.reader.version) return;
+    const db = loadSqliteImage(connection.path);
+    connection.db.close();
+    connection.db = db;
+    connection.reader.version = version;
+  }
+
+  /** Restricts statements submitted through the query interface to reads. */
+  function queryReadOnlySqlite(connection: SqliteConnection, sql: string, params: SqliteParameter[]): SqliteQueryRow[] {
+    const { db } = connection;
+    const previous = connection.reader === undefined ? querySqlite(db, "PRAGMA query_only", [])[0].values[0] : undefined;
+    db.run("PRAGMA query_only = ON");
+    try {
+      return querySqlite(db, sql, params);
+    } finally {
+      if (previous?.kind === "integer") db.run(`PRAGMA query_only = ${previous.value === "0" ? "OFF" : "ON"}`);
+    }
   }
 
   /** Exports SQLite pages while restoring the foreign-key setting reset by sql.js export. */
@@ -1839,7 +1890,22 @@ interface ModelInstallWorkerError {
     return connection;
   }
 
-  function sqliteTransaction(id: string): SqliteConnection {
+  /** Reserves connection-level operations for use outside a transaction. */
+  function idleSqliteConnection(id: string): SqliteConnection {
+    const connection = sqliteConnection(id);
+    if (connection.inTransaction) throw new Error("sqlite connection already has an active transaction");
+    return connection;
+  }
+
+  /** Rejects connection-level writes on a snapshot reader. */
+  function writableSqliteConnection(id: string): SqliteConnection {
+    const connection = idleSqliteConnection(id);
+    if (connection.reader !== undefined) throw new Error("sqlite connection is read-only");
+    return connection;
+  }
+
+  /** Retrieves the pinned connection and access mode of a live transaction. */
+  function sqliteTransaction(id: string): SqliteTransaction {
     const transaction = sqliteTransactions.get(id);
     if (!transaction) {
       throw new Error(`sqlite transaction not found: ${id}`);
@@ -3809,6 +3875,14 @@ self.onmessage = (event) => {
     startNextLinuxVmCommand(session);
   }
 
+  /** Records one durable exit receipt and wakes all current observers. */
+  function completeLinuxVmProcessExit(session: LinuxVmSession, result: LinuxVmProcessExit): void {
+    if (session.processExit !== null) return;
+    session.processExit = result;
+    for (const resolve of session.processExitWaiters) resolve(result);
+    session.processExitWaiters.clear();
+  }
+
   /** Marks one Linux VM session as failed and makes the reason visible in its terminal stream. */
   function failLinuxVmSession(session: LinuxVmSession, error: unknown): void {
     if (session.state === "closed" || session.state === "failed") {
@@ -3817,6 +3891,7 @@ self.onmessage = (event) => {
     finishLinuxVmProgress(session, null);
     session.state = "failed";
     session.exitCode = 1;
+    completeLinuxVmProcessExit(session, { error: String(error) });
     notifyLinuxVmOutput(session);
     rejectLinuxVmCommands(session, error);
     const message = error instanceof Error ? error.message : String(error);
@@ -3857,6 +3932,7 @@ self.onmessage = (event) => {
       session.processRecord = [];
       if (!/^\d+$/.test(text)) { failLinuxVmSession(session, new Error("Invalid guest process exit record")); return true; }
       session.exitCode = Number(text);
+      completeLinuxVmProcessExit(session, { code: session.exitCode });
       notifyLinuxVmOutput(session);
     }
     return true;
@@ -3936,6 +4012,7 @@ ${session.launch.command === null ? "exec /bin/sh -i" : "GIT_PAGER=cat exec /bin
         if (session.state !== "closed" && session.state !== "failed") {
           session.state = "closed";
           session.exitCode ??= 1;
+          completeLinuxVmProcessExit(session, { error: `Linux VM terminal stopped before process exit: ${session.id}` });
           notifyLinuxVmOutput(session);
           rejectLinuxVmCommands(session, new Error(`Linux VM terminal stopped: ${session.id}`));
         }
@@ -3966,6 +4043,8 @@ ${session.launch.command === null ? "exec /bin/sh -i" : "GIT_PAGER=cat exec /bin
       output: new Uint8Array(4096),
       outputLength: 0,
       outputWaiters: new Set(),
+      processExit: null,
+      processExitWaiters: new Set(),
       inputQueue: [],
       startupText: "",
       lastDownloadProgress: null,
@@ -4033,6 +4112,7 @@ ${session.launch.command === null ? "exec /bin/sh -i" : "GIT_PAGER=cat exec /bin
     const session = linuxVmSession(sessionId);
     session.state = "closed";
     notifyLinuxVmOutput(session);
+    completeLinuxVmProcessExit(session, { error: `Linux VM terminal closed before process exit: ${sessionId}` });
     rejectLinuxVmCommands(session, new Error(`Linux VM terminal closed: ${sessionId}`));
     linuxVmSessions.delete(sessionId);
     if (session.emulator !== null) {
@@ -4111,6 +4191,16 @@ ${session.launch.command === null ? "exec /bin/sh -i" : "GIT_PAGER=cat exec /bin
         if (session.outputLength > 0 || session.exitCode !== null || session.state === "closed" || session.state === "failed") {
           notifyLinuxVmOutput(session);
         }
+      },
+      /** Waits for the guest relay to report the process-owned PTY child's status. */
+      async waitPtyExit(sessionId: string): Promise<number> {
+        const session = linuxVmSession(sessionId);
+        if (session.launch === null) throw new Error("Browser terminal exit status requires a process-owned session");
+        const result = session.processExit ?? await new Promise<LinuxVmProcessExit>((resolve) => {
+          session.processExitWaiters.add(resolve);
+        });
+        if ("error" in result) throw new Error(result.error);
+        return result.code;
       },
       /** Drains binary output before returning the final EOF event. */
       readPtyEvent(sessionId: string): Uint8Array | null {
@@ -4402,33 +4492,32 @@ ${session.launch.command === null ? "exec /bin/sh -i" : "GIT_PAGER=cat exec /bin
         sqliteConnection(id).db.close();
         sqliteConnections.delete(id);
       },
-      open(path: string): string {
-        if (!SQLite) {
-          throw new Error("sqlite host is not initialized");
-        }
+      /** Opens a writable database or a reader of the currently published image. */
+      open(path: string, readOnly = false): string {
+        const reader = readOnly ? { version: sqliteImageVersion(path) } : undefined;
         const id = `sqlite-${++sqliteConnectionIndex}`;
-        const bytes = storageRead(runtimePrefix, path);
-        sqliteConnections.set(id, {
-          path,
-          db: bytes.byteLength === 0 ? new SQLite.Database() : new SQLite.Database(bytes),
-        });
+        sqliteConnections.set(id, { path, db: loadSqliteImage(path), reader });
         return id;
       },
       executeBatch(id: string, sql: string): void {
-        const connection = sqliteConnection(id);
+        const connection = writableSqliteConnection(id);
         connection.db.exec(sql);
         saveSqliteDatabase(connection);
       },
       /** Captures the actual affected-row count before export resets sql.js connection counters. */
       execute(id: string, sql: string, params: SqliteParameter[]): number {
-        const connection = sqliteConnection(id);
+        const connection = writableSqliteConnection(id);
         connection.db.run(sql, sqliteParams(params));
         const changedRows = connection.db.getRowsModified();
         saveSqliteDatabase(connection);
         return changedRows;
       },
+      /** Resolves a standalone reader query against the latest published image. */
       query(id: string, sql: string, params: SqliteParameter[]): SqliteQueryRow[] {
-        return querySqlite(sqliteConnection(id).db, sql, params);
+        const connection = idleSqliteConnection(id);
+        if (connection.reader === undefined) return querySqlite(connection.db, sql, params);
+        refreshSqliteReader(connection);
+        return queryReadOnlySqlite(connection, sql, params);
       },
       lastInsertRowId(id: string): string | number {
         const rows = querySqlite(sqliteConnection(id).db, "SELECT last_insert_rowid()", []);
@@ -4441,21 +4530,26 @@ ${session.launch.command === null ? "exec /bin/sh -i" : "GIT_PAGER=cat exec /bin
       /** Leave the writer available while a reader streams a column from its snapshot. */
       beginTransaction(id: string, readOnly = false): string {
         const transactionId = `sqlite-tx-${++sqliteTransactionIndex}`;
-        const connection = sqliteConnection(id);
+        const connection = readOnly ? idleSqliteConnection(id) : writableSqliteConnection(id);
+        refreshSqliteReader(connection);
         connection.db.run(readOnly ? "BEGIN DEFERRED" : "BEGIN IMMEDIATE");
-        sqliteTransactions.set(transactionId, connection);
+        connection.inTransaction = true;
+        sqliteTransactions.set(transactionId, { connection, readOnly });
         return transactionId;
       },
       transactionExecute(id: string, sql: string, params: SqliteParameter[]): number {
-        const connection = sqliteTransaction(id);
+        const { connection, readOnly } = sqliteTransaction(id);
+        if (readOnly) throw new Error("sqlite transaction is read-only");
         connection.db.run(sql, sqliteParams(params));
         return connection.db.getRowsModified();
       },
+      /** Reads the image pinned at transaction start across all queries and column ranges. */
       transactionQuery(id: string, sql: string, params: SqliteParameter[]): SqliteQueryRow[] {
-        return querySqlite(sqliteTransaction(id).db, sql, params);
+        const { connection, readOnly } = sqliteTransaction(id);
+        return readOnly ? queryReadOnlySqlite(connection, sql, params) : querySqlite(connection.db, sql, params);
       },
       transactionLastInsertRowId(id: string): string | number {
-        const rows = querySqlite(sqliteTransaction(id).db, "SELECT last_insert_rowid()", []);
+        const rows = querySqlite(sqliteTransaction(id).connection.db, "SELECT last_insert_rowid()", []);
         const value = rows[0]?.values[0];
         return value !== undefined &&
           (value.kind === "integer" || value.kind === "real" || value.kind === "text")
@@ -4464,7 +4558,7 @@ ${session.launch.command === null ? "exec /bin/sh -i" : "GIT_PAGER=cat exec /bin
       },
       /** Commits once, aborts a rejected COMMIT explicitly, and never hides persistence errors. */
       commitTransaction(id: string): void {
-        const connection = sqliteTransaction(id);
+        const { connection, readOnly } = sqliteTransaction(id);
         try {
           connection.db.run("COMMIT");
         } catch (commitError) {
@@ -4477,16 +4571,19 @@ ${session.launch.command === null ? "exec /bin/sh -i" : "GIT_PAGER=cat exec /bin
             );
           }
           sqliteTransactions.delete(id);
+          connection.inTransaction = false;
           throw commitError;
         }
         sqliteTransactions.delete(id);
-        saveSqliteDatabase(connection);
+        connection.inTransaction = false;
+        if (!readOnly) saveSqliteDatabase(connection);
       },
       /** Aborts the exact live transaction without exporting or persisting its uncommitted changes. */
       rollbackTransaction(id: string): void {
-        const connection = sqliteTransaction(id);
+        const { connection } = sqliteTransaction(id);
         connection.db.run("ROLLBACK");
         sqliteTransactions.delete(id);
+        connection.inTransaction = false;
       },
     }),
     terminalFilesystem: registerWorkerHostModule({
@@ -4790,8 +4887,12 @@ ${session.launch.command === null ? "exec /bin/sh -i" : "GIT_PAGER=cat exec /bin
       },
       /** Transfers a user-selected screen image to the runtime-owned file-system host. */
       async captureScreenshot() {
-        const bytes = await captureBrowserScreen();
-        return { path: `temp/clean_on_exit/browser_screen_${createRandomUuid()}.png`, bytes };
+        try {
+          const bytes = await captureBrowserScreen();
+          return { path: `temp/clean_on_exit/browser_screen_${createRandomUuid()}.png`, bytes };
+        } catch (error) {
+          return { error: error instanceof Error ? error.message : String(error) };
+        }
       },
       /** Recognizes worker-owned image bytes using the application's bundled OCR assets. */
       async recognizeText(bytes: Uint8Array, language: string, quality: string) {
@@ -4836,7 +4937,7 @@ ${session.launch.command === null ? "exec /bin/sh -i" : "GIT_PAGER=cat exec /bin
     await module.default({
       module_or_path: new URL("./operit_flutter_bridge_bg.wasm", import.meta.url),
     });
-    return new module.OperitFlutterBridgeWasm();
+    return await module.OperitFlutterBridgeWasm.create();
   }
 
   /** Preserves Rust's panic location before an asynchronous Wasm trap loses that context. */
@@ -5316,6 +5417,7 @@ ${session.launch.command === null ? "exec /bin/sh -i" : "GIT_PAGER=cat exec /bin
       throw new Error("Web Locks API is unavailable for the Web runtime");
     }
     let runtimeWorker: Worker | null = null;
+    let runtimeWorkerErrored = false;
     let releaseLeadership: (() => void) | null = null;
     let closed = false;
     let runtimeFailure: Error | null = null;
@@ -5366,15 +5468,19 @@ ${session.launch.command === null ? "exec /bin/sh -i" : "GIT_PAGER=cat exec /bin
     /** Waits for the owner Worker to close every OPFS handle before it is terminated. */
     function shutdownRuntimeWorker(worker: Worker): Promise<void> {
       return new Promise<void>(resolve => {
-        const handleMessage = (event: MessageEvent<unknown>): void => {
-          const message = event.data as Partial<RuntimeWorkerShutdownComplete>;
-          if (message.type !== "shutdownComplete") {
-            return;
-          }
+        const finish = (): void => {
           worker.removeEventListener("message", handleMessage);
+          worker.removeEventListener("error", finish);
           resolve();
         };
+        const handleMessage = (event: MessageEvent<unknown>): void => {
+          const message = event.data as Partial<RuntimeWorkerShutdownComplete>;
+          if (message.type === "shutdownComplete") {
+            finish();
+          }
+        };
         worker.addEventListener("message", handleMessage);
+        worker.addEventListener("error", finish);
         worker.postMessage({ type: "shutdown" });
       });
     }
@@ -5446,10 +5552,17 @@ ${session.launch.command === null ? "exec /bin/sh -i" : "GIT_PAGER=cat exec /bin
         });
         return;
       }
-      const routedRequests = leaderRequestIdsFor(request.clientId);
-      if (routedRequests.has(request.clientRequestId)) {
+      if (leaderRequestIds.get(request.clientId)?.has(request.clientRequestId)) {
         return;
       }
+      if (closed) {
+        deliverCoordinatorMessage(request.clientId, {
+          type: "coreError", id: request.clientRequestId, clientId: request.clientId,
+          message: "runtime worker is shutting down",
+        });
+        return;
+      }
+      const routedRequests = leaderRequestIdsFor(request.clientId);
       const worker = runtimeWorker;
       if (worker === null) {
         throw new Error("runtime owner worker is unavailable");
@@ -5488,6 +5601,7 @@ ${session.launch.command === null ? "exec /bin/sh -i" : "GIT_PAGER=cat exec /bin
 
     /** Delivers an uncaught worker exception with its source location to every runtime client. */
     function handleRuntimeWorkerError(event: ErrorEvent): void {
+      runtimeWorkerErrored = true;
       const details = `${event.message}\n${event.filename}:${event.lineno}:${event.colno}`;
       publishRuntimeFailure({ type: "runtimeFatalError", source: "Runtime worker error", message: details });
     }
@@ -5666,8 +5780,8 @@ ${session.launch.command === null ? "exec /bin/sh -i" : "GIT_PAGER=cat exec /bin
       } else {
         coordinator.postMessage({ type: "clientDisconnect", clientId });
       }
-      coordinator.close();
-      void releaseLeadershipAfterShutdown();
+      rejectPendingRequests(new Error("runtime page coordinator is closed"));
+      void releaseLeadershipAfterShutdown().finally(() => coordinator.close());
     }
 
     /** Closes the owner Worker before releasing the origin-wide Web Lock. */
@@ -5677,8 +5791,13 @@ ${session.launch.command === null ? "exec /bin/sh -i" : "GIT_PAGER=cat exec /bin
       if (worker === null || release === null) {
         return;
       }
-      await shutdownRuntimeWorker(worker);
-      release();
+      try {
+        if (!runtimeWorkerErrored) {
+          await shutdownRuntimeWorker(worker);
+        }
+      } finally {
+        release();
+      }
     }
 
     /** Cancels routes and synchronous Host phases belonging to a closed browser page. */
@@ -5805,6 +5924,11 @@ ${session.launch.command === null ? "exec /bin/sh -i" : "GIT_PAGER=cat exec /bin
         Atomics.notify(header, 0);
         wakeRuntimeWorkerHost();
       }
+      rejectPendingRequests(failure);
+    }
+
+    /** Settles every retained request and releases its callbacks. */
+    function rejectPendingRequests(failure: Error): void {
       for (const pending of pendingRequests.values()) {
         pending.reject(failure);
       }

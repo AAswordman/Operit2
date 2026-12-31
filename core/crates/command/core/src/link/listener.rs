@@ -88,7 +88,7 @@ async fn apply(
     service: &RuntimeRemoteLinkService,
     config: PeerHostConfig,
 ) -> Result<PeerHostConfig, String> {
-    service.saveLocalHostConfig(config.clone())?;
+    service.saveLocalHostConfig(config.clone()).await?;
     if config.transports.is_empty() {
         service.stopListening().await?;
     } else {

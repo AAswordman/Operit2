@@ -1,3 +1,6 @@
+use futures_util::future::BoxFuture;
+use std::sync::Arc;
+
 use crate::runtime_support::ProviderRuntimeContext;
 use operit_model::ApiKeyInfo::candidate_keys;
 use operit_model::ModelConfigData::ProviderProfile;
@@ -143,16 +146,16 @@ impl ApiKeyPoolState {
 /// The sole credential source passed to providers, for both single keys and managed pools.
 #[derive(Clone)]
 pub struct KeyGetter {
-    acquire: std::sync::Arc<dyn Fn() -> Result<String, String> + Send + Sync>,
-    report: std::sync::Arc<dyn Fn(&str, i64, ApiKeyOutcome) -> Result<(), String> + Send + Sync>,
+    acquire: Arc<dyn Fn() -> BoxFuture<'static, Result<String, String>> + Send + Sync>,
+    report: Arc<dyn Fn(String, i64, ApiKeyOutcome) -> BoxFuture<'static, Result<(), String>> + Send + Sync>,
 }
 
 impl KeyGetter {
     /// Creates a fixed credential source with no pool health or retry side effects.
     pub fn fixed(key: String) -> Self {
         Self::from_callbacks(
-            std::sync::Arc::new(move || Ok(key.trim().to_string())),
-            std::sync::Arc::new(|_, _, _| Ok(())),
+            Arc::new(move || Box::pin(std::future::ready(Ok(key.trim().to_string())))),
+            Arc::new(|_, _, _| Box::pin(std::future::ready(Ok(())))),
         )
     }
 
@@ -160,46 +163,57 @@ impl KeyGetter {
     pub fn required(self) -> Self {
         let report = self.report.clone();
         Self::from_callbacks(
-            std::sync::Arc::new(move || {
-                let key = self.acquire()?;
-                if key.is_empty() {
-                    Err("provider api key is required".into())
-                } else {
-                    Ok(key)
-                }
+            Arc::new(move || {
+                let acquire = self.acquire.clone();
+                Box::pin(async move {
+                    let key = acquire().await?;
+                    if key.is_empty() {
+                        Err("provider api key is required".into())
+                    } else {
+                        Ok(key)
+                    }
+                })
             }),
             report,
         )
     }
+
     /// Binds a request family to one provider's shared credential health.
     pub fn new(provider_id: String, context: ProviderRuntimeContext) -> Self {
         let id = provider_id.clone();
         let context_copy = context.clone();
         Self::from_callbacks(
-            std::sync::Arc::new(move || context.support().reserveProviderApiKey(&provider_id)),
-            std::sync::Arc::new(move |key, started, outcome| {
-                context_copy
-                    .support()
-                    .reportProviderApiKey(&id, key, started, outcome)
+            Arc::new(move || {
+                let context = context.clone();
+                let provider_id = provider_id.clone();
+                Box::pin(async move { context.support().reserveProviderApiKey(&provider_id).await })
+            }),
+            Arc::new(move |key, started, outcome| {
+                let context = context_copy.clone();
+                let id = id.clone();
+                Box::pin(async move {
+                    context.support().reportProviderApiKey(&id, &key, started, outcome).await
+                })
             }),
         )
     }
-    /// Binds isolated or synchronous callers to the same atomic credential decisions.
+
+    /// Binds callers to the same atomic credential decisions.
     pub fn from_callbacks(
-        acquire: std::sync::Arc<dyn Fn() -> Result<String, String> + Send + Sync>,
-        report: std::sync::Arc<
-            dyn Fn(&str, i64, ApiKeyOutcome) -> Result<(), String> + Send + Sync,
-        >,
+        acquire: Arc<dyn Fn() -> BoxFuture<'static, Result<String, String>> + Send + Sync>,
+        report: Arc<dyn Fn(String, i64, ApiKeyOutcome) -> BoxFuture<'static, Result<(), String>> + Send + Sync>,
     ) -> Self {
         Self { acquire, report }
     }
+
     /// Acquires the current healthy credential through the runtime boundary.
-    pub fn acquire(&self) -> Result<String, String> {
-        (self.acquire)()
+    pub async fn acquire(&self) -> Result<String, String> {
+        (self.acquire)().await
     }
+
     /// Records an HTTP or transport outcome for the exact credential used.
-    pub fn report(&self, key: &str, started_at: i64, outcome: ApiKeyOutcome) -> Result<(), String> {
-        (self.report)(key, started_at, outcome)
+    pub async fn report(&self, key: &str, started_at: i64, outcome: ApiKeyOutcome) -> Result<(), String> {
+        (self.report)(key.to_owned(), started_at, outcome).await
     }
 }
 

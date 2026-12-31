@@ -584,6 +584,12 @@ impl TerminalHost for ProfileTerminalHost {
     fn pollPtyExitCode(&self, id: &str) -> HostResult<Option<i32>> {
         self.session(id)?.pollPtyExitCode(id)
     }
+
+    /// Waits on the backend that owns the original session.
+    fn waitPtyExitCode<'a>(&'a self, sessionId: &'a str) -> HostOperationFuture<'a, i32> {
+        Box::pin(async move { self.session(sessionId)?.waitPtyExitCode(sessionId).await })
+    }
+
     /// Serializes PTY release; closing an absent session already satisfies the request.
     fn closePtySession(&self, id: &str) -> HostResult<()> {
         let mut state = self.state()?;

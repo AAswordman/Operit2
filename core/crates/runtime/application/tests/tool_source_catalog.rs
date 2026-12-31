@@ -27,7 +27,7 @@ async fn conflicting_skill_does_not_block_tool_sources() {
         .withHostRuntimeTaskSchedulerHost(Arc::new(NativeHostRuntimeTaskSchedulerHost::new()))
         .withHostJavaScriptRuntimeHost(Arc::new(NativeHostJavaScriptRuntimeHost::new()));
     host.runtimeSqliteHost = Some(storage.clone());
-    let app = OperitApplication::newWithContext(host);
+    let app = OperitApplication::newWithContext(host).await;
     RuntimePackageManager::reloadRegistry(app.toolHandler.getOrCreatePackageManager())
         .await
         .unwrap();
@@ -44,7 +44,7 @@ async fn conflicting_skill_does_not_block_tool_sources() {
         )
         .unwrap();
         if directory == "deep-research" {
-            assert!(manager.getAvailableSkills().contains_key(directory));
+            assert!(manager.getAvailableSkills().await.contains_key(directory));
         }
     }
 

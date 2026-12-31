@@ -115,8 +115,10 @@ class RuntimeBootstrapManager extends ChangeNotifier {
     return LocalRuntimeStorageConfig.fromJson(decoded);
   }
 
-  /// Records a main-window exit before releasing its native runtime.
-  Future<void> leaveDesktopWindow() async => _windows?.leave();
+  /// Records the desktop exit and allows shutdown once the last window leaves.
+  Future<void> leaveDesktopWindow({
+    required Future<void> Function() onLastWindow,
+  }) async => _windows?.leave(onLastWindow: onLastWindow);
 
   /// Returns false when this launch was delivered to an existing desktop owner.
   Future<bool> initialize({DesktopIdentityWindows? windows}) async {
@@ -282,6 +284,9 @@ class RuntimeBootstrapManager extends ChangeNotifier {
         chatBackupDirectories: Map.unmodifiable(
           {..._config.chatBackupDirectories}..remove(identityId),
         ),
+        chatBackupRetentionCounts: Map.unmodifiable(
+          {..._config.chatBackupRetentionCounts}..remove(identityId),
+        ),
         identities: identities
             .where((identity) => identity.id != identityId)
             .toList(growable: false),
@@ -431,6 +436,20 @@ class RuntimeBootstrapManager extends ChangeNotifier {
         }),
         clearLegacyChatBackupDirectory:
             directory == _config.legacyChatBackupDirectory,
+      );
+    });
+  }
+
+  /// Persists the scheduled backup limit for the identity that owns the backups.
+  Future<void> saveChatBackupRetentionCount(int count) {
+    final owner = activeIdentity.id;
+    return _updateBootstrapConfig(() {
+      _requireIdentity(owner);
+      return _config.copyWith(
+        chatBackupRetentionCounts: Map.unmodifiable({
+          ..._config.chatBackupRetentionCounts,
+          owner: count,
+        }),
       );
     });
   }

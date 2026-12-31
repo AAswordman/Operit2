@@ -37,7 +37,7 @@ async fn create_file_accepts_content_alias_and_prefers_nonblank_new() {
         hostRuntimeTaskSchedulerHost: Some(Arc::new(NativeHostRuntimeTaskSchedulerHost::new())),
         ..HostManager::default()
     };
-    let application = OperitApplication::newWithContext(hosts.clone());
+    let application = OperitApplication::newWithContext(hosts.clone()).await;
     let executor = FileSystemToolExecutor {
         tools: ToolGetter::getFileSystemTools(
             &hosts,

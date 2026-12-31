@@ -78,10 +78,10 @@ impl ProgramTestStream {
 }
 
 /// Installs the actual Host runtime and wraps its engine in the production session adapter.
-fn native_session() -> (ToolPkgComposeDslSession, JsEngine) {
+async fn native_session() -> (ToolPkgComposeDslSession, JsEngine) {
     setDefaultHostJavaScriptRuntimeHost(Arc::new(NativeHostJavaScriptRuntimeHost::new()));
     setDefaultHostRuntimeTaskSchedulerHost(Arc::new(NativeHostRuntimeTaskSchedulerHost::new()));
-    let engine = JsEngine::new_toolpkg_registration_engine().unwrap();
+    let engine = JsEngine::new_toolpkg_registration_engine().await.unwrap();
     (ToolPkgComposeDslSession::new(Arc::new(engine.clone()), Arc::new(BTreeMap::new())), engine)
 }
 
@@ -131,7 +131,7 @@ fn assert_revisions(events: &[ProgramTestEvent]) {
 /// Exercises the real JS-to-Rust-to-session path with concurrently finishing UI commands.
 #[tokio::test(flavor = "current_thread")]
 async fn native_concurrent_actions_publish_every_commit_before_command_completion() {
-    let (session, engine) = native_session();
+    let (session, engine) = native_session().await;
     let mut stream = ProgramTestStream::new(session.updates().unwrap());
     let source = r#"exports.default = function(ctx) {
         const [count, setCount] = ctx.useState('count', 0);
@@ -165,7 +165,7 @@ async fn native_concurrent_actions_publish_every_commit_before_command_completio
 /// Replays the actual character-card editor's onLoad and concurrent WebView interface callbacks.
 #[tokio::test(flavor = "current_thread")]
 async fn native_character_editor_webview_actions_preserve_session_revision_order() {
-    let (session, engine) = native_session();
+    let (session, engine) = native_session().await;
     let mut stream = ProgramTestStream::new(session.updates().unwrap());
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(4).unwrap();
     let source = std::fs::read_to_string(root.join("plugins/packages/buildin/character_cards/dist/ui/main/index.ui.js")).unwrap();
@@ -228,7 +228,7 @@ async fn native_character_editor_webview_actions_preserve_session_revision_order
 /// Checks streamed async renders and RPC actions that explicitly request no UI commit.
 #[tokio::test(flavor = "current_thread")]
 async fn native_async_render_and_no_render_action_keep_final_results_on_the_stream() {
-    let (session, engine) = native_session();
+    let (session, engine) = native_session().await;
     let mut stream = ProgramTestStream::new(session.updates().unwrap());
     let source = r#"exports.default = async function(ctx) {
         await Promise.resolve();
@@ -259,7 +259,7 @@ async fn native_async_render_and_no_render_action_keep_final_results_on_the_stre
 /// Verifies detached timer commits retain their original sink after a same-context input refresh.
 #[tokio::test(flavor = "current_thread")]
 async fn native_detached_timer_keeps_commit_order_and_request_owner_after_input_refresh() {
-    let (session, engine) = native_session();
+    let (session, engine) = native_session().await;
     let mut stream = ProgramTestStream::new(session.updates().unwrap());
     let source = r#"exports.default = function(ctx) {
         const [count, setCount] = ctx.useState('count', 0);
@@ -303,7 +303,7 @@ async fn native_detached_timer_keeps_commit_order_and_request_owner_after_input_
 #[tokio::test(flavor = "current_thread")]
 #[ignore = "Run explicitly to record performance samples on the local native Host"]
 async fn native_package_source_hash_performance_probe() {
-    let (session, engine) = native_session();
+    let (session, engine) = native_session().await;
     let install = r#"exports.install = function() {
         const original = globalThis.__operitHashText;
         globalThis.__probeHashMs = 0;
@@ -338,7 +338,7 @@ async fn native_package_source_hash_performance_probe() {
 /// Checks cache fingerprint compatibility and same-length source invalidation through the real Host.
 #[tokio::test(flavor = "current_thread")]
 async fn native_source_fingerprint_preserves_utf16_cache_identity_and_source_changes() {
-    let (session, engine) = native_session();
+    let (session, engine) = native_session().await;
     let source = r#"exports.check = function() {
         const fixtures = ['', 'ASCII', '中文', '😀', 'a'.repeat(20000)];
         return fixtures.map(function(value) {
@@ -409,7 +409,7 @@ async fn native_character_editor_load_stage_performance_probe() {
         let mut samples = Vec::new();
         for sample in 0..12 {
             let bootstrap = std::time::Instant::now();
-            let (session, engine) = native_session();
+            let (session, engine) = native_session().await;
             let bootstrap_ms = bootstrap.elapsed().as_secs_f64() * 1000.0;
             let mut stream = ProgramTestStream::new(session.updates().unwrap());
             engine.execute_script_function(install, "install", &options(), &BTreeMap::new(), None, false, None).await.unwrap();
@@ -451,7 +451,7 @@ async fn native_character_editor_load_stage_performance_probe() {
 #[tokio::test(flavor = "current_thread")]
 async fn native_character_sidebar_reorder_keeps_every_retained_reference_mounted() {
     use crate::tools::packTool::ToolPkgComposeDslProgramStore::ToolPkgComposeDslProgramStore;
-    let (session, engine) = native_session();
+    let (session, engine) = native_session().await;
     let mut stream = ProgramTestStream::new(session.updates().unwrap());
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(4).unwrap();
     let plugin = std::fs::read_to_string(root.join("plugins/packages/buildin/character_cards/dist/ui/chat-sidebar/index.ui.js")).unwrap();
@@ -529,7 +529,7 @@ async fn native_character_sidebar_reorder_keeps_every_retained_reference_mounted
 #[tokio::test(flavor = "current_thread")]
 async fn native_restart_reopens_closed_cached_session_and_renders() {
     use crate::tools::packTool::RuntimePackageManager::openComposeDslSessionForContext;
-    let (old, engine) = native_session();
+    let (old, engine) = native_session().await;
     let key = ("restarted-dart-page:0".to_string(), "package".to_string());
     let mut cache = BTreeMap::from([(key.clone(), old.clone())]);
     let mut old_updates = ProgramTestStream::new(old.updates().unwrap());
@@ -566,7 +566,7 @@ async fn native_restart_reopens_closed_cached_session_and_renders() {
 /// Keeps background avatar state and overlapping picker actions on one contiguous page stream.
 #[tokio::test(flavor = "current_thread")]
 async fn native_detached_avatar_load_and_concurrent_picker_actions_keep_all_revisions() {
-    let (session, engine) = native_session();
+    let (session, engine) = native_session().await;
     let mut stream = ProgramTestStream::new(session.updates().unwrap());
     let source = r#"exports.default = function(ctx) {
         const [avatar, setAvatar] = ctx.useState('avatar', 'initial');
@@ -617,7 +617,7 @@ async fn native_detached_avatar_load_and_concurrent_picker_actions_keep_all_revi
 /// Exercises the shipped native entity editor while its background resources overlap avatar selection.
 #[tokio::test(flavor = "current_thread")]
 async fn native_character_avatar_picker_keeps_all_retained_revisions() {
-    let (session, engine) = native_session();
+    let (session, engine) = native_session().await;
     let mut stream = ProgramTestStream::new(session.updates().unwrap());
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(4).unwrap();
     let source = std::fs::read_to_string(root.join("plugins/packages/buildin/character_cards/dist/ui/main/index.ui.js")).unwrap();
@@ -708,7 +708,7 @@ async fn native_character_avatar_picker_keeps_all_retained_revisions() {
 /// Publishes an initial effect's state after render completion without a UI action or input refresh.
 #[tokio::test(flavor = "current_thread")]
 async fn native_initial_effect_publishes_after_render_completion() {
-    let (session, engine) = native_session();
+    let (session, engine) = native_session().await;
     let mut stream = ProgramTestStream::new(session.updates().unwrap());
     let source = r#"exports.default = function(ctx) {
         const [count, setCount] = ctx.useState('count', 0);

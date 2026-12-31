@@ -3,6 +3,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use arc_swap::ArcSwapOption;
 
+use crate::ChatExecutionLease::DatabaseOperation;
 use crate::RuntimeStorePaths::RuntimeStorePaths;
 use crate::SqliteStore::{SqliteRowGet, SqliteStore, SqliteStoreError};
 use thiserror::Error;
@@ -96,7 +97,7 @@ impl AppDatabase {
     ///
     /// Instances are keyed by host identity plus the resolved database path, so hosts
     /// bound to different identity roots each own a separate handle.
-    pub fn getDatabaseWithStorage(
+    pub async fn getDatabaseWithStorage(
         sqliteHost: Arc<dyn operit_host_api::RuntimeSqliteHost>,
         paths: RuntimeStorePaths,
     ) -> Result<Arc<AppDatabase>, AppDatabaseError> {
@@ -127,18 +128,18 @@ impl AppDatabase {
             }
         };
         if !entry.ready.load(Ordering::Acquire) {
-            entry.database.store.initializeConnection(Self::initializeSchema)?;
+            entry.database.store.initializeConnection(Self::initializeSchema).await?;
             entry.ready.store(true, Ordering::Release);
         }
         Ok(entry.database.clone())
     }
 
     /// Migrate a private connection before publishing it to the registered store.
-    fn initializeSchema(store: SqliteStore) -> Result<(), AppDatabaseError> {
+    async fn initializeSchema(store: SqliteStore) -> Result<(), AppDatabaseError> {
         let database = Self { store };
-        database.store.executeBatch("PRAGMA page_size=32768;")?;
-        database.openWithMigrations()?;
-        database.store.executeBatch("PRAGMA temp_store=MEMORY; PRAGMA cache_size=-32768; PRAGMA mmap_size=536870912;")?;
+        database.store.executeBatch("PRAGMA page_size=32768;").await?;
+        database.openWithMigrations().await?;
+        database.store.executeBatch("PRAGMA temp_store=MEMORY; PRAGMA cache_size=-32768; PRAGMA mmap_size=536870912;").await?;
         Ok(())
     }
 
@@ -153,118 +154,121 @@ impl AppDatabase {
     }
 
     /// Opens a private selection without registering it or initializing an empty database.
-    pub fn openBackup(
+    pub async fn openBackup(
         host: Arc<dyn operit_host_api::RuntimeSqliteHost>,
         storagePath: &str,
     ) -> Result<Self, SqliteStoreError> {
         let store = SqliteStore::openWithHost(host, storagePath)?;
-        if store.getUserVersion()? == 0 {
+        if store.getUserVersion().await? == 0 {
             return Err(SqliteStoreError::Message("Select an Operit database backup (.sqlite)".into()));
         }
         Ok(Self { store })
     }
 
     /// Reads the same DAO totals before and after a restore.
-    pub fn chatCounts(&self) -> Result<(i32, i32), SqliteStoreError> {
-        Ok((self.chatDao().getTotalChatCount()?, self.messageDao().getTotalMessageCount()?))
+    pub async fn chatCounts(&self) -> Result<(i32, i32), SqliteStoreError> {
+        Ok((self.chatDao().getTotalChatCount().await?, self.messageDao().getTotalMessageCount().await?))
     }
 
     /// Checks and migrates the confirmed private copy before the live database is closed.
-    pub fn prepareRestore(&self) -> Result<(), AppDatabaseError> {
-        let integrity: String = self.store.queryScalar("PRAGMA quick_check(1)", vec![])?;
+    pub async fn prepareRestore(&self) -> Result<(), AppDatabaseError> {
+        let integrity: String = self.store.queryScalar("PRAGMA quick_check(1)", vec![]).await?;
         if integrity != "ok" {
             return Err(SqliteStoreError::Message(format!("Damaged database backup: {integrity}")).into());
         }
-        self.openWithMigrations()?;
+        self.openWithMigrations().await?;
         // Prepare the chat reader columns without loading message bodies, even for empty backups.
         self.store.queryRows(
             "SELECT c.id, c.title, c.pinned, c.displayOrder, m.chatId, m.timestamp, m.selectedVariantIndex,
                     v.chatId, v.variantIndex, p.chatId, p.content
              FROM chats c, messages m, message_variants v, message_parts p LIMIT 0", vec![],
-        )?;
+        ).await?;
         Ok(())
     }
 
     /// Replaces the closed database file, then opens its schema and refreshes live readers.
-    pub fn restoreDatabaseFile(&self, copy: impl FnOnce() -> Result<(), SqliteStoreError>) -> Result<(), AppDatabaseError> {
-        self.store.withIdleConversations(|| self.store.withDatabaseFile(copy))?;
-        self.openWithMigrations()?;
-        self.store.notifyInvalidated()?;
+    pub async fn restoreDatabaseFile(&self, copy: impl FnOnce() -> Result<(), SqliteStoreError>) -> Result<(), AppDatabaseError> {
+        let reservation = self.store.executionLeases.reserve(DatabaseOperation::Idle)?;
+        self.store.withDatabaseFile(copy).await?;
+        self.openWithMigrations().await?;
+        drop(reservation);
+        self.store.notifyInvalidated().await?;
         Ok(())
     }
 
     /// Opens the canonical schema and applies each required physical migration before publishing the database.
-    fn openWithMigrations(&self) -> Result<(), AppDatabaseError> {
-        let currentVersion = self.store.getUserVersion()?;
-        if currentVersion == DATABASE_VERSION {
-            // The UNIQUE constraint already indexes the same four columns in the same order.
-            self.store.executeBatch("DROP INDEX IF EXISTS index_message_parts_chatId_messageTimestamp;")?;
-            return Ok(());
-        }
-        if currentVersion > DATABASE_VERSION {
-            return Err(AppDatabaseError::DatabaseVersionTooNew {
-                actual: currentVersion,
-                expected: DATABASE_VERSION,
-            });
-        }
-        if currentVersion == 0 {
-            self.store.executeBatch("PRAGMA auto_vacuum=INCREMENTAL;")?;
-            self.createAllTables()?;
-            self.store.setUserVersion(DATABASE_VERSION)?;
-            return Ok(());
-        }
+    async fn openWithMigrations(&self) -> Result<(), AppDatabaseError> {
+        loop {
+            let currentVersion = self.store.getUserVersion().await?;
+            if currentVersion == DATABASE_VERSION {
+                // The UNIQUE constraint already indexes the same four columns in the same order.
+                self.store.executeBatch("DROP INDEX IF EXISTS index_message_parts_chatId_messageTimestamp;").await?;
+                return Ok(());
+            }
+            if currentVersion > DATABASE_VERSION {
+                return Err(AppDatabaseError::DatabaseVersionTooNew {
+                    actual: currentVersion,
+                    expected: DATABASE_VERSION,
+                });
+            }
+            if currentVersion == 0 {
+                self.store.executeBatch("PRAGMA auto_vacuum=INCREMENTAL;").await?;
+                self.createAllTables().await?;
+                self.store.setUserVersion(DATABASE_VERSION).await?;
+                return Ok(());
+            }
 
-        match currentVersion {
-            1 => MIGRATION_1_2(self)?,
-            2 => MIGRATION_2_3(self)?,
-            3 => MIGRATION_3_4(self)?,
-            4 => MIGRATION_4_5(self)?,
-            5 => MIGRATION_5_6(self)?,
-            6 => MIGRATION_6_7(self)?,
-            7 => MIGRATION_7_8(self)?,
-            8 => MIGRATION_8_9(self)?,
-            9 => MIGRATION_9_10(self)?,
-            10 => MIGRATION_10_11(self)?,
-            11 => MIGRATION_11_12(self)?,
-            12 => MIGRATION_12_13(self)?,
-            13 => MIGRATION_13_14(self)?,
-            14 => MIGRATION_14_15(self)?,
-            15 => MIGRATION_15_16(self)?,
-            16 => MIGRATION_16_17(self)?,
-            17 => MIGRATION_17_18(self)?,
-            18 => MIGRATION_18_19(self)?,
-            19 => MIGRATION_19_20(self)?,
-            20 => MIGRATION_20_21(self)?,
-            21 => MIGRATION_21_22(self)?,
-            22 => MIGRATION_22_23(self)?,
-            23 => MIGRATION_23_24(self)?,
-            24 => MIGRATION_24_25(self)?,
-            25 => MIGRATION_25_26(self)?,
-            26 => MIGRATION_26_27(self)?,
-            27 => MIGRATION_27_28(self)?,
-            28 => MIGRATION_28_29(self)?,
-            29 => MIGRATION_29_30(self)?,
-            30 => MIGRATION_30_31(self)?,
-            31 => MIGRATION_31_32(self)?,
-            32 => MIGRATION_32_33(self)?,
-            33 => MIGRATION_33_34(self)?,
-            version => {
-                return Err(AppDatabaseError::MissingMigration {
-                    from: version,
-                    to: version + 1,
-                })
+            match currentVersion {
+                1 => MIGRATION_1_2(self).await?,
+                2 => MIGRATION_2_3(self).await?,
+                3 => MIGRATION_3_4(self).await?,
+                4 => MIGRATION_4_5(self).await?,
+                5 => MIGRATION_5_6(self).await?,
+                6 => MIGRATION_6_7(self).await?,
+                7 => MIGRATION_7_8(self).await?,
+                8 => MIGRATION_8_9(self).await?,
+                9 => MIGRATION_9_10(self).await?,
+                10 => MIGRATION_10_11(self).await?,
+                11 => MIGRATION_11_12(self).await?,
+                12 => MIGRATION_12_13(self).await?,
+                13 => MIGRATION_13_14(self).await?,
+                14 => MIGRATION_14_15(self).await?,
+                15 => MIGRATION_15_16(self).await?,
+                16 => MIGRATION_16_17(self).await?,
+                17 => MIGRATION_17_18(self).await?,
+                18 => MIGRATION_18_19(self).await?,
+                19 => MIGRATION_19_20(self).await?,
+                20 => MIGRATION_20_21(self).await?,
+                21 => MIGRATION_21_22(self).await?,
+                22 => Box::pin(MIGRATION_22_23(self)).await?,
+                23 => MIGRATION_23_24(self).await?,
+                24 => MIGRATION_24_25(self).await?,
+                25 => MIGRATION_25_26(self).await?,
+                26 => MIGRATION_26_27(self).await?,
+                27 => MIGRATION_27_28(self).await?,
+                28 => MIGRATION_28_29(self).await?,
+                29 => MIGRATION_29_30(self).await?,
+                30 => MIGRATION_30_31(self).await?,
+                31 => MIGRATION_31_32(self).await?,
+                32 => MIGRATION_32_33(self).await?,
+                33 => Box::pin(MIGRATION_33_34(self)).await?,
+                version => {
+                    return Err(AppDatabaseError::MissingMigration {
+                        from: version,
+                        to: version + 1,
+                    })
+                }
             }
         }
-        self.openWithMigrations()
     }
 
     /// Creates the current production tables through the registered cross-platform SQLite host.
-    fn createAllTables(&self) -> Result<(), SqliteStoreError> {
-        createAllTables(&self.store)
+    async fn createAllTables(&self) -> Result<(), SqliteStoreError> {
+        createAllTables(&self.store).await
     }
 
     /// Drops all known application tables.
-    pub fn dropAllTables(&self) -> Result<(), SqliteStoreError> {
+    pub async fn dropAllTables(&self) -> Result<(), SqliteStoreError> {
         self.store.executeBatch(
             r#"
             DROP TABLE IF EXISTS message_variants;
@@ -284,12 +288,13 @@ impl AppDatabase {
             DROP TABLE IF EXISTS sync_sql_operations;
             DROP TABLE IF EXISTS sync_sql_clocks;
             "#,
-        )
+        ).await
     }
 }
 
 #[allow(non_snake_case)]
-fn MIGRATION_1_2(database: &AppDatabase) -> Result<(), SqliteStoreError> {
+/// Upgrades schema version 1 to 2.
+async fn MIGRATION_1_2(database: &AppDatabase) -> Result<(), SqliteStoreError> {
     database.store.executeBatch(
         r#"
         CREATE TABLE IF NOT EXISTS chats (
@@ -313,93 +318,104 @@ fn MIGRATION_1_2(database: &AppDatabase) -> Result<(), SqliteStoreError> {
         CREATE INDEX IF NOT EXISTS index_messages_chatId ON messages (chatId);
         PRAGMA user_version = 2;
         "#,
-    )
+    ).await
 }
 
 #[allow(non_snake_case)]
-fn MIGRATION_2_3(database: &AppDatabase) -> Result<(), SqliteStoreError> {
+/// Upgrades schema version 2 to 3.
+async fn MIGRATION_2_3(database: &AppDatabase) -> Result<(), SqliteStoreError> {
     database
         .store
-        .executeBatch("ALTER TABLE chats ADD COLUMN \"group\" TEXT; PRAGMA user_version = 3;")
+        .executeBatch("ALTER TABLE chats ADD COLUMN \"group\" TEXT; PRAGMA user_version = 3;").await
 }
 
 #[allow(non_snake_case)]
-fn MIGRATION_3_4(database: &AppDatabase) -> Result<(), SqliteStoreError> {
+/// Upgrades schema version 3 to 4.
+async fn MIGRATION_3_4(database: &AppDatabase) -> Result<(), SqliteStoreError> {
     database.store.executeBatch(
         r#"
         ALTER TABLE chats ADD COLUMN displayOrder INTEGER NOT NULL DEFAULT 0;
         UPDATE chats SET displayOrder = updatedAt;
         PRAGMA user_version = 4;
         "#,
-    )
+    ).await
 }
 
 #[allow(non_snake_case)]
-fn MIGRATION_4_5(database: &AppDatabase) -> Result<(), SqliteStoreError> {
+/// Upgrades schema version 4 to 5.
+async fn MIGRATION_4_5(database: &AppDatabase) -> Result<(), SqliteStoreError> {
     database
         .store
-        .executeBatch("ALTER TABLE chats ADD COLUMN workspace TEXT; PRAGMA user_version = 5;")
+        .executeBatch("ALTER TABLE chats ADD COLUMN workspace TEXT; PRAGMA user_version = 5;").await
 }
 
 #[allow(non_snake_case)]
-fn MIGRATION_5_6(database: &AppDatabase) -> Result<(), SqliteStoreError> {
+/// Upgrades schema version 5 to 6.
+async fn MIGRATION_5_6(database: &AppDatabase) -> Result<(), SqliteStoreError> {
     database.store.executeBatch(
         "ALTER TABLE chats ADD COLUMN currentWindowSize INTEGER NOT NULL DEFAULT 0; PRAGMA user_version = 6;",
-    )
+    ).await
 }
 
 #[allow(non_snake_case)]
-fn MIGRATION_6_7(database: &AppDatabase) -> Result<(), SqliteStoreError> {
+/// Upgrades schema version 6 to 7.
+async fn MIGRATION_6_7(database: &AppDatabase) -> Result<(), SqliteStoreError> {
     database.store.executeBatch(
         "ALTER TABLE messages ADD COLUMN roleName TEXT NOT NULL DEFAULT ''; PRAGMA user_version = 7;",
-    )
+    ).await
 }
 
 #[allow(non_snake_case)]
-fn MIGRATION_7_8(database: &AppDatabase) -> Result<(), SqliteStoreError> {
+/// Upgrades schema version 7 to 8.
+async fn MIGRATION_7_8(database: &AppDatabase) -> Result<(), SqliteStoreError> {
     database.store.executeBatch(
         r#"
         ALTER TABLE chats ADD COLUMN parentChatId TEXT;
         ALTER TABLE chats ADD COLUMN characterCardName TEXT;
         PRAGMA user_version = 8;
         "#,
-    )
+    ).await
 }
 
 #[allow(non_snake_case)]
-fn MIGRATION_8_9(database: &AppDatabase) -> Result<(), SqliteStoreError> {
+/// Upgrades schema version 8 to 9.
+async fn MIGRATION_8_9(database: &AppDatabase) -> Result<(), SqliteStoreError> {
     database.store.executeBatch(
         r#"
         ALTER TABLE messages ADD COLUMN provider TEXT NOT NULL DEFAULT '';
         ALTER TABLE messages ADD COLUMN modelName TEXT NOT NULL DEFAULT '';
         PRAGMA user_version = 9;
         "#,
-    )
+    ).await
 }
 
 #[allow(non_snake_case)]
-fn MIGRATION_9_10(database: &AppDatabase) -> Result<(), SqliteStoreError> {
+/// Upgrades schema version 9 to 10.
+async fn MIGRATION_9_10(database: &AppDatabase) -> Result<(), SqliteStoreError> {
     database.store.executeBatch(
         "ALTER TABLE chats ADD COLUMN locked INTEGER NOT NULL DEFAULT 0; PRAGMA user_version = 10;",
-    )
+    ).await
 }
 
 #[allow(non_snake_case)]
-fn MIGRATION_10_11(database: &AppDatabase) -> Result<(), SqliteStoreError> {
+/// Upgrades schema version 10 to 11.
+async fn MIGRATION_10_11(database: &AppDatabase) -> Result<(), SqliteStoreError> {
     database
         .store
-        .executeBatch("ALTER TABLE chats ADD COLUMN workspaceEnv TEXT; PRAGMA user_version = 11;")
+        .executeBatch("ALTER TABLE chats ADD COLUMN workspaceEnv TEXT; PRAGMA user_version = 11;").await
 }
 
 #[allow(non_snake_case)]
-fn MIGRATION_11_12(database: &AppDatabase) -> Result<(), SqliteStoreError> {
+/// Upgrades schema version 11 to 12.
+async fn MIGRATION_11_12(database: &AppDatabase) -> Result<(), SqliteStoreError> {
     database.store.executeBatch(
         "ALTER TABLE chats ADD COLUMN characterGroupId TEXT; PRAGMA user_version = 12;",
-    )
+    ).await
 }
 
 #[allow(non_snake_case)]
-fn MIGRATION_12_13(database: &AppDatabase) -> Result<(), SqliteStoreError> {
+/// Upgrades schema version 12 to 13.
+async fn MIGRATION_12_13(database: &AppDatabase) -> Result<(), SqliteStoreError> {
     database.store.executeBatch(
         r#"
         ALTER TABLE messages ADD COLUMN inputTokens INTEGER NOT NULL DEFAULT 0;
@@ -410,18 +426,20 @@ fn MIGRATION_12_13(database: &AppDatabase) -> Result<(), SqliteStoreError> {
         ALTER TABLE messages ADD COLUMN waitDurationMs INTEGER NOT NULL DEFAULT 0;
         PRAGMA user_version = 13;
         "#,
-    )
+    ).await
 }
 
 #[allow(non_snake_case)]
-fn MIGRATION_13_14(database: &AppDatabase) -> Result<(), SqliteStoreError> {
+/// Upgrades schema version 13 to 14.
+async fn MIGRATION_13_14(database: &AppDatabase) -> Result<(), SqliteStoreError> {
     database
         .store
-        .executeBatch("DROP TABLE IF EXISTS problem_records; PRAGMA user_version = 14;")
+        .executeBatch("DROP TABLE IF EXISTS problem_records; PRAGMA user_version = 14;").await
 }
 
 #[allow(non_snake_case)]
-fn MIGRATION_14_15(database: &AppDatabase) -> Result<(), SqliteStoreError> {
+/// Upgrades schema version 14 to 15.
+async fn MIGRATION_14_15(database: &AppDatabase) -> Result<(), SqliteStoreError> {
     database.store.executeBatch(
         r#"
         ALTER TABLE messages ADD COLUMN selectedVariantIndex INTEGER NOT NULL DEFAULT 0;
@@ -448,79 +466,86 @@ fn MIGRATION_14_15(database: &AppDatabase) -> Result<(), SqliteStoreError> {
             ON message_variants (chatId, messageTimestamp, variantIndex);
         PRAGMA user_version = 15;
         "#,
-    )
+    ).await
 }
 
 #[allow(non_snake_case)]
-fn MIGRATION_15_16(database: &AppDatabase) -> Result<(), SqliteStoreError> {
+/// Upgrades schema version 15 to 16.
+async fn MIGRATION_15_16(database: &AppDatabase) -> Result<(), SqliteStoreError> {
     database.store.executeBatch(
         "ALTER TABLE messages ADD COLUMN displayMode TEXT NOT NULL DEFAULT 'NORMAL'; PRAGMA user_version = 16;",
-    )
+    ).await
 }
 
 #[allow(non_snake_case)]
-fn MIGRATION_16_17(database: &AppDatabase) -> Result<(), SqliteStoreError> {
+/// Upgrades schema version 16 to 17.
+async fn MIGRATION_16_17(database: &AppDatabase) -> Result<(), SqliteStoreError> {
     database.store.executeBatch(
         r#"
         CREATE INDEX IF NOT EXISTS index_messages_chatId_timestamp
             ON messages (chatId, timestamp);
         PRAGMA user_version = 17;
         "#,
-    )
+    ).await
 }
 
 #[allow(non_snake_case)]
-fn MIGRATION_17_18(database: &AppDatabase) -> Result<(), SqliteStoreError> {
+/// Upgrades schema version 17 to 18.
+async fn MIGRATION_17_18(database: &AppDatabase) -> Result<(), SqliteStoreError> {
     database.store.executeBatch(
         "ALTER TABLE messages ADD COLUMN isFavorite INTEGER NOT NULL DEFAULT 0; PRAGMA user_version = 18;",
-    )
+    ).await
 }
 
 #[allow(non_snake_case)]
-fn MIGRATION_18_19(database: &AppDatabase) -> Result<(), SqliteStoreError> {
+/// Upgrades schema version 18 to 19.
+async fn MIGRATION_18_19(database: &AppDatabase) -> Result<(), SqliteStoreError> {
     database.store.executeBatch(
         r#"
         ALTER TABLE messages ADD COLUMN completedAt INTEGER NOT NULL DEFAULT 0;
         ALTER TABLE message_variants ADD COLUMN completedAt INTEGER NOT NULL DEFAULT 0;
         PRAGMA user_version = 19;
         "#,
-    )
+    ).await
 }
 
 #[allow(non_snake_case)]
-fn MIGRATION_19_20(database: &AppDatabase) -> Result<(), SqliteStoreError> {
-    createSyncTables(&database.store)?;
-    database.store.setUserVersion(20)
+/// Upgrades schema version 19 to 20.
+async fn MIGRATION_19_20(database: &AppDatabase) -> Result<(), SqliteStoreError> {
+    createSyncTables(&database.store).await?;
+    database.store.setUserVersion(20).await
 }
 
 #[allow(non_snake_case)]
-fn MIGRATION_20_21(database: &AppDatabase) -> Result<(), SqliteStoreError> {
+/// Upgrades schema version 20 to 21.
+async fn MIGRATION_20_21(database: &AppDatabase) -> Result<(), SqliteStoreError> {
     addColumnIfMissing(
         &database.store,
         "chats",
         "pinned",
         "ALTER TABLE chats ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0",
-    )?;
+    ).await?;
     addColumnIfMissing(
         &database.store,
         "sync_sql_chat_rows",
         "pinned",
         "ALTER TABLE sync_sql_chat_rows ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0",
-    )?;
-    database.store.setUserVersion(21)
+    ).await?;
+    database.store.setUserVersion(21).await
 }
 
 #[allow(non_snake_case)]
-fn MIGRATION_21_22(database: &AppDatabase) -> Result<(), SqliteStoreError> {
-    createUsageRequestRecordsTable(&database.store)?;
-    database.store.setUserVersion(22)
+/// Upgrades schema version 21 to 22.
+async fn MIGRATION_21_22(database: &AppDatabase) -> Result<(), SqliteStoreError> {
+    createUsageRequestRecordsTable(&database.store).await?;
+    database.store.setUserVersion(22).await
 }
 
 #[allow(non_snake_case)]
 /// Replaces raw message content columns with canonical structured message-part rows.
-fn MIGRATION_22_23(database: &AppDatabase) -> Result<(), SqliteStoreError> {
-    let legacyParts = loadLegacyMessageParts(database)?;
-    let legacySyncParts = loadLegacySyncMessageParts(database)?;
+async fn MIGRATION_22_23(database: &AppDatabase) -> Result<(), SqliteStoreError> {
+    let legacyParts = loadLegacyMessageParts(database).await?;
+    let legacySyncParts = loadLegacySyncMessageParts(database).await?;
     database.store.transaction(|transaction| {
         transaction.execute(
             r#"
@@ -791,13 +816,13 @@ fn MIGRATION_22_23(database: &AppDatabase) -> Result<(), SqliteStoreError> {
             sqliteParams![],
         )?;
         Ok(())
-    })?;
-    database.store.setUserVersion(23)
+    }).await?;
+    database.store.setUserVersion(23).await
 }
 
 #[allow(non_snake_case)]
 /// Restores canonical visible message parts for structured revisions written before version 24.
-fn MIGRATION_23_24(database: &AppDatabase) -> Result<(), SqliteStoreError> {
+async fn MIGRATION_23_24(database: &AppDatabase) -> Result<(), SqliteStoreError> {
     database.store.transaction(|transaction| {
         transaction.execute(
             r#"
@@ -828,13 +853,13 @@ fn MIGRATION_23_24(database: &AppDatabase) -> Result<(), SqliteStoreError> {
             sqliteParams![],
         )?;
         Ok(())
-    })?;
-    database.store.setUserVersion(24)
+    }).await?;
+    database.store.setUserVersion(24).await
 }
 
 #[allow(non_snake_case)]
 /// Adds continuation completion metadata and entity-state sync semantics.
-fn MIGRATION_24_25(database: &AppDatabase) -> Result<(), SqliteStoreError> {
+async fn MIGRATION_24_25(database: &AppDatabase) -> Result<(), SqliteStoreError> {
     database.store.transaction(|transaction| {
         transaction.execute(
             "ALTER TABLE messages ADD COLUMN completedRouteGeneration INTEGER NOT NULL DEFAULT 0",
@@ -865,13 +890,13 @@ fn MIGRATION_24_25(database: &AppDatabase) -> Result<(), SqliteStoreError> {
             sqliteParams![],
         )?;
         Ok(())
-    })?;
-    database.store.setUserVersion(25)
+    }).await?;
+    database.store.setUserVersion(25).await
 }
 
 /// Renames response continuation metadata to remove route semantics from chat persistence.
 #[allow(non_snake_case)]
-fn MIGRATION_25_26(database: &AppDatabase) -> Result<(), SqliteStoreError> {
+async fn MIGRATION_25_26(database: &AppDatabase) -> Result<(), SqliteStoreError> {
     database.store.transaction(|transaction| {
         transaction.execute(
             "ALTER TABLE messages RENAME COLUMN completedRouteGeneration TO completedExecutionGeneration",
@@ -882,8 +907,8 @@ fn MIGRATION_25_26(database: &AppDatabase) -> Result<(), SqliteStoreError> {
             sqliteParams![],
         )?;
         Ok(())
-    })?;
-    database.store.setUserVersion(26)
+    }).await?;
+    database.store.setUserVersion(26).await
 }
 
 /// Stores a parsed legacy sync part together with the operation that owns it.
@@ -893,14 +918,14 @@ struct LegacySyncPart {
 }
 
 /// Reads and parses all raw sync snapshot content before version 23 removes it.
-fn loadLegacySyncMessageParts(
+async fn loadLegacySyncMessageParts(
     database: &AppDatabase,
 ) -> Result<Vec<LegacySyncPart>, SqliteStoreError> {
     let mut parts = Vec::new();
     for row in database.store.queryRows(
         "SELECT opId, chatId, sender, timestamp, content FROM sync_sql_message_rows ORDER BY opId, chatId, timestamp",
         sqliteParams![],
-    )? {
+    ).await? {
         let opId: String = row.get("opId")?;
         let chatId: String = row.get("chatId")?;
         let sender: String = row.get("sender")?;
@@ -927,7 +952,7 @@ fn loadLegacySyncMessageParts(
         ORDER BY variants.opId, variants.chatId, variants.messageTimestamp, variants.variantIndex
         "#,
         sqliteParams![],
-    )? {
+    ).await? {
         let opId: String = row.get("opId")?;
         let chatId: String = row.get("chatId")?;
         let sender: String = row.get("sender")?;
@@ -947,14 +972,14 @@ fn loadLegacySyncMessageParts(
 }
 
 /// Reads and parses every raw content column before schema version 23 removes it.
-fn loadLegacyMessageParts(
+async fn loadLegacyMessageParts(
     database: &AppDatabase,
 ) -> Result<Vec<MessagePartEntity>, SqliteStoreError> {
     let mut rows = Vec::new();
     for row in database.store.queryRows(
         "SELECT chatId, sender, timestamp, content FROM messages ORDER BY chatId, timestamp",
         sqliteParams![],
-    )? {
+    ).await? {
         let chatId: String = row.get("chatId")?;
         let sender: String = row.get("sender")?;
         let timestamp: i64 = row.get("timestamp")?;
@@ -974,7 +999,7 @@ fn loadLegacyMessageParts(
         ORDER BY variants.chatId, variants.messageTimestamp, variants.variantIndex
         "#,
         sqliteParams![],
-    )? {
+    ).await? {
         let chatId: String = row.get("chatId")?;
         let sender: String = row.get("sender")?;
         let timestamp: i64 = row.get("messageTimestamp")?;
@@ -1071,7 +1096,7 @@ fn legacyPartKindLabel(kind: &operit_model::MessagePart::MessagePartKind) -> &'s
 }
 
 #[allow(non_snake_case)]
-fn addColumnIfMissing(
+async fn addColumnIfMissing(
     store: &SqliteStore,
     tableName: &str,
     columnName: &str,
@@ -1079,20 +1104,20 @@ fn addColumnIfMissing(
 ) -> Result<(), SqliteStoreError> {
     let pragma = format!("PRAGMA table_info(\"{}\")", tableName.replace('"', "\"\""));
     let hasColumn = store
-        .queryRows(&pragma, Vec::new())?
+        .queryRows(&pragma, Vec::new()).await?
         .into_iter()
         .any(|row| {
             let name: Result<String, SqliteStoreError> = row.get("name");
             name.map(|name| name == columnName).unwrap_or(false)
         });
     if !hasColumn {
-        store.execute(alterSql, Vec::new())?;
+        store.execute(alterSql, Vec::new()).await?;
     }
     Ok(())
 }
 
 /// Creates all application database tables for a fresh store.
-pub fn createAllTables(store: &SqliteStore) -> Result<(), SqliteStoreError> {
+pub async fn createAllTables(store: &SqliteStore) -> Result<(), SqliteStoreError> {
     store.executeBatch(
         r#"
         CREATE TABLE chats (
@@ -1184,15 +1209,15 @@ pub fn createAllTables(store: &SqliteStore) -> Result<(), SqliteStoreError> {
             FOREIGN KEY(chatId) REFERENCES chats(id) ON DELETE CASCADE
         );
         "#,
-    )?;
-    createUsageRequestRecordsTable(store)?;
-    createTokenStatisticsTables(store)?;
-    createUsageResetTable(store)?;
-    createSyncTables(store)
+    ).await?;
+    createUsageRequestRecordsTable(store).await?;
+    createTokenStatisticsTables(store).await?;
+    createUsageResetTable(store).await?;
+    createSyncTables(store).await
 }
 
 #[allow(non_snake_case)]
-fn createUsageRequestRecordsTable(store: &SqliteStore) -> Result<(), SqliteStoreError> {
+async fn createUsageRequestRecordsTable(store: &SqliteStore) -> Result<(), SqliteStoreError> {
     store.executeBatch(
         r#"
         CREATE TABLE IF NOT EXISTS usage_request_records (
@@ -1239,12 +1264,12 @@ fn createUsageRequestRecordsTable(store: &SqliteStore) -> Result<(), SqliteStore
         CREATE INDEX IF NOT EXISTS index_usage_request_records_originNodeId ON usage_request_records(originNodeId);
         CREATE INDEX IF NOT EXISTS index_usage_request_records_providerId ON usage_request_records(providerId);
         "#,
-    )
+    ).await
 }
 
 #[allow(non_snake_case)]
 /// Creates the OP1-compatible token ledger and current pricing-settings tables.
-fn createTokenStatisticsTables(store: &SqliteStore) -> Result<(), SqliteStoreError> {
+async fn createTokenStatisticsTables(store: &SqliteStore) -> Result<(), SqliteStoreError> {
     store.executeBatch(
         r#"
         CREATE TABLE IF NOT EXISTS token_usage_records (
@@ -1281,13 +1306,13 @@ fn createTokenStatisticsTables(store: &SqliteStore) -> Result<(), SqliteStoreErr
             PRIMARY KEY(configId, provider, model)
         );
         "#,
-    )
+    ).await
 }
 
 #[allow(non_snake_case)]
 /// Migrates legacy request rows into the OP1-compatible token ledger.
-fn MIGRATION_26_27(database: &AppDatabase) -> Result<(), SqliteStoreError> {
-    createTokenStatisticsTables(&database.store)?;
+async fn MIGRATION_26_27(database: &AppDatabase) -> Result<(), SqliteStoreError> {
+    createTokenStatisticsTables(&database.store).await?;
     database.store.executeBatch(
         r#"
         INSERT INTO token_usage_records (
@@ -1302,11 +1327,11 @@ fn MIGRATION_26_27(database: &AppDatabase) -> Result<(), SqliteStoreError> {
         WHERE TRIM(provider) <> '' AND TRIM(modelName) <> '';
         PRAGMA user_version = 27;
         "#,
-    )
+    ).await
 }
 
 /// Creates tables used by SQL sync clocks, operations, rows, and deletions.
-pub fn createSyncTables(store: &SqliteStore) -> Result<(), SqliteStoreError> {
+pub async fn createSyncTables(store: &SqliteStore) -> Result<(), SqliteStoreError> {
     store.executeBatch(
         r#"
         CREATE TABLE IF NOT EXISTS sync_sql_clocks (
@@ -1430,18 +1455,18 @@ pub fn createSyncTables(store: &SqliteStore) -> Result<(), SqliteStoreError> {
         CREATE INDEX IF NOT EXISTS index_sync_sql_deletions_chat_lifecycle
             ON sync_sql_deletions(tableName, chatId);
         "#,
-    )
+    ).await
 }
 
 /// Stages legacy role bindings before removing their columns for the centralized plugin migration.
 /// Native "group" values in chats and historical sync rows survive 27 -> 28.
-fn MIGRATION_27_28(database: &AppDatabase) -> Result<(), SqliteStoreError> {
+async fn MIGRATION_27_28(database: &AppDatabase) -> Result<(), SqliteStoreError> {
     database.store.transaction(|transaction| {
         for statement in migration27To28Statements() {
             transaction.execute(statement, Vec::new())?;
         }
         Ok(())
-    })
+    }).await
 }
 
 /// Returns the physical record-schema upgrade with the version update strictly last.
@@ -1465,19 +1490,19 @@ fn migration27To28Statements() -> &'static [&'static str] {
 }
 
 /// Enforces terminal chat lifecycles from existing deletion facts without rewriting source operations.
-fn MIGRATION_28_29(database: &AppDatabase) -> Result<(), SqliteStoreError> {
+async fn MIGRATION_28_29(database: &AppDatabase) -> Result<(), SqliteStoreError> {
     database.store.transaction(|transaction| {
         transaction.execute("CREATE INDEX IF NOT EXISTS index_sync_sql_deletions_chat_lifecycle\n            ON sync_sql_deletions(tableName, chatId)", Vec::new())?;
         transaction.execute("DELETE FROM chats WHERE id IN (SELECT chatId FROM sync_sql_deletions WHERE tableName='chats')", Vec::new())?;
         transaction.execute("PRAGMA user_version = 29", Vec::new())?;
         Ok(())
-    })
+    }).await
 }
 
 /// Some version-29 databases omitted the optional sidebar
 /// group on both live and synchronized chat rows. Restore the nullable columns
 /// without overwriting group values in databases that already have them.
-fn MIGRATION_29_30(database: &AppDatabase) -> Result<(), SqliteStoreError> {
+async fn MIGRATION_29_30(database: &AppDatabase) -> Result<(), SqliteStoreError> {
     database.store.transaction(|transaction| {
         for table in ["chats", "sync_sql_chat_rows"] {
             let rows = transaction.queryRows(&format!("PRAGMA table_info(\"{table}\")"), Vec::new())?;
@@ -1491,11 +1516,12 @@ fn MIGRATION_29_30(database: &AppDatabase) -> Result<(), SqliteStoreError> {
         }
         transaction.execute("PRAGMA user_version = 30", Vec::new())?;
         Ok(())
-    })
+    }).await
 }
 
 #[allow(non_snake_case)]
-fn MIGRATION_30_31(database: &AppDatabase) -> Result<(), SqliteStoreError> {
+/// Upgrades schema version 30 to 31.
+async fn MIGRATION_30_31(database: &AppDatabase) -> Result<(), SqliteStoreError> {
     database.store.transaction(|transaction| {
         let rows = transaction.queryRows("PRAGMA table_info(\"usage_request_records\")", Vec::new())?;
         let existing: std::collections::HashSet<String> = rows
@@ -1531,7 +1557,7 @@ fn MIGRATION_30_31(database: &AppDatabase) -> Result<(), SqliteStoreError> {
         )?;
         transaction.execute("PRAGMA user_version = 31", Vec::new())?;
         Ok(())
-    })
+    }).await
 }
 
 #[cfg(test)]
@@ -1539,43 +1565,43 @@ fn MIGRATION_30_31(database: &AppDatabase) -> Result<(), SqliteStoreError> {
 mod migration_tests;
 
 /// Persists the Space-wide deletion boundary so late records cannot resurrect cleared usage.
-fn createUsageResetTable(store: &SqliteStore) -> Result<(), SqliteStoreError> {
-    store.executeBatch("CREATE TABLE IF NOT EXISTS usage_reset_watermark (id INTEGER PRIMARY KEY CHECK(id = 1), beforeMs INTEGER NOT NULL)")
+async fn createUsageResetTable(store: &SqliteStore) -> Result<(), SqliteStoreError> {
+    store.executeBatch("CREATE TABLE IF NOT EXISTS usage_reset_watermark (id INTEGER PRIMARY KEY CHECK(id = 1), beforeMs INTEGER NOT NULL)").await
 }
 
 /// Adds a durable reset boundary without rewriting existing telemetry.
-fn MIGRATION_31_32(database: &AppDatabase) -> Result<(), SqliteStoreError> {
+async fn MIGRATION_31_32(database: &AppDatabase) -> Result<(), SqliteStoreError> {
     database.store.transaction(|transaction| {
         transaction.execute("CREATE TABLE IF NOT EXISTS usage_reset_watermark (id INTEGER PRIMARY KEY CHECK(id = 1), beforeMs INTEGER NOT NULL)", sqliteParams![])?;
         transaction.execute("PRAGMA user_version = 32", sqliteParams![])?;
         Ok(())
-    })
+    }).await
 }
 
 /// Preserves legacy telemetry without claiming its estimated counters were server reports.
-fn MIGRATION_32_33(database: &AppDatabase) -> Result<(), SqliteStoreError> {
+async fn MIGRATION_32_33(database: &AppDatabase) -> Result<(), SqliteStoreError> {
     addColumnIfMissing(database.store(), "usage_request_records", "reportedUsage",
-        "ALTER TABLE usage_request_records ADD COLUMN reportedUsage TEXT")?;
+        "ALTER TABLE usage_request_records ADD COLUMN reportedUsage TEXT").await?;
     database.store.transaction(|transaction| {
         transaction.execute("PRAGMA user_version = 33", sqliteParams![])?;
         Ok(())
-    })
+    }).await
 }
 
 /// Compact before copying bodies so retired history never needs format conversion.
-fn rebuildChatDatabase(stage: &SqliteStore) -> Result<bool, SqliteStoreError> {
+async fn rebuildChatDatabase(stage: SqliteStore) -> Result<bool, SqliteStoreError> {
     use crate::sync::SqlChatSyncStore::{compactHistoricalDeletions, prepareChatSchema};
-    createAllTables(stage)?;
-    prepareChatSchema(stage)?;
+    createAllTables(&stage).await?;
+    prepareChatSchema(&stage).await?;
     // Preserve unknown tables, columns, custom indexes and triggers via in-place migration.
     if stage.queryOne("SELECT type,name FROM previous.sqlite_master
-        EXCEPT SELECT type,name FROM main.sqlite_master LIMIT 1", vec![])?.is_some() {
+        EXCEPT SELECT type,name FROM main.sqlite_master LIMIT 1", vec![]).await?.is_some() {
         return Ok(false);
     }
     // Start from empty v33 tables so both paths use exactly the same format step.
     for table in ["message_parts", "sync_sql_message_part_rows"] {
         for column in ["argumentsJson", "providerDataJson", "incomplete"] {
-            stage.execute(&format!("ALTER TABLE {table} DROP COLUMN {column}"), vec![])?;
+            stage.execute(&format!("ALTER TABLE {table} DROP COLUMN {column}"), vec![]).await?;
         }
     }
     stage.transaction(|tx| {
@@ -1610,18 +1636,18 @@ fn rebuildChatDatabase(stage: &SqliteStore) -> Result<bool, SqliteStoreError> {
         for sql in history { tx.execute(&sql, vec![])?; }
         upgradeStructuredParts(tx)?;
         Ok(true)
-    })
+    }).await
 }
 
 /// Adds typed arguments, opaque protocol metadata and part lifecycle to local and sync rows.
 #[allow(non_snake_case)]
-fn MIGRATION_33_34(database: &AppDatabase) -> Result<(), SqliteStoreError> {
-    if database.store.rebuild(rebuildChatDatabase)? { return Ok(()); }
+async fn MIGRATION_33_34(database: &AppDatabase) -> Result<(), SqliteStoreError> {
+    if database.store.rebuild(rebuildChatDatabase).await? { return Ok(()); }
     // Hosts without atomic replacement and databases with extra schema migrate in place.
     database.store.transaction(|tx| {
         crate::sync::SqlChatSyncStore::compactHistoricalDeletions(tx)?;
         upgradeStructuredParts(tx)
-    })
+    }).await
 }
 
 fn upgradeStructuredParts(tx: &mut crate::SqliteStore::SqliteTransaction<'_>) -> Result<(), SqliteStoreError> {

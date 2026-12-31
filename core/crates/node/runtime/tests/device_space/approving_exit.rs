@@ -81,9 +81,9 @@ fn selfMesh(router: &CoreNodeRouter) {
 async fn committed_approving_decision_is_pinned_and_locally_recovered() {
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
-    let (router, service) = approvalService("gx-pin");
+    let (router, service) = approvalService("gx-pin").await;
     selfMesh(&router);
-    let space = router.spaceStore.initialize().unwrap();
+    let space = router.spaceStore.initialize().await.unwrap();
     let mut record = reviewingRecord(router.localNodeId().as_str(), &space.spaceId, 3);
     // The reviewer crashed after its admission reached the control log but
     // before completeDecision could write the Approved record.
@@ -93,20 +93,20 @@ async fn committed_approving_decision_is_pinned_and_locally_recovered() {
             "gx-source".into(),
             record.source.space.members.iter().map(|node| (node.clone(), "user".into())).collect(),
             &format!("{}-3", record.request.requestId),
-        )
+        ).await
         .unwrap();
-    join::saveRecord(&service, join::INBOUND, &record.request.requestId, &record).unwrap();
+    join::saveRecord(&service, join::INBOUND, &record.request.requestId, &record).await.unwrap();
 
     // Committed: pinned even once the grace window has long passed.
-    join::assign(&service, &mut record, currentTimeMillis() + 10 * 60_000).unwrap();
+    join::assign(&service, &mut record, currentTimeMillis() + 10 * 60_000).await.unwrap();
     assert_eq!(record.request.status, SpaceJoinStatus::Approving);
     assert_eq!(record.request.reviewerDeviceId.as_deref(), Some(router.localNodeId().as_str()));
     assert_eq!(record.request.assignmentVersion, 3);
 
     // Any later reconcile rebuilds the projection and the applicant receipt.
-    join::reconcile(&service, &mut record).unwrap();
+    join::reconcile(&service, &mut record).await.unwrap();
     assert_eq!(record.request.status, SpaceJoinStatus::Approved);
-    assert!(router.spaceStore.initialize().unwrap().members.contains(&"gx-applicant".to_string()));
+    assert!(router.spaceStore.initialize().await.unwrap().members.contains(&"gx-applicant".to_string()));
     assert!(router.networkControlStore.currentState().unwrap().memberNodeIds.contains("gx-applicant"));
 }
 
@@ -115,31 +115,31 @@ async fn committed_approving_decision_is_pinned_and_locally_recovered() {
 async fn uncommitted_approving_decision_reassigns_after_grace() {
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
-    let (router, service) = approvalService("gx-reassign");
+    let (router, service) = approvalService("gx-reassign").await;
     selfMesh(&router);
-    let space = router.spaceStore.initialize().unwrap();
+    let space = router.spaceStore.initialize().await.unwrap();
     // A capable reviewer that is a member with admin rights, but never reachable.
-    router.networkControlStore.admitMember("gx-away".into()).unwrap();
+    router.networkControlStore.admitMember("gx-away".into()).await.unwrap();
     router
         .networkControlStore
-        .setIdentity(NetworkControlIdentityAssignment { nodeId: "gx-away".into(), roleId: "admin".into() })
+        .setIdentity(NetworkControlIdentityAssignment { nodeId: "gx-away".into(), roleId: "admin".into() }).await
         .unwrap();
     // Policy commands do not rewrite the member-record projection; align it.
-    let mut target = router.spaceStore.initialize().unwrap();
+    let mut target = router.spaceStore.initialize().await.unwrap();
     target.members.push("gx-away".into());
     target.members.sort();
-    router.spaceStore.adopt(target).unwrap();
+    router.spaceStore.adopt(target).await.unwrap();
     let mut record = reviewingRecord("gx-away", &space.spaceId, 1);
 
     // Inside the grace window the claim is stable; no reassignment happens.
-    join::assign(&service, &mut record, 1_000).unwrap();
+    join::assign(&service, &mut record, 1_000).await.unwrap();
     assert_eq!(record.request.status, SpaceJoinStatus::Approving);
     assert_eq!(record.request.reviewerDeviceId.as_deref(), Some("gx-away"));
     assert_eq!(record.request.assignmentVersion, 1);
     assert!(record.unavailableSince.is_some());
 
     // Past the grace window the gateway claims the uncommitted decision itself.
-    join::assign(&service, &mut record, 1_000 + 31_000).unwrap();
+    join::assign(&service, &mut record, 1_000 + 31_000).await.unwrap();
     assert_eq!(record.request.reviewerDeviceId.as_deref(), Some(router.localNodeId().as_str()));
     assert_eq!(record.request.assignmentVersion, 2);
     // Reassignment moves the review, never the decision already recorded.
@@ -152,9 +152,9 @@ async fn uncommitted_approving_decision_reassigns_after_grace() {
 async fn committed_but_excluded_decision_is_not_forged_into_approval() {
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
-    let (router, service) = approvalService("gx-excluded");
+    let (router, service) = approvalService("gx-excluded").await;
     selfMesh(&router);
-    let space = router.spaceStore.initialize().unwrap();
+    let space = router.spaceStore.initialize().await.unwrap();
     let mut record = reviewingRecord(router.localNodeId().as_str(), &space.spaceId, 5);
     router
         .networkControlStore
@@ -162,10 +162,10 @@ async fn committed_but_excluded_decision_is_not_forged_into_approval() {
             "gx-source".into(),
             record.source.space.members.iter().map(|node| (node.clone(), "user".into())).collect(),
             &format!("{}-5", record.request.requestId),
-        )
+        ).await
         .unwrap();
-    router.networkControlStore.removeMember("gx-applicant".into()).unwrap();
+    router.networkControlStore.removeMember("gx-applicant".into()).await.unwrap();
 
-    join::reconcile(&service, &mut record).unwrap();
+    join::reconcile(&service, &mut record).await.unwrap();
     assert_eq!(record.request.status, SpaceJoinStatus::Approving);
 }

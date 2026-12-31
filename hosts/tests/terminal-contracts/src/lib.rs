@@ -12,6 +12,9 @@ mod ios_terminal;
 #[path = "../../../common/terminal_command.rs"]
 mod terminal_command;
 #[cfg(not(target_arch = "wasm32"))]
+#[path = "../../../android/src/terminal_exit.rs"]
+mod terminal_exit;
+#[cfg(not(target_arch = "wasm32"))]
 #[path = "../../../android/src/terminal.rs"]
 mod android_terminal;
 #[cfg(not(target_arch = "wasm32"))]

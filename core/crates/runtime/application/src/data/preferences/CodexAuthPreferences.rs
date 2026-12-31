@@ -40,12 +40,12 @@ impl CodexAuthPreferences {
 
     /// Replaces the saved Codex OAuth session.
     #[operit_route_macros::operit_core_internal]
-    pub fn save(&self, tokens: &CodexOAuthTokens) -> Result<(), String> {
+    pub async fn save(&self, tokens: &CodexOAuthTokens) -> Result<(), String> {
         let encoded = serde_json::to_value(tokens).map_err(|error| error.to_string())?;
         self.dataStore
             .edit(|preferences| {
                 preferences.set(&stringPreferencesKey("tokens"), encoded.clone());
-            })
+            }).await
             .map_err(|error| error.to_string())
     }
 
@@ -61,11 +61,11 @@ impl CodexAuthPreferences {
     }
 
     /// Removes the saved Codex OAuth session.
-    pub fn clear(&self) -> Result<(), String> {
+    pub async fn clear(&self) -> Result<(), String> {
         self.dataStore
             .edit(|preferences| {
                 preferences.remove(&stringPreferencesKey("tokens"));
-            })
+            }).await
             .map_err(|error| error.to_string())
     }
 }
