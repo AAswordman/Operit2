@@ -48,6 +48,28 @@ class _PositionPeakController extends ScrollController {
   }
 }
 
+/// Counts semantic ID accesses without altering the actual MessagePart data.
+class _CountedTextPart extends MessagePart {
+  _CountedTextPart(int i, this.onRead)
+    : super(
+        partId: 'part-$i',
+        sequence: i,
+        kind: MessagePartKind.markdown,
+        content: '',
+        toolCallId: null,
+        toolName: null,
+        attributes: const {},
+      );
+
+  final VoidCallback onRead;
+
+  @override
+  String get partId {
+    onRead();
+    return super.partId;
+  }
+}
+
 /// Verifies transcript rendering and scroll ownership across asynchronous updates.
 void main() {
   for (final style in ['bubble', 'cursor']) {
@@ -1703,6 +1725,152 @@ void main() {
     expect(find.byType(StreamingCursor), findsOneWidget);
   });
 
+  for (final change in [
+    'typed arguments',
+    'completion',
+    'nested numeric arguments',
+  ]) {
+    testWidgets('refreshes persisted tool rows when $change change', (
+      tester,
+    ) async {
+      final scroll = ScrollController();
+      final autoScroll = ValueNotifier<bool>(false);
+      final bridge = _testChatBridge();
+      addTearDown(scroll.dispose);
+      addTearDown(autoScroll.dispose);
+
+      ChatUiMessage message(
+        String path, {
+        bool incomplete = false,
+        num size = 1,
+      }) => _aiMessage(
+        completedAt: 100,
+        parts: [
+          MessagePart(
+            partId: 'tool',
+            sequence: 0,
+            kind: MessagePartKind.toolCall,
+            content: '',
+            toolCallId: 'call-1',
+            toolName: 'read_file',
+            attributes: const {},
+            arguments: ToolCallArguments(
+              values: {
+                'path': ToolArgumentValue.string(text: path),
+                'options': ToolArgumentValue.object(
+                  fields: ToolCallArguments(
+                    values: {
+                      'sizes': ToolArgumentValue.array(
+                        items: [ToolArgumentValue.number(number: size)],
+                      ),
+                    },
+                  ),
+                ),
+              },
+            ),
+            incomplete: incomplete,
+          ),
+        ],
+      );
+      Future<CursorStyleChatMessage> show(ChatUiMessage value) async {
+        await tester.pumpWidget(
+          _chatArea(
+            bridge: bridge,
+            message: value,
+            scrollController: scroll,
+            autoScrollToBottom: autoScroll,
+            isLoading: false,
+          ),
+        );
+        await tester.pumpAndSettle();
+        return tester.widget<CursorStyleChatMessage>(
+          find.byType(CursorStyleChatMessage),
+        );
+      }
+
+      final first = await show(message('old.txt'));
+      final same = await show(message('old.txt'));
+      expect(identical(first, same), isTrue);
+      final replacement = await show(
+        message(
+          change == 'typed arguments' ? 'new.txt' : 'old.txt',
+          incomplete: change == 'completion',
+          size: change == 'nested numeric arguments' ? 1.0 : 1,
+        ),
+      );
+      expect(
+        replacement.message.parts.single.arguments!.values['path']!.text,
+        change == 'typed arguments' ? 'new.txt' : 'old.txt',
+      );
+      expect(
+        replacement.message.parts.single.incomplete,
+        change == 'completion',
+      );
+      final size = replacement
+          .message
+          .parts
+          .single
+          .arguments!
+          .values['options']!
+          .fields!
+          .values['sizes']!
+          .items
+          .single
+          .number;
+      expect(
+        size.toString(),
+        change == 'nested numeric arguments' ? '1.0' : '1',
+      );
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  testWidgets(
+    'live row skips historical part comparisons for a long snapshot',
+    (tester) async {
+      final stream = StreamController<MarkdownStreamEvent>();
+      final contentStream = stream.stream;
+      final scroll = ScrollController();
+      final autoScroll = ValueNotifier<bool>(false);
+      final bridge = _testChatBridge();
+      addTearDown(() async {
+        await stream.close();
+        scroll.dispose();
+        autoScroll.dispose();
+      });
+      const partCount = 1400;
+      final first = List<MessagePart>.generate(
+        partCount,
+        (i) => _CountedTextPart(i, () {}),
+      );
+      Future<CursorStyleChatMessage> show(List<MessagePart> parts) async {
+        await tester.pumpWidget(
+          _chatArea(
+            bridge: bridge,
+            message: _aiMessage(parts: parts, stream: contentStream),
+            scrollController: scroll,
+            autoScrollToBottom: autoScroll,
+          ),
+        );
+        await tester.pump(const Duration(milliseconds: 250));
+        return tester.widget<CursorStyleChatMessage>(
+          find.byType(CursorStyleChatMessage),
+        );
+      }
+
+      await show(first);
+      var identityReads = 0;
+      final later = List<MessagePart>.generate(
+        partCount,
+        (i) => _CountedTextPart(i, () => identityReads++),
+      );
+      final after = await show(later);
+      expect(after.message.contentStream, same(contentStream));
+      expect(identityReads, 0, reason: 'a live stream owns the rendered parts');
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   testWidgets('keeps live AI row mounted when persisted parts update', (
     tester,
   ) async {
@@ -1726,9 +1894,22 @@ void main() {
         autoScrollToBottom: autoScrollToBottom,
       ),
     );
-    streamController
-      ..add(_markdownBlockStart())
-      ..add(_markdownBlockChunk('before snapshot'));
+    void emitText(String text, {bool start = false}) {
+      streamController.add(
+        MarkdownStreamEvent(
+          chatId: 'response',
+          eventType: 'messageEvent',
+          value: jsonEncode({
+            'type': 'text_delta',
+            'data': {'partId': 'chat', 'kind': 'markdown', 'text': text},
+          }),
+        ),
+      );
+      if (start) streamController.add(_markdownBlockStart());
+      streamController.add(_markdownBlockChunk(text));
+    }
+
+    emitText('before snapshot', start: true);
     await tester.pump(const Duration(milliseconds: 250));
     final previousMessageWidget = tester.widget<CursorStyleChatMessage>(
       find.byType(CursorStyleChatMessage),
@@ -1762,7 +1943,7 @@ void main() {
     expect(tester.takeException(), isNull);
     expect(identical(currentMessageWidget, previousMessageWidget), isTrue);
 
-    streamController.add(_markdownBlockChunk(' after snapshot'));
+    emitText(' after snapshot');
     await tester.pump(const Duration(milliseconds: 250));
     await tester.pump(const Duration(milliseconds: 250));
 
