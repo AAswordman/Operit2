@@ -66,11 +66,26 @@ void main() {
 
   test('internal snapshot transport is unchanged and complete', () {
     const snapshot = ThemePreferenceDefaults.snapshot;
-    expect(snapshot.toJson(), hasLength(122));
+    expect(snapshot.toJson(), hasLength(128));
     expect(
       ThemePreferenceSnapshot.fromJson(snapshot.toJson()).toJson(),
       snapshot.toJson(),
     );
+  });
+
+  test('ui engine defaults to material and round-trips miuix', () {
+    const defaults = ThemePreferenceDefaults.snapshot;
+    expect(defaults.uiEngine, 'material');
+    expect(defaults.usesMiuixEngine, isFalse);
+    final miuix = ThemePreferenceSnapshot.fromJson(<String, Object?>{
+      ...defaults.toJson(),
+      'uiEngine': 'miuix',
+    });
+    expect(miuix.usesMiuixEngine, isTrue);
+    expect(ThemePreferenceSnapshot.fromJson(miuix.toJson()).uiEngine, 'miuix');
+    final legacy = Map<String, Object?>.from(defaults.toJson())
+      ..remove('uiEngine');
+    expect(ThemePreferenceSnapshot.fromJson(legacy).uiEngine, 'material');
   });
 
   test(

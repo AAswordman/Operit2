@@ -83,7 +83,8 @@ async fn regenerated_replies_switch_and_delete_without_reusing_another_revision_
         )).await
         .unwrap();
     let mut history = ChatHistoryDelegate::withManager(ChatSelectionMode::LOCAL_ONLY, operit_store::repository::ChatHistoryManager::ChatHistoryManager::getInstanceWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(), operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost(), operit_store::RuntimeStorePaths::RuntimeStorePaths::default()).await.unwrap());
-    history.currentChatIdFlow.set_value(Some("chat".into()));
+    database.chatDao().insertChat(ChatEntity::new("other".into(), "Other".into(), 2)).await.unwrap();
+    history.openChatHistory("chat".into(), false).await.unwrap();
     let original = reply("original reply", 123, 100);
     history
         .chatHistoryManager
@@ -151,6 +152,12 @@ async fn regenerated_replies_switch_and_delete_without_reusing_another_revision_
         None,
         None,
     ).await;
+    let observed = history.chatMessageFlowForChat("chat".into()).await;
+    history.openChatHistory("other".into(), false).await.unwrap();
+    history.openChatHistory("chat".into(), false).await.unwrap();
+    assert_eq!(observed.value()[0].displayText(), "second reply still streaming");
+    assert!(observed.value()[0].contentStream.is_some());
+    history.openChatHistory("other".into(), false).await.unwrap();
     assert_eq!(
         history.addMessageVariant(
             123,
@@ -159,11 +166,13 @@ async fn regenerated_replies_switch_and_delete_without_reusing_another_revision_
         ).await,
         2
     );
-    let completed_preview = &history.currentChatMessagesSnapshot().await[0];
+    assert_eq!(history.currentChatIdFlow.value().as_deref(), Some("other"));
+    let completed_preview = &observed.value()[0];
     assert_eq!(completed_preview.displayText(), "second regenerated reply");
     assert_eq!(completed_preview.completedAt, 300);
     assert!(!completed_preview.isVariantPreview);
     assert!(completed_preview.contentStream.is_none());
+    history.openChatHistory("chat".into(), false).await.unwrap();
     for (index, text) in [
         (0, "original reply"),
         (1, "first regenerated reply"),
@@ -196,8 +205,30 @@ async fn regenerated_replies_switch_and_delete_without_reusing_another_revision_
         history.currentChatMessagesSnapshot().await[1].contentStream,
         unrelated.contentStream
     );
+    history.addMessageToChat(reply("completed", 456, 500), Some("chat".into())).await;
+    history.openChatHistory("other".into(), false).await.unwrap();
+    history.openChatHistory("chat".into(), false).await.unwrap();
+    // Reading an older page must survive a round trip without jumping to the latest reply.
+    history.setCurrentChatMessagesInMemory(vec![observed.value()[0].clone()], Some(false), Some(true)).await;
+    history.openChatHistory("other".into(), false).await.unwrap();
+    history.openChatHistory("chat".into(), false).await.unwrap();
+    assert!(history.hasNewerDisplayHistory);
+    assert_eq!(observed.value().len(), 1);
+    assert!(history.loadNewerMessagesForCurrentChat().await);
+    assert!(!history.hasNewerDisplayHistory);
+    history.openChatHistory("other".into(), false).await.unwrap();
+    history.chatHistoryManager.updateMessage("chat".into(), reply("edited elsewhere", 456, 500)).await.unwrap();
+    history.openChatHistory("chat".into(), false).await.unwrap();
+    assert_eq!(observed.value()[1].displayText(), "edited elsewhere");
+    drop(observed);
+    drop(history);
+    drop(database);
     AppDatabase::closeDatabase();
-    std::fs::remove_dir_all(root).unwrap();
+    // The process-wide history registry may retain this host until the test
+    // binary exits. Windows can therefore keep the SQLite file open briefly.
+    if let Err(error) = std::fs::remove_dir_all(root) {
+        assert!(cfg!(windows) && error.raw_os_error() == Some(32), "{error}");
+    }
 }
 
 fn reply(text: &str, timestamp: i64, completed_at: i64) -> ChatMessage {

@@ -2,6 +2,7 @@ use crate::plugins::toolpkg::ToolPkgMessageTransformBridge::ToolPkgMessageTransf
 use crate::plugins::toolpkg::NativeTextTransform::{CompiledTextTransformProgram, NativeTextTransformStream};
 use operit_store::ChatExecutionLease::ChatExecutionLease;
 use crate::plugins::toolpkg::ToolPkgChatResponseHookBridge::{ToolPkgChatResponseHookBridge, PRESENTATION_EXTENSION};
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
 use std::sync::Arc;
@@ -35,6 +36,8 @@ use operit_link::{
     CoreStreamSource, CoreValue, CoreWatchRequest,
 };
 use operit_model::AttachmentInfo::AttachmentInfo;
+use crate::services::ChatServiceCore::PendingChatQueueStore;
+use operit_providers::chat::EnhancedAIService::ChatGuidance;
 use operit_model::ChatHistory::ChatHistory;
 use operit_model::ChatMessage::ChatMessage;
 use operit_model::ChatMessageDisplayMode::ChatMessageDisplayMode;
@@ -459,8 +462,8 @@ struct TurnResources {
 
 impl TurnResources {
     /// Closes resources only after their removal from the runtime has been published.
-    fn close(self) {
-        if let Some(inbox) = self.inbox { inbox.closeAndClear(); }
+    fn close(self, queues: &PendingChatQueueStore, chat: &str) {
+        if let Some(inbox) = self.inbox { queues.requeue(chat, &inbox.closeAndClear(), false); }
         if let Some(hook) = self.hook { hook.close(); }
         if let Some(lease) = self.lease { lease.release().expect("Execution lease release must succeed"); }
     }
@@ -768,20 +771,29 @@ impl ChatSummaryTasks {
         });
     }
 }
+/// Carries a transient chat notice with the conversation that produced it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatToastEvent {
+    pub chatId: Option<String>,
+    pub message: String,
+}
+
 /// Manages message send state, streaming persistence, cancellation, and UI flows.
 pub struct MessageProcessingDelegate {
+    pub(crate) pendingQueueStore: Arc<PendingChatQueueStore>,
+    /// Only the submitting delegate can acknowledge this queued input.
+    pub(crate) queuedInputCommitted: Option<Arc<AtomicBool>>,
+    pub(crate) chatInputRuntime: Option<operit_plugin_sdk::js_sdk::chat::ChatRuntime>,
     pub(crate) tokenStatisticsDelegate: TokenStatisticsDelegate,
     pub functionalConfigManager: FunctionalConfigManager,
     pub modelConfigManager: ModelConfigManager,
     pub filesystem: Option<VisualFileSystem>,
     executionStateByChatIdFlow: MutableStateFlow<HashMap<String, ChatExecutionState>>,
-    pub(crate) pendingQueueStore: std::sync::Weak<crate::services::ChatServiceCore::PendingChatQueueStore>,
-    /// Only the submitting delegate owns this signal. Background clones cannot acknowledge another input.
-    pub(crate) queuedInputCommitted: Option<Arc<AtomicBool>>,
     pub scrollToBottomEvent: Vec<()>,
     pub nonFatalErrorEvent: Vec<String>,
-    pub nonFatalErrorEventFlow: MutableStateFlow<Option<String>>,
-    pub toastEventFlow: MutableStateFlow<Option<String>>,
+    pub nonFatalErrorEventFlow: MutableStateFlow<Option<ChatToastEvent>>,
+    pub toastEventFlow: MutableStateFlow<Option<ChatToastEvent>>,
     pub turnCompleteCounterByChatId: HashMap<String, i64>,
     pub turnCompleteCounterByChatIdFlow: MutableStateFlow<HashMap<String, i64>>,
     pub currentTurnToolInvocationCountByChatId: HashMap<String, i32>,
@@ -803,8 +815,9 @@ pub struct MessageProcessingDelegate {
 /// Bridges enhanced AI callbacks back into processing delegate state flows.
 struct MessageProcessingCallbacks {
     environment: Option<Arc<ChatEnvironment::Submission>>,
+    chatId: String,
+    nonFatalErrorEventFlow: MutableStateFlow<Option<ChatToastEvent>>,
     inputProcessingState: MutableStateFlow<InputProcessingState>,
-    nonFatalErrorEventFlow: MutableStateFlow<Option<String>>,
     tokenLimitExceeded: Arc<AtomicBool>,
 }
 
@@ -825,7 +838,7 @@ impl SendMessageCallbacks for MessageProcessingCallbacks {
         match notice {
             ProviderNotice::Retry { attempt, message } => self.inputProcessingState
                 .set_value(InputProcessingState::Retrying { attempt, message }),
-            ProviderNotice::Warning(message) => self.nonFatalErrorEventFlow.set_value(Some(message)),
+            ProviderNotice::Warning(message) => self.nonFatalErrorEventFlow.set_value(Some(ChatToastEvent { chatId: Some(self.chatId.clone()), message })),
         }
     }
 
@@ -843,11 +856,12 @@ impl MessageProcessingDelegate {
         Self {
             functionalConfigManager,
             modelConfigManager,
+            pendingQueueStore: Arc::new(PendingChatQueueStore::new()),
+            queuedInputCommitted: None,
+            chatInputRuntime: None,
             tokenStatisticsDelegate: TokenStatisticsDelegate::default(),
             filesystem: None,
             executionStateByChatIdFlow: mutableStateFlow(HashMap::new()),
-            pendingQueueStore: std::sync::Weak::new(),
-            queuedInputCommitted: None,
             scrollToBottomEvent: Vec::new(),
             nonFatalErrorEvent: Vec::new(),
             nonFatalErrorEventFlow: mutableStateFlow(None),
@@ -875,11 +889,12 @@ impl MessageProcessingDelegate {
         Self {
             functionalConfigManager: self.functionalConfigManager.clone(),
             modelConfigManager: self.modelConfigManager.clone(),
+            pendingQueueStore: self.pendingQueueStore.clone(),
+            queuedInputCommitted: None,
+            chatInputRuntime: self.chatInputRuntime.clone(),
             tokenStatisticsDelegate: self.tokenStatisticsDelegate.clone(),
             filesystem: self.filesystem.clone(),
             executionStateByChatIdFlow: self.executionStateByChatIdFlow.clone(),
-            pendingQueueStore: self.pendingQueueStore.clone(),
-            queuedInputCommitted: None,
             scrollToBottomEvent: self.scrollToBottomEvent.clone(),
             nonFatalErrorEvent: self.nonFatalErrorEvent.clone(),
             nonFatalErrorEventFlow: self.nonFatalErrorEventFlow.clone(),
@@ -928,6 +943,7 @@ impl MessageProcessingDelegate {
     ) {
         let titleErrors = self.toastEventFlow.clone();
         let retryErrors = titleErrors.clone();
+        let chat_id_for_retry = chat_id.clone();
         defaultHostRuntimeTaskSchedulerHost()
             .scheduleHostRuntimeAsyncTask(
                 "conversation-title-generation",
@@ -942,7 +958,10 @@ impl MessageProcessingDelegate {
                                     .map(|attachment| attachment.fileName)
                                     .collect(),
                                 Arc::new(move |error| {
-                                    retryErrors.set_value(Some(format!("会话标题生成：{error}")));
+                                    retryErrors.set_value(Some(ChatToastEvent {
+                                        chatId: Some(chat_id_for_retry.clone()),
+                                        message: format!("会话标题生成：{error}"),
+                                    }));
                                 }),
                             )
                             .await
@@ -965,7 +984,10 @@ impl MessageProcessingDelegate {
                                     "MessageProcessingDelegate",
                                     &format!("conversation title generation failed: {error}"),
                                 );
-                                titleErrors.set_value(Some(format!("会话标题生成失败：{error}")));
+                                titleErrors.set_value(Some(ChatToastEvent {
+                                    chatId: Some(chat_id.clone()),
+                                    message: format!("会话标题生成失败：{error}"),
+                                }));
                             }
                         }
                     })
@@ -974,22 +996,37 @@ impl MessageProcessingDelegate {
             .expect("conversation title generation task must be scheduled by the Host");
     }
 
-    /// Emits a toast message to UI observers.
+    /// Emits a toast message without an explicit originating conversation.
     #[allow(non_snake_case)]
     pub fn showToast(&mut self, message: String) {
-        self.toastEventFlow.set_value(Some(message));
+        self.toastEventFlow.set_value(Some(ChatToastEvent {
+            chatId: None,
+            message,
+        }));
+    }
+
+    /// Emits a toast message for its originating conversation.
+    #[allow(non_snake_case)]
+    pub fn showToastForChat(&self, chatId: Option<String>, message: String) {
+        self.toastEventFlow.set_value(Some(ChatToastEvent {
+            chatId,
+            message,
+        }));
     }
 
     /// Emits a non-fatal error event and stores it in the local event list.
     #[allow(non_snake_case)]
     pub fn emitNonFatalError(&mut self, message: String) {
         self.nonFatalErrorEvent.push(message.clone());
-        self.nonFatalErrorEventFlow.set_value(Some(message));
+        self.nonFatalErrorEventFlow.set_value(Some(ChatToastEvent {
+            chatId: None,
+            message,
+        }));
     }
 
     /// Returns the observable non-fatal error event flow.
     #[allow(non_snake_case)]
-    pub fn nonFatalErrorEventFlow(&self) -> StateFlow<Option<String>> {
+    pub fn nonFatalErrorEventFlow(&self) -> StateFlow<Option<ChatToastEvent>> {
         self.nonFatalErrorEventFlow.asStateFlow()
     }
 
@@ -1001,7 +1038,7 @@ impl MessageProcessingDelegate {
 
     /// Returns the observable toast event flow.
     #[allow(non_snake_case)]
-    pub fn toastEventFlow(&self) -> StateFlow<Option<String>> {
+    pub fn toastEventFlow(&self) -> StateFlow<Option<ChatToastEvent>> {
         self.toastEventFlow.asStateFlow()
     }
 
@@ -1067,7 +1104,7 @@ impl MessageProcessingDelegate {
         executionLease: ChatExecutionLease,
     ) -> u64 {
         let now = messageTimingNow().startedAtMs as i64;
-        let (turnId, retiredInbox) = self.withRuntime(Some(chatId), |runtime| {
+        let (turnId, retiredInbox) = self.withRuntime(Some(chatId.clone()), |runtime| {
             let previousInbox = runtime.guidanceInbox.take();
             let supportsGuidance = turnOptions.persistTurn
                 && !turnOptions.deferSequenceCompletion
@@ -1093,7 +1130,7 @@ impl MessageProcessingDelegate {
             runtime.responseStream = None;
             (runtime.activeTurnId, retiredInbox)
         });
-        if let Some(inbox) = retiredInbox { inbox.closeAndClear(); }
+        if let Some(inbox) = retiredInbox { self.pendingQueueStore.requeue(&chatId, &inbox.closeAndClear(), false); }
         turnId
     }
 
@@ -1191,7 +1228,7 @@ impl MessageProcessingDelegate {
     /// Clears one turn's runtime state without touching a newer turn for the chat.
     #[allow(non_snake_case)]
     fn cleanupRuntimeAfterTurn(&mut self, chatId: String, turnId: u64) -> bool {
-        let resources = self.withExistingRuntime(Some(chatId), |runtime| {
+        let resources = self.withExistingRuntime(Some(chatId.clone()), |runtime| {
             if runtime.activeTurnId != turnId || runtime.isCancelling { return None; }
             let resources = runtime.takeTurnResources();
             runtime.sendJob = None;
@@ -1201,7 +1238,7 @@ impl MessageProcessingDelegate {
             Some(resources)
         }).flatten();
         let Some(resources) = resources else { return false; };
-        resources.close();
+        resources.close(&self.pendingQueueStore, &chatId);
         true
     }
 
@@ -1232,7 +1269,7 @@ impl MessageProcessingDelegate {
             })
         }).flatten();
         let Some(resources) = resources else { return false; };
-        resources.close();
+        resources.close(&self.pendingQueueStore, &chatId);
         self.updateChatExecutionState(chatId, |state| {
             state.isLoading = false;
             state.inputProcessingState = InputProcessingState::Summarizing {
@@ -1316,9 +1353,7 @@ impl MessageProcessingDelegate {
         self.dispatchToolPkgChatRuntimeStateChange(&chatId, &changedState.inputProcessingState);
         self.publishWorkState(&chatId, &changedState.inputProcessingState);
         if !changedState.isProcessing() {
-            if let Some(queues) = self.pendingQueueStore.upgrade() {
-                queues.schedule(&chatId);
-            }
+            self.pendingQueueStore.schedule(&chatId);
         }
     }
 
@@ -1470,6 +1505,7 @@ impl MessageProcessingDelegate {
             self.setInputProcessingStateForChat(chatId.to_string(), InputProcessingState::Idle);
         }
         self.summaryTasksByChatId.finish(chatId, taskId);
+        self.pendingQueueStore.schedule(chatId);
     }
     /// Updates input-processing state for a concrete chat id.
     #[allow(non_snake_case)]
@@ -1524,9 +1560,7 @@ impl MessageProcessingDelegate {
                 message: "message_processing".to_string(),
             };
         });
-        if let Some(queues) = self.pendingQueueStore.upgrade() {
-            queues.turnStarted(&chatId);
-        }
+        self.pendingQueueStore.turnStarted(&chatId);
         crate::services::WorkActivityService::WorkRequestGuard::new(workId)
     }
 
@@ -1535,6 +1569,7 @@ impl MessageProcessingDelegate {
     pub fn finishChatExecution(&mut self, chatId: String, terminalState: InputProcessingState) {
         if let InputProcessingState::Error { message } = &terminalState {
             self.failTurnReceipt(&chatId, message.clone());
+            self.showToastForChat(Some(chatId.clone()), message.clone());
         }
         debug_assert!(matches!(
             &terminalState,
@@ -1552,7 +1587,7 @@ impl MessageProcessingDelegate {
             runtime.activeStreamingAiMessage = None;
             resources
         });
-        if let Some(resources) = resources { resources.close(); }
+        if let Some(resources) = resources { resources.close(&self.pendingQueueStore, &chatId); }
         ToolProgressBus::clear();
         self.updateChatExecutionState(chatId, |state| {
             state.isLoading = false;
@@ -1638,13 +1673,22 @@ impl MessageProcessingDelegate {
                 if !self.isCurrentChatTurn(chatId, turnId) {
                     return Ok(None);
                 }
+                let (waitingId, guidanceText, attachments, replyToMessage) = match guidance {
+                    ChatGuidance::Text(message) => (None, message.text, message.attachments, None),
+                    ChatGuidance::Waiting(id) => {
+                        let item = self.pendingQueueStore.waiting(chatId, id)
+                            .ok_or_else(|| "Waiting message no longer belongs to this turn".to_string())?;
+                        self.dispatchWaitingSubmission(chatId, &item).await?;
+                        (Some(id), item.text, item.attachments, item.replyToMessage)
+                    }
+                };
                 let content = self
                     .buildUserMessageContentForSend(BuildUserMessageContentForSendRequest {
-                        messageText: guidance.text,
+                        messageText: guidanceText,
                         proxySenderNameOverride: None,
-                        attachments: guidance.attachments,
+                        attachments,
                         workspacePath: workspacePath.clone(),
-                        replyToMessage: None,
+                        replyToMessage,
                         chatId: chatId.to_string(),
                         participantId: configuration.profile.id.clone(),
                         modelBinding: configuration.profile.modelBinding.clone(),
@@ -1664,7 +1708,20 @@ impl MessageProcessingDelegate {
                     .protectRevision(message.timestamp, 0)
                     .map_err(|error| error.to_string())?;
                 AIMessageManager::applyConfigurationIdentity(&mut message, configuration);
-                let committed = history.commitUserMessage(chatId, message).await?;
+                if let Some(id) = waitingId {
+                    if let Some(handler) = &self.toolPkgHandler {
+                        message = ToolPkgMessageTransformBridge::transform(
+                            handler, chatId, message, "before_persist", 0, false,
+                        ).await?;
+                    }
+                    if !self.isCurrentChatTurn(chatId, turnId) || !inbox.claimWaitingCommit(id) {
+                        return Ok(None);
+                    }
+                }
+                let committed = history.commitUserMessage(chatId, message).await.inspect_err(|_| {
+                    if let Some(id) = waitingId { self.pendingQueueStore.requeue(chatId, &[id], false); }
+                })?;
+                if let Some(id) = waitingId { self.pendingQueueStore.delivered(chatId, id); }
                 latestTimestamp = Some(committed.timestamp);
             }
             pending = inbox.drainPending();
@@ -1759,7 +1816,7 @@ impl MessageProcessingDelegate {
         });
         if let Some(Ok(Some((_, _, _, _, _, token, inbox)))) = &cancellation {
             token.cancel();
-            if let Some(inbox) = inbox { inbox.closeAndClear(); }
+            if let Some(inbox) = inbox { self.pendingQueueStore.requeue(&chatId, &inbox.closeAndClear(), false); }
         }
         let mut delegate = self.clone_for_core();
         async move {
@@ -1809,7 +1866,7 @@ impl MessageProcessingDelegate {
                 })
                 .flatten();
             if let Some(resources) = cancelled {
-                resources.close();
+                resources.close(&delegate.pendingQueueStore, &chatId);
                 AppLogger::v_with_level(
                     "ResponseExecutionTrace",
                     &format!("response_cancelled chatId={} turnId={}", chatId, cancelledTurnId),
@@ -1916,6 +1973,12 @@ impl MessageProcessingDelegate {
             .value()
             .get(chatId)
             .is_some_and(ChatExecutionState::isProcessing)
+    }
+
+    pub(crate) fn activeGuidanceInbox(&self, chatId: &str) -> Option<ChatGuidanceInbox> {
+        self.readRuntime(Some(chatId.to_owned()), |runtime| {
+            if runtime.isCancelling { None } else { runtime.guidanceInbox.clone() }
+        }).flatten()
     }
 
     /// Adds guidance to the exact active turn without cancelling or starting a send.
@@ -2320,6 +2383,7 @@ impl MessageProcessingDelegate {
             disableWarning: request.turnOptions.disableWarning,
             callbacks: Some(Arc::new(MessageProcessingCallbacks {
                 environment: environment.clone(),
+                chatId: chatId.clone(),
                 inputProcessingState,
                 nonFatalErrorEventFlow: self.nonFatalErrorEventFlow.clone(),
                 tokenLimitExceeded: tokenLimitExceeded.clone(),
@@ -3930,6 +3994,7 @@ mod tests {
     fn chat_retry_updates_the_turn_instead_of_toasting() {
         let callbacks = MessageProcessingCallbacks {
             environment: None,
+            chatId: "retry-chat".into(),
             inputProcessingState: mutableStateFlow(InputProcessingState::Connecting { message: String::new() }),
             nonFatalErrorEventFlow: mutableStateFlow(None),
             tokenLimitExceeded: Arc::new(AtomicBool::new(false)),
@@ -3941,7 +4006,7 @@ mod tests {
             assert_eq!(callbacks.nonFatalErrorEventFlow.value(), None);
         }
         callbacks.onNonFatalError(super::ProviderNotice::Warning("warning".into()));
-        assert_eq!(callbacks.nonFatalErrorEventFlow.value().as_deref(), Some("warning"));
+        assert_eq!(callbacks.nonFatalErrorEventFlow.value().unwrap().message, "warning");
     }
 
     /// Marks compaction on the shared callback gate without publishing a nonfatal error.
@@ -3950,6 +4015,7 @@ mod tests {
         let tokenLimitExceeded = Arc::new(AtomicBool::new(false));
         let callbacks = MessageProcessingCallbacks {
             environment: None,
+            chatId: "source-chat".to_string(),
             inputProcessingState: mutableStateFlow(InputProcessingState::Idle),
             nonFatalErrorEventFlow: mutableStateFlow(None),
             tokenLimitExceeded: tokenLimitExceeded.clone(),
@@ -3957,6 +4023,22 @@ mod tests {
         callbacks.onTokenLimitExceeded();
         assert!(tokenLimitExceeded.load(Ordering::Acquire));
         assert!(callbacks.nonFatalErrorEventFlow.value().is_none());
+    }
+
+    /// Keeps retry errors attached to their originating turn after selection changes.
+    #[test]
+    fn provider_error_retains_its_originating_chat() {
+        let callbacks = MessageProcessingCallbacks {
+            environment: None,
+            chatId: "background-chat".to_string(),
+            inputProcessingState: mutableStateFlow(InputProcessingState::Idle),
+            nonFatalErrorEventFlow: mutableStateFlow(None),
+            tokenLimitExceeded: Arc::new(AtomicBool::new(false)),
+        };
+        callbacks.onNonFatalError(super::ProviderNotice::Warning("Provider failed".into()));
+        let event = callbacks.nonFatalErrorEventFlow.value().unwrap();
+        assert_eq!(event.chatId.as_deref(), Some("background-chat"));
+        assert_eq!(event.message, "Provider failed");
     }
 
     /// Builds an active chat execution state for runtime statistic tests.

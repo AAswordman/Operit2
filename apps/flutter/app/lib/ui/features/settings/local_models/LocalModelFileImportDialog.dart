@@ -349,7 +349,7 @@ class _LocalModelFileImportDialogState
               if (_picking)
                 const SizedBox.square(
                   dimension: 18,
-                  child: CircularProgressIndicator(strokeWidth: 2),
+                  child: M3LoadingIndicator(strokeWidth: 2),
                 )
               else if (!locked)
                 Tooltip(

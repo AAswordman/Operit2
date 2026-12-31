@@ -172,22 +172,31 @@ fn fastestSource(distribution: &TerminalDistribution, control: HttpDownloadContr
     })
 }
 
-/// Lists pinned proot-distro archives with publisher-provided SHA-256 digests.
+/// Lists pinned ARM64 rootfs archives with publisher-provided SHA-256 digests.
 pub fn distributions() -> Vec<TerminalDistribution> {
     [
         (
             "ubuntu-24_04",
             "Ubuntu 24.04 LTS",
-            "v4.18.0",
+            "https://github.com/termux/proot-distro/releases/download/v4.18.0",
             "ubuntu-noble-aarch64-pd-v4.18.0.tar.xz",
             "91acaa786b8e2fbba56a9fd0f8a1188cee482b5c7baeed707b29ddaa9a294daa",
             64_133_552,
             "",
         ),
         (
+            "ubuntu-26_04",
+            "Ubuntu 26.04 LTS",
+            "https://cdimage.ubuntu.com/ubuntu-base/releases/26.04.1/release",
+            "ubuntu-base-26.04.1-base-arm64.tar.gz",
+            "5a1906794ced63a71a8119c3f211ef5f0bbe0a243001b4bbd41fdf80c5b219fd",
+            35_092_106,
+            "",
+        ),
+        (
             "debian-13",
             "Debian 13 (trixie)",
-            "v4.29.0",
+            "https://github.com/termux/proot-distro/releases/download/v4.29.0",
             "debian-trixie-aarch64-pd-v4.29.0.tar.xz",
             "3834a11cbc6496935760bdc20cca7e2c25724d0cd8f5e4926da8fd5ca1857918",
             35_409_704,
@@ -196,7 +205,7 @@ pub fn distributions() -> Vec<TerminalDistribution> {
         (
             "fedora-42",
             "Fedora 42",
-            "v4.29.0",
+            "https://github.com/termux/proot-distro/releases/download/v4.29.0",
             "fedora-aarch64-pd-v4.29.0.tar.xz",
             "0f683e7c3b250660b490479f0c1c57e7450082f6ddc81375ddc863e611a76c65",
             33_788_404,
@@ -205,11 +214,11 @@ pub fn distributions() -> Vec<TerminalDistribution> {
     ]
     .into_iter()
     .map(
-        |(id, name, release, file, sha256, downloadBytes, notice)| TerminalDistribution {
+        |(id, name, source, file, sha256, downloadBytes, notice)| TerminalDistribution {
             id: id.into(),
             name: name.into(),
             architecture: "aarch64".into(),
-            url: format!("{ROOTFS_UPSTREAM}/{release}/{file}"),
+            url: format!("{source}/{file}"),
             sha256: sha256.into(),
             downloadBytes,
             notice: notice.into(),
@@ -272,11 +281,25 @@ pub fn install(
     fs::create_dir(&staging)?;
     let result = (|| {
         checkCancelled(&control)?;
-        let archivePath = staging.join(format!("{}-{}.tar.xz", distribution.id, distribution.sha256));
+        let archiveExtension = if distribution.url.ends_with(".tar.gz") {
+            "tar.gz"
+        } else if distribution.url.ends_with(".tar.xz") {
+            "tar.xz"
+        } else {
+            return Err(HostError::new("Unsupported terminal rootfs archive format"));
+        };
+        let archivePath = staging.join(format!(
+            "{}-{}.{}",
+            distribution.id, distribution.sha256, archiveExtension
+        ));
         let archiveTarget = archivePath.to_string_lossy().into_owned();
         let downloadProgress = progress.clone();
         report(&progress, "connecting", 0, distribution.downloadBytes);
-        let url = fastestSource(&distribution, control.clone())?;
+        let url = if distribution.url.starts_with(ROOTFS_UPSTREAM) {
+            fastestSource(&distribution, control.clone())?
+        } else {
+            distribution.url.clone()
+        };
         NativeHttpHost::new().downloadFiles(
             HttpDownloadRequest {
                 downloadId: instanceId.into(),
@@ -325,8 +348,7 @@ pub fn install(
         );
         let extracted = staging.join("rootfs");
         fs::create_dir(&extracted)?;
-        let decoder = lzma_rust2::XzReader::new(File::open(&archivePath)?, true);
-        extract(decoder, &extracted, &control)?;
+        extractDistributionArchive(&archivePath, &distribution.url, &extracted, &control)?;
         validateArm64(&extracted)?;
         // DNS is provided explicitly; downloaded images may point resolv.conf at a systemd runtime.
         let resolver = extracted.join("etc/resolv.conf");
@@ -463,6 +485,25 @@ fn extract(reader: impl Read, root: &Path, control: &HttpDownloadControl) -> Hos
     extractArchive(reader, root, control, true, crate::RootfsSymlink::create)
 }
 
+/// Extracts pinned Termux XZ bundles or Ubuntu's flat gzip base archive.
+fn extractDistributionArchive(
+    archivePath: &Path,
+    url: &str,
+    root: &Path,
+    control: &HttpDownloadControl,
+) -> HostResult<()> {
+    let archive = File::open(archivePath)?;
+    if url.ends_with(".tar.xz") {
+        let decoder = lzma_rust2::XzReader::new(archive, true);
+        extract(decoder, root, control)
+    } else if url.ends_with(".tar.gz") {
+        let decoder = flate2::read::GzDecoder::new(archive);
+        extractArchive(decoder, root, control, false, crate::RootfsSymlink::create)
+    } else {
+        Err(HostError::new("Unsupported terminal rootfs archive format"))
+    }
+}
+
 /// Installs a bundled filesystem through the same confined guest-aware extractor as downloaded systems.
 pub fn extractBundled(reader: impl Read, root: &Path) -> HostResult<()> {
     extractArchive(reader, root, &HttpDownloadControl::new(), false, crate::RootfsSymlink::create)
@@ -545,27 +586,48 @@ fn extractArchive(
             } else {
                 guestLink(&relative, &target)?
             };
-            links.push((relative, resolved, kind.is_hard_link()));
+            links.push((relative, resolved, kind.is_hard_link(), entry.header().mode()?));
         } else {
             return Err(HostError::new("Unsupported rootfs archive entry"));
         }
     }
     // Hardlinks must reference existing regular files before any symbolic links are created.
-    for (member, target, _) in links.iter().filter(|(_, _, hard)| *hard) {
+    // Some Android filesystems reject link() even inside app-private storage, so preserve
+    // the archive by copying the file when the host refuses the hardlink operation.
+    for (member, target, _, mode) in links.iter().filter(|(_, _, hard, _)| *hard) {
         let source = root.join(target);
         if !fs::symlink_metadata(&source)?.is_file() {
             return Err(HostError::new(
                 "Rootfs hardlink target is not a regular file",
             ));
         }
+        let destination = root.join(member);
         fs::create_dir_all(
-            root.join(member)
+            destination
                 .parent()
                 .ok_or_else(|| HostError::new("Invalid rootfs hardlink"))?,
         )?;
-        fs::hard_link(source, root.join(member))?;
+        if let Err(linkError) = fs::hard_link(&source, &destination) {
+            let copied = (|| -> std::io::Result<()> {
+                let mut input = File::open(&source)?;
+                let mut output = fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&destination)?;
+                std::io::copy(&mut input, &mut output)?;
+                Ok(())
+            })();
+            if let Err(copyError) = copied {
+                return Err(HostError::new(format!(
+                    "Cannot preserve rootfs hardlink {} -> {}: link failed ({linkError}); copy failed ({copyError})",
+                    member.display(),
+                    target.display(),
+                )));
+            }
+            modes.push((destination, *mode));
+        }
     }
-    for (member, target, _) in links.iter().filter(|(_, _, hard)| !*hard) {
+    for (member, target, _, _) in links.iter().filter(|(_, _, hard, _)| !*hard) {
         let parent = member
             .parent()
             .ok_or_else(|| HostError::new("Invalid rootfs symlink"))?;

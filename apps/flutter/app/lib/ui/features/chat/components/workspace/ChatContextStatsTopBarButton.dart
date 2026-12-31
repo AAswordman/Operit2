@@ -10,7 +10,10 @@ import '../../../../../core/application/AppVisibilityService.dart';
 import '../../../../../core/logging/ClientLogger.dart';
 import '../../../../../core/proxy/generated/CoreProxyModels.g.dart'
     as core_proxy;
+import '../../../../../data/preferences/UserPreferencesManager.dart'
+    show UserPreferencesManager;
 import '../ChatCompactionMessage.dart';
+import '../style/input/agent/AgentInputMenuPopup.dart';
 import 'package:operit2/l10n/AppLocalization.dart';
 import '../../../../common/device/DeviceSpaceState.dart';
 import '../../../../common/components/OperitModalOverlay.dart';
@@ -50,6 +53,8 @@ class ChatContextStatsTopBarButton extends StatefulWidget {
 class _ChatContextStatsTopBarButtonState
     extends State<ChatContextStatsTopBarButton> {
   final GlobalKey _menuAnchorKey = GlobalKey();
+  final _menuTransitionKey = GlobalKey<InputMenuPopupTransitionState>();
+  bool _closingMenu = false;
   OverlayEntry? _menuEntry;
   StreamSubscription<int>? _contextSubscription;
   int _summaryRequest = 0;
@@ -80,6 +85,14 @@ class _ChatContextStatsTopBarButtonState
   String? _recentSwitchedDeviceName;
   String? _switchError;
   int _requestEpoch = 0;
+  int _compressionModeReadGeneration = 0;
+  ContextCompressionMode? _compressionMode;
+  bool _compressionModeLoading = false;
+  bool _compressionModeSaving = false;
+  bool get _compressionModeBusy =>
+      _compressionModeLoading || _compressionModeSaving;
+  UserPreferencesManager get _preferences =>
+      UserPreferencesManager(clients: widget.viewModel.clients);
 
   ContextVisualMode _contextVisualMode = ContextVisualMode.segmented;
   NodeLabelDisplayMode _nodeDisplayMode = NodeLabelDisplayMode.auto;
@@ -284,17 +297,24 @@ class _ChatContextStatsTopBarButtonState
     final epoch = _requestEpoch;
     _contextSubscription = widget.viewModel
         .watchContextRevision(widget.currentChatId)
-        .listen((_) {
-          if (mounted && epoch == _requestEpoch) unawaited(_loadSummary());
-        }, onError: (Object error, StackTrace stack) {
-          if (!mounted || epoch != _requestEpoch) return;
-          ClientLogger.e('Context subscription failed', tag: 'ChatContextStats',
-              error: error, stackTrace: stack);
-          setState(() {
-            _loading = false;
-            _loadFailed = true;
-          });
-        });
+        .listen(
+          (_) {
+            if (mounted && epoch == _requestEpoch) unawaited(_loadSummary());
+          },
+          onError: (Object error, StackTrace stack) {
+            if (!mounted || epoch != _requestEpoch) return;
+            ClientLogger.e(
+              'Context subscription failed',
+              tag: 'ChatContextStats',
+              error: error,
+              stackTrace: stack,
+            );
+            setState(() {
+              _loading = false;
+              _loadFailed = true;
+            });
+          },
+        );
     unawaited(_loadTopology());
     unawaited(_loadObservedSync());
   }
@@ -307,15 +327,17 @@ class _ChatContextStatsTopBarButtonState
     try {
       final summary = await widget.viewModel.chatCore
           .chatInputMenuSummary(chatId: widget.currentChatId)
-          .timeout(const Duration(seconds: 5));
-      if (!mounted || epoch != _requestEpoch || request != _summaryRequest) return;
+          .timeout(const Duration(seconds: 15));
+      if (!mounted || epoch != _requestEpoch || request != _summaryRequest)
+        return;
       setState(() {
         _summary = summary;
         _loading = false;
         _loadFailed = false;
       });
     } catch (error, stackTrace) {
-      if (!mounted || epoch != _requestEpoch || request != _summaryRequest) return;
+      if (!mounted || epoch != _requestEpoch || request != _summaryRequest)
+        return;
       if (_compacting || _processingState.tag == 'Summarizing') return;
       ClientLogger.e(
         'Failed to load chat context summary chatId=${widget.currentChatId}',
@@ -361,7 +383,66 @@ class _ChatContextStatsTopBarButtonState
     }
   }
 
+  Future<void> _changeCompressionMode(ContextCompressionMode mode) async {
+    if (_compressionModeBusy) return;
+    if (_compressionMode == mode) return;
+    final previousMode = _compressionMode;
+    final generation = _compressionModeReadGeneration;
+    setState(() {
+      _compressionMode = mode;
+      _compressionModeSaving = true;
+      _compactError = null;
+    });
+    try {
+      await _preferences.saveCompressionMode(mode.key);
+      if (!mounted || generation != _compressionModeReadGeneration) return;
+      setState(() => _compressionModeSaving = false);
+    } catch (error, stack) {
+      ClientLogger.e(
+        'Failed to save compression mode',
+        tag: 'ChatContextStats',
+        error: error,
+        stackTrace: stack,
+      );
+      if (mounted && generation == _compressionModeReadGeneration) {
+        setState(() {
+          _compressionMode = previousMode;
+          _compressionModeSaving = false;
+          _compactError = context.l10n.chatShareSaveFailed;
+        });
+      }
+    }
+  }
+
+  /// Reads the selected mode whenever the context menu is opened.
+  Future<void> _loadCompressionMode(int generation) async {
+    try {
+      final key = await _preferences.loadCompressionMode();
+      if (!mounted ||
+          generation != _compressionModeReadGeneration ||
+          !_isOpen) {
+        return;
+      }
+      setState(() {
+        _compressionMode = ContextCompressionMode.values.firstWhere(
+          (mode) => mode.key == key,
+        );
+        _compressionModeLoading = false;
+      });
+    } catch (error, stack) {
+      if (!mounted || generation != _compressionModeReadGeneration) return;
+      ClientLogger.e(
+        'Failed to read compression mode',
+        tag: 'ChatContextStats',
+        error: error,
+        stackTrace: stack,
+      );
+      setState(() => _compressionModeLoading = false);
+    }
+  }
+
   Future<void> _triggerCompaction() async {
+    if (_compressionModeBusy) return;
     final chatId = widget.currentChatId;
     if (chatId == null || chatId.trim().isEmpty || _compacting) return;
     final epoch = _requestEpoch;
@@ -505,26 +586,47 @@ class _ChatContextStatsTopBarButtonState
 
   /// Removes the modal layer and restores the underlying chat's semantics.
   void _closeMenu() {
+    _compressionModeReadGeneration++;
     _menuEntry?.remove();
     _menuEntry?.dispose();
     _menuEntry = null;
+    _closingMenu = false;
     setState(() {
       _isOpen = false;
+      _compressionMode = null;
+      _compressionModeLoading = false;
+      _compressionModeSaving = false;
       _fileActivity = null;
       _clearObservations();
     });
   }
 
+  Future<void> _dismissMenu() async {
+    final entry = _menuEntry;
+    if (entry == null || _closingMenu) return;
+    _closingMenu = true;
+    _compressionModeReadGeneration++;
+    setState(() => _isOpen = false);
+    entry.markNeedsBuild();
+    await _menuTransitionKey.currentState?.dismiss();
+    if (mounted && identical(_menuEntry, entry)) _closeMenu();
+  }
+
   /// Attaches the menu independently of the anchor's covered semantics subtree.
   void _toggleMenu() {
+    if (_closingMenu) return;
     if (_isOpen) {
-      _closeMenu();
+      unawaited(_dismissMenu());
       return;
     }
+    _compressionMode = null;
+    _compressionModeLoading = true;
+    final readGeneration = ++_compressionModeReadGeneration;
     _menuEntry = OverlayEntry(builder: _buildMenu);
     Overlay.of(context).insert(_menuEntry!);
     setState(() => _isOpen = true);
     if (!_refreshingSummary) unawaited(_loadSummary());
+    unawaited(_loadCompressionMode(readGeneration));
     unawaited(_loadTopology());
     unawaited(_loadObservedSync());
   }
@@ -533,92 +635,127 @@ class _ChatContextStatsTopBarButtonState
   Widget _buildMenu(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
     final mediaQuery = MediaQuery.of(context);
-    final anchorBox =
-        _menuAnchorKey.currentContext!.findRenderObject() as RenderBox;
+    final anchorBox = _menuAnchorKey.currentContext?.findRenderObject();
+    if (anchorBox is! RenderBox || !anchorBox.hasSize) {
+      return const SizedBox.shrink();
+    }
     final anchor = overlayTargetRectOf(context, anchorBox);
     final canCompact =
+        !_compressionModeBusy &&
         widget.currentChatId?.trim().isNotEmpty == true &&
         (_summary?.currentWindowSize ?? 0) > 0 &&
         _processingState.tag != 'Summarizing';
+    final direction = Directionality.of(context);
+    final layout = _ContextStatsPopupLayout(
+      anchor: anchor,
+      direction: direction,
+    );
     final hasSync = _space.syncProgress.isNotEmpty || _observedSync.isNotEmpty;
     return OperitModalOverlay(
-      onDismiss: _closeMenu,
+      onDismiss: () => unawaited(_dismissMenu()),
       children: <Widget>[
-        CustomSingleChildLayout(
-          delegate: _ContextStatsPopupLayout(
-            anchor: anchor,
-            direction: Directionality.of(context),
-          ),
-          child: Material(
-            color: colorScheme.surfaceContainer,
-            elevation: 3,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(14),
-              side: BorderSide(
-                color: colorScheme.outlineVariant.withValues(alpha: 0.65),
-              ),
-            ),
-            clipBehavior: Clip.antiAlias,
-            child: SizedBox(
-              width: math.min(hasSync ? 312.0 : 276.0, mediaQuery.size.width - 24),
-              child: ConstrainedBox(
-                constraints: BoxConstraints(
-                  maxHeight: math.min(
-                    hasSync ? 660.0 : 480.0,
-                    mediaQuery.size.height - 24,
+        LayoutBuilder(
+          builder: (context, constraints) {
+            final width = math.min(
+              hasSync ? 312.0 : 276.0,
+              math.max(0.0, constraints.maxWidth - 24),
+            );
+            final left = layout
+                .getPositionForChild(constraints.biggest, Size(width, 0))
+                .dx;
+            return CustomSingleChildLayout(
+              delegate: layout,
+              child: IgnorePointer(
+                ignoring: _closingMenu,
+                child: InputMenuPopupTransition(
+                  key: _menuTransitionKey,
+                  alignment: direction == TextDirection.ltr
+                      ? Alignment.topRight
+                      : Alignment.topLeft,
+                  targetRect: anchor,
+                  popupLeft: left,
+                  popupWidth: width,
+                  opensBelowAnchor: true,
+                  child: Material(
+                    color: colorScheme.surfaceContainer,
+                    elevation: 3,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14),
+                      side: BorderSide(
+                        color: colorScheme.outlineVariant.withValues(
+                          alpha: 0.65,
+                        ),
+                      ),
+                    ),
+                    clipBehavior: Clip.antiAlias,
+                    child: SizedBox(
+                      width: width,
+                      child: ConstrainedBox(
+                        constraints: BoxConstraints(
+                          maxHeight: math.min(
+                            hasSync ? 660.0 : 480.0,
+                            mediaQuery.size.height - 24,
+                          ),
+                        ),
+                        child: SingleChildScrollView(
+                          primary: false,
+                          padding: const EdgeInsets.all(10),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: <Widget>[
+                              ContextUsagePanel(
+                                summary: _summary,
+                                loading: _loading,
+                                loadFailed: _loadFailed,
+                                visualMode: _contextVisualMode,
+                                compressionMode: _compressionMode,
+                                compressionModeLoading: _compressionModeLoading,
+                                compacting: _compacting,
+                                canCompact: canCompact,
+                                compactError: _compactError,
+                                onVisualModeChanged: (mode) =>
+                                    setState(() => _contextVisualMode = mode),
+                                onCompressionModeChanged:
+                                    _changeCompressionMode,
+                                onCompactPressed: _triggerCompaction,
+                                onRefreshPressed: _loadAllData,
+                                pollingSummary: _refreshingSummary,
+                              ),
+                              const Divider(height: 12),
+                              DecentralizedFiberTopologyPanel(
+                                topology: _topology,
+                                topologyFailed: _topologyFailed,
+                                bindingStatus: _bindingStatus,
+                                routeFailed: _routeFailed,
+                                processingState: _processingState,
+                                switchingDeviceId: _switchingDeviceId,
+                                switchError: _switchError,
+                                ownerDeviceId: _ownerDeviceId,
+                                fileActivity: _fileActivity ??= widget
+                                    .viewModel
+                                    .clients
+                                    .server
+                                    .runtimeRemoteLinkService
+                                    .workspaceSyncActivityFlow(),
+                                localSync: _space.syncProgress.toList(),
+                                observedSync: _observedSync,
+                                displayMode: _nodeDisplayMode,
+                                onDisplayModeCycle: _cycleNodeDisplayMode,
+                                canSelectDevice: _canSelectDevice,
+                                onSelectDevice: _switchExecutionDevice,
+                                onAddDevice: _openDeviceSpaceSettings,
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
                   ),
                 ),
-                child: SingleChildScrollView(
-                  primary: false,
-                  padding: const EdgeInsets.all(10),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: <Widget>[
-                      ContextUsagePanel(
-                        summary: _summary,
-                        loading: _loading,
-                        loadFailed: _loadFailed,
-                        visualMode: _contextVisualMode,
-                        compacting: _compacting,
-                        canCompact: canCompact,
-                        compactError: _compactError,
-                        onVisualModeChanged: (mode) =>
-                            setState(() => _contextVisualMode = mode),
-                        onCompactPressed: _triggerCompaction,
-                        onRefreshPressed: _loadAllData,
-                        pollingSummary: _refreshingSummary,
-                      ),
-                      const Divider(height: 12),
-                      DecentralizedFiberTopologyPanel(
-                        topology: _topology,
-                        topologyFailed: _topologyFailed,
-                        bindingStatus: _bindingStatus,
-                        routeFailed: _routeFailed,
-                        processingState: _processingState,
-                        switchingDeviceId: _switchingDeviceId,
-                        switchError: _switchError,
-                        ownerDeviceId: _ownerDeviceId,
-                        fileActivity: _fileActivity ??= widget
-                            .viewModel
-                            .clients
-                            .server
-                            .runtimeRemoteLinkService
-                            .workspaceSyncActivityFlow(),
-                        localSync: _space.syncProgress.toList(),
-                        observedSync: _observedSync,
-                        displayMode: _nodeDisplayMode,
-                        onDisplayModeCycle: _cycleNodeDisplayMode,
-                        canSelectDevice: _canSelectDevice,
-                        onSelectDevice: _switchExecutionDevice,
-                        onAddDevice: _openDeviceSpaceSettings,
-                      ),
-                    ],
-                  ),
-                ),
               ),
-            ),
-          ),
+            );
+          },
         ),
       ],
     );

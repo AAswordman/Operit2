@@ -8,6 +8,7 @@ import 'package:operit2/l10n/AppLocalization.dart';
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart';
 import '../market/ArtifactMarketSupport.dart';
 import '../market/MarketFilters.dart';
+import '../../../common/components/M3LoadingIndicator.dart';
 
 /// Offers the same platform choices for market search and the offline catalog.
 class MarketPlatformMenu extends StatelessWidget {
@@ -378,7 +379,7 @@ class _MarketFilterPanelState extends State<MarketFilterPanel> {
                           child: SizedBox(
                             width: 18,
                             height: 18,
-                            child: CircularProgressIndicator(strokeWidth: 2),
+                            child: M3LoadingIndicator(strokeWidth: 2),
                           ),
                         ),
                     ]),

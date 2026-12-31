@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:operit2/core/bridge/OperitRuntimeBridge.dart';
 import 'package:operit2/core/link/CoreLinkProtocol.dart';
 import 'package:operit2/core/proxy/generated/CoreProxyClients.g.dart';
+import 'package:operit2/ui/common/components/M3LoadingIndicator.dart';
 import 'package:operit2/ui/features/chat/components/workspace/terminal/WorkspaceTerminalLaunch.dart';
 import 'package:operit2/ui/features/chat/components/workspace/terminal/WorkspaceTerminalSessions.dart';
 import 'package:operit2/l10n/generated/app_localizations.dart';
@@ -35,7 +36,7 @@ class _FailingTerminalBridge extends OperitRuntimeBridge {
 void main() {
   setUp(() => UserPreferencesManager.appLanguage.value = AppLanguage.chinese);
   tearDown(() => UserPreferencesManager.appLanguage.value = AppLanguage.system);
-  for (final terminal in ['proot', 'ish']) {
+  for (final terminal in ['proot', 'ish', 'android-system']) {
     testWidgets('$terminal startup failure stays in the terminal dialog', (
       tester,
     ) async {
@@ -43,7 +44,7 @@ void main() {
       final sessions = WorkspaceTerminalSessions(
         clients: GeneratedCoreProxyClients(bridge),
       );
-      final terminalType = terminal == 'proot' ? 'bash' : 'shell';
+      final terminalType = terminal == 'ish' ? 'shell' : 'bash';
       Future<void>? launch;
       await tester.pumpWidget(
         MaterialApp(
@@ -96,6 +97,7 @@ void main() {
         'workingDir': '/virtual/linux/root',
         'rows': 24,
         'cols': 80,
+        'targetNodeId': null,
       });
       expect(tester.takeException(), isNull);
 
@@ -176,12 +178,12 @@ void main() {
     );
     await tester.tap(find.text('Open terminal'));
     await tester.pump(const Duration(milliseconds: 500));
-    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    expect(find.byType(M3LoadingIndicator), findsOneWidget);
     await tester.tap(find.text('Workspace action'));
     expect(workspaceTaps, 1);
     pending.complete();
     await tester.pumpAndSettle();
-    expect(find.byType(CircularProgressIndicator), findsNothing);
+    expect(find.byType(M3LoadingIndicator), findsNothing);
   });
 
   testWidgets('disposing the entry point does not leak its startup failure', (

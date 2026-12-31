@@ -7,6 +7,8 @@ plugins {
 
 apply(from = "ui-theme.gradle")
 
+kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_21) } }
+
 android {
     namespace = "app.operit.embeddedshizuku"
     compileSdk = 36
@@ -20,7 +22,6 @@ android {
         sourceCompatibility = JavaVersion.VERSION_21
         targetCompatibility = JavaVersion.VERSION_21
     }
-    kotlinOptions { jvmTarget = "21" }
     sourceSets.getByName("main") {
         java.srcDirs("upstream/server/java", "upstream/starter", "upstream/server-shared", "upstream/adb")
         assets.srcDir("licenses")

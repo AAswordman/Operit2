@@ -660,6 +660,11 @@ where
         self.inner.snapshot.load().value.as_ref().clone()
     }
 
+    /// Shares the current immutable value for readers that need only a few fields.
+    pub fn sharedValue(&self) -> Arc<T> {
+        self.inner.snapshot.load().value.clone()
+    }
+
     /// Reads a state value and publication revision from the same immutable snapshot.
     #[allow(non_snake_case)]
     pub fn versionedValue(&self) -> (T, u64) {
@@ -720,11 +725,10 @@ where
     }
 
     /// Subscribes to value changes and immediately emits the current value.
-    pub fn subscribe<F>(&self, subscriber: F) -> usize
+    pub fn subscribe<F>(&self, mut subscriber: F) -> usize
     where
         F: FnMut(T) + Send + 'static,
     {
-        let mut subscriber = subscriber;
         self.subscribeShared(None, move |value| subscriber(value.as_ref().clone()))
     }
 
@@ -770,11 +774,21 @@ where
         U: Clone + PartialEq + Send + Sync + 'static,
         F: Fn(T) -> U + Send + Sync + 'static,
     {
+        self.mapRef(move |value| transform(value.clone()))
+    }
+
+    /// Projects each distinct value without copying the entire source value.
+    pub fn mapRef<U, F>(&self, transform: F) -> StateFlow<U>
+    where
+        T: Send + 'static,
+        U: Clone + PartialEq + Send + Sync + 'static,
+        F: Fn(&T) -> U + Send + Sync + 'static,
+    {
         let snapshot = self.inner.snapshot.load();
         let version = snapshot.version;
         let mut latest = Arc::clone(&snapshot.value);
         drop(snapshot);
-        let stateFlow = StateFlow::new(transform(latest.as_ref().clone()));
+        let stateFlow = StateFlow::new(transform(latest.as_ref()));
         let target = stateFlow.weakTarget();
         let subscriptionId = self.subscribeShared(Some(version), move |value| {
             if let Some(target) = target() {
@@ -782,7 +796,7 @@ where
                 let changed = latest != value;
                 latest = value;
                 if changed {
-                    target.set_value(transform(latest.as_ref().clone()));
+                    target.set_value(transform(latest.as_ref()));
                 }
             }
         });
@@ -804,12 +818,13 @@ fn subscribeCombinedSource<S, T>(
     T: Clone + PartialEq + Send + Sync + 'static,
 {
     let target = Arc::downgrade(&combined.inner);
-    let subscriptionId = source.subscribe(move |value| {
+    let subscriptionId = source.subscribeShared(None, move |value| {
+        let value = value.as_ref();
         if let Some(inner) = target.upgrade() {
             StateFlow { inner }.updateSnapshot(|current| {
                 let mut next = current.clone();
                 let entry = field(&mut next);
-                if *entry == value {
+                if entry == value {
                     return None;
                 }
                 *entry = value.clone();

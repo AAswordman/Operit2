@@ -2,6 +2,7 @@ import 'package:operit2/l10n/AppLocalization.dart';
 // ignore_for_file: file_names
 
 import 'package:flutter/material.dart';
+import 'package:operit2/ui/common/OperitPopupAnimation.dart';
 import 'package:operit2/ui/common/markdown/MarkdownCodeTypeface.dart';
 import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
@@ -11,6 +12,7 @@ import '../../settings/components/SettingsControlStyles.dart';
 import '../market/ArtifactMarketSupport.dart';
 import 'ExtensionMotion.dart';
 import 'StoreVisuals.dart';
+import '../../../common/components/M3LoadingIndicator.dart';
 
 const double storeDetailMaxWidth = 880;
 
@@ -699,7 +701,7 @@ class _StoreInlineConfirmState extends State<StoreInlineConfirm> {
                                 child: _running
                                     ? SizedBox.square(
                                         dimension: 16,
-                                        child: CircularProgressIndicator(
+                                        child: M3LoadingIndicator(
                                           strokeWidth: 2,
                                           color: widget.destructive
                                               ? colorScheme.onError
@@ -1086,7 +1088,7 @@ class _StoreCommentTileState extends State<StoreCommentTile> {
                         if (widget.onEdit != null || widget.onDelete != null)
                           SizedBox.square(
                             dimension: 24,
-                            child: PopupMenuButton<String>(
+                            child: OperitPopupMenuButton<String>(
                               tooltip: context.l10n.uiStoreDetailKitTooltip,
                               padding: EdgeInsets.zero,
                               iconSize: 18,
@@ -1161,7 +1163,7 @@ class _StoreCommentTileState extends State<StoreCommentTile> {
                         if (_loading)
                           const SizedBox.square(
                             dimension: 12,
-                            child: CircularProgressIndicator(strokeWidth: 1.5),
+                            child: M3LoadingIndicator(strokeWidth: 1.5),
                           ),
                       ],
                     ),

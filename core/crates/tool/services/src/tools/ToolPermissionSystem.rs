@@ -175,6 +175,12 @@ impl ToolPermissionSystem {
         AiPermissionMode::fromString(preferences.getTyped::<String>(&Self::AI_PERMISSION_MODE())?.as_deref())
     }
 
+    /// Reads the committed policy on synchronous host workers without running a migration.
+    pub fn committedAiPermissionMode(&self) -> Result<AiPermissionMode, PreferencesDataStoreError> {
+        let preferences = self.dataStore.committedData()?;
+        AiPermissionMode::fromString(preferences.getTyped::<String>(&Self::AI_PERMISSION_MODE())?.as_deref())
+    }
+
     /// Builds the description shown to the requester for a tool invocation.
     #[allow(non_snake_case)]
     pub fn getOperationDescription(&self, tool: &AITool) -> String {

@@ -1,4 +1,5 @@
 import 'dart:ui' as ui;
+import 'package:operit2/ui/features/chat/components/style/bubble/BubbleSurface.dart';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -9,9 +10,61 @@ import 'package:operit2/l10n/generated/app_localizations.dart';
 import 'package:operit2/ui/features/chat/components/style/input/common/ChatComposerSendActionMenu.dart';
 import 'package:operit2/ui/features/chat/components/style/input/common/ChatPendingMessageQueuePanel.dart';
 import 'package:operit2/ui/features/chat/components/style/input/common/PendingQueueMessageItem.dart';
+import 'package:operit2/ui/features/chat/components/style/input/common/ChatWaitingMessages.dart';
 import 'package:operit2/ui/theme/OperitTheme.dart';
 
 void main() {
+  testWidgets('faded user bubbles withdraw only the long-pressed item', (
+    tester,
+  ) async {
+    final withdrawn = <int>[];
+    await tester.pumpWidget(
+      OperitTheme(
+        initialThemePreferenceSnapshot:
+            UserPreferencesManager.defaultThemePreferenceSnapshot,
+        initialThemeIsReady: false,
+        unconfiguredChildEnabled: true,
+        hostInteractionHostsEnabled: false,
+        child: MaterialApp(
+          locale: const Locale('zh'),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: Scaffold(
+            body: ChatWaitingMessages(
+              messages: const [
+                PendingQueueMessageItem(id: 7, text: 'first'),
+                PendingQueueMessageItem(id: 9, text: 'second'),
+              ],
+              onWithdraw: withdrawn.add,
+            ),
+          ),
+        ),
+      ),
+    );
+    expect(find.textContaining('长按撤回'), findsNothing);
+    final surface = find.ancestor(
+      of: find.text('second', findRichText: true),
+      matching: find.byType(BubbleSurface),
+    );
+    final scheme = Theme.of(tester.element(surface)).colorScheme;
+    expect(
+      tester.widget<BubbleSurface>(surface).color,
+      scheme.primaryContainer,
+    );
+    expect(
+      tester
+          .widget<Opacity>(
+            find.ancestor(of: surface, matching: find.byType(Opacity)).first,
+          )
+          .opacity,
+      .65,
+    );
+    await tester.tap(find.byKey(const ValueKey('chat.waiting.9')));
+    expect(withdrawn, isEmpty);
+    await tester.longPress(find.byKey(const ValueKey('chat.waiting.7')));
+    expect(withdrawn, [7]);
+  });
+
   testWidgets('busy send highlights are exclusive and browsing sends nothing', (
     tester,
   ) async {
@@ -29,7 +82,7 @@ void main() {
       ),
     );
     final trigger = find.byKey(const ValueKey('chat.send-options'));
-    final labels = ['加入队列', '引导当前对话', '打断并发送'];
+    final labels = ['加入队列', '引导当前对话', '等待发送'];
     final alternatives = [
       for (final title in labels) find.semantics.byLabel(title),
     ];
@@ -55,7 +108,7 @@ void main() {
     await tester.pumpAndSettle();
     check(null);
     expect(find.textContaining('不打断当前任务'), findsOneWidget);
-    expect(find.textContaining('停止当前回复'), findsOneWidget);
+    expect(find.textContaining('工具执行完毕'), findsOneWidget);
     final id = alternatives[1].evaluate().single.id;
     tester.semantics.performAction(
       alternatives[1],
@@ -126,7 +179,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Queue message'), findsOneWidget);
       expect(find.text('Guide current conversation'), findsOneWidget);
-      expect(find.text('Interrupt and send'), findsOneWidget);
+      expect(find.text('Send after tools'), findsOneWidget);
       await tester.tap(
         find.byKey(ValueKey('chat.send-option.${_actionKey(action)}')),
       );
@@ -137,7 +190,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('queued message exposes guide, interrupt, and withdraw actions', (
+  testWidgets('queued message keeps edit, send and delete without fork', (
     tester,
   ) async {
     final actions = <String>[];
@@ -158,11 +211,9 @@ void main() {
               ),
             ],
             expanded: true,
-            canGuide: true,
             onExpandedChange: (_) {},
             onDeleteMessage: (id) => actions.add('delete:$id'),
             onEditMessage: (id) => actions.add('edit:$id'),
-            onGuideMessage: (id) => actions.add('guide:$id'),
             onSendMessage: (id) => actions.add('send:$id'),
           ),
         ),
@@ -170,10 +221,13 @@ void main() {
     );
 
     await tester.tap(find.byIcon(Icons.edit_note_rounded));
-    await tester.tap(find.byIcon(Icons.call_split_rounded));
+    expect(find.byIcon(Icons.call_split_rounded), findsNothing);
+    final send = find.byIcon(Icons.arrow_upward_rounded);
+    final close = find.byIcon(Icons.close_rounded);
+    expect(tester.getCenter(close).dx - tester.getCenter(send).dx, 46);
     await tester.tap(find.byIcon(Icons.arrow_upward_rounded));
     await tester.tap(find.byIcon(Icons.close_rounded));
-    expect(actions, <String>['edit:7', 'guide:7', 'send:7', 'delete:7']);
+    expect(actions, <String>['edit:7', 'send:7', 'delete:7']);
     expect(tester.takeException(), isNull);
   });
 
@@ -244,6 +298,6 @@ String _actionKey(ChatComposerSendAction action) {
   return switch (action) {
     ChatComposerSendAction.queue => 'queue',
     ChatComposerSendAction.guide => 'guide',
-    ChatComposerSendAction.sendNow => 'send-now',
+    ChatComposerSendAction.waitForTool => 'wait-for-tool',
   };
 }

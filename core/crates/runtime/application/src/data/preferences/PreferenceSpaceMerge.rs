@@ -313,7 +313,7 @@ mod tests {
         draft.sections[0].title = "任务进度".into();
         draft.sections[1].enabled = false;
         draft.sections[3].instruction = "记录关键细节".into();
-        let preview = open().previewSummaryPrompt(draft.clone()).unwrap();
+        let preview = open().previewSummaryPrompt(draft.clone()).await.unwrap();
         assert_eq!(open().summaryPrompt().await.unwrap(), settings.defaults);
         open().saveSummaryPrompt(draft.clone()).await.unwrap();
         let saved = open().summaryPrompt().await.unwrap();
@@ -329,12 +329,64 @@ mod tests {
         for section in &mut draft.sections {
             section.enabled = false;
         }
-        assert!(open().previewSummaryPrompt(draft.clone()).is_err());
+        assert!(open().previewSummaryPrompt(draft.clone()).await.is_err());
         assert!(open().saveSummaryPrompt(draft).await.is_err());
         assert_eq!(open().summaryPrompt().await.unwrap(), saved);
         open().saveSummaryPrompt(settings.defaults.clone()).await.unwrap();
         assert!(store.data().await.unwrap().get(&key).is_none());
         assert_eq!(open().summaryPrompt().await.unwrap(), settings.defaults);
+    }
+
+    /// The top bar writes the mode independently of the editable summary template.
+    #[tokio::test]
+    async fn summary_prompt_tracks_compression_mode_without_changing_the_draft() {
+        use super::super::PreferenceStorageManager::PreferenceStorageManager;
+        use super::super::UserPreferencesManager::UserPreferencesManager;
+        use operit_providers::chat::config::FunctionalPrompts::FunctionalPrompts;
+
+        let fixture = Fixture::new();
+        let preferences = UserPreferencesManager::withStorage(fixture.host.clone());
+        let storage = PreferenceStorageManager::withStorage(fixture.host.clone());
+        let defaults = preferences.getSummaryPromptSettings().await.unwrap().defaults;
+        let preservation = FunctionalPrompts::dynamicSummaryPreservationInstruction(false);
+        assert_eq!(preferences.summaryPrompt().await.unwrap(), defaults);
+        let mut draft = defaults.clone();
+        draft.globalRules = "保留用户指定的验收条件".into();
+        draft.sections[0].title = "当前状态".into();
+        draft.sections[1].enabled = false;
+
+        for dynamic in [true, false, true] {
+            storage.setPreferences("user_preferences.preferences.json", [
+                ("dynamic_context_compression".into(), json!(dynamic)),
+            ].into()).await.unwrap();
+            let preview = preferences.previewSummaryPrompt(draft.clone()).await.unwrap();
+            assert_eq!(preview.matches(preservation).count(), usize::from(dynamic));
+            assert!(preview.contains("【当前状态】"));
+            assert!(!preview.contains(&defaults.sections[1].title));
+            assert!(preview.contains(&draft.globalRules));
+            preferences.saveSummaryPrompt(draft.clone()).await.unwrap();
+            assert_eq!(preferences.getSummaryPromptSettings().await.unwrap().current, draft);
+            assert_eq!(preferences.summaryPrompt().await.unwrap().instruction(false), preview);
+            if !dynamic {
+                assert_eq!(preview, draft.instruction(false));
+            }
+        }
+        preferences.saveSummaryPrompt(defaults.clone()).await.unwrap();
+        assert_eq!(preferences.getSummaryPromptSettings().await.unwrap().current, defaults);
+        assert!(preferences.summaryPrompt().await.unwrap().instruction(false).contains(preservation));
+        for mode in ["detailed", "minimal", "dynamic"] {
+            storage.setPreferences("user_preferences.preferences.json", [
+                ("context_compression_mode".into(), json!(mode)),
+            ].into()).await.unwrap();
+            let actual = preferences.summaryPrompt().await.unwrap().instruction(false);
+            assert_eq!(actual, preferences.previewSummaryPrompt(defaults.clone()).await.unwrap());
+            assert_eq!(actual.contains("详细保留模式"), mode == "detailed");
+            assert_eq!(actual.contains("不少于3段"), mode == "minimal");
+            let mut edited = defaults.clone();
+            edited.sections.iter_mut().find(|s| s.id == "progress").unwrap().instruction = "自定义历程".into();
+            assert!(preferences.previewSummaryPrompt(edited).await.unwrap().contains("自定义历程"));
+            assert_eq!(actual.contains(preservation), mode == "dynamic");
+        }
     }
 
     /// Keeps language persistent per device while accepting historical shared language writes.

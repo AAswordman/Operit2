@@ -109,7 +109,7 @@ def relay(master, data, control, child, wakeup):
         os.close(master)
         if status is None:
             try:
-                os.kill(child, signal.SIGKILL)
+                os.killpg(child, signal.SIGKILL)
             except ProcessLookupError:
                 pass
             os.waitpid(child, 0)

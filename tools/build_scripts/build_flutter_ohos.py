@@ -703,7 +703,7 @@ def prepare_ohos_package_dependencies(target: OhosTargetPlatform, mode: str) -> 
 # Stages both engine ABIs while selecting one shared embedding for this build mode.
 def copy_ohos_flutter_hars(target: OhosTargetPlatform, mode: str) -> None:
     engine_root = (
-        Path(flutter_command()).parent.parent
+        Path(flutter_command(include_ohos=True)).parent.parent
         / "bin"
         / "cache"
         / "artifacts"

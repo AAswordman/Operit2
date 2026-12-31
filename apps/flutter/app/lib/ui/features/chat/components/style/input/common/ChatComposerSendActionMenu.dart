@@ -6,7 +6,7 @@ import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 import 'package:operit2/l10n/AppLocalization.dart';
 
 /// Delivery choices for a draft submitted while the current turn is still busy.
-enum ChatComposerSendAction { queue, guide, sendNow }
+enum ChatComposerSendAction { queue, guide, waitForTool }
 
 /// Keeps one-tap queueing on the primary action and exposes explicit alternatives.
 class ChatComposerSendActionMenu extends StatelessWidget {
@@ -25,6 +25,7 @@ class ChatComposerSendActionMenu extends StatelessWidget {
   Widget build(BuildContext context) {
     final l10n = context.l10n;
     final colorScheme = Theme.of(context).colorScheme;
+    // Preserve each custom entry's selection semantics and keyboard focus.
     return PopupMenuButton<ChatComposerSendAction>(
       key: const ValueKey<String>('chat.send-options'),
       tooltip: l10n.chatSendOptions,
@@ -56,12 +57,12 @@ class ChatComposerSendActionMenu extends StatelessWidget {
           ),
           _SendActionMenuItem(
             highlight: highlight,
-            value: ChatComposerSendAction.sendNow,
-            itemKey: const ValueKey<String>('chat.send-option.send-now'),
-            icon: Icons.send,
-            title: l10n.chatInterruptAndSend,
-            description: l10n.chatInterruptAndSendDescription,
-            color: colorScheme.error,
+            value: ChatComposerSendAction.waitForTool,
+            itemKey: const ValueKey<String>('chat.send-option.wait-for-tool'),
+            icon: Icons.schedule_send_outlined,
+            title: l10n.chatWaitForTool,
+            description: l10n.chatWaitForToolDescription,
+            color: colorScheme.primary,
           ),
         ];
       },

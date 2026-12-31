@@ -8,6 +8,7 @@ import '../components/SettingsSatinControls.dart';
 import '../data/UsageBentoComponents.dart';
 import '../data/UsageFormatters.dart';
 import 'ProviderBillingEditor.dart';
+import '../../../common/components/M3LoadingIndicator.dart';
 
 /// Built-in compatible generic provider IDs commonly used for Sub2API / New-API relays.
 const Set<String> relayCompatibleProviderTypeIds = <String>{
@@ -95,6 +96,14 @@ String? formatProviderQuotaCompactSummary(core.ProviderQuotaSnapshot snapshot) {
     if (w.unlimited && w.usedPercent == null) {
       return 'Unlimited';
     }
+    if (w.unit?.trim() == '%' &&
+        (w.remaining != null || w.usedPercent != null)) {
+      final remainingPercent = (w.remaining ?? (100.0 - w.usedPercent!)).clamp(
+        0.0,
+        100.0,
+      );
+      return '${w.spanLabel ?? w.name} ${remainingPercent.toStringAsFixed(0)}%';
+    }
     if (w.remaining != null && w.limit != null && w.unit != null) {
       return formatCurrencyWithCode(w.unit!, w.remaining!);
     }
@@ -107,6 +116,75 @@ String? formatProviderQuotaCompactSummary(core.ProviderQuotaSnapshot snapshot) {
     }
   }
   return null;
+}
+
+List<core.QuotaWindow> _codexRateLimitWindows(
+  core.ProviderQuotaSnapshot snapshot,
+) {
+  if (snapshot.protocol != core.ProviderBalanceProtocol.codexWhamUsage) {
+    return const <core.QuotaWindow>[];
+  }
+  final windows = snapshot.windows
+      .where(
+        (window) =>
+            window.kind == core.QuotaWindowKind.hour5 ||
+            window.kind == core.QuotaWindowKind.day7,
+      )
+      .toList();
+  windows.sort((a, b) {
+    if (a.kind == b.kind) return 0;
+    return a.kind == core.QuotaWindowKind.hour5 ? -1 : 1;
+  });
+  return windows;
+}
+
+String _codexQuotaWindowLabel(core.QuotaWindow window) => switch (window.kind) {
+  core.QuotaWindowKind.hour5 => '5h',
+  core.QuotaWindowKind.day7 => '7d',
+  _ => window.spanLabel ?? window.name,
+};
+
+double? _codexQuotaRemainingPercent(core.QuotaWindow window) {
+  if (window.remaining != null) {
+    return window.remaining!.clamp(0.0, 100.0).toDouble();
+  }
+  final usedPercent = window.usedPercent;
+  if (usedPercent != null) {
+    return (100.0 - usedPercent).clamp(0.0, 100.0).toDouble();
+  }
+  return null;
+}
+
+bool _providerQuotaIsAvailable(core.ProviderQuotaSnapshot? snapshot) {
+  if (snapshot == null) {
+    return true;
+  }
+  final codexWindows = _codexRateLimitWindows(snapshot);
+  if (codexWindows.isNotEmpty) {
+    final remainingPercents = codexWindows
+        .map(_codexQuotaRemainingPercent)
+        .whereType<double>();
+    if (remainingPercents.isNotEmpty) {
+      return remainingPercents.every((percent) => percent.round() > 0);
+    }
+  }
+  return snapshot.balance?.isAvailable ?? true;
+}
+
+Color _codexQuotaWindowTint(core.QuotaWindow window, ColorScheme scheme) {
+  final remaining = _codexQuotaRemainingPercent(window);
+  if (remaining == null) return scheme.onSurfaceVariant;
+  return remaining.round() == 0 ? scheme.error : const Color(0xFF10B981);
+}
+
+String _codexQuotaWindowValue(core.QuotaWindow window) {
+  final remainingPercent = _codexQuotaRemainingPercent(window);
+  if (remainingPercent != null) {
+    return '${remainingPercent.toStringAsFixed(0)}%';
+  }
+  return window.display
+      .replaceFirst(RegExp(r'\s*left\s*$', caseSensitive: false), '')
+      .trim();
 }
 
 /// Compact balance pill shown on provider cards & provider detail headers when queried.
@@ -124,26 +202,34 @@ class ProviderBalancePill extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final codexWindows = snapshot == null
+        ? const <core.QuotaWindow>[]
+        : _codexRateLimitWindows(snapshot!);
     final summary = snapshot != null
         ? formatProviderQuotaCompactSummary(snapshot!)
         : null;
-    if (summary == null && !probing) {
+    final showCodexWindows = codexWindows.isNotEmpty;
+    if (summary == null && !showCodexWindows && !probing) {
       return const SizedBox.shrink();
     }
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final isDark = theme.brightness == Brightness.dark;
     const emerald = Color(0xFF10B981);
-    final available = snapshot?.balance?.isAvailable ?? true;
+    final available = _providerQuotaIsAvailable(snapshot);
     final tint = probing
         ? scheme.primary
         : (available ? emerald : scheme.error);
+    final pillRadius = BorderRadius.circular(showCodexWindows ? 9 : 999);
 
     final pill = Container(
-      padding: const EdgeInsets.symmetric(horizontal: 7.5, vertical: 3),
+      padding: EdgeInsets.symmetric(
+        horizontal: 7.5,
+        vertical: showCodexWindows ? 5 : 3,
+      ),
       decoration: BoxDecoration(
         color: tint.withValues(alpha: isDark ? 0.14 : 0.09),
-        borderRadius: BorderRadius.circular(999),
+        borderRadius: pillRadius,
         border: Border.all(
           color: tint.withValues(alpha: isDark ? 0.34 : 0.25),
           width: 0.75,
@@ -151,12 +237,13 @@ class ProviderBalancePill extends StatelessWidget {
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.center,
         children: <Widget>[
           if (probing)
             SizedBox(
               width: 10,
               height: 10,
-              child: CircularProgressIndicator(strokeWidth: 1.5, color: tint),
+              child: M3LoadingIndicator(strokeWidth: 1.5, color: tint),
             )
           else
             Container(
@@ -167,7 +254,33 @@ class ProviderBalancePill extends StatelessWidget {
                 shape: BoxShape.circle,
               ),
             ),
-          if (summary != null) ...<Widget>[
+          if (showCodexWindows) ...<Widget>[
+            const SizedBox(width: 5),
+            Flexible(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  for (final window in codexWindows)
+                    Text(
+                      '${_codexQuotaWindowLabel(window)} ${_codexQuotaWindowValue(window)}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: tabularTextStyle(
+                        theme.textTheme.labelSmall?.copyWith(
+                          fontSize: 10.5,
+                          height: 1.25,
+                          fontWeight: FontWeight.w700,
+                          color: probing
+                              ? scheme.primary
+                              : _codexQuotaWindowTint(window, scheme),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ] else if (summary != null) ...<Widget>[
             const SizedBox(width: 5),
             Flexible(
               child: Text(
@@ -194,7 +307,7 @@ class ProviderBalancePill extends StatelessWidget {
     return Material(
       type: MaterialType.transparency,
       child: InkWell(
-        borderRadius: BorderRadius.circular(999),
+        borderRadius: pillRadius,
         onTap: probing ? null : onTap,
         child: pill,
       ),
@@ -250,6 +363,13 @@ class _ProviderBalanceCardState extends State<ProviderBalanceCard> {
         core.ProviderBalanceProtocol.unsupported,
       ];
 
+  static const List<core.ProviderBalanceProtocol> _codexProtocols =
+      <core.ProviderBalanceProtocol>[
+        core.ProviderBalanceProtocol.auto,
+        core.ProviderBalanceProtocol.codexWhamUsage,
+        core.ProviderBalanceProtocol.unsupported,
+      ];
+
   static const List<core.ProviderBalanceProtocol> _relayProtocols =
       <core.ProviderBalanceProtocol>[
         core.ProviderBalanceProtocol.auto,
@@ -271,6 +391,16 @@ class _ProviderBalanceCardState extends State<ProviderBalanceCard> {
         upper == 'MINIMAX' ||
         upper == 'MOONSHOT' ||
         upper == 'OPENAI_CODEX';
+  }
+
+  List<core.ProviderBalanceProtocol> get _protocolOptions {
+    if (_isGeneric) {
+      return _relayProtocols;
+    }
+    if (widget.providerTypeId.trim().toUpperCase() == 'OPENAI_CODEX') {
+      return _codexProtocols;
+    }
+    return _hasKnownOfficialProtocol ? _officialProtocols : _relayProtocols;
   }
 
   @override
@@ -313,7 +443,7 @@ class _ProviderBalanceCardState extends State<ProviderBalanceCard> {
 
     const emerald = Color(0xFF10B981);
     final accent = isOk
-        ? ((snap?.balance?.isAvailable ?? true) ? emerald : scheme.error)
+        ? (_providerQuotaIsAvailable(snap) ? emerald : scheme.error)
         : (isErr ? scheme.error : scheme.primary);
 
     final summaryText = (!isDisabled && snap != null)
@@ -563,6 +693,10 @@ class _ProviderBalanceCardState extends State<ProviderBalanceCard> {
     BuildContext context,
     core.ProviderQuotaSnapshot snap,
   ) {
+    final codexWindows = _codexRateLimitWindows(snap);
+    if (codexWindows.isNotEmpty) {
+      return _buildCodexQuotaLayers(context, codexWindows);
+    }
     final windows = snap.windows
         .where((w) => w.kind != core.QuotaWindowKind.balance)
         .toList();
@@ -607,6 +741,83 @@ class _ProviderBalanceCardState extends State<ProviderBalanceCard> {
     );
   }
 
+  Widget _buildCodexQuotaLayers(
+    BuildContext context,
+    List<core.QuotaWindow> windows,
+  ) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
+    return Padding(
+      padding: const EdgeInsets.only(top: 7),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          for (final window in windows)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 6),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 7),
+                decoration: BoxDecoration(
+                  color: scheme.onSurface.withValues(
+                    alpha: isDark ? 0.055 : 0.04,
+                  ),
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(
+                    color: scheme.outlineVariant.withValues(alpha: 0.25),
+                    width: 0.75,
+                  ),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: <Widget>[
+                    Row(
+                      children: <Widget>[
+                        Expanded(
+                          child: Text(
+                            _codexQuotaWindowLabel(window),
+                            style: theme.textTheme.labelSmall?.copyWith(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                              color: scheme.onSurface,
+                            ),
+                          ),
+                        ),
+                        Text(
+                          _codexQuotaWindowValue(window),
+                          style: tabularTextStyle(
+                            theme.textTheme.labelSmall?.copyWith(
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w600,
+                              color: scheme.onSurfaceVariant,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 5),
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(999),
+                      child: LinearProgressIndicator(
+                        minHeight: 4,
+                        value: (_codexQuotaRemainingPercent(window) ?? 0) / 100,
+                        backgroundColor: scheme.onSurface.withValues(
+                          alpha: isDark ? 0.12 : 0.08,
+                        ),
+                        valueColor: AlwaysStoppedAnimation<Color>(
+                          _codexQuotaWindowTint(window, scheme),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildProtocolConfigDrawer(
     BuildContext context,
     AppLocalizations l10n,
@@ -641,10 +852,7 @@ class _ProviderBalanceCardState extends State<ProviderBalanceCard> {
                 spacing: 5,
                 runSpacing: 5,
                 children: <Widget>[
-                  for (final item
-                      in (_hasKnownOfficialProtocol && !_isGeneric
-                          ? _officialProtocols
-                          : _relayProtocols))
+                  for (final item in _protocolOptions)
                     _ProtocolSelectPill(
                       label: providerBalanceProtocolLabel(
                         l10n,
@@ -880,7 +1088,7 @@ class _BalanceRefreshButton extends StatelessWidget {
               SizedBox(
                 width: 11.5,
                 height: 11.5,
-                child: CircularProgressIndicator(strokeWidth: 1.6, color: fg),
+                child: M3LoadingIndicator(strokeWidth: 1.6, color: fg),
               )
             else
               Icon(Icons.refresh_rounded, size: 13.5, color: fg),

@@ -13,6 +13,7 @@ import 'MarkdownAudioRenderer.dart';
 import 'MarkdownDialogScope.dart';
 import 'MarkdownImageRenderer.dart';
 import 'MarkdownLink.dart';
+import '../components/M3LoadingIndicator.dart';
 
 const Set<String> _markdownVideoExtensions = <String>{
   'mp4',
@@ -235,7 +236,7 @@ class _MarkdownVideoRendererState extends State<MarkdownVideoRenderer> {
                               return const AspectRatio(
                                 aspectRatio: 16 / 9,
                                 child: Center(
-                                  child: CircularProgressIndicator(),
+                                  child: M3LoadingIndicator(),
                                 ),
                               );
                             }

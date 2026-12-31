@@ -679,7 +679,7 @@ class _SttProviderWorkspaceState extends State<_SttProviderWorkspace> {
         helperText: l10n.speechModelIdHelp,
         suffixIcon: _availableModels.isEmpty
             ? null
-            : PopupMenuButton<String>(
+            : OperitPopupMenuButton<String>(
                 tooltip: l10n.speechPresetModel,
                 icon: const Icon(Icons.arrow_drop_down),
                 onSelected: (model) => _modelController.text = model,

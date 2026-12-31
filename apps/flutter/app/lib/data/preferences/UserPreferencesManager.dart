@@ -275,6 +275,7 @@ class UserPreferencesManager {
     'showMessageTimingStats': 'show_message_timing_stats',
     'showMessageTimestamp': 'show_message_timestamp',
     'showInputProcessingStatus': 'show_input_processing_status',
+    'uiEngine': 'ui_engine',
   };
 
   static const ThemePreferenceSnapshot defaultThemePreferenceSnapshot =
@@ -293,6 +294,47 @@ class UserPreferencesManager {
     return _clients.preferencesPreferenceStorageManager
         .preferencesFlow(fileName: _fileName)
         .distinct(mapEquals);
+  }
+
+  static const _compressionKey = 'context_compression_mode';
+  static const _dynamicCompressionKey = 'dynamic_context_compression';
+  // Share pending saves between menus on the same Core connection only.
+  static final _compressionWrites = Expando<Future<void>>();
+
+  /// Reads the selected summary mode directly from persisted preferences.
+  Future<String> loadCompressionMode() async {
+    await _compressionWrites[_clients.bridge];
+    final values = await _getValues([_compressionKey, _dynamicCompressionKey]);
+    return switch (values[_compressionKey]) {
+      'detailed' => 'detailed',
+      'dynamic' => 'dynamic',
+      'minimal' => 'minimal',
+      _ => values[_dynamicCompressionKey] == true ? 'dynamic' : 'minimal',
+    };
+  }
+
+  /// Persists a selected summary mode and verifies the committed value.
+  Future<void> saveCompressionMode(String mode) async {
+    if (!const {'minimal', 'dynamic', 'detailed'}.contains(mode)) {
+      throw ArgumentError.value(mode, 'mode');
+    }
+    final bridge = _clients.bridge;
+    final previous = _compressionWrites[bridge];
+    final done = Completer<void>();
+    _compressionWrites[bridge] = done.future;
+    try {
+      await previous;
+      await _setValues({_compressionKey: mode});
+      final savedValues = await _getValues([_compressionKey]);
+      if (savedValues[_compressionKey] != mode) {
+        throw StateError('Compression mode preference did not persist');
+      }
+    } finally {
+      if (identical(_compressionWrites[bridge], done.future)) {
+        _compressionWrites[bridge] = null;
+      }
+      done.complete();
+    }
   }
 
   /// Observes the explicit Enter preference, preserving the unset default state.
@@ -694,6 +736,7 @@ class UserPreferencesManager {
     String? codeFontType,
     String? codeFontSystemName,
     String? codeFontPath,
+    String? uiEngine,
     bool? bubbleUserUseCustomFont,
     String? bubbleUserFontType,
     String? bubbleUserSystemFontName,
@@ -835,6 +878,7 @@ class UserPreferencesManager {
       if (codeFontType != null) 'codeFontType': codeFontType,
       if (codeFontSystemName != null) 'codeFontSystemName': codeFontSystemName,
       if (codeFontPath != null) 'codeFontPath': codeFontPath,
+      if (uiEngine != null) 'uiEngine': uiEngine,
       if (changesGlobalFont || bubbleUserUseCustomFont != null)
         'bubbleUserUseCustomFont': changesGlobalFont
             ? false

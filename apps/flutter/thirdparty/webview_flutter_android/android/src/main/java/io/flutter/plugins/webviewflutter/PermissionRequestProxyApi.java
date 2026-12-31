@@ -16,6 +16,12 @@ import java.util.List;
  * Dart instance or handle method calls on the associated native class or an instance of the class.
  */
 public class PermissionRequestProxyApi extends PigeonApiPermissionRequest {
+  @Override
+  public String requestingOrigin(@NonNull PermissionRequest request) {
+    android.net.Uri origin = request.getOrigin();
+    return origin == null ? null : origin.toString();
+  }
+
   /** Constructs a {@link PermissionRequestProxyApi}. */
   public PermissionRequestProxyApi(@NonNull ProxyApiRegistrar pigeonRegistrar) {
     super(pigeonRegistrar);

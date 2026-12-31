@@ -31,6 +31,10 @@ test("twelve memory tools and the plugin character list match exact executable m
     async call(channel, request, options) { requests.push({ channel, request, options }); throw new Error("transport-original"); },
   } } });
   assert.equal(metadata.tools.length, 13);
+  for (const name of ["query_memory", "create_memory", "update_memory"]) {
+    const flag = metadata.tools.find(tool => tool.name === name).parameters.find(p => p.name === "always_inject");
+    assert.equal(flag.type, "boolean"); assert.equal(flag.required, false);
+  }
   for (const entry of metadata.tools) assert.equal(typeof tools[entry.name], "function", entry.name);
   await assert.rejects(tools.create_memory({ target_owner_key: "character:default", title: "IPC", content: "content" }), /transport-original/);
   assert.equal(requests.length, 1); assert.equal(requests[0].channel, "character-memory.domain");
@@ -56,6 +60,27 @@ test("memory CRUD, folder moves and USER.md use the real production file service
 
 /** Provides the actual environment under a distinct name so local test variables cannot shadow initialization. */
 async function environmentFor(t) { return environment(t); }
+
+test("memory tools set, preserve, find and clear a forced rule without changing its identity", async t => {
+  const env = await environmentFor(t);
+  await assert.rejects(call(env, "create_memory", { title: "Progress", content: "任务已完成。", always_inject: true }), /Skip this memory/);
+  await call(env, "create_memory", { title: "Checkout", content: "Use the release branch", always_inject: true });
+  await assert.rejects(call(env, "update_memory", { old_title: "Checkout", content: "谢谢！" }), /Skip this memory/);
+  assert.equal((await call(env, "get_memory_by_title", { title: "Checkout" })).memories[0].content, "Use the release branch");
+  await call(env, "create_memory", { title: "Branch history", content: "First release" });
+  const id = (await state(env)).owners[0].memories.find(item => item.title === "Checkout").id;
+  await call(env, "update_memory", { old_title: "Checkout", new_title: "Branch rule", content: "Use main" });
+  const result = await call(env, "query_memory", { query: "*", always_inject: true });
+  assert.deepEqual(plain(result.memories.map(item => [item.title, item.content, item.alwaysInject])), [["Branch rule", "Use main", true]]);
+  assert.equal((await call(env, "get_memory_by_title", { title: "Branch history" })).memories[0].alwaysInject, false);
+  await assert.rejects(call(env, "update_memory", { old_title: "Branch rule", always_inject: "false" }), /boolean/);
+  await call(env, "update_memory", { old_title: "Branch rule", always_inject: false });
+  assert.equal((await call(env, "get_memory_by_title", { title: "Branch rule" })).memories[0].alwaysInject, false);
+  assert.equal((await call(env, "query_memory", { query: "Branch", always_inject: true })).memories.length, 0);
+  await call(env, "update_memory", { old_title: "Branch rule", always_inject: true });
+  assert.equal((await call(env, "query_memory", { query: "Branch", always_inject: true })).memories.length, 1);
+  assert.equal((await state(env)).owners[0].memories.find(item => item.title === "Branch rule").id, id);
+});
 
 test("query snapshots isolate owners and preserve full records and filters", async t => {
   const environment = await environmentFor(t);

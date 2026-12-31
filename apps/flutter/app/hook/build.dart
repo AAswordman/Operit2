@@ -28,6 +28,13 @@ void main(List<String> args) async {
   await build(args, (input, output) async {
     final packageRoot = Directory.fromUri(input.packageRoot);
     final flutterSdk = packageRoot.uri.resolve('.fvm/flutter_sdk/');
+    final flutterEnvironment = Map<String, String>.from(Platform.environment)
+      ..putIfAbsent(
+        'XDG_CONFIG_HOME',
+        () => Directory.fromUri(
+          packageRoot.uri.resolve('.dart_tool/operit_flutter_config/'),
+        ).path,
+      );
     await _run(
       File.fromUri(
         flutterSdk.resolve(
@@ -42,6 +49,7 @@ void main(List<String> args) async {
         'gen-l10n',
       ],
       workingDirectory: packageRoot.path,
+      environment: flutterEnvironment,
     );
     output.dependencies.add(packageRoot.uri.resolve('l10n.yaml'));
     await _addDirectoryFileDependencies(

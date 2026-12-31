@@ -6,8 +6,9 @@ import 'package:flutter/material.dart';
 class ChatActivityDisclosure extends StatelessWidget {
   const ChatActivityDisclosure({super.key, this.child});
 
-  static const duration = Duration(milliseconds: 220);
+  static const duration = Duration(milliseconds: 200);
   static const curve = Curves.easeOutCubic;
+  static const reverseCurve = Curves.easeInCubic;
 
   final Widget? child;
 
@@ -17,13 +18,13 @@ class ChatActivityDisclosure extends StatelessWidget {
     duration: duration,
     reverseDuration: duration,
     switchInCurve: curve,
-    switchOutCurve: curve,
-    transitionBuilder: _buildTransition,
+    switchOutCurve: reverseCurve,
+    transitionBuilder: buildTransition,
     child: child ?? const SizedBox.shrink(key: ValueKey('empty')),
   );
 
   /// Uses the same animation for vertical reveal and content opacity.
-  static Widget _buildTransition(Widget child, Animation<double> animation) =>
+  static Widget buildTransition(Widget child, Animation<double> animation) =>
       SizeTransition(
         sizeFactor: animation,
         axisAlignment: -1,

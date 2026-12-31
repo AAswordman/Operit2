@@ -311,7 +311,14 @@ impl MCPToolExecutor {
                 .and_then(|properties| properties.get(&name))
                 .and_then(|parameter| parameter.get("type"))
                 .and_then(Value::as_str);
-            result.insert(name, MCPToolParameter::smartConvert(value, expectedType));
+            // The legacy boolean converter silently turns any typo into false.
+            if expectedType == Some("boolean") && value.as_str().is_some_and(|s| {
+                !s.eq_ignore_ascii_case("true") && !s.eq_ignore_ascii_case("false")
+            }) {
+                result.insert(name, value);
+            } else {
+                result.insert(name, MCPToolParameter::smartConvert(value, expectedType));
+            }
         }
         if !filteredNames.is_empty() {
             AppLogger::v_with_level(
@@ -353,12 +360,6 @@ impl MCPToolExecutor {
     #[allow(non_snake_case)]
     /// Invokes one MCP tool and converts its structured response into tool result text.
     pub async fn invoke(&self, tool: &AITool, saveTarget: Option<&ImageSaveTarget>) -> ToolResult {
-        self.invokeWithInputs(tool, saveTarget, None).await
-    }
-
-    /// Uses only the current invocation's owner to resolve server-requested input.
-    async fn invokeWithInputs(&self, tool: &AITool, saveTarget: Option<&ImageSaveTarget>,
-        inputs: Option<&dyn crate::tools::mcp_runtime::plugins::MCPBridge::McpInputHandler>) -> ToolResult {
         let toolNameParts = tool.name.split(':').collect::<Vec<_>>();
         if toolNameParts.len() < 2 {
             return ToolResult {
@@ -407,7 +408,26 @@ impl MCPToolExecutor {
             .collect::<BTreeMap<_, _>>();
         let toolInfo = self.getToolInfo(serverName, &actualToolName);
         let convertedParameters = Self::convertParameterTypes(parameters, toolInfo.as_ref());
-        let response = mcpClient.callToolWithInputs(&actualToolName, Value::Object(convertedParameters.into_iter().collect()), inputs).await;
+        let convertedParameters = if let Some(schema) = toolInfo.as_ref().and_then(|t| t.get("inputSchema")) {
+            let mut args = Value::Object(convertedParameters.into_iter().collect());
+            let mut issues = Vec::new();
+            check_arguments(schema, schema, &mut args, "", 0, &mut issues);
+            if !issues.is_empty() {
+                return ToolResult {
+                    toolName: tool.name.clone(),
+                    success: false,
+                    result: stringResultData(""),
+                    error: Some(format!("Correct MCP arguments before retrying {}: {}", tool.name, issues.join("; "))),
+                };
+            }
+            match args {
+                Value::Object(map) => map.into_iter().collect(),
+                _ => unreachable!("MCP argument root is always an object"),
+            }
+        } else {
+            convertedParameters
+        };
+        let response = mcpClient.callToolWithArguments(&actualToolName, convertedParameters).await;
         if response
             .get("success")
             .and_then(Value::as_bool)
@@ -507,8 +527,7 @@ impl AsyncToolExecutor for MCPToolExecutor {
     fn invokeAndStreamAsync<'a>(&'a self, tool: &'a AITool, context: &'a crate::ToolExecutionManager::ToolInvocationContext) -> ToolInvocationFuture<'a> {
         Box::pin(async move {
             let saveTarget = ImageSaveTarget::resolve(&self.host, context.turnSnapshot());
-            let support = context.host().runtimeSupport();
-            vec![self.invokeWithInputs(tool, saveTarget.as_ref(), support.mcpInputHandler()).await]
+            vec![self.invoke(tool, saveTarget.as_ref()).await]
         })
     }
 }
@@ -902,5 +921,62 @@ mod tests {
         let fixture = ImageSaveFixture::new();
         let turn = fixture.runtimeContext();
         assert!(ImageSaveTarget::resolve(&HostManager::default(), Some(&turn)).is_none());
+    }
+}
+
+/// Check unambiguous constraints only. Leave alternatives and unsupported schema
+/// constructs to the server. Bound diagnostics and recursion for recursive schemas.
+fn check_arguments(root: &Value, schema: &Value, value: &mut Value, path: &str,
+                   depth: usize, issues: &mut Vec<String>) {
+    if depth >= 24 || issues.len() >= 8 { return; }
+    if let Some(reference) = schema["$ref"].as_str() {
+        if let Some(target) = reference.strip_prefix('#').and_then(|p| root.pointer(p)) {
+            check_arguments(root, target, value, path, depth + 1, issues);
+        }
+        return;
+    }
+    if value.is_null() && schema["nullable"] == true { return; }
+    if let Some(kind) = schema["type"].as_str() {
+        let valid = match kind {
+            "object" => value.is_object(),
+            "array" => value.is_array(),
+            "string" => value.is_string(),
+            "boolean" => value.is_boolean(),
+            "integer" => value.as_f64().is_some_and(|n| n.fract() == 0.0),
+            "number" => value.is_number(),
+            "null" => value.is_null(),
+            _ => true,
+        };
+        if !valid {
+            issues.push(format!("{path}: expected {kind}"));
+            return;
+        }
+    }
+    if let (Some(items), Some(item_schema)) = (value.as_array_mut(), schema.get("items")) {
+        if item_schema.is_object() && schema.get("prefixItems").is_none() {
+            for (index, item) in items.iter_mut().enumerate() {
+                if issues.len() >= 8 { break; }
+                check_arguments(root, item_schema, item, &format!("{path}/{index}"), depth + 1, issues);
+            }
+        }
+    }
+    let Some(fields) = value.as_object_mut() else { return };
+    let Some(properties) = schema["properties"].as_object() else { return };
+    let required = schema["required"].as_array();
+    for (key, child) in properties {
+        if issues.len() >= 8 { break; }
+        let child_path = format!("{path}/{key}");
+        if !fields.contains_key(key) && required.is_some_and(|keys| keys.iter().any(|k| k.as_str() == Some(key.as_str()))) {
+            if depth > 0 && child.get("default").is_some_and(|v| !v.is_object() && !v.is_array()) {
+                fields.insert(key.clone(), child["default"].clone());
+            } else {
+                let kind = child.get("type").map(Value::to_string).unwrap_or_else(|| "value".into());
+                issues.push(format!("{child_path}: required {kind}"));
+                continue;
+            }
+        }
+        if let Some(field) = fields.get_mut(key) {
+            check_arguments(root, child, field, &child_path, depth + 1, issues);
+        }
     }
 }

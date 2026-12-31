@@ -10,6 +10,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:operit2/core/bridge/OperitRuntimeBridge.dart';
 import 'package:operit2/core/link/CoreLinkCodec.dart';
+import 'package:operit2/core/logging/ClientLogger.dart';
 import 'package:operit2/core/link/CoreLinkProtocol.dart';
 import 'package:operit2/core/proxy/generated/CoreProxyClients.g.dart';
 import 'package:operit2/core/proxy/generated/CoreProxyModels.g.dart'
@@ -50,6 +51,7 @@ class _PositionPeakController extends ScrollController {
 
 /// Verifies transcript rendering and scroll ownership across asynchronous updates.
 void main() {
+  setUpAll(ClientLogger.initialize);
   for (final style in ['bubble', 'cursor']) {
     testWidgets('$style switch marker edits and deletes its own instruction', (
       tester,
@@ -2654,10 +2656,17 @@ void main() {
       );
       await tester.pumpAndSettle();
       if (entry == 'live switch') {
-        for (final event in await _splitMarkdownContent(
-          '$entry conversation response 79',
-        )) {
-          live.add(event);
+        final part = messages.last.parts.single;
+        live.add(MarkdownStreamEvent(
+          chatId: 'long-chat',
+          eventType: 'messageEvent',
+          value: jsonEncode(AiResponseEvent.partValue(value: part).toJson()),
+        ));
+        for (final event in await _splitMarkdownContent(part.content)) {
+          live.add(MarkdownStreamEvent.fromJson({
+            ...event.toJson(),
+            'chatId': part.partId,
+          }));
         }
         await tester.pumpAndSettle();
       }
@@ -3478,6 +3487,62 @@ void main() {
       await tester.pumpWidget(const SizedBox());
     });
   }
+
+  testWidgets('waiting messages scroll within the transcript and withdraw', (
+    tester,
+  ) async {
+    final scrollController = ScrollController();
+    final autoScrollToBottom = ValueNotifier<bool>(true);
+    final withdrawn = <int>[];
+    addTearDown(() {
+      scrollController.dispose();
+      autoScrollToBottom.dispose();
+    });
+    final messages = [
+      for (var index = 0; index < 24; index++)
+        _heightTestMessage(index, lines: 3),
+    ];
+    await tester.pumpWidget(
+      _chatArea(
+        messages: messages,
+        isLoading: false,
+        scrollController: scrollController,
+        autoScrollToBottom: autoScrollToBottom,
+        onAutoScrollToBottomChanged: (value) =>
+            autoScrollToBottom.value = value,
+        waitingMessages: const [
+          PendingQueueMessageItem(id: 7, text: 'waiting one'),
+          PendingQueueMessageItem(id: 9, text: 'waiting two'),
+        ],
+        onWithdrawWaitingMessage: withdrawn.add,
+      ),
+    );
+    await tester.pumpAndSettle();
+    final waiting = find.byKey(const ValueKey('chat.waiting.9'));
+    expect(waiting, findsOneWidget);
+    expect(
+      find.ancestor(of: waiting, matching: find.byType(CustomScrollView)),
+      findsOneWidget,
+    );
+    await tester.longPress(find.byKey(const ValueKey('chat.waiting.7')));
+    expect(withdrawn, [7]);
+
+    expect(scrollController.offset, greaterThan(0));
+    final initialOffset = scrollController.offset;
+    final initialTop = tester.getTopLeft(waiting).dy;
+    final gesture = await tester.startGesture(
+      tester.getCenter(find.byType(CustomScrollView)),
+    );
+    await gesture.moveBy(const Offset(0, 40));
+    await tester.pump();
+    final scrolled = initialOffset - scrollController.offset;
+    expect(scrolled, greaterThan(0));
+    expect(tester.getTopLeft(waiting).dy - initialTop, closeTo(scrolled, 1));
+    await gesture.up();
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox());
+  });
 }
 
 /// Pumps the renderer through stream delivery, throttled flush, and readiness frames.
@@ -3798,6 +3863,8 @@ Widget _chatArea({
   bool hasNewerDisplayHistory = false,
   bool isLoadingDisplayWindow = false,
   double bottomContentInset = 0,
+  List<PendingQueueMessageItem> waitingMessages = const [],
+  ValueChanged<int>? onWithdrawWaitingMessage,
   ValueChanged<bool>? onAutoScrollToBottomChanged,
   Widget Function(Widget)? bodyBuilder,
   ThemePreferenceSnapshot? themeSnapshot,
@@ -3811,6 +3878,7 @@ Widget _chatArea({
   final owner = bridge ?? _testChatBridge();
   final clients = GeneratedCoreProxyClients(owner);
   final chatArea = ChatArea(
+    isKeyboardVisible: false,
     messages:
         messages ??
         (message == null ? const <ChatUiMessage>[] : <ChatUiMessage>[message]),
@@ -3865,6 +3933,8 @@ Widget _chatArea({
     onRefreshRequested: () async {},
     bottomContentInset: bottomContentInset,
     splitMarkdownContent: splitMarkdownContent,
+    waitingMessages: waitingMessages,
+    onWithdrawWaitingMessage: onWithdrawWaitingMessage,
   );
   return OperitTheme(
     initialThemePreferenceSnapshot:

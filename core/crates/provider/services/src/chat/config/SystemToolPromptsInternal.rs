@@ -84,7 +84,7 @@ fn internalToolCategoriesEnSource() -> Vec<SystemToolPromptCategory> {
                     "Get terminal platform info and supported terminal types.",
                     "",
                     vec![],
-                    "",
+                    "On Android, chroot is a real Linux chroot and never nests PRoot. Full-access chroot retains its authorized root identity, mounts Android runtime directories for shell scripts, and recursively mounts the host filesystem at /android-host/; use /android-host/<path> for Android-native paths. Android shell.sh scripts using /system/bin/sh, getprop or cmd can run in full-access chroot. With read-only or workspace-write access, only selected workspace directories, the private chroot home, and /proc, /dev and /sys are mounted; Android system directories and shared storage are not exposed wholesale, so scripts requiring Android must use the android-system profile. The Android system shell runs in the host namespace and uses the configured shell/root transport; use it for host operations such as /system/bin/sh, cmd, su, unshare, or native chroot.",
                     "",
                 ),
                 tool(
@@ -1353,7 +1353,7 @@ fn internalToolCategoriesCnSource() -> Vec<SystemToolPromptCategory> {
                     "获取终端平台信息和支持的终端类型。",
                     "",
                     vec![],
-                    "",
+                    "在 Android 上，chroot 是真正的 Linux chroot，不会嵌套 PRoot。完整权限 chroot 保留已授权的 root 身份、挂载安卓运行时目录以支持 shell 脚本，并把安卓宿主文件系统递归挂载到 /android-host/；安卓原生路径请使用 /android-host/<path>。使用 /system/bin/sh、getprop 或 cmd 的安卓 shell.sh 可在完整权限 chroot 中运行。只读或工作区读写权限下，仅挂载选定工作区、chroot 私有 home 以及 /proc、/dev、/sys，不会整批暴露 Android 系统目录或共享存储；需要安卓系统环境的脚本请使用 android-system 配置。Android 系统 shell 在宿主命名空间运行并使用已配置的 shell/root 授权；/system/bin/sh、cmd、su、unshare、原生 chroot 等宿主操作使用 shell。",
                     "",
                 ),
                 tool(

@@ -5,6 +5,7 @@ import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
 import 'package:flutter/material.dart';
 
 import '../components/ExtensionAvatar.dart';
+import '../../../common/components/M3LoadingIndicator.dart';
 
 /// Bounds the logo asset loaded by marketplace lists.
 const int publishLogoMaxBytes = 512 * 1024;
@@ -53,7 +54,7 @@ class ArtifactPublishLogoPreview extends StatelessWidget {
         if (snapshot.connectionState != ConnectionState.done) {
           return const SizedBox(
             height: 48,
-            child: Center(child: CircularProgressIndicator()),
+            child: Center(child: M3LoadingIndicator()),
           );
         }
         if (snapshot.hasError) {

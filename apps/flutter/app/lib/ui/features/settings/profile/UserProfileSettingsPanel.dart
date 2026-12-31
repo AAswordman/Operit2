@@ -4,6 +4,7 @@ import 'dart:async';
 
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
+import 'package:operit2/ui/common/OperitPopupAnimation.dart';
 import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../../../../core/bridge/ProxyCoreRuntimeBridge.dart';
@@ -17,6 +18,7 @@ import '../../../theme/OperitThemeAssets.dart';
 import '../../packages/components/StoreVisuals.dart';
 import '../../packages/screens/GitHubOAuthLoginDialog.dart';
 import 'UserProfileSummaryTile.dart';
+import '../../../common/components/M3LoadingIndicator.dart';
 
 enum _IdentityAction { rename, chooseAvatar, clearAvatar, delete }
 
@@ -159,7 +161,7 @@ class _UserProfileSettingsPanelState extends State<UserProfileSettingsPanel> {
   }) {
     final l10n = context.l10n;
     final scheme = Theme.of(context).colorScheme;
-    return PopupMenuButton<_IdentityAction>(
+    return OperitPopupMenuButton<_IdentityAction>(
       key: ValueKey<String>('identity-actions-${identity.id}'),
       tooltip: l10n.runtimeIdentityActions,
       icon: const Icon(Icons.more_horiz_rounded),
@@ -249,7 +251,7 @@ class _UserProfileSettingsPanelState extends State<UserProfileSettingsPanel> {
                 padding: EdgeInsets.all(10),
                 child: SizedBox.square(
                   dimension: 18,
-                  child: CircularProgressIndicator(strokeWidth: 2),
+                  child: M3LoadingIndicator(strokeWidth: 2),
                 ),
               )
             : _loggedIn || error != null

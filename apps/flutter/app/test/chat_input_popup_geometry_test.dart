@@ -1,11 +1,6 @@
-import 'dart:async';
-import 'dart:typed_data';
-
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:operit_ui/operit_ui.dart';
-import 'package:operit2/core/bridge/OperitRuntimeBridge.dart';
-import 'package:operit2/core/link/CoreLinkProtocol.dart';
 import 'package:operit2/core/logging/ClientLogger.dart';
 import 'package:operit2/core/proxy/generated/CoreProxyModels.g.dart';
 import 'package:operit2/data/preferences/UserPreferencesManager.dart';
@@ -18,11 +13,52 @@ import 'package:operit2/ui/features/chat/components/style/input/common/ChatPendi
 import 'package:operit2/ui/features/chat/viewmodel/ChatViewModel.dart';
 import 'package:operit2/ui/theme/OperitTheme.dart';
 import 'support/chat_voice_input_session.dart';
+import 'support/composer_metadata_bridge.dart';
 
 /// Verifies real composer popups against root and constrained page overlays.
 void main() {
   setUp(ClientLogger.initialize);
   for (final agent in [false, true]) {
+    testWidgets(
+      '${agent ? 'agent' : 'classic'} queues by default and keeps explicit tool waiting',
+      (tester) async {
+        final controller = TextEditingController(text: 'next input');
+        final focus = FocusNode();
+        addTearDown(controller.dispose);
+        addTearDown(focus.dispose);
+        final actions = <String>[];
+        await tester.pumpWidget(
+          OperitTheme(
+            initialThemePreferenceSnapshot:
+                UserPreferencesManager.defaultThemePreferenceSnapshot,
+            initialThemeIsReady: false,
+            unconfiguredChildEnabled: true,
+            hostInteractionHostsEnabled: false,
+            child: Scaffold(
+              body: _composer(
+                agent: agent,
+                controller: controller,
+                focus: focus,
+                viewModel: ChatViewModel(bridge: ComposerMetadataBridge()),
+                mention: null,
+                actions: actions,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('chat.send')));
+        await tester.pumpAndSettle();
+        expect(actions, ['queue']);
+        await tester.tap(find.byKey(const ValueKey('chat.send-options')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('chat.send-option.wait-for-tool')));
+        await tester.pumpAndSettle();
+        expect(actions, ['queue', 'wait']);
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
+
     testWidgets(
       '${agent ? 'agent' : 'classic'} mention moves with its composer between page overlays',
       (tester) async {
@@ -39,7 +75,7 @@ void main() {
           agent: agent,
           controller: controller,
           focus: focus,
-          viewModel: ChatViewModel(bridge: _PendingModelBridge()),
+          viewModel: ChatViewModel(bridge: ComposerMetadataBridge()),
           mention: const SizedBox(
             key: ValueKey('moving-mention'),
             height: 64,
@@ -116,7 +152,7 @@ void main() {
       (tester) async {
         final controller = TextEditingController();
         final focus = FocusNode();
-        final viewModel = ChatViewModel(bridge: _PendingModelBridge());
+        final viewModel = ChatViewModel(bridge: ComposerMetadataBridge());
         addTearDown(controller.dispose);
         addTearDown(focus.dispose);
         late StateSetter update;
@@ -177,7 +213,7 @@ void main() {
         final focus = FocusNode();
         addTearDown(controller.dispose);
         addTearDown(focus.dispose);
-        final viewModel = ChatViewModel(bridge: _PendingModelBridge());
+        final viewModel = ChatViewModel(bridge: ComposerMetadataBridge());
         var selections = 0;
         var composer = _composer(
           agent: agent,
@@ -283,7 +319,7 @@ void main() {
       (tester) async {
         final controller = TextEditingController(text: '@draft');
         final focus = FocusNode();
-        final viewModel = ChatViewModel(bridge: _PendingModelBridge());
+        final viewModel = ChatViewModel(bridge: ComposerMetadataBridge());
         addTearDown(controller.dispose);
         addTearDown(focus.dispose);
         addTearDown(tester.view.resetViewInsets);
@@ -379,7 +415,7 @@ void main() {
                   agent: agent,
                   controller: controller,
                   focus: focus,
-                  viewModel: ChatViewModel(bridge: _PendingModelBridge()),
+                  viewModel: ChatViewModel(bridge: ComposerMetadataBridge()),
                   mention: null,
                   queue: const [
                     PendingQueueMessageItem(
@@ -393,15 +429,14 @@ void main() {
             ),
           );
           final queue = find.byType(ChatPendingMessageQueuePanel);
-          final bubble = find.byType(ThemeComposerCard);
           final surface = find.byKey(
             const ValueKey('chat.pending-queue.surface'),
           );
           final input = find.byKey(const ValueKey('chat.input.surface'));
-          expect(find.descendant(of: bubble, matching: queue), findsNothing);
+          expect(find.descendant(of: input, matching: queue), findsNothing);
           expect(
             tester.getRect(queue).bottom,
-            lessThanOrEqualTo(tester.getRect(bubble).top),
+            lessThanOrEqualTo(tester.getRect(input).top),
           );
           expect(
             tester.getRect(surface).left,
@@ -437,7 +472,7 @@ void main() {
                   agent: agent,
                   controller: controller,
                   focus: focus,
-                  viewModel: ChatViewModel(bridge: _PendingModelBridge()),
+                  viewModel: ChatViewModel(bridge: ComposerMetadataBridge()),
                   mention: null,
                   chatId: 'parent',
                 ),
@@ -446,18 +481,20 @@ void main() {
           );
           await tester.pump();
           final slot = find.byType(ChatComposerSlotHost);
-          final bubble = find.byType(ThemeComposerCard);
           expect(slot, findsOneWidget);
-          expect(find.descendant(of: bubble, matching: slot), findsNothing);
+          final inputSurface = find.byKey(const ValueKey('chat.input.surface'));
+          expect(
+            find.descendant(of: inputSurface, matching: slot),
+            findsNothing,
+          );
           expect(
             tester.getRect(slot).bottom,
-            lessThanOrEqualTo(tester.getRect(bubble).top),
+            lessThanOrEqualTo(tester.getRect(inputSurface).top),
           );
           final slotContent = find.descendant(
             of: slot,
             matching: find.byType(FutureBuilder<List<ToolPkgChatComposerSlot>>),
           );
-          final inputSurface = find.byKey(const ValueKey('chat.input.surface'));
           expect(
             tester.getRect(slotContent).left,
             closeTo(tester.getRect(inputSurface).left, 0.1),
@@ -496,7 +533,7 @@ void main() {
             agent: agent,
             controller: controller,
             focus: focus,
-            viewModel: ChatViewModel(bridge: _PendingModelBridge()),
+            viewModel: ChatViewModel(bridge: ComposerMetadataBridge()),
             mention: modelPopup
                 ? null
                 : const SizedBox(
@@ -541,7 +578,7 @@ void main() {
           for (final keyboard in [0.0, 260.0, 0.0]) {
             tester.view.viewInsets = FakeViewPadding(bottom: keyboard);
             await tester.pump();
-            await tester.pump(const Duration(milliseconds: 500));
+            await tester.pumpAndSettle();
             final anchorRect = tester.getRect(anchor);
             final popupRect = tester.getRect(popup);
             expect(anchorRect.top - popupRect.bottom, closeTo(8, 0.1));
@@ -578,20 +615,23 @@ Widget _composer({
   required ChatViewModel viewModel,
   required Widget? mention,
   String? chatId,
+  List<String>? actions,
   List<PendingQueueMessageItem> queue = const [],
 }) => agent
     ? AgentChatInputSection(
         key: key,
         controller: controller,
         focusNode: focus,
-        isLoading: false,
+        isLoading: actions != null,
         inputState: AlwaysStoppedAnimation(InputProcessingState.idle()),
         mentionSuggestionPanel: mention,
         viewModel: viewModel,
         currentChatId: chatId,
         pendingQueueMessages: queue,
         onSendMessage: () {},
-        onQueueMessage: () {},
+        onQueueMessage: () => actions?.add('queue'),
+        onWaitForToolMessage: actions == null ? null : () => actions.add('wait'),
+        onGuideMessage: actions == null ? null : () => actions.add('guide'),
         onCancelMessage: () {},
         voiceInput: createIdleVoiceInputSession(),
       )
@@ -599,37 +639,16 @@ Widget _composer({
         key: key,
         controller: controller,
         focusNode: focus,
-        isLoading: false,
+        isLoading: actions != null,
         inputState: AlwaysStoppedAnimation(InputProcessingState.idle()),
         mentionSuggestionPanel: mention,
         viewModel: viewModel,
         currentChatId: chatId,
         pendingQueueMessages: queue,
         onSendMessage: () {},
-        onQueueMessage: () {},
+        onQueueMessage: () => actions?.add('queue'),
+        onWaitForToolMessage: actions == null ? null : () => actions.add('wait'),
+        onGuideMessage: actions == null ? null : () => actions.add('guide'),
         onCancelMessage: () {},
         voiceInput: createIdleVoiceInputSession(),
       );
-
-class _PendingModelBridge extends OperitRuntimeBridge {
-  final _pending = Completer<Uint8List>();
-
-  /// Keeps model loading pending so geometry tests do not depend on backend data.
-  @override
-  Future<Uint8List> callBytes(CoreCallRequest request) => _pending.future;
-
-  /// Rejects pushes unrelated to popup geometry.
-  @override
-  Future<CorePushSink> push(CorePushRequest request) =>
-      throw UnimplementedError();
-
-  /// Rejects snapshots unrelated to popup geometry.
-  @override
-  Future<CoreEvent> watchSnapshot(CoreWatchRequest request) =>
-      throw UnimplementedError();
-
-  /// Supplies no runtime events while the popup is being positioned.
-  @override
-  Stream<CoreEvent> watchStream(CoreWatchRequest request) =>
-      const Stream<CoreEvent>.empty();
-}

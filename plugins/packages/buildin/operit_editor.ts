@@ -18,8 +18,8 @@
             "name": "operit_editor",
             "display": {"label": {"zh": "管理 Operit 配置", "en": "Manage Operit settings"}, "icon": "edit"},
             "description": {
-                "zh": "执行一条 Operit2 平台编辑命令，例如 package list、skill show PackageBuilder 或 prefs show。先读取真实状态，变更用户配置或删除资源前取得用户确认，修改后重新读取状态核验。仅执行 Core 命令，不执行 shell 或脚本。",
-                "en": "Run one Operit2 Core command such as package list, skill show PackageBuilder or prefs show. Read state first, obtain user confirmation before changes or deletion, then verify the result. Shell commands and scripts are unsupported."
+                "zh": "项目命令优先用 super_admin:terminal，避免 terminal input/screen 轮询。执行一条 Operit2 平台编辑命令，例如 package list、skill show PackageBuilder 或 prefs show。先读取真实状态，变更用户配置或删除资源前取得用户确认，修改后重新读取状态核验。仅执行 Core 命令，不执行 shell 或脚本。",
+                "en": "Prefer super_admin:terminal for project commands. Run one Operit2 Core command such as package list, skill show PackageBuilder or prefs show. Read state first, obtain user confirmation before changes or deletion, then verify the result. Shell commands and scripts are unsupported."
             },
             "parameters": [
                 {
@@ -76,7 +76,12 @@ async function operit_editor(params: OperitEditorParams) {
     if (typeof params?.args !== "string" || "query" in params || params.args.trimStart().startsWith("[")) {
         throw new Error('operit_editor: 请传入命令字符串，例如 {"args":"package list"}。传入空字符串获取帮助。');
     }
-    return await Tools.SoftwareSettings.exec(commandArgs(params.args));
+    const args = commandArgs(params.args);
+    // Bound interactive snapshots for the model while leaving direct CLI clients intact.
+    if (args.length === 3 && args[0] === "terminal" && args[1] === "screen") {
+        return await Tools.SoftwareSettings.exec([...args, "4000"]);
+    }
+    return await Tools.SoftwareSettings.exec(args);
 }
 
 exports.operit_editor = operit_editor;

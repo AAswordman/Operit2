@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:operit2/core/browser/BrowserSurfaceImageController.dart';
 
 import '../WorkspaceBrowserViewStore.dart';
+import '../../../../../../common/components/M3LoadingIndicator.dart';
 
 class WorkspaceBrowserCompositorSurface extends StatefulWidget {
   /// Creates a workspace view over the owner WebView composition surface.
@@ -194,7 +195,7 @@ class _WorkspaceBrowserCompositorSurfaceState
     }
     final descriptor = widget.tab.surfaceDescriptor;
     if (descriptor == null) {
-      return const Center(child: CircularProgressIndicator());
+      return const Center(child: M3LoadingIndicator());
     }
     return LayoutBuilder(
       builder: (context, constraints) {

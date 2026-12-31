@@ -23,6 +23,7 @@ import '../market/MarketCommentPager.dart';
 import 'ArtifactProjectNodeTreeDialog.dart';
 import 'ArtifactPublishScreen.dart';
 import 'RepoMarketPublishScreen.dart';
+import '../../../common/components/M3LoadingIndicator.dart';
 
 class MarketEntryDetailScreen extends StatefulWidget {
   const MarketEntryDetailScreen({
@@ -262,7 +263,7 @@ class _MarketEntryDetailScreenState extends State<MarketEntryDetailScreen> {
                   child: saving
                       ? const SizedBox.square(
                           dimension: 18,
-                          child: CircularProgressIndicator(strokeWidth: 2),
+                          child: M3LoadingIndicator(strokeWidth: 2),
                         )
                       : Text(context.l10n.save),
                 ),
@@ -547,7 +548,7 @@ class _MarketEntryDetailScreenState extends State<MarketEntryDetailScreen> {
               icon: _openingPublish
                   ? const SizedBox.square(
                       dimension: 16,
-                      child: CircularProgressIndicator(strokeWidth: 2),
+                      child: M3LoadingIndicator(strokeWidth: 2),
                     )
                   : const Icon(Icons.publish_rounded, size: 18),
               label: Text(context.l10n.creatorPublishVersion),
@@ -1069,7 +1070,7 @@ class _CommentComposer extends StatelessWidget {
                       child: posting
                           ? const SizedBox.square(
                               dimension: 16,
-                              child: CircularProgressIndicator(strokeWidth: 2),
+                              child: M3LoadingIndicator(strokeWidth: 2),
                             )
                           : Text(context.l10n.uiMarketEntryDetailScreenChild3),
                     ),

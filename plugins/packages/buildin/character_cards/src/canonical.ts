@@ -237,6 +237,8 @@ export interface CharacterRepositoryOwner extends Pick<
 > {
   /** Reads the configuration directory without loading memory bodies or job relations. */
   readConfigurationSnapshot(): Promise<import("./model").Snapshot>;
+  /** Reads one bounded prompt projection without opening a configuration editing session. */
+  readPromptMemories(ownerKey: string): Promise<import("./forced-memory").PromptMemory[]>;
   /** Reads role presentation records without loading unrelated memory relations. */
   readSidebarDirectory(): Promise<
     Pick<import("./model").Snapshot, "cards" | "groups">

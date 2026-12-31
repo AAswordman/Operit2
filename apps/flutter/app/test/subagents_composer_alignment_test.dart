@@ -48,22 +48,21 @@ void main() {
                 final expandedKey = plugin == 'subagents'
                     ? 'expandedNode'
                     : 'goalExpandedNode';
+                final snapshot = ThemePreferenceSnapshot.fromJson({
+                  ...UserPreferencesManager.defaultThemePreferenceSnapshot
+                      .toJson(),
+                  'chatInputFloating': true,
+                  'transparentSurfaceEnabled': transparent,
+                  'cardSurfaceStyle': 'frosted',
+                  'fontScale': 1.2,
+                });
                 late ThemeData theme;
 
                 /// Renders the real plugin and native queue under user theme preferences.
                 Future<void> mount(String fixtureKey) async {
                   await tester.pumpWidget(
                     OperitTheme(
-                      initialThemePreferenceSnapshot:
-                          ThemePreferenceSnapshot.fromJson({
-                            ...UserPreferencesManager
-                                .defaultThemePreferenceSnapshot
-                                .toJson(),
-                            'chatInputFloating': true,
-                            'transparentSurfaceEnabled': transparent,
-                            'cardSurfaceStyle': 'frosted',
-                            'fontScale': 1.2,
-                          }),
+                      initialThemePreferenceSnapshot: snapshot,
                       initialThemeMode: brightness == Brightness.dark
                           ? ThemeMode.dark
                           : ThemeMode.light,
@@ -124,6 +123,30 @@ void main() {
                                         onEditMessage: (_) {},
                                         onSendMessage: (_) {},
                                       ),
+                                      ThemeComposerCard(
+                                        key: const ValueKey('composer-card'),
+                                        inputStyle: snapshot.inputStyle,
+                                        floating: snapshot.chatInputFloating,
+                                        surfaceStyle: snapshot.surfaceStyleFor(
+                                          ThemeSurfaceRegion.input,
+                                        ),
+                                        backgroundColor:
+                                            snapshot.inputBackgroundColor ==
+                                                null
+                                            ? null
+                                            : Color(
+                                                snapshot.inputBackgroundColor!,
+                                              ),
+                                        roundedCorners:
+                                            snapshot.inputRoundedCornersEnabled,
+                                        imageStyle: buildThemeInputImageStyle(
+                                          snapshot,
+                                        ),
+                                        surfaceKey: const ValueKey(
+                                          'test.composer.surface',
+                                        ),
+                                        child: const SizedBox(height: 32),
+                                      ),
                                     ],
                                   ),
                                 ),
@@ -140,6 +163,31 @@ void main() {
                 final surface = find.byKey(
                   ValueKey<Object?>('$plugin.surface'),
                 );
+                final queueSurface = find.byKey(
+                  const ValueKey('chat.pending-queue.surface'),
+                );
+                final inputSurface = find.byKey(
+                  const ValueKey('test.composer.surface'),
+                );
+                final queueCard = tester.widget<ThemeComposerCard>(
+                  find.byKey(const ValueKey('chat.pending-queue.inset')),
+                );
+                final composerCard = tester.widget<ThemeComposerCard>(
+                  find.byKey(const ValueKey('composer-card')),
+                );
+                expect(queueCard.inputStyle, composerCard.inputStyle);
+                expect(queueCard.floating, composerCard.floating);
+                expect(queueCard.surfaceStyle, composerCard.surfaceStyle);
+                expect(queueCard.backgroundColor, composerCard.backgroundColor);
+                expect(queueCard.roundedCorners, composerCard.roundedCorners);
+                expect(
+                  tester.getRect(queueSurface).left,
+                  closeTo(tester.getRect(inputSurface).left, 0.1),
+                );
+                expect(
+                  tester.getRect(queueSurface).right,
+                  closeTo(tester.getRect(inputSurface).right, 0.1),
+                );
                 final glass = tester.widget<OperitGlassSurface>(
                   find
                       .descendant(
@@ -148,16 +196,7 @@ void main() {
                       )
                       .first,
                 );
-                final queueSurface = find.byKey(
-                  const ValueKey('chat.pending-queue.surface'),
-                );
-                final queueGlass = tester.widget<OperitGlassSurface>(
-                  queueSurface,
-                );
                 expect(glass.color, theme.colorScheme.surfaceContainer);
-                expect(glass.color, queueGlass.color);
-                expect(glass.layer, queueGlass.layer);
-                expect(glass.borderRadius, queueGlass.borderRadius);
                 expect(glass.material, isTrue);
                 final actualThemeGlass = tester.widget<ThemeGlassSurface>(
                   find
@@ -189,9 +228,9 @@ void main() {
                 expect(pluginRect.left, closeTo(viewport.left + 8, 0.1));
                 expect(pluginRect.left, closeTo(queueRect.left, 0.1));
                 expect(pluginRect.right, closeTo(queueRect.right, 0.1));
-                expect(queueRect.top - pluginRect.bottom, closeTo(8, 0.1));
-                expect(pluginRect.height, closeTo(queueRect.height, 0.1));
+                expect(queueRect.top, greaterThanOrEqualTo(pluginRect.bottom));
                 expect(pluginRect.height, lessThanOrEqualTo(48));
+                expect(queueRect.height, lessThanOrEqualTo(48));
                 expect(find.byType(TextButton), findsNothing);
                 expect(
                   find.byType(IconButton),
@@ -217,14 +256,17 @@ void main() {
                   theme.textTheme.labelMedium!.fontSize,
                 );
                 expect(titleWidget.style!.fontSize, closeTo(12 * 1.2, 0.01));
-                expect(titleWidget.style, queueTitle.style);
+                expect(
+                  queueTitle.style!.fontSize,
+                  theme.textTheme.labelMedium!.fontSize,
+                );
                 final header = tester.getRect(
                   find.byKey(ValueKey<Object?>('$plugin.header')),
                 );
                 final queueHeader = tester.getRect(
                   find.byKey(const ValueKey('chat.pending-queue.header')),
                 );
-                expect(header.height, closeTo(queueHeader.height, 0.1));
+                expect(queueHeader.height, lessThanOrEqualTo(queueRect.height));
                 final icon = tester.getRect(
                   find.byKey(ValueKey<Object?>('$plugin.status-icon')),
                 );
@@ -240,6 +282,10 @@ void main() {
                 expect(
                   tester.getRect(surface).height,
                   greaterThan(pluginRect.height),
+                );
+                expect(
+                  tester.getRect(queueSurface).height,
+                  greaterThan(queueRect.height),
                 );
                 if (plugin == 'subagents') {
                   final name = tester.getRect(

@@ -38,6 +38,7 @@ class _TerminalBridge extends OperitRuntimeBridge {
   bool advertiseDownloads = false;
   bool advertiseWsl = false;
   bool advertiseChroot = false;
+  bool? mtAvailable;
   bool rejectSave = false;
   Map<String, Object?>? storage;
   final removedInstances = <String>[];
@@ -64,6 +65,15 @@ class _TerminalBridge extends OperitRuntimeBridge {
             'terminalType': 'bash',
             'fields': ['rootfs'],
           },
+          if (mtAvailable != null)
+            {
+              'terminal': 'android-system',
+              'terminalType': 'bash',
+              'fields': ['mtExtension'],
+              'fieldChoices': {
+                'mtExtension': ['off', if (mtAvailable!) 'on'],
+              },
+            },
           if (advertiseChroot)
             {
               'terminal': 'chroot',
@@ -205,6 +215,55 @@ Future<void> _render(
 
 /// Exercises default selection, multiple instances, validation, and asynchronous installation.
 void main() {
+  for (final installed in [false, true]) {
+    testWidgets('native Android Bash with MTermEx available: $installed', (
+      tester,
+    ) async {
+      final bridge = _TerminalBridge()..mtAvailable = installed;
+      await _render(tester, bridge, width: 390);
+      await tester.tap(find.text('Add terminal profile'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Native terminal / PowerShell').last);
+      await tester.pumpAndSettle();
+      const label = 'Enhanced native Android Bash';
+      await tester.tap(find.text(label).last);
+      await tester.pumpAndSettle();
+      final toggle = find.widgetWithText(SwitchListTile, 'MT terminal extension');
+      final tile = tester.widget<SwitchListTile>(toggle);
+      expect(tile.value, isFalse);
+      expect(tile.onChanged != null, installed);
+      if (installed) {
+        await tester.tap(toggle);
+        await tester.pumpAndSettle();
+      } else {
+        expect(find.textContaining('bin.mt.termex'), findsOneWidget);
+      }
+      await tester.tap(find.text('Save'));
+      await tester.pumpAndSettle();
+      final profile = (bridge.saves.single['profiles']! as List).last as Map;
+      expect(profile['terminal'], 'android-system');
+      expect(profile['terminalType'], 'bash');
+      expect(profile['options'], {'mtExtension': installed ? 'on' : 'off'});
+      expect(bridge.settings['defaultProfileId'], 'ps5');
+      if (installed) {
+        // The editor must recheck the device after an uninstall and allow recovery.
+        bridge.mtAvailable = false;
+        await tester.tap(find.byTooltip('Edit').last);
+        await tester.pumpAndSettle();
+        expect(find.textContaining('bin.mt.termex'), findsOneWidget);
+        expect(tester.widget<SwitchListTile>(toggle).value, isTrue);
+        await tester.tap(toggle);
+        await tester.pumpAndSettle();
+        expect(tester.widget<SwitchListTile>(toggle).onChanged, isNull);
+        await tester.tap(find.text('Save'));
+        await tester.pumpAndSettle();
+        final edited = (bridge.saves.last['profiles']! as List).last as Map;
+        expect(edited['options'], {'mtExtension': 'off'});
+      }
+      expect(tester.takeException(), isNull);
+    });
+  }
+
   testWidgets(
     'managed storage reuses settings rows and supports orphan removal on a narrow screen',
     (tester) async {

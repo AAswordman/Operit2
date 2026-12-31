@@ -26,6 +26,15 @@ enum TopBarCapsuleIconKind {
 /// Visual sub-mode inside the context usage block.
 enum ContextVisualMode { segmented, telemetry }
 
+/// Summary detail level for manual and automatic context compaction.
+enum ContextCompressionMode {
+  minimal,
+  dynamicMode,
+  detailed;
+
+  String get key => this == dynamicMode ? 'dynamic' : name;
+}
+
 /// Display strategy for the single-line dynamic peer node label.
 enum NodeLabelDisplayMode { auto, nameOnly, taskOnly }
 

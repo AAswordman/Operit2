@@ -16,9 +16,12 @@ import { getRepository, recoverRepository } from "./repository-runtime";
 import type { InitializationRecoverySource } from "./storage/initialization";
 import { traceCharacterLoad } from "./diagnostics";
 import { groupAvatarUri } from "./group-avatar-image";
+import { memoryContext } from "./forced-memory";
 export { connectDirectorySources } from "./repository-runtime";
 
 export interface CharacterCardsService extends ChatConfigurationService {
+  /** Resolves the active participant's primary library for each system prompt. */
+  characterMemoryContext(participantId: string): Promise<string>;
   /** Activates the opened chat's persisted selection through the shared configuration application queue. */
   activateChatSelection(chatId: string): Promise<void>;
   readGlobalMemoryPreferences(): Promise<
@@ -103,6 +106,10 @@ export function createCharacterCardsService(
   }
   const service: CharacterCardsService = {
     groupAvatar: groupAvatarUri,
+    async characterMemoryContext(participantId) {
+      const ownerKey = await resolveMemoryOwner(participantId, owner);
+      return memoryContext(await owner.readPromptMemories(ownerKey));
+    },
     /** Applies the exact persisted actor through the same validated operations used by explicit selection. */
     async activateChatSelection(chatId: string): Promise<void> {
       requireId(chatId, "chat id");

@@ -22,7 +22,7 @@ use operit_providers::runtime_support::{
     ChatConfigurationDisplayResult, ChatConfigurationPurpose, ChatConfigurationRequest,
 };
 use operit_store::PreferencesDataStore::{MutableStateFlow, StateFlow, mutableStateFlow};
-use operit_store::SyncOperationStore::SyncClock;
+use operit_store::SyncOperationStore::{SyncClock, syncMutationRevision};
 use operit_store::repository::ChatHistoryManager::{anchoredMessageTimestamp, ChatHistoryManager};
 use operit_model::AiResponseStream::SharedAiResponseStream;
 use operit_vfs::VfsPath;
@@ -201,6 +201,7 @@ pub struct ChatHistoryDelegate {
     pub chatHistoryManager: ChatHistoryManager,
     pub selectionMode: ChatSelectionMode,
     pub chatMessageFlowsByChatId: Arc<ArcSwap<HashMap<String, MutableStateFlow<Vec<ChatMessage>>>>>,
+    loadedWindowRevisions: Arc<ArcSwap<HashMap<String, u64>>>,
     pub currentChatWindow: CurrentChatWindowController,
     pub displayWindowStateFlow: MutableStateFlow<ChatDisplayWindowState>,
     pub displayWindowStateFlowsByChatId:
@@ -261,7 +262,7 @@ impl ChatHistoryDelegate {
         let chatHistoriesFlow = chatHistoryManager
             .chatHistoriesFlow()
             .expect("ChatHistoryManager.chatHistoriesFlow must succeed");
-        let chatHistoryListItemsFlow = chatHistoriesFlow.map(|histories| {
+        let chatHistoryListItemsFlow = chatHistoriesFlow.mapRef(|histories| {
             histories
                 .iter()
                 .map(ChatHistoryListItem::fromChatHistory)
@@ -275,6 +276,7 @@ impl ChatHistoryDelegate {
             chatHistoryManager,
             selectionMode,
             chatMessageFlowsByChatId,
+            loadedWindowRevisions: Arc::new(ArcSwap::from_pointee(HashMap::new())),
             currentChatWindow: CurrentChatWindowController::new(),
             displayWindowStateFlow,
             displayWindowStateFlowsByChatId,
@@ -308,6 +310,7 @@ impl ChatHistoryDelegate {
             chatHistoryManager: self.chatHistoryManager.clone(),
             selectionMode: self.selectionMode.clone(),
             chatMessageFlowsByChatId: self.chatMessageFlowsByChatId.clone(),
+            loadedWindowRevisions: self.loadedWindowRevisions.clone(),
             currentChatWindow: self.currentChatWindow.clone(),
             displayWindowStateFlow: self.displayWindowStateFlow.clone(),
             displayWindowStateFlowsByChatId: self.displayWindowStateFlowsByChatId.clone(),
@@ -361,9 +364,7 @@ impl ChatHistoryDelegate {
                 chat_flow_trace_summary(&messages)
             ),
         );
-        let flow = mutableStateFlow(messages);
-        let flow = snapshotEntry(&self.chatMessageFlowsByChatId, chatId, || flow);
-        flow
+        snapshotEntry(&self.chatMessageFlowsByChatId, chatId, || mutableStateFlow(messages))
     }
 
     /// Returns the independently addressable message-window flow for one chat id.
@@ -433,8 +434,7 @@ impl ChatHistoryDelegate {
         {
             return flow.asStateFlow();
         }
-        let messages =
-            self.collectNewestDisplayPages(chatId.clone(), None).await.expect("Chat history must load");
+        let messages = self.chatMessageFlowForChat(chatId.clone()).await.sharedValue();
         let hasOlder = if let Some(message) = messages.first() {
                 self.chatHistoryManager
                     .hasMessagesBefore(chatId.clone(), message.timestamp).await
@@ -504,12 +504,11 @@ impl ChatHistoryDelegate {
     }
 
     /// Reads one already opened chat-flow snapshot without materializing a new flow.
-    fn openedChatMessageFlowSnapshot(&self, chatId: &str) -> Option<Vec<ChatMessage>> {
+    fn openedChatMessageFlowSnapshot(&self, chatId: &str) -> Option<Arc<Vec<ChatMessage>>> {
         self.chatMessageFlowsByChatId
             .load()
             .get(chatId)
-            .cloned()
-            .map(|flow| flow.value())
+            .map(|flow| flow.asStateFlow().sharedValue())
     }
 
     /// Publishes one message replacement to an already opened chat-scoped flow.
@@ -694,7 +693,7 @@ impl ChatHistoryDelegate {
     #[allow(non_snake_case)]
     /// Builds the main chat surface event using the shared chat runtime identifier.
     async fn buildChatViewHookParams(&self, chatId: &str) -> ChatViewHookParams {
-        let histories = self.chatHistoriesFlow.value();
+        let histories = self.chatHistoriesFlow.sharedValue();
         let chat = histories.iter().find(|chat| chat.id == chatId);
         let workspacePath = match chat {
             Some(chat) => self.primaryWorkspacePathForChat(chat).await,
@@ -1281,7 +1280,22 @@ impl ChatHistoryDelegate {
     }
 
     #[allow(non_snake_case)]
-    /// Opens a chat only after its newest display window has been loaded successfully.
+    /// Reuse unchanged pages. A running turn publishes its own checkpoints directly to the flow.
+    fn reusableDisplayWindow(&self, chatId: &str, revision: u64) -> Option<ChatDisplayWindowState> {
+        let state = self.openedDisplayWindowState(chatId)?.value();
+        if state.isLoadingDisplayWindow {
+            return None;
+        }
+        if self.loadedWindowRevisions.load().get(chatId) == Some(&revision) {
+            return Some(state);
+        }
+        let flow = self.chatMessageFlowsByChatId.load().get(chatId)?.asStateFlow();
+        flow.cachedProjection("chat.liveDisplayWindow", |messages| {
+            messages.iter().any(|row| row.contentStream.is_some() && row.completedAt == 0)
+        }).then_some(state)
+    }
+
+    /// Opens a chat only after its retained or newly loaded display window is available.
     async fn openChatRecord(
         &mut self,
         chatId: String,
@@ -1289,17 +1303,16 @@ impl ChatHistoryDelegate {
         resetConfiguration: bool,
     ) -> Result<(), String> {
         self.requireChatExists(&chatId).await?;
-        let previousMessages = self
-            .openedChatMessageFlowSnapshot(&chatId)
-            .unwrap_or_default();
-        let currentSummary = chat_flow_trace_summary(&previousMessages);
-        let mut messages = self.collectNewestDisplayPages(chatId.clone(), None).await?;
-        preserveLiveMessageStreams(&previousMessages, &mut messages, None);
-        let loadedSummary = chat_flow_trace_summary(&messages);
-        let hasOlder = if let Some(message) = messages.first() {
-            self.chatHistoryManager
-                    .hasMessagesBefore(chatId.clone(), message.timestamp).await.map_err(|error| error.to_string())?
-        } else { false };
+        let revision = syncMutationRevision();
+        let (loaded, hasOlder, hasNewer) = if let Some(state) = self.reusableDisplayWindow(&chatId, revision) {
+            (None, state.hasOlderDisplayHistory, state.hasNewerDisplayHistory)
+        } else {
+            let messages = self.latestChatMessagesSnapshot(&chatId).await?;
+            let hasOlder = if let Some(message) = messages.first() {
+                self.chatHistoryManager.hasMessagesBefore(chatId.clone(), message.timestamp).await.map_err(|error| error.to_string())?
+            } else { false };
+            (Some(messages), hasOlder, false)
+        };
 
         if syncToGlobal && self.selectionMode == ChatSelectionMode::FOLLOW_GLOBAL {
             self.chatHistoryManager
@@ -1318,18 +1331,23 @@ impl ChatHistoryDelegate {
         self.sharedAllowAddMessage.store(false, std::sync::atomic::Ordering::Release);
         self.currentChatWindow.reset();
         self.currentChatWindow.hasOlderDisplayHistory = hasOlder;
+        self.currentChatWindow.hasNewerDisplayHistory = hasNewer;
         self.hasOlderDisplayHistory = hasOlder;
-        self.hasNewerDisplayHistory = false;
+        self.hasNewerDisplayHistory = hasNewer;
         self.isLoadingDisplayWindow = false;
-        AppLogger::trace(
-            "ChatFlowTrace",
-            &format!(
-                "load_chat.start chatId={} current={} loaded={} allowAddMessage=false",
-                chatId, currentSummary, loadedSummary
-            ),
-        );
+        if let Some(messages) = loaded {
+            let opened = self.chatMessageFlowsByChatId.load().get(&chatId).cloned();
+            if let Some(flow) = opened {
+                flow.set_value(messages);
+            } else {
+                snapshotEntry(&self.chatMessageFlowsByChatId, chatId.clone(), || mutableStateFlow(messages));
+            }
+            super::updateSnapshot(&self.loadedWindowRevisions, |entries| entries.insert(chatId.clone(), revision));
+        }
+        snapshotEntry(&self.displayWindowStateFlowsByChatId, chatId.clone(), || {
+            mutableStateFlow(self.currentDisplayWindowState())
+        });
         self.currentChatIdFlow.set_value(Some(chatId.clone()));
-        self.setCurrentChatMessagesInMemory(messages, Some(hasOlder), Some(false)).await;
         self.emitDisplayWindowState();
         self.allowAddMessage = true;
         self.sharedAllowAddMessage.store(true, std::sync::atomic::Ordering::Release);
@@ -1351,6 +1369,7 @@ impl ChatHistoryDelegate {
 
     /// Replaces cached message windows after a full restore, including unchanged chat IDs.
     pub(crate) async fn reloadRestoredChats(&mut self) -> Result<(), String> {
+        self.loadedWindowRevisions.store(Arc::new(HashMap::new()));
         let current = self.currentChatIdFlow.value();
         let opened = self.chatMessageFlowsByChatId.load_full();
         self.chatConfigurationsFlow.set_value(HashMap::new());
@@ -1694,11 +1713,9 @@ impl ChatHistoryDelegate {
         let chatId = self.currentChatIdFlow.value();
         statistics.setActiveChatId(chatId.clone());
         if let Some(chatId) = chatId {
-            if let Some(chat) = self.chatHistoriesFlow().value().into_iter()
-                .find(|chat| chat.id == chatId)
-            {
-                statistics.restoreTokenCountsForNavigation(
-                    chat.id, chat.inputTokens, chat.outputTokens, chat.currentWindowSize,
+            if let Some(chat) = self.chatHistoriesFlow.sharedValue().iter().find(|chat| chat.id == chatId) {
+                statistics.restoreChatCounters(
+                    chatId, chat.inputTokens, chat.outputTokens, chat.currentWindowSize,
                 );
             }
         }
@@ -1766,6 +1783,7 @@ impl ChatHistoryDelegate {
 
     /// Clears a committed deletion, leaving the affected window without a selection.
     pub(crate) async fn clearDeletedChatState(&mut self, chatId: String) -> Result<(), String> {
+        super::updateSnapshot(&self.loadedWindowRevisions, |entries| entries.remove(&chatId));
         let wasCurrentChat = self.currentChatIdFlow.value().as_ref() == Some(&chatId);
         if self.chatHistoryManager.currentChatIdFlow()
             .map_err(|error| error.to_string())?
@@ -1898,6 +1916,8 @@ impl ChatHistoryDelegate {
                 chatId.clone(),
                 Some(timestamp),
             ).await;
+        } else {
+            self.publishChatMessage(&chatId, persistedVariant);
         }
         ChainLogger::verbose(
             MESSAGE_STORE_CHAIN,
@@ -2624,7 +2644,7 @@ impl ChatHistoryDelegate {
             return (0, 0);
         };
         self.chatHistoriesFlow
-            .value()
+            .sharedValue()
             .iter()
             .find(|chat| chat.id == chatId)
             .map(|chat| (chat.inputTokens, chat.outputTokens))

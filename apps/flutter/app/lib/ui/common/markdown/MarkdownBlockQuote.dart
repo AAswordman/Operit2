@@ -11,16 +11,13 @@ class MarkdownBlockQuote extends StatelessWidget {
     final colors = Theme.of(context).colorScheme;
     return Container(
       width: double.infinity,
-      margin: const EdgeInsets.symmetric(vertical: 1),
+      margin: const EdgeInsets.symmetric(vertical: 8),
       decoration: BoxDecoration(
-        color: colors.surfaceContainerHighest.withValues(alpha: .2),
-        borderRadius: BorderRadius.circular(4),
-        border: Border.all(
-          width: 2,
-          color: colors.primary.withValues(alpha: .15),
+        border: BorderDirectional(
+          start: BorderSide(width: 3, color: colors.outlineVariant),
         ),
       ),
-      padding: const EdgeInsets.all(4),
+      padding: const EdgeInsetsDirectional.fromSTEB(14, 3, 4, 3),
       child: child,
     );
   }

@@ -99,8 +99,13 @@ impl ObservedChild {
     /// Sends termination without portable-pty's synchronous HUP grace period.
     fn terminate(&mut self) -> io::Result<()> {
         if let Some(pid) = self.0.process_id() {
-            // The sole reaper owns this PID until it observes and reaps the exit.
-            if unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) } != 0 {
+            // Native PTY shells lead a separate process group. Stop their commands too,
+            // falling back to the child if the group has not been established yet.
+            let pid = pid as libc::pid_t;
+            if pid > 1 && unsafe { libc::kill(-pid, libc::SIGKILL) } == 0 {
+                return Ok(());
+            }
+            if unsafe { libc::kill(pid, libc::SIGKILL) } != 0 {
                 let error = io::Error::last_os_error();
                 if error.raw_os_error() != Some(libc::ESRCH) {
                     return Err(error);

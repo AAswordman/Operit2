@@ -6222,6 +6222,7 @@ class PermissionRequest extends PigeonInternalProxyApiBaseClass {
     super.pigeon_binaryMessenger,
     super.pigeon_instanceManager,
     required this.resources,
+    this.requestingOrigin,
   });
 
   late final _PigeonInternalProxyApiBaseCodec
@@ -6230,6 +6231,7 @@ class PermissionRequest extends PigeonInternalProxyApiBaseClass {
   );
 
   final List<String> resources;
+  final String? requestingOrigin;
 
   static void pigeon_setUpMessageHandlers({
     bool pigeon_clearHandlers = false,
@@ -6264,6 +6266,7 @@ class PermissionRequest extends PigeonInternalProxyApiBaseClass {
                         pigeon_binaryMessenger: pigeon_binaryMessenger,
                         pigeon_instanceManager: pigeon_instanceManager,
                         resources: arg_resources,
+                        requestingOrigin: args[2] as String?,
                       ),
                   arg_pigeon_instanceIdentifier,
                 );
@@ -6335,6 +6338,7 @@ class PermissionRequest extends PigeonInternalProxyApiBaseClass {
       pigeon_binaryMessenger: pigeon_binaryMessenger,
       pigeon_instanceManager: pigeon_instanceManager,
       resources: resources,
+      requestingOrigin: requestingOrigin,
     );
   }
 }

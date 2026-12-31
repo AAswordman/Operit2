@@ -74,8 +74,9 @@ function fixture({ platform = 'android', defaultType = 'bash', implementations =
           async open(request) {
             const terminalType = request.terminalType;
             if (!Object.hasOwn(implementations, terminalType)) throw new Error(`Unsupported terminal type: ${terminalType}`);
+            const selected = terminalInfo.profiles?.find(profile => profile.id === request.profileId);
             const session = { sessionId: `session-${++sessionSequence}`, sessionName: request.sessionName,
-              platform, terminal: implementations[terminalType], terminalType, commandRunning: true, isNewSession: true };
+              platform, terminal: selected?.terminal ?? implementations[terminalType], terminalType, commandRunning: true, isNewSession: true };
             sessions.set(session.sessionId, session);
             return {...session};
           },
@@ -286,7 +287,8 @@ test('default and explicit profiles select separate same-interpreter sessions', 
   const again = await f.tools.terminal({command:'pwd',profileId:'ubuntu_a'});
   assert.notEqual(a.sessionId,b.sessionId);
   assert.notEqual(a.sessionId,again.sessionId);
-  assert.deepEqual(Object.keys(again).sort(), ['exitCode', 'sessionId']);
+  assert.deepEqual({...again}, {exitCode:0, sessionId:again.sessionId, profileId:'ubuntu_a',
+    terminal:'proot', terminalType:'bash', timedOut:false});
   f.terminalInfo.defaultProfileId = 'ubuntu_b';
   assert.notEqual((await f.tools.terminal({command:'pwd'})).sessionId,b.sessionId);
   assert.deepEqual(f.calls.filter(call => call.operation === 'selectedProfile').map(call => call.profileId),
@@ -294,6 +296,28 @@ test('default and explicit profiles select separate same-interpreter sessions', 
   const discovered = await f.tools.list_terminals();
   assert.equal(discovered.profiles.length,3);
   assert.equal(discovered.defaultProfileId,'ubuntu_b');
+});
+
+/** Native Bash shares its interpreter with PRoot and its host implementation with Android sh. */
+test('Android Bash keeps the exact profile in both streaming and interactive launches', async () => {
+  const f = managedFixture();
+  const profile = {id:'android_bash', name:'Android Bash', terminal:'android-system', terminalType:'bash', available:true};
+  f.terminalInfo.profiles.push(profile);
+  f.terminalInfo.defaultProfileId = profile.id;
+  const bash = await f.tools.terminal({command:'echo "$BASH_VERSION"'});
+  assert.deepEqual({...bash}, {sessionId:bash.sessionId, profileId:profile.id, terminal:'android-system',
+    terminalType:'bash', exitCode:0, timedOut:false});
+  assert.deepEqual(f.intermediate[0], {sessionId:bash.sessionId, profileId:profile.id});
+  const shell = await f.tools.terminal({command:'id', profileId:'system'});
+  assert.equal(shell.terminalType, 'shell');
+  const linux = await f.tools.terminal({command:'pwd', profileId:'ubuntu_a'});
+  assert.equal(linux.terminal, 'proot');
+  f.terminalInfo.defaultProfileId = 'ubuntu_a';
+  const interactive = await f.tools.terminal_open({profileId:profile.id});
+  assert.equal(interactive.profileId, profile.id);
+  assert.equal(interactive.terminal, 'android-system');
+  assert.equal(interactive.terminalType, 'bash');
+  await f.tools.close({sessionId:interactive.sessionId});
 });
 
 /** Persistent interactive programs remain protected even after long periods without tool activity. */
@@ -316,7 +340,8 @@ test('interactive open preserves the live shell until explicit close', async () 
 /** Checks unknown and unavailable IDs fail before any execution reaches the host. */
 test('invalid profile selection fails without starting a command', async () => {
   const f = managedFixture();
-  await assert.rejects(f.tools.terminal({command:'id',profileId:'missing'}),/not registered/);
+  await assert.rejects(f.tools.terminal({command:'id',profileId:'missing'}),
+    /profile not configured or unavailable: missing\. Command not started\. Available profiles: .*profileId=system/);
   f.terminalInfo.profiles[0].available = false;
   await assert.rejects(f.tools.terminal({command:'id'}),/unavailable/);
   assert.equal(f.calls.length,0);
@@ -345,13 +370,14 @@ test('a running command streams progress and completes without another terminal 
   await new Promise(setImmediate);
   assert.equal(settled, false);
   const {sessionId} = f.intermediate[0];
-  assert.deepEqual(f.intermediate[0], {sessionId});
+  assert.deepEqual(f.intermediate[0], {sessionId, profileId:'ubuntu_a'});
   assert.equal(f.intermediate[1], 'ok\n');
   assert.equal((await f.tools.get_screen({sessionId})).commandRunning, true);
   await f.tools.input({sessionId,input:'answer',control:'enter'});
   f.sessions.get(sessionId).finish();
   const completed = await running;
-  assert.deepEqual(Object.keys(completed).sort(), ['exitCode', 'sessionId']);
+  assert.deepEqual({...completed}, {sessionId, exitCode:0, profileId:'ubuntu_a',
+    terminal:'proot', terminalType:'bash', timedOut:false});
   assert.equal(completed.exitCode, 0);
   assert.equal(f.sessions.size, 0);
   assert.equal(f.calls.filter(call => call.operation === 'observe').length, 1);
@@ -371,8 +397,9 @@ test('terminal AI results project execution data instead of forwarding SDK recei
       assert.equal(JSON.stringify(result).includes('PRIVATE_SCRIPT_BODY'), false);
       assert.equal(result.sessionId, first.sessionId);
       assert.deepEqual(Object.keys(result).sort(), result === first
-        ? ['exitCode', ...(output.length > 12000 ? ['output_chars', 'output_saved_to'] : []), 'sessionId']
-        : ['sessionId']);
+        ? ['exitCode', ...(output.length > 12000 ? ['output_chars', 'output_saved_to'] : []),
+          'profileId', 'sessionId', 'terminal', 'terminalType', 'timedOut']
+        : ['profileId', 'sessionId']);
       if (result !== first) continue;
       assert.equal(Object.hasOwn(result, 'output'), false);
       if (output.length > 12000) {
@@ -411,7 +438,7 @@ test('completion metadata does not replay streamed output before or after foregr
     const result = await running;
     const delivered = [...receivedBeforeCompletion, ...f.intermediate];
     assert.equal(delivered.filter(event => typeof event === 'string').join(''), output);
-    assert.deepEqual(delivered.filter(event => typeof event === 'object'), [{sessionId:result.sessionId}]);
+    assert.deepEqual(delivered.filter(event => typeof event === 'object'), [{sessionId:result.sessionId, profileId:'ubuntu_a'}]);
     assert.equal(Object.hasOwn(result, 'output'), false);
     assert.equal(session.receipt.output, output);
     assert.equal(result.exitCode, 0);

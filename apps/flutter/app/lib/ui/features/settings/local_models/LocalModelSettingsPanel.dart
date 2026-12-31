@@ -5,6 +5,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:operit2/ui/common/OperitPopupAnimation.dart';
 import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../../../../core/bridge/ProxyCoreRuntimeBridge.dart';
@@ -712,7 +713,7 @@ class _LocalModelSettingsPanelState extends State<LocalModelSettingsPanel>
                   ),
                 ),
                 if (inline) ...[actions, const SizedBox(width: 8)],
-                PopupMenuButton<core_proxy.LocalModelSourceKind>(
+                OperitPopupMenuButton<core_proxy.LocalModelSourceKind>(
                   tooltip:
                       '${l10n.localModelsDownloadSource}: ${_sourceKindTitle(l10n, source)}',
                   icon: const Icon(Icons.cloud_download_outlined, size: 20),
@@ -890,7 +891,7 @@ class _LocalModelSettingsPanelState extends State<LocalModelSettingsPanel>
                   : l10n.localModelsInstall,
             ),
           );
-    final menu = PopupMenuButton<_ModelAction>(
+    final menu = OperitPopupMenuButton<_ModelAction>(
       tooltip: l10n.localModelsMoreActions,
       onSelected: (action) {
         switch (action) {
@@ -1700,7 +1701,7 @@ class _LocalModelHubDialogState extends State<_LocalModelHubDialog> {
                                 ? const SizedBox(
                                     width: 16,
                                     height: 16,
-                                    child: CircularProgressIndicator(
+                                    child: M3LoadingIndicator(
                                       strokeWidth: 2,
                                     ),
                                   )
@@ -1837,7 +1838,7 @@ class _LocalModelHubDialogState extends State<_LocalModelHubDialog> {
                       ? const SizedBox(
                           width: 16,
                           height: 16,
-                          child: CircularProgressIndicator(strokeWidth: 2),
+                          child: M3LoadingIndicator(strokeWidth: 2),
                         )
                       : Text(l10n.localModelsHubImport),
                 ),

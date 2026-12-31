@@ -171,7 +171,8 @@ pub(super) fn deleted_keys(tx: &mut SqliteTransaction<'_>, deletions: &[ChatSync
         let kind = deletion.tableName.as_str();
         let variants_only = match kind {
             DELETE_CHAT => { keys.insert(format!("chat:{chat}")); false }
-            DELETE_MESSAGE | DELETE_MESSAGES_FROM | DELETE_MESSAGES_FOR_CHAT => false,
+            // Older v27 journals used the singular exact-message tombstone.
+            "message" | DELETE_MESSAGE | DELETE_MESSAGES_FROM | DELETE_MESSAGES_FOR_CHAT => false,
             DELETE_VARIANT | DELETE_VARIANTS_FOR_MESSAGE | DELETE_VARIANTS_FROM | DELETE_VARIANTS_FOR_CHAT => true,
             _ => return Err(SqliteStoreError::Message(format!("Unknown chat deletion: {kind}"))),
         };

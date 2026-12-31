@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:operit2/l10n/AppLocalization.dart';
 import '../../../common/components/OperitDialog.dart';
 import '../../../theme/DeviceFontService.dart';
+import '../../../common/components/M3LoadingIndicator.dart';
 
 /// Opens device font access from a user gesture, including browser permission requests.
 Future<PreparedDeviceFont?> showDeviceFontPicker(
@@ -149,7 +150,7 @@ class _DeviceFontPickerState extends State<DeviceFontPicker> {
                     );
                   }
                   if (!snapshot.hasData) {
-                    return const Center(child: CircularProgressIndicator());
+                    return const Center(child: M3LoadingIndicator());
                   }
                   final names = snapshot.data!
                       .where((name) => name.toLowerCase().contains(_query))
@@ -175,7 +176,7 @@ class _DeviceFontPickerState extends State<DeviceFontPicker> {
                             ? const SizedBox(
                                 width: 18,
                                 height: 18,
-                                child: CircularProgressIndicator(
+                                child: M3LoadingIndicator(
                                   strokeWidth: 2,
                                 ),
                               )

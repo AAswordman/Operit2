@@ -24,6 +24,41 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUp(ClientLogger.initialize);
 
+  test('compression saves run in order and recover per connection', () async {
+    final bridge = PreferenceBridge();
+    final preferences = UserPreferencesManager(
+      clients: GeneratedCoreProxyClients(bridge),
+    );
+    final reopened = UserPreferencesManager(
+      clients: GeneratedCoreProxyClients(bridge),
+    );
+    final other = UserPreferencesManager(
+      clients: GeneratedCoreProxyClients(PreferenceBridge()),
+    );
+    bridge.valuesByFile[_userFile]!['dynamic_context_compression'] = true;
+    expect(await reopened.loadCompressionMode(), 'dynamic');
+    final gate = Completer<void>();
+    bridge.nextPreferenceRead = gate.future;
+    final first = preferences.saveCompressionMode('dynamic');
+    final second = reopened.saveCompressionMode('minimal');
+    final read = preferences.loadCompressionMode();
+    await Future<void>.delayed(Duration.zero);
+    expect(bridge.preferenceWrites, 1);
+    expect(await other.loadCompressionMode(), 'minimal');
+    gate.complete();
+    await Future.wait([first, second]);
+    expect(await read, 'minimal');
+    expect(bridge.preferenceWrites, 2);
+    bridge.writeError = StateError('offline');
+    await expectLater(reopened.saveCompressionMode('dynamic'), throwsStateError);
+    expect(await preferences.loadCompressionMode(), 'minimal');
+    bridge.writeError = null;
+    await preferences.saveCompressionMode('dynamic');
+    expect(await reopened.loadCompressionMode(), 'dynamic');
+    await reopened.saveCompressionMode('detailed');
+    expect(await preferences.loadCompressionMode(), 'detailed');
+  });
+
   test(
     'pause allowance defaults to manual, validates values and observes peers',
     () async {
@@ -74,10 +109,13 @@ void main() {
       expect(bridge.preferenceWrites, 0);
       for (final language in AppLanguage.values) {
         await preferences.saveAppLanguage(language);
+        expect(
+          bridge.valuesByFile[_languageFile]!['app_language'],
+          language.code ?? 'system',
+        );
         expect(await preferences.loadAppLanguage(), language);
         expect(UserPreferencesManager.appLanguage.value, language);
       }
-      expect(bridge.valuesByFile[_languageFile]!['app_language'], 'fr');
       await preferences.saveAppLanguage(AppLanguage.system);
       expect(bridge.valuesByFile[_languageFile]!['app_language'], 'system');
       expect(bridge.valuesByFile[_userFile]!['app_language'], 'fr');

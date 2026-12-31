@@ -219,11 +219,11 @@ impl TestPackageProvider {
 
 impl operit_plugin_sdk::javascript::JsExecutionProvider for TestPackageProvider {
     fn create_execution_engine(&self, host: Arc<dyn operit_plugin_sdk::javascript::JsExecutionHost>)
-        -> Result<Arc<dyn operit_plugin_sdk::javascript::JsExecutionEngine>, String> {
+        -> operit_plugin_sdk::javascript::JsExecutionCompletion<Result<Arc<dyn operit_plugin_sdk::javascript::JsExecutionEngine>, String>> {
         self.inner.create_execution_engine(host)
     }
     fn create_toolpkg_execution_engine(&self, host: Arc<dyn operit_plugin_sdk::javascript::JsExecutionHost>,
-        context: ToolPkgExecutionContext) -> Result<Arc<dyn operit_plugin_sdk::javascript::JsExecutionEngine>, String> {
+        context: ToolPkgExecutionContext) -> operit_plugin_sdk::javascript::JsExecutionCompletion<Result<Arc<dyn operit_plugin_sdk::javascript::JsExecutionEngine>, String>> {
         self.inner.create_toolpkg_execution_engine(host, context)
     }
     fn acquire_toolpkg_execution_engine(&self, host: Arc<dyn operit_plugin_sdk::javascript::JsExecutionHost>,

@@ -7,20 +7,9 @@ import '../../../../../../core/host/AppToastController.dart';
 import '../../../../../../core/link/CoreLinkProtocol.dart';
 import '../../../../../../core/logging/ClientLogger.dart';
 import 'package:operit2/l10n/AppLocalization.dart';
-import '../WorkspaceTabModels.dart';
 import '../WorkspaceFileAccess.dart';
-
-/// Formats the stored byte count independently of the decoded preview.
-String workspaceFileSize(int bytes) {
-  var value = bytes.toDouble();
-  for (final unit in ['B', 'KiB', 'MiB', 'GiB', 'TiB']) {
-    if (value < 1024 || unit == 'TiB') {
-      return '${value.toStringAsFixed(value % 1 == 0 ? 0 : 1)} $unit';
-    }
-    value /= 1024;
-  }
-  throw StateError('Invalid file size');
-}
+import '../WorkspaceTabModels.dart';
+import '../../../../../common/components/M3LoadingIndicator.dart';
 
 /// Shares the download/open lifecycle between file details and preview toolbars.
 class WorkspaceLocalFileAction extends StatelessWidget {
@@ -68,7 +57,7 @@ class WorkspaceLocalFileAction extends StatelessWidget {
           final icon = opening
               ? const SizedBox.square(
                   dimension: 18,
-                  child: CircularProgressIndicator(strokeWidth: 2),
+                  child: M3LoadingIndicator(strokeWidth: 2),
                 )
               : Icon(
                   download ? Icons.download_outlined : Icons.open_in_new,

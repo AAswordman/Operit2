@@ -111,6 +111,13 @@ export default function Settings(ctx: ComposeDslContext): ComposeNode {
       note(text("concurrencyHint")),
     ], limitAction()),
     ...(settings === null ? [] : [
+      satin.section("Settings", "代理协作", [
+        satin.toggle("Settings", "代理通信", "同一任务树内可打断发送或等任务结束后自动发送，可能启动新的模型请求。", settings.messages ?? false, messages => void update({ messages })),
+        satin.toggle("Settings", "按需继承上下文", "派发时选取父会话消息或补充背景。", settings.context ?? false, context => void update({ context })),
+        satin.toggle("Settings", "互查聊天记录", "允许同一任务树内分页读取已保存的对话。", settings.history ?? false, history => void update({ history })),
+        satin.toggle("Settings", "团队共享记忆", "同一主会话及其所有子代理可增删改查团队笔记。", settings.memory ?? false, memory => void update({ memory })),
+        satin.toggle("Settings", "指定子代理模型", "开启后主代理可在派发每个任务时选择 Operit2 中已配置的模型；未指定时跟随主会话模型。关闭后子代理始终跟随主会话当前模型。", settings.models ?? false, models => void update({ models })),
+      ]),
       satin.section("Tune", text("taskBehavior"), [
         satin.toggle("AccountTree", text("allowNested"), text("allowNestedHint"), settings.allowNested,
           value => { void update({ allowNested: value }); }),

@@ -5,9 +5,10 @@ use operit_store::PreferencesDataStore::{
     stringPreferencesKey, CoreNodeStateStore, Flow, Preferences, PreferencesDataStore,
     PreferencesDataStoreError,
 };
+use operit_providers::chat::config::FunctionalPrompts::FunctionalPrompts;
+use operit_providers::chat::config::SummaryPrompt::SummaryPromptConfig;
 use operit_util::LocaleUtils::LanguageCodes;
 use operit_util::OperitPaths;
-use operit_providers::chat::config::SummaryPrompt::SummaryPromptConfig;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -25,6 +26,7 @@ pub struct PreferencesManager {
 }
 
 const SUMMARY_PROMPT_KEY: &str = "conversation_summary_prompt";
+const DYNAMIC_COMPRESSION_KEY: &str = "dynamic_context_compression";
 
 /// Distinguishes the saved draft from the current built-in template for reset.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -66,10 +68,10 @@ fn validateSummary(config: &SummaryPromptConfig) -> Result<(), PreferencesDataSt
 }
 
 impl UserPreferencesManager {
-    /// Loads fresh preferences for both manual and automatic summary generation.
-    pub(crate) async fn summaryPrompt(&self) -> Result<SummaryPromptConfig, PreferencesDataStoreError> {
+    /// Reconstructs the editable draft without any runtime-only compression instructions.
+    fn summaryDraft(values: &Preferences) -> Result<SummaryPromptConfig, PreferencesDataStoreError> {
         let mut config = SummaryPromptConfig::current_defaults();
-        if let Some(mut saved) = self.userStore.data().await?.getTyped::<SummaryOverrides>(
+        if let Some(mut saved) = values.getTyped::<SummaryOverrides>(
             &stringPreferencesKey(SUMMARY_PROMPT_KEY),
         )? {
             config.globalRules = saved.globalRules;
@@ -89,18 +91,60 @@ impl UserPreferencesManager {
         Ok(config)
     }
 
-    /// Opens the summary editor with the exact template used by this runtime.
+    /// Add guidance before the user's own rules and the exact output layout, only for this request.
+    fn applyCompressionMode(
+        mut draft: SummaryPromptConfig,
+        values: &Preferences,
+    ) -> SummaryPromptConfig {
+        let legacy = values.get(&stringPreferencesKey(DYNAMIC_COMPRESSION_KEY)).and_then(Value::as_bool);
+        let mode = values.get(&stringPreferencesKey("context_compression_mode")).and_then(Value::as_str);
+        let guidance = match mode {
+            Some("detailed") => "详细保留模式：仅剔除重复、已被替代的错误内容、无关闲聊和无信息量的日志。按原顺序保留所有仍有用的用户要求、更正、已完成和未完成工作、决策依据、文件路径、符号、关键代码片段、命令参数、报错及验证结果。尽量逐字保留技术细节，不能只留下结论，不设固定压缩比例。",
+            Some("minimal") => return draft,
+            Some("dynamic") => FunctionalPrompts::dynamicSummaryPreservationInstruction(false),
+            _ if legacy == Some(true) => FunctionalPrompts::dynamicSummaryPreservationInstruction(false),
+            _ => return draft,
+        };
+        // Do not force a fixed-length recap or overwrite edited section instructions.
+        let defaults = SummaryPromptConfig::current_defaults();
+        for section in &mut draft.sections {
+            if section.id == "progress" && defaults.sections.iter().any(|original|
+                original.id == section.id && original.instruction == section.instruction
+            ) {
+                section.instruction = if mode == Some("detailed") {
+                    "依次记录各阶段的操作、依据、实际结果与更正。合并重复尝试，保留有用的中间结论和可复用的原文。"
+                } else {
+                    "先区分未完成任务和已完成任务。保留当前任务的文件位置、相关原文、依赖和下一步；已完成且不再依赖的过程压缩为结论。"
+                }.into();
+            }
+        }
+        draft.globalRules = if draft.globalRules.is_empty() {
+            guidance.into()
+        } else {
+            format!("{guidance}\n\n{}", draft.globalRules)
+        };
+        draft
+    }
+
+    /// Read the mode and template from one current snapshot for every summary trigger.
+    pub(crate) async fn summaryPrompt(&self) -> Result<SummaryPromptConfig, PreferencesDataStoreError> {
+        let values = self.userStore.data().await?;
+        let draft = Self::summaryDraft(&values)?;
+        Ok(Self::applyCompressionMode(draft, &values))
+    }
+
+    /// Only expose user-editable fields so saving a draft never persists the selected mode's guidance.
     pub async fn getSummaryPromptSettings(&self) -> Result<SummaryPromptSettings, PreferencesDataStoreError> {
         Ok(SummaryPromptSettings {
             defaults: SummaryPromptConfig::current_defaults(),
-            current: self.summaryPrompt().await?,
+            current: Self::summaryDraft(&self.userStore.data().await?)?,
         })
     }
 
     /// Renders an unsaved draft with the same composer as the final summary turn.
-    pub fn previewSummaryPrompt(&self, config: SummaryPromptConfig) -> Result<String, PreferencesDataStoreError> {
+    pub async fn previewSummaryPrompt(&self, config: SummaryPromptConfig) -> Result<String, PreferencesDataStoreError> {
         validateSummary(&config)?;
-        Ok(config.instruction(false))
+        Ok(Self::applyCompressionMode(config, &self.userStore.data().await?).instruction(false))
     }
 
     /// Commits all edits together or removes the preference on reset.

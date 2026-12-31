@@ -19,7 +19,7 @@ import 'StreamMarkdownRendererState.dart';
 const double tableMinColumnWidth = 80;
 const double tableMaxColumnWidth = 320;
 const double tableCellHorizontalPadding = 8;
-const double tableCellVerticalPadding = 8;
+const double tableCellVerticalPadding = 10;
 const double tableOuterVerticalPadding = 8;
 const double tableCornerRadius = 4;
 const double tableBorderWidth = 1;
@@ -107,23 +107,11 @@ class _EnhancedTableBlockState extends State<EnhancedTableBlock> {
           context,
         ).themePreferenceSnapshot.surfaceStyleFor(ThemeSurfaceRegion.card) !=
         ThemeSurfaceStyle.normal;
-    final outline = theme.colorScheme.outline.withValues(
-      alpha: transparentSurface ? 0.32 : 0.5,
+    final grid = theme.colorScheme.onSurface.withValues(
+      alpha: transparentSurface || isDark ? 0.18 : 0.12,
     );
-    final grid = theme.colorScheme.outline.withValues(
-      alpha: transparentSurface ? 0.22 : 0.35,
-    );
-    final headerColor = isDark
-        ? theme.colorScheme.onSurface.withValues(
-            alpha: transparentSurface ? 0.06 : 0.08,
-          )
-        : theme.colorScheme.surfaceContainerHighest.withValues(
-            alpha: transparentSurface ? 0.12 : 0.3,
-          );
-    final bodyColor = transparentSurface || isDark
-        ? Colors.transparent
-        : theme.colorScheme.surface;
-    final bodyTextStyle = theme.textTheme.bodySmall
+    const bodyColor = Colors.transparent;
+    final bodyTextStyle = theme.textTheme.bodyMedium
         ?.copyWith(color: widget.textColor)
         .merge(
           MarkdownTypography.of(
@@ -139,7 +127,6 @@ class _EnhancedTableBlockState extends State<EnhancedTableBlock> {
       (value, row) => row.length > value ? row.length : value,
     );
     const copyButtonSize = 24.0;
-    const copyButtonInset = 4.0;
 
     /// Shares immutable cell configurations while each element owns its gestures.
     Widget cell(int row, int column) {
@@ -191,14 +178,12 @@ class _EnhancedTableBlockState extends State<EnhancedTableBlock> {
       defaultColumnWidth: const _MarkdownTableColumnWidth(),
       border: TableBorder(
         horizontalInside: BorderSide(color: grid, width: tableGridWidth),
-        verticalInside: BorderSide(color: grid, width: tableGridWidth),
+        bottom: BorderSide(color: grid, width: tableGridWidth),
       ),
       children: <TableRow>[
         for (var rowIndex = 0; rowIndex < rows.length; rowIndex++)
           TableRow(
-            decoration: BoxDecoration(
-              color: rowIndex == 0 ? headerColor : bodyColor,
-            ),
+            decoration: BoxDecoration(color: bodyColor),
             children: <Widget>[
               for (var columnIndex = 0; columnIndex < maxColumns; columnIndex++)
                 ConstrainedBox(
@@ -206,14 +191,9 @@ class _EnhancedTableBlockState extends State<EnhancedTableBlock> {
                     minWidth: tableMinColumnWidth,
                   ),
                   child: Padding(
-                    padding: EdgeInsets.fromLTRB(
-                      tableCellHorizontalPadding,
-                      tableCellVerticalPadding,
-                      // Clear the pinned button when the last header is visible.
-                      rowIndex == 0 && columnIndex == maxColumns - 1
-                          ? copyButtonSize + copyButtonInset * 2
-                          : tableCellHorizontalPadding,
-                      tableCellVerticalPadding,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: tableCellHorizontalPadding,
+                      vertical: tableCellVerticalPadding,
                     ),
                     child: cell(rowIndex, columnIndex),
                   ),
@@ -225,14 +205,14 @@ class _EnhancedTableBlockState extends State<EnhancedTableBlock> {
     final colors = theme.colorScheme;
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: tableOuterVerticalPadding),
-      child: Stack(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
         children: [
           ClipRRect(
             borderRadius: BorderRadius.circular(tableCornerRadius),
             child: DecoratedBox(
               position: DecorationPosition.foreground,
               decoration: BoxDecoration(
-                border: Border.all(color: outline, width: tableBorderWidth),
                 borderRadius: BorderRadius.circular(tableCornerRadius),
               ),
               child: Padding(
@@ -293,9 +273,8 @@ class _EnhancedTableBlockState extends State<EnhancedTableBlock> {
               ),
             ),
           ),
-          Positioned(
-            top: copyButtonInset,
-            right: copyButtonInset,
+          Align(
+            alignment: AlignmentDirectional.centerEnd,
             child: SelectionContainer.disabled(
               child: MessagePressShieldRegion(
                 child: IconButton(
@@ -428,19 +407,53 @@ class _MarkdownTableColumnWidth extends IntrinsicColumnWidth {
     if (!trimmed.contains('|')) {
       continue;
     }
-    final start = trimmed.startsWith('|') ? 1 : 0;
-    final end = trimmed.endsWith('|') ? trimmed.length - 1 : trimmed.length;
-    final withoutEdges = trimmed.substring(start, end < start ? start : end);
-    final cells = withoutEdges.split('|').map((cell) => cell.trim()).toList();
-    if (_isSeparatorRow(cells)) {
-      if (alignments.isEmpty) {
-        alignments = cells.map(_parseCellAlignment).toList(growable: false);
-      }
+    final cells = _tableCells(trimmed);
+    if (rows.length == 1 && alignments.isEmpty && _isSeparatorRow(cells)) {
+      alignments = cells.map(_parseCellAlignment).toList(growable: false);
       continue;
     }
     rows.add(cells);
   }
   return (rows: rows, alignments: alignments);
+}
+
+/// Preserve pipes inside matched code spans and unescape table separators.
+/// Record candidate separators so an unfinished code span cannot swallow cells.
+List<String> _tableCells(String line) {
+  final cells = <String>[];
+  final separators = <int>[];
+  var ticks = 0;
+  var beforeCode = 0;
+  for (var i = line.startsWith('|') ? 1 : 0; i < line.length; i++) {
+    final char = line[i];
+    if (char == '\\' &&
+        i + 1 < line.length &&
+        (ticks == 0 || line[i + 1] == '|')) {
+      i++;
+    } else if (char == '`') {
+      final start = i;
+      while (i + 1 < line.length && line[i + 1] == '`') {
+        i++;
+      }
+      final count = i - start + 1;
+      if (ticks == 0) {
+        ticks = count;
+        beforeCode = separators.length;
+      } else if (ticks == count) {
+        separators.length = beforeCode;
+        ticks = 0;
+      }
+    } else if (char == '|') {
+      separators.add(i);
+    }
+  }
+  var start = line.startsWith('|') ? 1 : 0;
+  if (separators.lastOrNull != line.length - 1) separators.add(line.length);
+  for (final end in separators) {
+    cells.add(line.substring(start, end).trim().replaceAll(r'\|', '|'));
+    start = end + 1;
+  }
+  return cells;
 }
 
 bool _isSeparatorRow(List<String> cells) {

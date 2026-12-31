@@ -26,6 +26,7 @@ PLUGIN_SYNC_SCRIPT = REPO_ROOT / "plugins" / "tools" / "sync_plugin_packages.py"
 PLUGIN_MANIFEST_FILENAMES = ("manifest.hjson", "manifest.json")
 PLUGIN_SYNCABLE_SUFFIXES = (".js", ".toolpkg")
 _fvm_sdk_prepared = False
+_fvm_ohos_prepared = False
 _plugin_assets_prepared = False
 _flutter_plugin_assets_prepared = False
 
@@ -146,24 +147,29 @@ def host_arch() -> str:
     raise RuntimeError(f"Unsupported host architecture: {machine}")
 
 
-def prepare_fvm_flutter_sdk() -> None:
+def prepare_fvm_flutter_sdk(*, include_ohos: bool = False) -> None:
     """Installs and selects the Flutter SDK pinned by the app FVM configuration."""
-    global _fvm_sdk_prepared
-    if _fvm_sdk_prepared:
-        return
+    global _fvm_sdk_prepared, _fvm_ohos_prepared
     fvm = require_command("fvm")
-    run([fvm, "install", "--skip-pub-get"], cwd=FLUTTER_APP_DIR)
-    executable_name = "flutter.bat" if host_platform() == "windows" else "flutter"
-    executable = FLUTTER_APP_DIR / ".fvm" / "flutter_sdk" / "bin" / executable_name
-    if not executable.is_file():
-        raise RuntimeError(f"FVM SDK command not found: {executable}")
-    run([fvm, "flutter", "precache", "--web", "--ohos"], cwd=FLUTTER_APP_DIR)
-    _fvm_sdk_prepared = True
+    if not _fvm_sdk_prepared:
+        run([fvm, "install", "--skip-pub-get"], cwd=FLUTTER_APP_DIR)
+        executable_name = "flutter.bat" if host_platform() == "windows" else "flutter"
+        executable = FLUTTER_APP_DIR / ".fvm" / "flutter_sdk" / "bin" / executable_name
+        if not executable.is_file():
+            raise RuntimeError(f"FVM SDK command not found: {executable}")
+        precache = [fvm, "flutter", "precache", "--web"]
+        precache.append("--ohos" if include_ohos else "--no-ohos")
+        run(precache, cwd=FLUTTER_APP_DIR)
+        _fvm_sdk_prepared = True
+        _fvm_ohos_prepared = include_ohos
+    elif include_ohos and not _fvm_ohos_prepared:
+        run([fvm, "flutter", "precache", "--web", "--ohos"], cwd=FLUTTER_APP_DIR)
+        _fvm_ohos_prepared = True
 
 
-def fvm_sdk_command(name: str) -> str:
+def fvm_sdk_command(name: str, *, include_ohos: bool = False) -> str:
     """Returns one executable from the prepared project Flutter SDK."""
-    prepare_fvm_flutter_sdk()
+    prepare_fvm_flutter_sdk(include_ohos=include_ohos)
     executable_name = f"{name}.bat" if host_platform() == "windows" else name
     executable = FLUTTER_APP_DIR / ".fvm" / "flutter_sdk" / "bin" / executable_name
     if not executable.is_file():
@@ -171,9 +177,9 @@ def fvm_sdk_command(name: str) -> str:
     return str(executable)
 
 
-def flutter_command() -> str:
+def flutter_command(*, include_ohos: bool = False) -> str:
     """Returns Flutter from the SDK pinned by the app FVM configuration."""
-    return fvm_sdk_command("flutter")
+    return fvm_sdk_command("flutter", include_ohos=include_ohos)
 
 
 def dart_command() -> str:

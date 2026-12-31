@@ -1,5 +1,5 @@
 use crate::snapshot::Snapshot;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
@@ -263,23 +263,36 @@ pub struct ChatGuidanceMessage {
 
 /// Shares user guidance between the owning chat turn and its provider worker.
 ///
-/// The provider only peeks at pending entries. The outer chat turn is the sole
-/// consumer and commits each entry before starting the continuation that reads it.
+/// The provider reserves the batch before pausing. Only the outer chat turn
+/// commits it to history and starts the continuation.
 #[derive(Clone, Debug, Default)]
 pub struct ChatGuidanceInbox {
     state: Arc<Snapshot<ChatGuidanceInboxState>>,
+    waitingChanged: Arc<tokio::sync::Notify>,
 }
 
 #[derive(Clone, Debug)]
 struct ChatGuidanceInboxState {
-    pending: Vec<ChatGuidanceMessage>,
+    pending: VecDeque<ChatGuidance>,
+    reserved: usize,
+    // Includes drained entries until the writer takes ownership for the synchronous commit.
+    waiting: Vec<i64>,
     accepting: bool,
+}
+
+/// The application retains attachments and reply targets in its per-chat queue.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ChatGuidance {
+    Text(ChatGuidanceMessage),
+    Waiting(i64),
 }
 
 impl Default for ChatGuidanceInboxState {
     fn default() -> Self {
         Self {
-            pending: Vec::new(),
+            pending: VecDeque::new(),
+            reserved: 0,
+            waiting: Vec::new(),
             accepting: true,
         }
     }
@@ -297,11 +310,74 @@ impl ChatGuidanceInbox {
             if !state.accepting {
                 return Err("The current chat turn is no longer accepting guidance".to_string());
             }
-            state.pending.push(ChatGuidanceMessage {
-                text: text.to_owned(),
-                attachments: attachments.to_vec(),
-            });
+            state.pending.push_back(ChatGuidance::Text(ChatGuidanceMessage { text: text.into(), attachments: attachments.to_vec() }));
             Ok(())
+        })
+    }
+
+    pub fn enqueueWaiting(&self, id: i64) -> bool {
+        let accepted = self.state.update(|state| {
+            if !state.accepting || state.waiting.contains(&id) { return false; }
+            state.waiting.push(id);
+            state.pending.push_back(ChatGuidance::Waiting(id));
+            true
+        });
+        if accepted { self.waitingChanged.notify_one(); }
+        accepted
+    }
+
+    /// Race only model I/O. Never drop a tool future or a partially received tool call.
+    async fn modelRequest<T>(
+        inbox: Option<&Self>, toolCall: &AtomicBool, request: impl std::future::Future<Output = T>,
+    ) -> Option<T> {
+        let Some(inbox) = inbox else { return Some(request.await); };
+        let waiting = async {
+            loop {
+                let notified = inbox.waitingChanged.notified();
+                if !toolCall.load(Ordering::Acquire) && inbox.state.update(|state| {
+                    if !state.pending.iter().any(|item| matches!(item, ChatGuidance::Waiting(_))) {
+                        return false;
+                    }
+                    state.reserved = state.pending.len();
+                    true
+                }) { return; }
+                notified.await;
+            }
+        };
+        tokio::select! {
+            biased;
+            _ = waiting => None,
+            output = request => Some(output),
+        }
+    }
+
+    /// A withdrawal racing the final tool result either wins or leaves delivery intact.
+    pub fn withdrawWaiting(&self, id: i64) -> bool {
+        self.state.update(|state| {
+            let Some(index) = state.pending.iter().position(|entry| *entry == ChatGuidance::Waiting(id)) else {
+                return false;
+            };
+            if index < state.reserved { return false; }
+            state.pending.remove(index);
+            state.waiting.retain(|item| *item != id);
+            true
+        })
+    }
+
+    /// Cancellation and the synchronous history writer must never both own the same item.
+    pub fn claimWaitingCommit(&self, id: i64) -> bool {
+        self.state.update(|state| {
+            let Some(index) = state.waiting.iter().position(|item| *item == id) else { return false; };
+            state.waiting.remove(index);
+            true
+        })
+    }
+
+    /// Never stop a tool continuation on the strength of a revocable peek.
+    fn reserveAtToolBoundary(&self) -> bool {
+        self.state.update(|state| {
+            state.reserved = state.pending.len();
+            state.reserved != 0
         })
     }
 
@@ -315,26 +391,29 @@ impl ChatGuidanceInbox {
     /// An empty return therefore means no continuation is needed and later
     /// enqueue calls are rejected. A nonempty return leaves the inbox open so
     /// guidance can also be accepted between physical response segments.
-    pub fn drainOrClose(&self) -> Vec<ChatGuidanceMessage> {
+    pub fn drainOrClose(&self) -> Vec<ChatGuidance> {
         self.state.update(|state| {
             if state.pending.is_empty() {
                 state.accepting = false;
             }
-            std::mem::take(&mut state.pending)
+            state.reserved = 0;
+            state.pending.drain(..).collect()
         })
     }
 
     /// Drains entries that arrived while a guidance batch was being committed.
-    pub fn drainPending(&self) -> Vec<ChatGuidanceMessage> {
-        self.state.update(|state| std::mem::take(&mut state.pending))
+    pub fn drainPending(&self) -> Vec<ChatGuidance> {
+        self.state.update(|state| state.pending.drain(..).collect())
     }
 
-    /// Rejects later entries and discards guidance not yet committed by the turn.
-    pub fn closeAndClear(&self) {
+    /// Return outstanding user submissions so cancellation cannot silently discard them.
+    pub fn closeAndClear(&self) -> Vec<i64> {
         self.state.update(|state| {
             state.accepting = false;
             state.pending.clear();
-        });
+            state.reserved = 0;
+            std::mem::take(&mut state.waiting)
+        })
     }
 
     /// Reports whether this inbox can still be inherited by a continuation.
@@ -546,6 +625,10 @@ pub struct ResponseRound {
 }
 
 impl ResponseRound {
+    fn hasToolCall(&self) -> bool {
+        self.state.parts().iter().any(|part| part.kind == MessagePartKind::ToolCall)
+    }
+
     /// Creates the single semantic accumulator for a provider round.
     pub fn new() -> Self {
         Self { state: AiResponseState::default(), roundIndex: 0 }
@@ -2067,6 +2150,7 @@ impl EnhancedAIService {
             operit_util::AppLogger::VERBOSE_LEVEL_3,
         );
         let (turnUsage, tokenRequest);
+        let toolCall = AtomicBool::new(false);
         let providerResult = {
             let mut service = operit_host_api::tracked_lock!("aiService", runtime.aiService);
             if !self.isExecutionContextActive(&execContext) {
@@ -2087,7 +2171,12 @@ impl EnhancedAIService {
                 String::new(),
                 mask_api_key_fingerprint(&runtime.modelConfig.apiKey),
             );
-            service.send_message(request).await
+            ChatGuidanceInbox::modelRequest(options.guidanceInbox.as_ref(), &toolCall,
+                service.send_message(request)).await
+        };
+        let Some(providerResult) = providerResult else {
+            self.pauseModelRequest(&runtime, &turnUsage, &tokenRequest).await;
+            return Ok(());
         };
         let mut provider_stream = match providerResult {
             Ok(stream) => stream,
@@ -2115,7 +2204,7 @@ impl EnhancedAIService {
         let mut chunkCount = 0;
         let activeExecutionState = self.shared_state.clone();
         let mut collectionError = None;
-        provider_stream
+        let completed = ChatGuidanceInbox::modelRequest(options.guidanceInbox.as_ref(), &toolCall, provider_stream
             .collect(&mut |event| {
                 if !Self::isExecutionContextActiveInSharedState(&activeExecutionState, &execContext)
                     || collectionError.is_some()
@@ -2144,8 +2233,12 @@ impl EnhancedAIService {
                 chunkCount += 1;
                 totalChars += event.payload_bytes();
                 collectionError = Self::forwardResponseEvent(&mut execContext, &responseStream, event).err();
-            })
-            .await;
+                toolCall.store(execContext.roundManager.hasToolCall(), Ordering::Release);
+            })).await;
+        if completed.is_none() {
+            self.pauseModelRequest(&runtime, &turnUsage, &tokenRequest).await;
+            return Ok(());
+        }
         if let Some(error) = collectionError {
             return Err(AiServiceError::RequestFailed(error));
         }
@@ -2220,6 +2313,14 @@ impl EnhancedAIService {
             return Err(error);
         }
         self.finishSendRequest(&options, &runtime, execContext, responseStream).await
+    }
+
+    /// Close only this provider request. The outer turn persists its partial output,
+    /// commits the reserved submissions and continues using the same execution lease.
+    async fn pauseModelRequest(&self, runtime: &SendMessageRuntime, usage: &TurnTokenUsage, request: &RequestTokenUsage) {
+        request.markStatus(UsageRequestStatus::CANCELLED);
+        runtime.aiService.lock().await.cancel_streaming();
+        usage.finishRequest(request, self.provider_runtime_context.shared_support()).await;
     }
 
     async fn finishSendRequest(
@@ -2390,7 +2491,7 @@ impl EnhancedAIService {
             ),
             operit_util::AppLogger::VERBOSE_LEVEL_2,
         );
-        if context.guidanceInbox.as_ref().is_some_and(ChatGuidanceInbox::hasPending) {
+        if context.guidanceInbox.as_ref().is_some_and(ChatGuidanceInbox::reserveAtToolBoundary) {
             AppLogger::i(
                 TAG,
                 &format!(
@@ -2505,6 +2606,7 @@ impl EnhancedAIService {
             operit_util::AppLogger::VERBOSE_LEVEL_2,
         );
         let (turnUsage, tokenRequest);
+        let toolCall = AtomicBool::new(false);
         let responseResult = {
             let mut service = operit_host_api::tracked_lock!("aiService", runtime.aiService);
             if !self.isExecutionContextActive(context) {
@@ -2526,7 +2628,12 @@ impl EnhancedAIService {
                 String::new(),
                 mask_api_key_fingerprint(&runtime.modelConfig.apiKey),
             );
-            service.send_message(request).await
+            ChatGuidanceInbox::modelRequest(options.guidanceInbox.as_ref(), &toolCall,
+                service.send_message(request)).await
+        };
+        let Some(responseResult) = responseResult else {
+            self.pauseModelRequest(runtime, &turnUsage, &tokenRequest).await;
+            return Ok(false);
         };
         let mut response = match responseResult {
             Ok(response) => response,
@@ -2552,7 +2659,7 @@ impl EnhancedAIService {
         let mut chunkCount = 0usize;
         let mut totalChars = 0usize;
         let mut collectionError = None;
-        response
+        let completed = ChatGuidanceInbox::modelRequest(options.guidanceInbox.as_ref(), &toolCall, response
             .collect(&mut |event| {
                 if !Self::isExecutionContextActiveInSharedState(&activeExecutionState, context)
                     || collectionError.is_some()
@@ -2570,8 +2677,12 @@ impl EnhancedAIService {
                 chunkCount += 1;
                 totalChars += event.payload_bytes();
                 collectionError = Self::forwardResponseEvent(context, collector, event).err();
-            })
-            .await;
+                toolCall.store(context.roundManager.hasToolCall(), Ordering::Release);
+            })).await;
+        if completed.is_none() {
+            self.pauseModelRequest(runtime, &turnUsage, &tokenRequest).await;
+            return Ok(false);
+        }
         if let Some(error) = collectionError {
             return Err(AiServiceError::RequestFailed(error));
         }
@@ -4026,7 +4137,61 @@ mod cancellation_tests {
 
 #[cfg(test)]
 mod guidance_tests {
-    use super::{AttachmentInfo, ChatGuidanceInbox, ChatGuidanceMessage, EnhancedAISharedState, SendMessageOptions};
+    use super::{ChatGuidanceMessage, AttachmentInfo, ChatGuidance, ChatGuidanceInbox, EnhancedAISharedState, SendMessageOptions};
+    use std::sync::atomic::AtomicBool;
+
+    #[tokio::test]
+    async fn waiting_wakes_a_stalled_model_but_guidance_and_withdrawal_do_not() {
+        let inbox = ChatGuidanceInbox::default();
+        let tool = AtomicBool::new(false);
+        let mut request = Box::pin(ChatGuidanceInbox::modelRequest(
+            Some(&inbox), &tool, std::future::pending::<()>(),
+        ));
+        inbox.enqueue("next round", &[]).unwrap();
+        assert!(futures_util::poll!(&mut request).is_pending());
+        assert!(inbox.enqueueWaiting(1));
+        assert!(inbox.withdrawWaiting(1));
+        assert!(futures_util::poll!(&mut request).is_pending());
+        assert!(inbox.enqueueWaiting(2));
+        assert!(futures_util::poll!(&mut request).is_ready());
+        assert!(!inbox.withdrawWaiting(2));
+        assert_eq!(inbox.drainOrClose(), [ChatGuidance::Text(ChatGuidanceMessage { text: "next round".into(), attachments: vec![] }), ChatGuidance::Waiting(2)]);
+    }
+
+    #[tokio::test]
+    async fn waiting_protects_tool_call_until_results_are_ready() {
+        let inbox = ChatGuidanceInbox::default();
+        assert!(inbox.enqueueWaiting(1));
+        let tool = AtomicBool::new(true);
+        let completed = ChatGuidanceInbox::modelRequest(Some(&inbox), &tool, async { "finished" }).await;
+        assert_eq!(completed, Some("finished"));
+        assert!(inbox.reserveAtToolBoundary());
+        assert_eq!(inbox.drainOrClose(), [ChatGuidance::Waiting(1)]);
+        assert!(inbox.enqueueWaiting(2));
+        let next = ChatGuidanceInbox::modelRequest(Some(&inbox), &AtomicBool::new(false), async { "stale" }).await;
+        assert_eq!(next, None);
+    }
+
+    #[test]
+    fn guidance_withdrawal_and_tool_boundary_have_one_winner() {
+        let inbox = ChatGuidanceInbox::default();
+        assert!(inbox.enqueueWaiting(1));
+        assert!(inbox.withdrawWaiting(1));
+        assert!(!inbox.reserveAtToolBoundary());
+        assert!(inbox.enqueueWaiting(2));
+        inbox.enqueue("continue", &[]).unwrap();
+        assert!(inbox.enqueueWaiting(3));
+        assert!(inbox.reserveAtToolBoundary());
+        assert!(!inbox.withdrawWaiting(2));
+        assert!(inbox.enqueueWaiting(4));
+        assert!(inbox.withdrawWaiting(4));
+        assert_eq!(inbox.drainOrClose(), [ChatGuidance::Waiting(2), ChatGuidance::Text(ChatGuidanceMessage { text: "continue".into(), attachments: vec![] }), ChatGuidance::Waiting(3)]);
+        assert!(inbox.claimWaitingCommit(2));
+        assert!(!inbox.claimWaitingCommit(2));
+        assert_eq!(inbox.closeAndClear(), [3]);
+        assert!(!inbox.claimWaitingCommit(3));
+        assert!(!inbox.enqueueWaiting(5));
+    }
 
     #[test]
     fn inbox_clones_share_fifo_guidance_with_the_provider_worker() {
@@ -4037,10 +4202,10 @@ mod guidance_tests {
         worker.enqueue("second", std::slice::from_ref(&image)).unwrap();
 
         assert!(worker.hasPending());
-        assert_eq!(worker.drainOrClose(), vec![
-            ChatGuidanceMessage { text: "first".into(), attachments: vec![] },
-            ChatGuidanceMessage { text: "second".into(), attachments: vec![image] },
-        ]);
+        assert_eq!(
+            worker.drainOrClose(),
+            vec![ChatGuidance::Text(ChatGuidanceMessage { text: "first".into(), attachments: vec![] }), ChatGuidance::Text(ChatGuidanceMessage { text: "second".into(), attachments: vec![image] })]
+        );
         assert!(inbox.isAccepting());
         assert!(!inbox.hasPending());
     }
@@ -4053,9 +4218,9 @@ mod guidance_tests {
         paste.content = "hello".into();
         assert!(inbox.enqueue(" ", &[]).is_err());
         inbox.enqueue(" ", std::slice::from_ref(&paste)).unwrap();
-        assert_eq!(inbox.drainPending(), vec![ChatGuidanceMessage {
+        assert_eq!(inbox.drainPending(), vec![ChatGuidance::Text(ChatGuidanceMessage {
             text: String::new(), attachments: vec![paste],
-        }]);
+        })]);
         assert!(!inbox.hasPending());
     }
 

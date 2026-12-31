@@ -23,7 +23,8 @@ import 'package:operit2/ui/features/settings/appearance/ThemeGalleryComponents.d
 import 'package:operit2/ui/theme/OperitTheme.dart';
 import 'package:operit2/ui/common/components/OperitDialog.dart';
 import 'package:operit2/ui/common/markdown/StreamMarkdownRenderer.dart';
-import 'package:operit_ui/operit_ui.dart' show ResolvedThemeImage, buildOperitThemeData;
+import 'package:operit_ui/operit_ui.dart'
+    show ResolvedThemeImage, buildOperitThemeData;
 
 /// Opens creation after scrolling through the library's lazily built cards.
 Future<void> _openCreation(WidgetTester tester) async {
@@ -31,10 +32,12 @@ Future<void> _openCreation(WidgetTester tester) async {
   await tester.scrollUntilVisible(
     create,
     200,
-    scrollable: find.descendant(
-      of: find.byKey(const PageStorageKey('theme-library-scroll')),
-      matching: find.byType(Scrollable),
-    ).first,
+    scrollable: find
+        .descendant(
+          of: find.byKey(const PageStorageKey('theme-library-scroll')),
+          matching: find.byType(Scrollable),
+        )
+        .first,
   );
   await tester.pumpAndSettle();
   await tester.tap(create);
@@ -51,6 +54,32 @@ Future<void> _tapSetting(WidgetTester tester, Finder target) async {
 /// Verifies the real named-theme selector and generated proxy calls without a platform runtime.
 void main() {
   setUp(ClientLogger.initialize);
+
+  testWidgets(
+    'UI engine switch is visible directly in the appearance library',
+    (tester) async {
+      final bridge = _ThemeBridge();
+      await _mount(tester, bridge);
+
+      final card = find.byKey(const ValueKey('appearance-ui-engine-card'));
+      expect(card, findsOneWidget);
+      expect(
+        find.descendant(of: card, matching: find.text('Material')),
+        findsOneWidget,
+      );
+      final miuix = find.descendant(of: card, matching: find.text('Miuix OS4'));
+      expect(miuix, findsOneWidget);
+
+      await tester.tap(miuix);
+      await tester.pumpAndSettle();
+
+      final patch = bridge.calls
+          .where((call) => call.methodName == 'patchAppearance')
+          .last;
+      expect((patch.args as Map)['values'], containsPair('ui_engine', 'miuix'));
+    },
+  );
+
   testWidgets('custom colors open from a preset and default without saving', (
     tester,
   ) async {
@@ -87,9 +116,13 @@ void main() {
   testWidgets('inspecting an imported palette preserves all color roles', (
     tester,
   ) async {
-    final visual = jsonDecode(
-      await rootBundle.loadString('packages/operit_ui/assets/fixtures/theme-v1.json'),
-    ) as Map<String, dynamic>;
+    final visual =
+        jsonDecode(
+              await rootBundle.loadString(
+                'packages/operit_ui/assets/fixtures/theme-v1.json',
+              ),
+            )
+            as Map<String, dynamic>;
     final palette = jsonEncode(visual['palette']);
     final bridge = _ThemeBridge()..preferences['theme_palette_json'] = palette;
     await _pumpEditor(
@@ -133,31 +166,32 @@ void main() {
     expect(bridge.preferences, isEmpty);
   });
 
-  testWidgets('separate bubble fonts survive disabling until explicitly joined', (
-    tester,
-  ) async {
-    final bridge = _ThemeBridge();
-    await _pumpEditor(tester, bridge, size: const Size(1100, 1250));
-    await _tapSetting(
-      tester,
-      find.byKey(const ValueKey('appearance-editor-tab:typography')),
-    );
-    await _tapSetting(tester, find.text('Bubble Fonts').first);
-    final enabled = find.text('Enable bubble-specific font');
-    final separate = find.text('Set user and AI separately');
-    await _tapSetting(tester, enabled);
-    await _tapSetting(tester, separate);
-    expect(bridge.appearanceWrites, hasLength(1));
-    expect(find.text('Serif'), findsNWidgets(2));
-    await _tapSetting(tester, find.text('Serif').last);
-    await _tapSetting(tester, enabled);
-    await _tapSetting(tester, enabled);
-    expect(bridge.preferences['bubble_ai_system_font_name'], 'serif');
-    expect(find.text('Serif'), findsNWidgets(2));
-    await _tapSetting(tester, separate);
-    expect(find.text('Serif'), findsOneWidget);
-    expect(bridge.preferences['bubble_ai_system_font_name'], 'default');
-  });
+  testWidgets(
+    'separate bubble fonts survive disabling until explicitly joined',
+    (tester) async {
+      final bridge = _ThemeBridge();
+      await _pumpEditor(tester, bridge, size: const Size(1100, 1250));
+      await _tapSetting(
+        tester,
+        find.byKey(const ValueKey('appearance-editor-tab:typography')),
+      );
+      await _tapSetting(tester, find.text('Bubble Fonts').first);
+      final enabled = find.text('Enable bubble-specific font');
+      final separate = find.text('Set user and AI separately');
+      await _tapSetting(tester, enabled);
+      await _tapSetting(tester, separate);
+      expect(bridge.appearanceWrites, hasLength(1));
+      expect(find.text('Serif'), findsNWidgets(2));
+      await _tapSetting(tester, find.text('Serif').last);
+      await _tapSetting(tester, enabled);
+      await _tapSetting(tester, enabled);
+      expect(bridge.preferences['bubble_ai_system_font_name'], 'serif');
+      expect(find.text('Serif'), findsNWidgets(2));
+      await _tapSetting(tester, separate);
+      expect(find.text('Serif'), findsOneWidget);
+      expect(bridge.preferences['bubble_ai_system_font_name'], 'default');
+    },
+  );
 
   testWidgets('theme color picker syncs HSV, RGB and HEX inputs', (
     tester,
@@ -389,7 +423,8 @@ void main() {
         ),
         findsNothing,
       );
-      expect(find.descendant(
+      expect(
+        find.descendant(
           of: find.byKey(const ValueKey('theme-source-defaults')),
           matching: find.text('Default appearance'),
         ),
@@ -1055,10 +1090,12 @@ void main() {
       expect(previewFinder, findsOneWidget);
       final previewState = tester.state(previewFinder);
       final previewTopLeft = tester.getTopLeft(previewFinder);
-      final transcript = find.descendant(
-        of: previewFinder,
-        matching: find.byType(SingleChildScrollView),
-      ).first;
+      final transcript = find
+          .descendant(
+            of: previewFinder,
+            matching: find.byType(SingleChildScrollView),
+          )
+          .first;
       // Keep enough space for message content beside the real composer chrome.
       expect(tester.getSize(transcript).height, greaterThanOrEqualTo(140));
       await tester.drag(_settingsList('theme'), const Offset(0, -800));
@@ -1066,38 +1103,35 @@ void main() {
       expect(previewFinder, findsOneWidget);
       expect(tester.getTopLeft(previewFinder), previewTopLeft);
       expect(tester.state(previewFinder), same(previewState));
-      expect(
-        _listState(tester, 'theme').position.pixels,
-        greaterThan(0));
+      expect(_listState(tester, 'theme').position.pixels, greaterThan(0));
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox.shrink());
     },
   );
 
-  testWidgets(
-    'mobile preview collapses to a pinned bar and expands back',
-    (tester,
+  testWidgets('mobile preview collapses to a pinned bar and expands back', (
+    tester,
   ) async {
-      final bridge = _ThemeBridge();
-      await _pumpEditor(tester, bridge);
-      expect(find.byType(ChatAppearancePreview), findsOneWidget);
-      // The expand badge exists only on the collapsed pinned bar.
-      final expandBadge = find.text('Expand');
-      expect(expandBadge, findsNothing);
-      await tester.tap(find.byTooltip('Collapse'));
-      await tester.pumpAndSettle();
-      expect(find.byType(ChatAppearancePreview), findsNothing);
-      expect(expandBadge, findsOneWidget);
-      final barTopLeft = tester.getTopLeft(expandBadge);
-      await tester.drag(_settingsList('theme'), const Offset(0, -800));
-      await tester.pumpAndSettle();
-      expect(tester.getTopLeft(expandBadge), barTopLeft);
-      await tester.tap(expandBadge);
-      await tester.pumpAndSettle();
-      expect(find.byType(ChatAppearancePreview), findsOneWidget);
-      expect(tester.takeException(), isNull);
-      await tester.pumpWidget(const SizedBox.shrink());
-    });
+    final bridge = _ThemeBridge();
+    await _pumpEditor(tester, bridge);
+    expect(find.byType(ChatAppearancePreview), findsOneWidget);
+    // The expand badge exists only on the collapsed pinned bar.
+    final expandBadge = find.text('Expand');
+    expect(expandBadge, findsNothing);
+    await tester.tap(find.byTooltip('Collapse'));
+    await tester.pumpAndSettle();
+    expect(find.byType(ChatAppearancePreview), findsNothing);
+    expect(expandBadge, findsOneWidget);
+    final barTopLeft = tester.getTopLeft(expandBadge);
+    await tester.drag(_settingsList('theme'), const Offset(0, -800));
+    await tester.pumpAndSettle();
+    expect(tester.getTopLeft(expandBadge), barTopLeft);
+    await tester.tap(expandBadge);
+    await tester.pumpAndSettle();
+    expect(find.byType(ChatAppearancePreview), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
 
   testWidgets(
     'short mobile editor defaults to the collapsed bar without overflowing',
@@ -1115,34 +1149,31 @@ void main() {
     },
   );
 
-  testWidgets(
-    'settings scroll position survives the wide and narrow switch',
-    (tester,
+  testWidgets('settings scroll position survives the wide and narrow switch', (
+    tester,
   ) async {
-      final bridge = _ThemeBridge();
-      await _pumpEditor(tester, bridge, size: const Size(1000, 800));
-      final wideState = _listState(tester, 'theme');
-      final wideOffset = 400.0.clamp(
-        0.0,
-        wideState.position.maxScrollExtent);
-      wideState.position.jumpTo(wideOffset);
-      await tester.pumpAndSettle();
-      expect(wideState.position.pixels, wideOffset);
-      const narrowSize = Size(390, 844);
-      tester.view.physicalSize = narrowSize;
-      await tester.binding.setSurfaceSize(narrowSize);
-      await tester.pumpAndSettle();
-      final narrowState = _listState(tester, 'theme');
-      expect(narrowState, isNot(same(wideState)));
-      final narrowMax = narrowState.position.maxScrollExtent;
-      final expected = wideOffset < narrowMax ? wideOffset : narrowMax;
-      expect(
-        narrowState.position.pixels,
-        moreOrLessEquals(expected, epsilon: 1.0),
-      );
-      expect(tester.takeException(), isNull);
-      await tester.pumpWidget(const SizedBox.shrink());
-    });
+    final bridge = _ThemeBridge();
+    await _pumpEditor(tester, bridge, size: const Size(1000, 800));
+    final wideState = _listState(tester, 'theme');
+    final wideOffset = 400.0.clamp(0.0, wideState.position.maxScrollExtent);
+    wideState.position.jumpTo(wideOffset);
+    await tester.pumpAndSettle();
+    expect(wideState.position.pixels, wideOffset);
+    const narrowSize = Size(390, 844);
+    tester.view.physicalSize = narrowSize;
+    await tester.binding.setSurfaceSize(narrowSize);
+    await tester.pumpAndSettle();
+    final narrowState = _listState(tester, 'theme');
+    expect(narrowState, isNot(same(wideState)));
+    final narrowMax = narrowState.position.maxScrollExtent;
+    final expected = wideOffset < narrowMax ? wideOffset : narrowMax;
+    expect(
+      narrowState.position.pixels,
+      moreOrLessEquals(expected, epsilon: 1.0),
+    );
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
 
   testWidgets(
     'mobile editor stays pinned and overflow-free at large text scale',
@@ -1181,22 +1212,31 @@ void main() {
         snapshot: snapshot.toJson(),
       );
       await _pumpEditor(tester, bridge, initialSnapshot: snapshot);
-      await tester.tap(find.byKey(const ValueKey('appearance-editor-tab:background')));
+      await tester.tap(
+        find.byKey(const ValueKey('appearance-editor-tab:background')),
+      );
       await tester.pumpAndSettle();
       expect(_settingsList('background'), findsOneWidget);
       final wallpaper = find.byWidgetPredicate(
         (widget) => widget is ResolvedThemeImage && widget.reference == path,
       );
-      expect(find.descendant(
-        of: find.byType(ChatAppearancePreview),
-        matching: wallpaper,
-      ), findsOneWidget);
-      expect(find.descendant(
-        of: _settingsList('background'),
-        matching: wallpaper,
-      ), findsOneWidget);
-      expect(bridge.calls.where((call) => (call.args as Map?)?['path'] == path)
-          .map((call) => call.methodName), ['readImageThumbnail']);
+      expect(
+        find.descendant(
+          of: find.byType(ChatAppearancePreview),
+          matching: wallpaper,
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: _settingsList('background'), matching: wallpaper),
+        findsOneWidget,
+      );
+      expect(
+        bridge.calls
+            .where((call) => (call.args as Map?)?['path'] == path)
+            .map((call) => call.methodName),
+        ['readImageThumbnail'],
+      );
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox.shrink());
     },
@@ -1225,10 +1265,18 @@ void main() {
       for (var i = 0; i < 40; i++) {
         final path = 'theme-media/saved-$i.png';
         bridge.assets[path] = bridge.assets['theme-media/forest.png']!;
-        bridge.configs.add(core.CoreDataPreferencesThemeConfigManagerThemeConfig(
-          id: 'saved-$i', name: 'Saved $i', createdAt: 1, updatedAt: 1,
-          snapshot: {...bridge.configs.first.snapshot, 'backgroundImageUri': path},
-        ));
+        bridge.configs.add(
+          core.CoreDataPreferencesThemeConfigManagerThemeConfig(
+            id: 'saved-$i',
+            name: 'Saved $i',
+            createdAt: 1,
+            updatedAt: 1,
+            snapshot: {
+              ...bridge.configs.first.snapshot,
+              'backgroundImageUri': path,
+            },
+          ),
+        );
       }
       await _mount(tester, bridge, size: const Size(390, 844));
       await tester.runAsync(() async {
@@ -1252,13 +1300,30 @@ void main() {
       final edit = tester.getRect(find.byKey(const ValueKey('theme-edit:day')));
       expect(preview.overlaps(edit), isFalse);
       expect(find.byType(RawImage), findsWidgets);
-      final reads = bridge.calls.where((call) => call.methodName == 'readImageThumbnail');
+      final reads = bridge.calls.where(
+        (call) => call.methodName == 'readImageThumbnail',
+      );
       expect(reads.length, lessThan(10));
-      expect(reads.any((call) => (call.args as Map)['path'] == 'theme-media/saved-39.png'), isFalse);
-      await tester.scrollUntilVisible(find.byKey(ValueKey('theme-card:${bridge.configs.last.id}')), 500);
-      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 100)));
+      expect(
+        reads.any(
+          (call) => (call.args as Map)['path'] == 'theme-media/saved-39.png',
+        ),
+        isFalse,
+      );
+      await tester.scrollUntilVisible(
+        find.byKey(ValueKey('theme-card:${bridge.configs.last.id}')),
+        500,
+      );
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 100)),
+      );
       await tester.pumpAndSettle();
-      expect(reads.any((call) => (call.args as Map)['path'] == 'theme-media/saved-39.png'), isTrue);
+      expect(
+        reads.any(
+          (call) => (call.args as Map)['path'] == 'theme-media/saved-39.png',
+        ),
+        isTrue,
+      );
       expect(tester.takeException(), isNull);
     },
   );
@@ -1326,22 +1391,26 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('installed plugin theme packs render in shelf with import actions', (
-    tester) async {
-    final bridge = _ThemeBridge()..packages.add(_templatePackage());
-    await _mount(tester, bridge, size: const Size(920, 760));
-    await tester.pumpAndSettle();
+  testWidgets(
+    'installed plugin theme packs render in shelf with import actions',
+    (tester) async {
+      final bridge = _ThemeBridge()..packages.add(_templatePackage());
+      await _mount(tester, bridge, size: const Size(920, 760));
+      await tester.pumpAndSettle();
 
-    expect(
-      find.byKey(const ValueKey('theme-plugin-template:dev.example.plugin:night'),
+      expect(
+        find.byKey(
+          const ValueKey('theme-plugin-template:dev.example.plugin:night'),
         ),
-      findsOneWidget,
-    );
-    expect(find.byKey(const ValueKey('theme-import-toolpkg')), findsOneWidget,
+        findsOneWidget,
       );
-    expect(find.byKey(const ValueKey('theme-open-market')), findsOneWidget);
-    expect(tester.takeException(), isNull);
-  },
+      expect(
+        find.byKey(const ValueKey('theme-import-toolpkg')),
+        findsOneWidget,
+      );
+      expect(find.byKey(const ValueKey('theme-open-market')), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
   );
 
   if (const bool.fromEnvironment('THEME_DESIGN_CAPTURE')) {
@@ -1376,15 +1445,16 @@ void main() {
         );
         expect(tester.takeException(), isNull);
         await tester.runAsync(() async {
-          final image = await (boundary.currentContext!.findRenderObject()!
-                  as RenderRepaintBoundary)
-              .toImage(pixelRatio: 2);
+          final image =
+              await (boundary.currentContext!.findRenderObject()!
+                      as RenderRepaintBoundary)
+                  .toImage(pixelRatio: 2);
           final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
           final folder = Platform.environment['OPERIT_THEME_RENDER_DIR']!;
           await Directory(folder).create(recursive: true);
-          await File('$folder/monochrome-${mode.name}.png',
-          )
-              .writeAsBytes(bytes!.buffer.asUint8List());
+          await File(
+            '$folder/monochrome-${mode.name}.png',
+          ).writeAsBytes(bytes!.buffer.asUint8List());
           image.dispose();
         });
         await tester.pumpWidget(const SizedBox.shrink());
@@ -1663,14 +1733,15 @@ Future<void> _pumpEditor(
       clients: GeneratedCoreProxyClients(bridge),
     ),
     initialThemePreferenceSnapshot:
-        initialSnapshot ?? UserPreferencesManager.defaultThemePreferenceSnapshot,
+        initialSnapshot ??
+        UserPreferencesManager.defaultThemePreferenceSnapshot,
     initialThemeIsReady: false,
     unconfiguredChildEnabled: true,
     hostInteractionHostsEnabled: false,
     child: MediaQuery(
-      data: MediaQueryData.fromView(tester.view,
-      ).copyWith(
-        textScaler: TextScaler.linear(textScale)),
+      data: MediaQueryData.fromView(
+        tester.view,
+      ).copyWith(textScaler: TextScaler.linear(textScale)),
       child: Scaffold(
         body: AppearanceSettingsPanel(
           clients: GeneratedCoreProxyClients(bridge),
@@ -1682,16 +1753,17 @@ Future<void> _pumpEditor(
     captureKey == null ? app : RepaintBoundary(key: captureKey, child: app),
   );
   await tester.pumpAndSettle();
-  await tester.tap(find.byKey(const ValueKey('theme-edit:day')));
+  final edit = find.byKey(const ValueKey('theme-edit:day'));
+  await tester.ensureVisible(edit);
   await tester.pumpAndSettle();
-  expect(
-    find.byKey(const ValueKey('appearance-editor-tabs')),
-    findsOneWidget);
+  await tester.tap(edit);
+  await tester.pumpAndSettle();
+  expect(find.byKey(const ValueKey('appearance-editor-tabs')), findsOneWidget);
 }
 
 /// Locates one category's settings list by its persistent storage identity.
-Finder _settingsList(String storageId) => find.byKey(
-  PageStorageKey<String>('appearance-settings-list:$storageId'));
+Finder _settingsList(String storageId) =>
+    find.byKey(PageStorageKey<String>('appearance-settings-list:$storageId'));
 
 /// Reaches the scrollable state inside one category's settings list.
 ScrollableState _listState(WidgetTester tester, String storageId) {

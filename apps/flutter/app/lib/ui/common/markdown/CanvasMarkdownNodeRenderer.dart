@@ -60,8 +60,9 @@ _ParsedCodeBlock _parseCodeBlock(String text) {
   final source = text.replaceAll('\r\n', '\n');
   final newline = source.indexOf('\n');
   final first = newline < 0 ? source : source.substring(0, newline);
-  final opening = RegExp(r'^( {0,3})(`{3,})([^`]*)$').firstMatch(first);
-  if (opening == null) {
+  final opening = RegExp(r'^( {0,3})(`{3,}|~{3,})(.*)$').firstMatch(first);
+  if (opening == null ||
+      (opening[2]!.startsWith('`') && opening[3]!.contains('`'))) {
     return _ParsedCodeBlock(code: source, language: '');
   }
   final indent = opening.group(1)!.length;
@@ -72,9 +73,11 @@ _ParsedCodeBlock _parseCodeBlock(String text) {
   if (lastEnd > start) {
     final separator = source.lastIndexOf('\n', lastEnd - 1);
     final closing = RegExp(
-      r'^ {0,3}(`{3,})[ \t\r]*$',
+      r'^ {0,3}(`{3,}|~{3,})[ \t\r]*$',
     ).firstMatch(source.substring(separator + 1, lastEnd));
-    if (closing != null && closing.group(1)!.length >= fenceLength) {
+    if (closing != null &&
+        closing[1]![0] == opening[2]![0] &&
+        closing.group(1)!.length >= fenceLength) {
       end = separator < start ? start : separator;
     }
   }
@@ -254,6 +257,10 @@ class _MarkdownTextState extends State<_MarkdownText>
     switch (widget.nodeType) {
       case MarkdownNodeType.codeBlock:
         final parsed = _parseCodeBlock(widget.text);
+        if (parsed.language.toLowerCase() == 'operit-card') {
+          final card = markdownDataCard(parsed.code);
+          if (card != null) return card;
+        }
         return EnhancedCodeBlock(code: parsed.code, language: parsed.language);
       case MarkdownNodeType.table:
         return EnhancedTableBlock(
@@ -355,6 +362,8 @@ class _MarkdownLine extends StatelessWidget {
   final bool isLastNode;
   final void Function(String url)? onLinkClick;
 
+  static final _task = RegExp(r'^\[([ xX])\](?:[ \t]+|$)');
+
   @override
   Widget build(BuildContext context) {
     final style = Theme.of(context).textTheme.bodyMedium
@@ -370,8 +379,30 @@ class _MarkdownLine extends StatelessWidget {
         break;
       }
     }
+    // Only the leading plain span may contain a task marker. Keep the
+    // remaining inline nodes intact, including links and nested emphasis.
+    final first = children.firstOrNull;
+    final marker =
+        listType == MarkdownNodeType.footnoteDefinition ||
+            (first != null && first.type != MarkdownNodeType.plainText)
+        ? null
+        : _task.firstMatch(first?.content ?? text);
+    final checked = marker == null ? null : marker[1] != ' ';
+    final body = marker == null || first == null
+        ? children
+        : [
+            if (marker.end < first.content.length)
+              MarkdownNodeStable(
+                type: first.type,
+                stableKey: first.stableKey,
+                content: first.content.substring(marker.end),
+                isStreaming: first.isStreaming,
+              ),
+            ...children.skip(1),
+          ];
     return Semantics(
       container: true,
+      checked: checked,
       child: Padding(
         padding: EdgeInsets.only(
           left: indent,
@@ -380,7 +411,7 @@ class _MarkdownLine extends StatelessWidget {
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            if (listType == MarkdownNodeType.unorderedList)
+            if (listType == MarkdownNodeType.unorderedList && checked == null)
               Padding(
                 padding: const EdgeInsets.only(top: 8, right: 8),
                 child: Container(
@@ -392,7 +423,7 @@ class _MarkdownLine extends StatelessWidget {
                   ),
                 ),
               )
-            else
+            else if (listType != MarkdownNodeType.unorderedList)
               Padding(
                 padding: const EdgeInsets.only(right: 4),
                 child: Text(
@@ -401,13 +432,28 @@ class _MarkdownLine extends StatelessWidget {
                   textHeightBehavior: _markdownTextHeightBehavior,
                 ),
               ),
+            if (checked != null)
+              Padding(
+                padding: const EdgeInsetsDirectional.only(top: 2, end: 6),
+                child: Icon(
+                  checked
+                      ? Icons.check_box_outlined
+                      : Icons.check_box_outline_blank,
+                  size: 18,
+                  color: checked
+                      ? Theme.of(context).colorScheme.primary
+                      : color,
+                ),
+              ),
             Expanded(
               child: _MarkdownRichText(
                 key: ValueKey<String>('$textKey-body'),
-                text: text,
+                text: marker != null && body.isEmpty
+                    ? (first?.content ?? text).substring(marker.end)
+                    : text,
                 color: color,
                 animation: reveal.animation,
-                children: children,
+                children: body,
                 onLinkClick: onLinkClick,
                 style: style,
                 semanticContainer: false,
@@ -475,9 +521,9 @@ class _MarkdownHeading extends StatelessWidget {
 
 TextStyle? _markdownHeaderStyle(ThemeData theme, int level) {
   return switch (level) {
-    1 => theme.textTheme.headlineMedium,
-    2 => theme.textTheme.headlineSmall,
-    3 => theme.textTheme.titleLarge,
+    1 => theme.textTheme.headlineSmall?.copyWith(fontSize: 24),
+    2 => theme.textTheme.titleLarge?.copyWith(fontSize: 21),
+    3 => theme.textTheme.titleMedium?.copyWith(fontSize: 18),
     4 => theme.textTheme.titleMedium,
     5 => theme.textTheme.titleSmall,
     _ => theme.textTheme.bodyMedium,
@@ -486,17 +532,17 @@ TextStyle? _markdownHeaderStyle(ThemeData theme, int level) {
 
 double _markdownHeaderTopPadding(int level) {
   return switch (level) {
-    1 => 12,
-    2 => 10,
-    3 => 8,
+    1 => 20,
+    2 => 16,
+    3 => 12,
     _ => 6,
   };
 }
 
 double _markdownHeaderBottomPadding(int level) {
   return switch (level) {
-    1 || 2 => 4,
-    _ => 2,
+    1 || 2 => 8,
+    _ => 5,
   };
 }
 

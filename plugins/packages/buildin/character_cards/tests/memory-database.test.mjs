@@ -65,6 +65,19 @@ test("database vectors belong to source records; queries generate one vector and
   assert.equal(env.disk.calls.some(call => call.method === "storage.query" && /WITH |json_each|row_number/iu.test(call.args[0])), false);
 });
 
+test("semantic recall filters rules before the result limit and refreshes after unpinning", async t => {
+  const env = await environment(t); await env.enable();
+  const rule = await env.repository.run(session => session.createMemory(ownerKey, { ...values("Rule", "north trip"), alwaysInject: true }));
+  await env.repository.run(session => session.createMemory(ownerKey, values("Ordinary", "travel north")));
+  const search = alwaysInject => env.repository.run(session => session.searchMemoryPage(options("travel", { alwaysInject })));
+  assert.equal((await search(false)).items[0].title, "Ordinary");
+  assert.equal((await search(true)).items[0].title, "Rule");
+  await env.repository.run(session => session.updateMemory(ownerKey, rule.id, { ...values("Rule", "north trip"), alwaysInject: false }));
+  assert.equal((await search(true)).items.length, 0);
+  const page = await env.repository.run(session => session.searchMemoryPage(options("travel", { alwaysInject: false, limit: 2 })));
+  assert.deepEqual(plain(page.items.map(item => item.title).sort()), ["Ordinary", "Rule"]);
+});
+
 /** Proves independent readers cannot create duplicate logical vectors. */
 test("independent concurrent queries perform no corpus writes", async t => {
   const env = await environment(t); await env.enable();

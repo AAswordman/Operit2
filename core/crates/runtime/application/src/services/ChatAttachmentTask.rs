@@ -8,18 +8,18 @@ pub(super) struct ChatAttachmentTask {
     selectedChatId: StateFlow<Option<String>>,
     originChatId: Option<String>,
     history: ChatHistoryDelegate,
-    toastEventFlow: MutableStateFlow<Option<String>>,
+    toastEventFlow: MutableStateFlow<Option<ChatToastEvent>>,
 }
 
 impl ChatAttachmentTask {
     /// Captures the originating composer and tool handles without cloning the chat core.
-    pub(super) fn new(core: &ChatServiceCore) -> Self {
+    pub(super) fn new(core: &mut ChatServiceCore) -> Self {
         let selectedChatId = core.chatHistoryDelegate.currentChatIdFlow();
         let originChatId = selectedChatId.value();
         Self {
             filesystem: core.filesystem.clone(),
             toolHandler: core.enhancedAiService.as_ref().map(|service| service.tool_handler.clone()),
-            attachments: core.attachments.clone(),
+            attachments: core.attachmentFlow(originChatId.clone()),
             selectedChatId,
             originChatId,
             history: core.chatHistoryDelegate.clone_for_core(),
@@ -36,7 +36,7 @@ impl ChatAttachmentTask {
 
     /// Emits an attachment result through the live composer toast flow.
     fn showToast(&self, message: String) {
-        self.toastEventFlow.set_value(Some(message));
+        self.toastEventFlow.set_value(Some(ChatToastEvent { chatId: self.originChatId.clone(), message }));
     }
 
     /// Resolves the captured chat before persistent attachment work starts.

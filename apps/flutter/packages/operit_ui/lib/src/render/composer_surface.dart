@@ -61,6 +61,7 @@ class ThemeComposerCard extends StatelessWidget {
     this.backgroundColor,
     this.roundedCorners = true,
     this.imageStyle,
+    this.surfaceKey,
   });
   final String inputStyle;
   final bool floating;
@@ -69,6 +70,7 @@ class ThemeComposerCard extends StatelessWidget {
   final Color? backgroundColor;
   final bool roundedCorners;
   final BubbleImageStyle? imageStyle;
+  final Key? surfaceKey;
 
   @override
   Widget build(BuildContext context) {
@@ -88,6 +90,7 @@ class ThemeComposerCard extends StatelessWidget {
 
           surfaceStyle: surfaceStyle,
           imageStyle: imageStyle,
+          surfaceKey: surfaceKey,
           width: double.infinity,
           margin: floating
               ? const EdgeInsets.fromLTRB(8, 4, 8, 6)
@@ -108,6 +111,7 @@ class ThemeComposerCard extends StatelessWidget {
 
           surfaceStyle: surfaceStyle,
           imageStyle: imageStyle,
+          surfaceKey: surfaceKey,
           width: double.infinity,
           margin: floating
               ? const EdgeInsets.fromLTRB(8, 0, 8, 6)

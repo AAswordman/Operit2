@@ -1,10 +1,15 @@
 // ignore_for_file: file_names
 
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
+import 'package:operit_ui/operit_ui.dart' show ThemePreferenceDefaults;
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 
 import '../../../../core/host/AppToastController.dart';
+import '../../../../core/logging/ClientLogger.dart';
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
 import 'ChatToolPermissionPanel.dart';
 import '../../../../data/preferences/UserPreferencesManager.dart';
@@ -19,6 +24,7 @@ import '../viewmodel/ChatViewModel.dart';
 import '../tts/TtsPlaybackController.dart';
 import '../voice_input/ChatVoiceInputSession.dart';
 import 'ChatArea.dart';
+import 'ChatRuntimeScope.dart';
 import 'ChatReplyStatus.dart';
 import 'NewChatIntro.dart';
 import 'part/ChatActivityRowStyle.dart';
@@ -34,11 +40,63 @@ import 'style/input/common/ChatAttachmentMenuPopup.dart';
 import 'style/input/common/ChatRouteStatusHint.dart';
 import 'style/input/common/PendingQueueMessageItem.dart';
 
+/// One conversation's paired observations and independent transcript viewport.
+class ChatTranscriptWindow {
+  ChatTranscriptWindow(this.chatId);
+
+  final String chatId;
+  final scroll = ScrollController();
+  final follow = ValueNotifier(true);
+  StreamSubscription<ChatWindowUpdate>? subscription;
+  List<ChatUiMessage> messages = const [];
+  List<ChatUiMessage> preview = const [];
+  core_proxy.ChatState? state;
+  String? avatarUri;
+  String? previewDirectory;
+  bool _controllersDisposed = false;
+
+  void _cancelSubscription() {
+    final current = subscription;
+    subscription = null;
+    unawaited(
+      current?.cancel().catchError((Object error) {
+        ClientLogger.e(
+          'Failed to close chat watches',
+          tag: 'AIChatScreen',
+          error: error,
+        );
+      }),
+    );
+  }
+
+  void dispose() {
+    _cancelSubscription();
+    _disposeControllers();
+  }
+
+  /// Release controllers once the previous transcript leaves the tree.
+  void retire() {
+    _cancelSubscription();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _disposeControllers());
+  }
+
+  void _disposeControllers() {
+    if (_controllersDisposed) return;
+    _controllersDisposed = true;
+    scroll.dispose();
+    follow.dispose();
+  }
+}
+
 class ChatScreenContent extends StatelessWidget {
   /// Creates the native chat layout with plugin-provided display context.
   const ChatScreenContent({
     super.key,
     required this.messagesListenable,
+    this.transcriptWindows = const [],
+    this.previewChatId,
+    this.liveReplySnapshots,
+    this.previewMessages = const [],
     required this.loading,
     this.onCancelSyncSend,
     required this.errorMessage,
@@ -87,9 +145,11 @@ class ChatScreenContent extends StatelessWidget {
     required this.onSendMessage,
     required this.onQueueMessage,
     this.onGuideMessage,
-    this.onInterruptAndSendMessage,
+    this.onWaitForToolMessage,
     required this.onCancelMessage,
     required this.pendingQueueMessages,
+    this.waitingMessages = const [],
+    this.onWithdrawWaitingMessage,
     required this.isPendingQueueExpanded,
     required this.toolPermissionRequests,
     required this.onToolPermissionDecision,
@@ -97,7 +157,6 @@ class ChatScreenContent extends StatelessWidget {
     required this.onDeletePendingQueueMessage,
     required this.onEditPendingQueueMessage,
     required this.onSendPendingQueueMessage,
-    this.onGuidePendingQueueMessage,
     required this.attachments,
     required this.onAttachImage,
     required this.onTakePhoto,
@@ -117,6 +176,7 @@ class ChatScreenContent extends StatelessWidget {
     required this.onDismissToast,
     required this.isMultiSelectMode,
     required this.isPreparingChatSwitch,
+    required this.showChatSwitchLoading,
     required this.voiceInput,
     this.selectedMessageTimestamps = const <int>{},
     this.showInput = true,
@@ -125,6 +185,10 @@ class ChatScreenContent extends StatelessWidget {
   /// Keeps the shared transcript available when another workflow owns submission.
   final bool showInput;
   final ValueListenable<List<ChatUiMessage>> messagesListenable;
+  final List<ChatTranscriptWindow> transcriptWindows;
+  final String? previewChatId;
+  final LiveReplySnapshots? liveReplySnapshots;
+  final List<ChatUiMessage> previewMessages;
 
   /// Reads the latest transcript for actions without rebuilding the composer.
   List<ChatUiMessage> get messages => messagesListenable.value;
@@ -177,9 +241,11 @@ class ChatScreenContent extends StatelessWidget {
   final VoidCallback onSendMessage;
   final VoidCallback onQueueMessage;
   final VoidCallback? onGuideMessage;
-  final VoidCallback? onInterruptAndSendMessage;
+  final VoidCallback? onWaitForToolMessage;
   final VoidCallback onCancelMessage;
   final List<PendingQueueMessageItem> pendingQueueMessages;
+  final List<PendingQueueMessageItem> waitingMessages;
+  final ValueChanged<int>? onWithdrawWaitingMessage;
   final bool isPendingQueueExpanded;
   final List<core_proxy.RuntimeHostInteractionToolPermissionRequest>
   toolPermissionRequests;
@@ -193,7 +259,6 @@ class ChatScreenContent extends StatelessWidget {
   final ValueChanged<int> onDeletePendingQueueMessage;
   final ValueChanged<int> onEditPendingQueueMessage;
   final ValueChanged<int> onSendPendingQueueMessage;
-  final ValueChanged<int>? onGuidePendingQueueMessage;
   final List<AttachmentInfo> attachments;
   final VoidCallback onAttachImage;
   final VoidCallback? onTakePhoto;
@@ -213,6 +278,7 @@ class ChatScreenContent extends StatelessWidget {
   final VoidCallback onDismissToast;
   final bool isMultiSelectMode;
   final bool isPreparingChatSwitch;
+  final bool showChatSwitchLoading;
   final ChatVoiceInputSession voiceInput;
   final Set<int> selectedMessageTimestamps;
 
@@ -222,6 +288,15 @@ class ChatScreenContent extends StatelessWidget {
       context,
     ).themePreferenceSnapshot;
     final inputStyle = themePreferenceSnapshot.inputStyle;
+    // A cached transcript may be shown before Core confirms the composer target.
+    final preview =
+        isPreparingChatSwitch &&
+        previewChatId != null &&
+        previewMessages.isNotEmpty;
+    final visibleId = preview ? previewChatId : currentChatId;
+    final visibleWindow = transcriptWindows
+        .where((window) => window.chatId == visibleId)
+        .firstOrNull;
     return CallbackShortcuts(
       bindings: {
         if (messageNavigation != null) ...{
@@ -254,9 +329,21 @@ class ChatScreenContent extends StatelessWidget {
                       children: <Widget>[
                         IgnorePointer(
                           ignoring: isPreparingChatSwitch,
-                          child: Opacity(
-                            opacity: isPreparingChatSwitch ? 0 : 1,
-                            child: _buildChatAreaWithStatus(),
+                          child: _StableChatTranscriptInsets(
+                            child: visibleId == null
+                                ? _buildChatAreaWithStatus()
+                                : KeyedSubtree(
+                                    key: ValueKey(visibleId),
+                                    child: ChatRuntimeScope(
+                                      chatCore: viewModel.chatCore,
+                                      chatId: visibleId,
+                                      snapshots: liveReplySnapshots,
+                                      child: _buildChatAreaWithStatus(
+                                        visibleWindow,
+                                        preview,
+                                      ),
+                                    ),
+                                  ),
                           ),
                         ),
                         Positioned.fill(
@@ -264,108 +351,140 @@ class ChatScreenContent extends StatelessWidget {
                             child: NewChatIntroOverlay(
                               currentChatId: currentChatId,
                               isChatEmpty:
+                                  !preview &&
                                   !loading &&
                                   messages.isEmpty &&
+                                  waitingMessages.isEmpty &&
                                   errorMessage == null,
                               isSwitching: loading || isPreparingChatSwitch,
                             ),
                           ),
                         ),
-                        if (isPreparingChatSwitch)
-                          const M3LoadingPane(size: 42),
+                        if (showChatSwitchLoading &&
+                            !preview &&
+                            messages.isEmpty)
+                          const Positioned.fill(
+                            child: IgnorePointer(
+                              child: M3LoadingPane(
+                                key: ValueKey<String>('chat-switch-loading'),
+                                size: 42,
+                              ),
+                            ),
+                          ),
                       ],
                     ),
                   ),
                 ),
-                if (!isPreparingChatSwitch && toolPermissionRequests.isNotEmpty)
-                  Align(
-                    alignment: Alignment.bottomCenter,
-                    child: ConstrainedBox(
-                      constraints: BoxConstraints(
-                        maxWidth:
-                            themePreferenceSnapshot.bubbleWideLayoutEnabled
-                            ? chatWideContentMaxWidth
-                            : chatContentMaxWidth,
-                      ),
-                      child: Padding(
-                        padding: EdgeInsets.symmetric(
-                          horizontal: themePreferenceSnapshot.chatInputFloating
-                              ? 8
-                              : 0,
-                        ),
-                        child: ChatToolPermissionPanel(
-                          request: toolPermissionRequests.first,
-                          onRespond: onToolPermissionDecision,
-                        ),
-                      ),
-                    ),
-                  ),
-                if (onCancelSyncSend != null && showInput && !isMultiSelectMode)
-                  Semantics(
-                    liveRegion: true,
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Flexible(
-                          child: Text(
-                            context.l10n.chatSendAfterSync,
-                            style: ChatActivityRowStyle.textStyle(context).copyWith(
-                              color: Theme.of(context).colorScheme.onSurfaceVariant,
+                _ChatKeyboardLift(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      if (!isPreparingChatSwitch &&
+                          toolPermissionRequests.isNotEmpty)
+                        Align(
+                          alignment: Alignment.bottomCenter,
+                          child: ConstrainedBox(
+                            constraints: BoxConstraints(
+                              maxWidth:
+                                  themePreferenceSnapshot
+                                      .bubbleWideLayoutEnabled
+                                  ? chatWideContentMaxWidth
+                                  : chatContentMaxWidth,
                             ),
-                          ),
-                        ),
-                        TextButton(
-                          onPressed: onCancelSyncSend,
-                          style: TextButton.styleFrom(
-                            textStyle: ChatActivityRowStyle.textStyle(context),
-                            visualDensity: VisualDensity.compact,
-                          ),
-                          child: Text(context.l10n.cancel),
-                        ),
-                      ],
-                    ),
-                  ),
-                // Keep the input subtree mounted during chat switches: tearing
-                // it down deactivates tooltip states whose global pointer
-                // routes then crash on ancestor lookups ("deactivated
-                // widget's ancestor"), matching the chat area treatment.
-                if (showInput || isMultiSelectMode)
-                  IgnorePointer(
-                    ignoring: isPreparingChatSwitch,
-                    child: Opacity(
-                      opacity: isPreparingChatSwitch ? 0 : 1,
-                      child: isMultiSelectMode
-                          ? ValueListenableBuilder<List<ChatUiMessage>>(
-                              valueListenable: messagesListenable,
-                              builder: (context, _, _) => ChatMultiSelectBar(
-                                selectedCount: selectedMessageTimestamps.length,
-                                allSelected:
-                                    _selectableMessageTimestamps.isNotEmpty &&
-                                    _selectableMessageTimestamps.length ==
-                                        selectedMessageTimestamps.length,
-                                onClose: onExitMultiSelectMode,
-                                onToggleSelectAll:
-                                    _selectableMessageTimestamps.isNotEmpty &&
-                                        _selectableMessageTimestamps.length ==
-                                            selectedMessageTimestamps.length
-                                    ? onClearMessageSelection
-                                    : onSelectAllMessages,
-                                onCopy: selectedMessageTimestamps.isEmpty
-                                    ? null
-                                    : () => _copySelectedMessages(context),
-                                onShareImage: selectedMessageTimestamps.isEmpty
-                                    ? null
-                                    : () => _generateShareImage(context),
-                                onDelete: selectedMessageTimestamps.isEmpty
-                                    ? null
-                                    : () => _confirmDeleteSelected(context),
+                            child: Padding(
+                              padding: EdgeInsets.symmetric(
+                                horizontal:
+                                    themePreferenceSnapshot.chatInputFloating
+                                    ? 8
+                                    : 0,
                               ),
-                            )
-                          : DrawerGestureExclusion(
-                              child: _buildChatInputSection(context, inputStyle),
+                              child: ChatToolPermissionPanel(
+                                request: toolPermissionRequests.first,
+                                onRespond: onToolPermissionDecision,
+                              ),
                             ),
-                    ),
+                          ),
+                        ),
+                      if (onCancelSyncSend != null && showInput && !isMultiSelectMode)
+                        Semantics(
+                          liveRegion: true,
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              Flexible(
+                                child: Text(
+                                  context.l10n.chatSendAfterSync,
+                                  style: ChatActivityRowStyle.textStyle(context).copyWith(
+                                    color: Theme.of(context).colorScheme.onSurfaceVariant,
+                                  ),
+                                ),
+                              ),
+                              TextButton(
+                                onPressed: onCancelSyncSend,
+                                style: TextButton.styleFrom(
+                                  textStyle: ChatActivityRowStyle.textStyle(context),
+                                  visualDensity: VisualDensity.compact,
+                                ),
+                                child: Text(context.l10n.cancel),
+                              ),
+                            ],
+                          ),
+                        ),
+                      // Keep the input subtree mounted during chat switches:
+                      // tearing it down deactivates tooltip pointer routes.
+                      if (showInput || isMultiSelectMode)
+                        IgnorePointer(
+                          ignoring: isPreparingChatSwitch,
+                          child: isMultiSelectMode
+                              ? ValueListenableBuilder<List<ChatUiMessage>>(
+                                  valueListenable: messagesListenable,
+                                  builder: (context, _, _) =>
+                                      ChatMultiSelectBar(
+                                        selectedCount:
+                                            selectedMessageTimestamps.length,
+                                        allSelected:
+                                            _selectableMessageTimestamps
+                                                .isNotEmpty &&
+                                            _selectableMessageTimestamps
+                                                    .length ==
+                                                selectedMessageTimestamps
+                                                    .length,
+                                        onClose: onExitMultiSelectMode,
+                                        onToggleSelectAll:
+                                            _selectableMessageTimestamps
+                                                    .isNotEmpty &&
+                                                _selectableMessageTimestamps
+                                                        .length ==
+                                                    selectedMessageTimestamps
+                                                        .length
+                                            ? onClearMessageSelection
+                                            : onSelectAllMessages,
+                                        onCopy:
+                                            selectedMessageTimestamps.isEmpty
+                                            ? null
+                                            : () => _copySelectedMessages(
+                                                context,
+                                              ),
+                                        onShareImage:
+                                            selectedMessageTimestamps.isEmpty
+                                            ? null
+                                            : () =>
+                                                  _generateShareImage(context),
+                                        onDelete:
+                                            selectedMessageTimestamps.isEmpty
+                                            ? null
+                                            : () => _confirmDeleteSelected(
+                                                context,
+                                              ),
+                                      ),
+                                )
+                              : DrawerGestureExclusion(
+                                  child: _buildChatInputSection(context, inputStyle),
+                                ),
+                        ),
+                    ],
                   ),
+                ),
               ],
             ),
           ),
@@ -424,7 +543,7 @@ class ChatScreenContent extends StatelessWidget {
         onSendMessage: sendMessage,
         onQueueMessage: onQueueMessage,
         onGuideMessage: onGuideMessage,
-        onInterruptAndSendMessage: onInterruptAndSendMessage,
+        onWaitForToolMessage: onWaitForToolMessage,
         onCancelMessage: onCancelMessage,
         pendingQueueMessages: pendingQueueMessages,
         isPendingQueueExpanded: isPendingQueueExpanded,
@@ -432,7 +551,6 @@ class ChatScreenContent extends StatelessWidget {
         onDeletePendingQueueMessage: onDeletePendingQueueMessage,
         onEditPendingQueueMessage: onEditPendingQueueMessage,
         onSendPendingQueueMessage: onSendPendingQueueMessage,
-        onGuidePendingQueueMessage: onGuidePendingQueueMessage,
         attachments: attachments,
         onAttachImage: onAttachImage,
         onTakePhoto: onTakePhoto,
@@ -465,7 +583,7 @@ class ChatScreenContent extends StatelessWidget {
         onSendMessage: sendMessage,
         onQueueMessage: onQueueMessage,
         onGuideMessage: onGuideMessage,
-        onInterruptAndSendMessage: onInterruptAndSendMessage,
+        onWaitForToolMessage: onWaitForToolMessage,
         onCancelMessage: onCancelMessage,
         pendingQueueMessages: pendingQueueMessages,
         isPendingQueueExpanded: isPendingQueueExpanded,
@@ -473,7 +591,6 @@ class ChatScreenContent extends StatelessWidget {
         onDeletePendingQueueMessage: onDeletePendingQueueMessage,
         onEditPendingQueueMessage: onEditPendingQueueMessage,
         onSendPendingQueueMessage: onSendPendingQueueMessage,
-        onGuidePendingQueueMessage: onGuidePendingQueueMessage,
         attachments: attachments,
         onAttachImage: onAttachImage,
         onTakePhoto: onTakePhoto,
@@ -496,7 +613,7 @@ class ChatScreenContent extends StatelessWidget {
   }
 
   /// Only retry and failure transitions affect the transcript, not tool progress.
-  Widget _buildChatAreaWithStatus() {
+  Widget _buildChatAreaWithStatus([ChatTranscriptWindow? window, bool preview = false]) {
     return ValueListenableSelector<
       core_proxy.InputProcessingState,
       core_proxy.InputProcessingState?
@@ -506,20 +623,25 @@ class ChatScreenContent extends StatelessWidget {
         'Retrying' || 'Error' => state,
         _ => null,
       },
-      builder: _buildChatArea,
+      builder: (context, status) => _buildChatArea(context, status, window, preview),
     );
   }
 
   /// Builds the scrollable chat area with message-level actions.
   Widget _buildChatArea(
-    BuildContext context,
-    core_proxy.InputProcessingState? status,
-  ) {
-    final chatId = currentChatId;
+    BuildContext context, core_proxy.InputProcessingState? status, [
+    ChatTranscriptWindow? window,
+    bool preview = false,
+  ]) {
+    final active =
+        !preview && (window == null || window.chatId == currentChatId);
+    final chatId = active ? currentChatId : null;
+    final background = active ? null : window?.state;
     return ChatArea(
-      messages: messages,
-      isLoading: loading,
-      errorMessage: errorMessage,
+      active: active,
+      messages: preview ? previewMessages : messages,
+      isLoading: active && loading,
+      errorMessage: active ? errorMessage : null,
       replyStatus:
           status == null ||
               chatId == null ||
@@ -538,21 +660,26 @@ class ChatScreenContent extends StatelessWidget {
                     )
                   : null,
             ),
-      scrollController: scrollController,
-      currentChatId: currentChatId,
-      fileDirectory: fileDirectory,
-      identityAvatarUri: chatIdentity?.avatarUri,
-      onIdentityTap: onIdentityTap,
+      scrollController: window?.scroll ?? scrollController,
+      currentChatId: preview ? previewChatId : currentChatId,
+      fileDirectory: active
+          ? fileDirectory
+          : background?.currentFileDirectory ?? window?.previewDirectory,
+      identityAvatarUri: active ? chatIdentity?.avatarUri : window?.avatarUri,
+      onIdentityTap: active ? onIdentityTap : null,
       clients: viewModel.clients,
       packageManager: viewModel.clients.application.packageManager(),
-      autoScrollToBottomListenable: autoScrollToBottomListenable,
-      hasOlderDisplayHistory: hasOlderDisplayHistory,
-      hasNewerDisplayHistory: hasNewerDisplayHistory,
-      isLoadingDisplayWindow: isLoadingDisplayWindow,
-      messageNavigation: messageNavigation,
+      autoScrollToBottomListenable:
+          window?.follow ?? autoScrollToBottomListenable,
+      hasOlderDisplayHistory: active && hasOlderDisplayHistory,
+      hasNewerDisplayHistory: active && hasNewerDisplayHistory,
+      isLoadingDisplayWindow: active && isLoadingDisplayWindow,
+      messageNavigation: active ? messageNavigation : null,
       loadLocatorEntries: loadLocatorEntries,
       onRevealMessageForLocator: onRevealMessageForLocator,
-      onAutoScrollToBottomChanged: onAutoScrollToBottomChanged,
+      onAutoScrollToBottomChanged: active
+          ? onAutoScrollToBottomChanged
+          : (_) {},
       onLoadOlderDisplayWindow: onLoadOlderDisplayWindow,
       onLoadNewerDisplayWindow: onLoadNewerDisplayWindow,
       onShowLatestDisplayWindow: onShowLatestDisplayWindow,
@@ -572,11 +699,18 @@ class ChatScreenContent extends StatelessWidget {
       onToggleMultiSelectMode: onToggleMultiSelectMode,
       onToggleMessageSelection: onToggleMessageSelection,
       onRefreshRequested: onRefreshRequested,
-      isMultiSelectMode: isMultiSelectMode,
-      selectedMessageTimestamps: selectedMessageTimestamps,
+      isMultiSelectMode: active && isMultiSelectMode,
+      selectedMessageTimestamps: active ? selectedMessageTimestamps : const {},
       hasCustomBackground:
           backgroundUri != null && backgroundUri!.trim().isNotEmpty,
+      waitingMessages: active && !isPreparingChatSwitch
+          ? waitingMessages
+          : const [],
+      onWithdrawWaitingMessage: active && !isPreparingChatSwitch
+          ? onWithdrawWaitingMessage
+          : null,
       bottomContentInset: 0,
+      isKeyboardVisible: MediaQuery.viewInsetsOf(context).bottom > 0,
     );
   }
 
@@ -736,6 +870,135 @@ class ChatScreenContent extends StatelessWidget {
         SnackBar(content: Text(l10n.chatShareImageFailed(error.toString()))),
       );
     }
+  }
+}
+
+/// Reserve keyboard space below the composer while the transcript resizes above it.
+class _ChatKeyboardLift extends StatelessWidget {
+  const _ChatKeyboardLift({required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final keyboardInset = MediaQuery.viewInsetsOf(context).bottom;
+    final prefs = OperitTheme.of(context).themePreferenceSnapshot;
+    final scheme = Theme.of(context).colorScheme;
+    final background = prefs.inputBackgroundColor;
+    final color = background != null
+        ? Color(background)
+        : prefs.inputStyle == ThemePreferenceDefaults.INPUT_STYLE_AGENT
+        ? scheme.surfaceContainer
+        : scheme.surface;
+    return _ComposerSurface(
+      inset: keyboardInset,
+      fill: Color.alphaBlend(color, scheme.surface),
+      child: SizedBox(width: double.infinity, child: child),
+    );
+  }
+}
+
+class _ComposerSurface extends SingleChildRenderObjectWidget {
+  const _ComposerSurface({
+    required this.inset,
+    required this.fill,
+    required super.child,
+  });
+
+  final double inset;
+  final Color fill;
+
+  @override
+  _RenderComposerSurface createRenderObject(BuildContext context) =>
+      _RenderComposerSurface(inset, fill);
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    _RenderComposerSurface renderObject,
+  ) {
+    renderObject.update(inset, fill);
+  }
+}
+
+class _RenderComposerSurface extends RenderProxyBox {
+  _RenderComposerSurface(this._inset, this._fill);
+
+  double _inset;
+  Color _fill;
+
+  void update(double inset, Color fill) {
+    if (_inset == inset && _fill == fill) return;
+    _inset = inset;
+    _fill = fill;
+    markNeedsLayout();
+    markNeedsPaint();
+    markNeedsSemanticsUpdate();
+  }
+
+  @override
+  void performLayout() {
+    var childConstraints = constraints.loosen();
+    if (constraints.maxHeight.isFinite) {
+      final maxChildHeight = constraints.maxHeight - _inset;
+      childConstraints = childConstraints.copyWith(
+        maxHeight: maxChildHeight < 0 ? 0 : maxChildHeight,
+      );
+    }
+    child!.layout(childConstraints, parentUsesSize: true);
+    size = constraints.constrain(
+      Size(child!.size.width, child!.size.height + _inset),
+    );
+  }
+
+  @override
+  Rect get paintBounds => Offset.zero & size;
+
+  @override
+  Rect get semanticBounds => Offset.zero & child!.size;
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    if (_inset > 0) {
+      context.canvas.drawRect(
+        Rect.fromLTWH(
+          offset.dx,
+          offset.dy + size.height - _inset,
+          size.width,
+          _inset,
+        ),
+        Paint()..color = _fill,
+      );
+    }
+    super.paint(context, offset);
+  }
+
+  @override
+  bool hitTest(BoxHitTestResult result, {required Offset position}) {
+    if (!paintBounds.contains(position)) return false;
+    // The composer occupies this layout slot and also claims its keyboard gap.
+    child!.hitTest(result, position: position);
+    result.add(BoxHitTestEntry(this, position));
+    return true;
+  }
+}
+
+/// Prevents IME animation frames from invalidating the transcript subtree.
+class _StableChatTranscriptInsets extends StatelessWidget {
+  const _StableChatTranscriptInsets({required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final media = MediaQuery.of(context);
+    return MediaQuery(
+      data: media.copyWith(
+        padding: media.padding.copyWith(bottom: 0),
+        viewInsets: EdgeInsets.zero,
+      ),
+      child: child,
+    );
   }
 }
 

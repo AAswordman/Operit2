@@ -288,11 +288,21 @@ impl MarkdownInlineStream {
             } => {
                 if !escaped && ch == ')' && depth == 0 {
                     let destination = link_destination(&url);
-                    out.push(InlineToken::Open(InlineKind::Link, Some(destination)));
-                    let mut label_parser = Self::new(self.depth + 1);
-                    out.extend(label_parser.push(&label));
-                    out.extend(label_parser.finish());
-                    out.push(InlineToken::Close);
+                    // Empty citation labels still need a visible, tappable span.
+                    // Emit the URL literally so underscores and brackets stay intact.
+                    if label.trim().is_empty() {
+                        if !destination.is_empty() {
+                            out.push(InlineToken::Open(InlineKind::Link, Some(destination.clone())));
+                            Self::literal(out, &destination);
+                            out.push(InlineToken::Close);
+                        }
+                    } else {
+                        out.push(InlineToken::Open(InlineKind::Link, Some(destination)));
+                        let mut label_parser = Self::new(self.depth + 1);
+                        out.extend(label_parser.push(&label));
+                        out.extend(label_parser.finish());
+                        out.push(InlineToken::Close);
+                    }
                 } else {
                     if !escaped && ch == '(' {
                         depth += 1;
@@ -311,7 +321,7 @@ impl MarkdownInlineStream {
             }
             Mode::UrlPrefix(mut prefix) => {
                 prefix.push(ch);
-                let lower = prefix.to_ascii_lowercase();
+                let lower = prefix.strip_prefix('<').unwrap_or(&prefix).to_ascii_lowercase();
                 if lower == "http://" || lower == "https://" {
                     self.mode = Mode::Url(prefix);
                 } else if "http://".starts_with(&lower) || "https://".starts_with(&lower) {
@@ -323,7 +333,15 @@ impl MarkdownInlineStream {
                 }
             }
             Mode::Url(mut url) => {
-                if ch.is_whitespace() || matches!(ch, '<' | '>' | '[' | ']' | '*' | '`' | '~') {
+                let bracketed = url.starts_with('<');
+                if bracketed && ch == '>' {
+                    let destination = url[1..].to_owned();
+                    out.push(InlineToken::Open(InlineKind::Link, Some(destination.clone())));
+                    Self::literal(out, &destination);
+                    out.push(InlineToken::Close);
+                } else if ch.is_whitespace() || matches!(ch, '<' | '>')
+                    || (!bracketed && "[]*`~，。、；：！？）】》」』".contains(ch))
+                {
                     Self::autolink(out, url);
                     self.normal(ch, out);
                 } else {
@@ -359,6 +377,7 @@ impl MarkdownInlineStream {
                     escaped: false,
                 }
             }
+            '<' if self.depth == 0 => self.mode = Mode::UrlPrefix(ch.to_string()),
             'h' | 'H'
                 if self.depth == 0 && self.previous.is_none_or(|ch| !ch.is_alphanumeric()) =>
             {
@@ -426,6 +445,10 @@ impl MarkdownInlineStream {
     }
 
     fn autolink(out: &mut Vec<InlineToken>, mut url: String) {
+        if url.starts_with('<') {
+            Self::text(out, InlineKind::Text, '<');
+            url.remove(0);
+        }
         let mut trailing = Vec::new();
         let mut balance = url.chars().fold(0i32, |balance, ch| {
             balance
@@ -521,12 +544,34 @@ fn link_destination(raw: &str) -> String {
         }
         escaped = !escaped && ch == '\\';
     }
-    raw[..end].to_string()
+    let mut chars = raw[..end].chars().peekable();
+    let mut result = String::with_capacity(end);
+    while let Some(ch) = chars.next() {
+        if ch == '\\' && chars.peek().is_some_and(|next| next.is_ascii_punctuation()) {
+            result.push(chars.next().unwrap());
+        } else {
+            result.push(ch);
+        }
+    }
+    result
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn links_preserve_escaped_paths_and_stop_before_chinese_prose() {
+        let mut parser = MarkdownInlineStream::default();
+        let mut tokens = parser.push(r"[a](https://example.org/x\(y\)) <htt");
+        tokens.extend(parser.push("ps://example.org/~name?q=1> https://example.org/b，后文"));
+        tokens.extend(parser.finish());
+        let urls: Vec<_> = tokens.iter().filter_map(|token| match token {
+            InlineToken::Open(InlineKind::Link, Some(url)) => Some(url.as_str()),
+            _ => None,
+        }).collect();
+        assert_eq!(urls, ["https://example.org/x(y)", "https://example.org/~name?q=1", "https://example.org/b"]);
+    }
 
     #[test]
     fn nested_syntax_retains_semantic_styles_and_literal_code() {

@@ -3,6 +3,8 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:floating_windows/floating_windows.dart';
+import '../window/FloatingWindowApp.dart';
 import 'package:operit_folder_access/operit_folder_access.dart';
 
 import '../../core/application/CoreApplicationService.dart';
@@ -104,11 +106,19 @@ class _OperitAppState extends State<OperitApp> {
       initialThemeMode: _runtimeManager.startupThemeMode,
       initialThemeIsReady: false,
       unconfiguredChildEnabled: true,
-      child: LocalDirectoryPickerHost(
-        stringsFor: localDirectoryPickerCopy,
-        child: _AppDialogHost(
-          startupWebAccessError: _startupWebAccessError,
-          child: AppStartupRouteHost(key: ValueKey<int>(_startupRouteEpoch)),
+      frontendKey: ValueKey<int>(_startupRouteEpoch),
+      child: Builder(
+        builder: (_) => FloatingWindowsHost(
+          windowBuilder: (launch) => FloatingWindowApp(launch: launch),
+          child: LocalDirectoryPickerHost(
+            stringsFor: localDirectoryPickerCopy,
+            child: _AppDialogHost(
+              startupWebAccessError: _startupWebAccessError,
+              child: AppStartupRouteHost(
+                key: ValueKey<int>(_startupRouteEpoch),
+              ),
+            ),
+          ),
         ),
       ),
     );

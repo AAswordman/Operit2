@@ -178,11 +178,16 @@ test('enum validators match all current ordinary Flutter choices', () => {
 
 /// Cross-checks numeric limits against actual sliders and requires finite nonnegative pixel dimensions.
 test('numeric limits include the Flutter sliders without silently clamping input', () => {
-  assert.match(appearanceUi, /snapshot\.fontScale\.clamp\(0\.8,\s*1\.5\)/);
-  assert.match(appearanceUi, /snapshot\.backgroundBlurRadius\.clamp\(0,\s*40\)/);
+  const fontScaleRule = rule(field('fontScale'));
+  // The settings slider exposes a conservative readable range; the wire validator stays wider for peer-synced and legacy snapshots.
+  assert.match(appearanceUi, /snapshot\.fontScale\.clamp\(0\.85,\s*1\.3\)/);
+  assert.ok(fontScaleRule.min <= 0.85 && fontScaleRule.max >= 1.3);
+  assert.match(appearanceUi, /snapshot\.backgroundBlurRadius\.clamp\(0(?:\.0)?,\s*40(?:\.0)?\)/);
   assert.match(bubbleUi, /value:\s*_style\.imageScale,\s*min:\s*0\.2,\s*max:\s*3/);
   assert.match(bubbleUi, /double min = 0,\s*double max = 0\.45/);
-  assert.match(bubbleUi, /min:\s*0\.05,\s*max:\s*0\.9/);
+  assert.match(bubbleUi, /const\s+_bubbleRepeatStartMin\s*=\s*0\.05\s*;/);
+  assert.match(bubbleUi, /const\s+_bubbleRepeatStartMax\s*=\s*0\.90\s*;/);
+  assert.match(bubbleUi, /min:\s*_bubbleRepeatStartMin,\s*max:\s*_bubbleRepeatStartMax/);
   for (const [name, min, max] of [['backgroundImageOpacity', 0, 1], ['backgroundBlurRadius', 0, 40], ['fontScale', 0.8, 1.5], ['bubbleAiImageScale', 0.2, 3], ['bubbleUserImageCropLeft', 0, 0.45], ['bubbleAiImageRepeatStart', 0.05, 0.9], ['bubbleUserImageRepeatEnd', 0.06, 0.95]]) {
     assert.deepEqual(rule(field(name)), {kind: 'Number', min, max});
   }

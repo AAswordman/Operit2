@@ -64,9 +64,8 @@ class PhoneLayout extends StatefulWidget {
 
 class _PhoneLayoutState extends State<PhoneLayout>
     with SingleTickerProviderStateMixin {
-  static const double _lowBouncyDampingRatio = 0.75;
   static const double _noBouncyDampingRatio = 1.0;
-  static const double _springStiffness = 1000;
+  static const double _springStiffness = 500;
   static const double _dragThreshold = 40;
   static const double _edgeSwipeWidth = 24;
 
@@ -138,9 +137,7 @@ class _PhoneLayoutState extends State<PhoneLayout>
   void _animateDrawerProgress() {
     _edgeSwipeStart = null;
     final target = widget.drawerOpenState.value ? 1.0 : 0.0;
-    final dampingRatio = widget.drawerOpenState.value
-        ? _lowBouncyDampingRatio
-        : _noBouncyDampingRatio;
+    const dampingRatio = _noBouncyDampingRatio;
     final simulation = SpringSimulation(
       SpringDescription(
         mass: 1.0,
@@ -334,11 +331,6 @@ class _PhoneLayoutState extends State<PhoneLayout>
         ),
       ),
     );
-    final drawerShadow = BoxShadow(
-      blurRadius: widget.enableNavigationAnimation ? 16 : 3,
-      blurStyle: BlurStyle.outer,
-      color: Colors.black.withValues(alpha: 0.12),
-    );
     final drawer = ThemeDesktopSidebarSurface(
       color: appearance.containerColor,
       snapshot: OperitTheme.of(context).themePreferenceSnapshot,
@@ -478,7 +470,6 @@ class _PhoneLayoutState extends State<PhoneLayout>
                             child: DecoratedBox(
                               decoration: BoxDecoration(
                                 borderRadius: drawerBorderRadius,
-                                boxShadow: [if (progress > 0.001) drawerShadow],
                               ),
                               child: child,
                             ),

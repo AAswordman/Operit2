@@ -46,17 +46,15 @@ guest_directory() {
 while [ "$#" -gt 0 ]; do
     [ -d "$1" ] || { printf 'chroot mount source is not a directory: %s\n' "$1" >&2; exit 125; }
     guest_directory "$2"
-    /system/bin/mount -o "$3" "$1" "$destination"
+    if [ "$3" = mask ]; then
+        /system/bin/mount -t tmpfs -o size=4k,mode=000 tmpfs "$destination"
+    else
+        /system/bin/mount -o "$3" "$1" "$destination"
+    fi
     shift 3
 done
 
-# Android root managers keep their executable and daemon endpoints in this private tree.
-if [ -d /data/adb ]; then
-    guest_directory /data/adb
-    /system/bin/mount -o rbind /data/adb "$destination"
-fi
-
-# Loads only trusted host code as root; native code drops identity before guest exec.
+# Loads only trusted host code as root; native code applies the selected guest identity.
 export CLASSPATH=$classpath LD_LIBRARY_PATH=$native_library_dir
 exec /system/bin/app_process / app.operit.AndroidChrootProcess \
     "$native_library_dir/liboperit_flutter_bridge.so" "$rootfs" "$request"

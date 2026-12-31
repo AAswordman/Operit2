@@ -52,6 +52,7 @@ const sandbox = vm.createContext({
     registerNavigationEntry(entry) { registrations.entries.push(entry); },
     registerToolboxUiModule(entry) { registrations.settings.push(entry); },
     registerApi() {},
+    registerSystemPromptComposeHook() {},
   },
   Tools: new Proxy({}, {
     /** Rejects host work during archive loading and registration. */

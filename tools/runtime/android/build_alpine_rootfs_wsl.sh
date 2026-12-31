@@ -173,7 +173,7 @@ build_rootfs_for_abi() {
     test -n "$sha256"
 
     archive_path="$downloads_dir/$file"
-    download_checked "$mirror/$release_branch/releases/$alpine_arch/$file" "$archive_path" "$sha256"
+    download_checked "$mirror/$branch/releases/$alpine_arch/$file" "$archive_path" "$sha256"
 
     root_dir="$work_dir/$abi/rootfs"
     output_dir="$asset_dir/$abi"
@@ -184,8 +184,13 @@ build_rootfs_for_abi() {
     tar -xzf "$archive_path" -C "$root_dir"
     write_rootfs_config "$root_dir" "$branch"
 
+    local apk_extra_args=()
+    if [ "$(id -u)" -ne 0 ]; then
+        apk_extra_args+=(--usermode)
+    fi
+
     "$apk_static_dir/sbin/apk.static" \
-        --usermode \
+        "${apk_extra_args[@]}" \
         --root "$root_dir" \
         --arch "$alpine_arch" \
         --keys-dir "$root_dir/etc/apk/keys" \

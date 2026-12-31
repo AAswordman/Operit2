@@ -1,6 +1,7 @@
 // ignore_for_file: file_names
 
 import 'package:flutter/material.dart';
+import 'package:operit2/ui/common/OperitPopupAnimation.dart';
 import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import 'package:operit2/l10n/AppLocalization.dart';
@@ -208,7 +209,7 @@ class SettingsEntityPopupIconButton<T> extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return PopupMenuButton<T>(
+    return OperitPopupMenuButton<T>(
       tooltip: tooltip,
       itemBuilder: itemBuilder,
       onSelected: onSelected,

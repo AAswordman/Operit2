@@ -98,7 +98,23 @@ impl ToolCall {
                 return Err(format!("Unexpected proxy parameter: {key}. Put target tool parameters inside params as a JSON object."));
             }
         }
-        let name = self.parameters.get("tool_name").and_then(serde_json::Value::as_str)
+        let value = self.parameters.get("params").ok_or("Proxy params is required")?;
+        let mut object = match value {
+            serde_json::Value::String(text) => serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(text).map_err(|error| error.to_string())?,
+            serde_json::Value::Object(object) => object.clone(),
+            _ => return Err("Proxy params must be a JSON object or its legacy text encoding".into()),
+        };
+        // Recover a misplaced selector before normal target validation and permission checks.
+        // An explicit outer selector always owns the call, including tools taking tool_name.
+        let misplaced = if self.parameters.contains_key("tool_name") {
+            None
+        } else {
+            object.remove("tool_name")
+        };
+        if misplaced.is_some() && object.len() == 1 && object.get("params").is_some_and(serde_json::Value::is_object) {
+            if let Some(serde_json::Value::Object(inner)) = object.remove("params") { object = inner; }
+        }
+        let name = self.parameters.get("tool_name").or(misplaced.as_ref()).and_then(serde_json::Value::as_str)
             .ok_or("Proxy tool_name must be text at the top level of package_proxy, outside params. Put only target tool arguments inside params.")?;
         if name.trim().is_empty() || name.trim() != name { return Err("Proxy tool_name must be exact nonblank text".into()); }
         if name == PACKAGE_PROXY_TOOL_NAME { return Err(format!("Proxy cannot target another proxy: {name}")); }
@@ -106,12 +122,6 @@ impl ToolCall {
             Some((package, method)) if !package.is_empty() && !method.is_empty() && !method.contains(':') => {},
             _ => return Err("tool_name must use packageName:toolName format".into()),
         }
-        let value = self.parameters.get("params").ok_or("Proxy params is required")?;
-        let object = match value {
-            serde_json::Value::String(text) => serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(text).map_err(|error| error.to_string())?,
-            serde_json::Value::Object(object) => object.clone(),
-            _ => return Err("Proxy params must be a JSON object or its legacy text encoding".into()),
-        };
         let parameters = object.into_iter().collect::<BTreeMap<_, _>>();
         Ok(Self { name: name.to_string(), parameters })
     }

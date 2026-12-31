@@ -5,6 +5,7 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:operit2/ui/common/OperitPopupAnimation.dart';
 
 import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as core;
@@ -838,7 +839,7 @@ class _ProviderCustomHeadersEditorState
               onPressed: () => _addRow(),
             ),
             const SizedBox(width: 6),
-            PopupMenuButton<(String, String)>(
+            OperitPopupMenuButton<(String, String)>(
               tooltip: l10n.settingsModelCustomHeadersPresets,
               onSelected: (pair) => _addRow(pair.$1, pair.$2),
               itemBuilder: (_) => <PopupMenuEntry<(String, String)>>[

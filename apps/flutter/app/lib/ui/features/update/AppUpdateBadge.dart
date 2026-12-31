@@ -4,6 +4,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../../../core/update/AppUpdateController.dart';
+import '../../common/components/M3LoadingIndicator.dart';
 import 'package:operit2/l10n/AppLocalization.dart';
 import '../../../core/update/AppUpdateModels.dart';
 import 'AppUpdateDialog.dart';
@@ -106,6 +107,7 @@ class _AppUpdateBadgeState extends State<AppUpdateBadge> {
       final l10n = context.l10n;
       final colors = Theme.of(context).colorScheme;
       final busy = _controller.busy;
+      final updateProgress = _controller.progress;
       final failed = _controller.phase == AppUpdatePhase.failed;
       return Stack(
         clipBehavior: Clip.none,
@@ -141,11 +143,16 @@ class _AppUpdateBadgeState extends State<AppUpdateBadge> {
                 icon: busy
                     ? SizedBox.square(
                         dimension: 14,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 1.5,
-                          value: _controller.progress,
-                          color: colors.primary,
-                        ),
+                        child: updateProgress == null
+                            ? M3LoadingIndicator(
+                                size: 14,
+                                color: colors.primary,
+                              )
+                            : CircularProgressIndicator(
+                                strokeWidth: 1.5,
+                                value: updateProgress,
+                                color: colors.primary,
+                              ),
                       )
                     : Icon(
                         failed

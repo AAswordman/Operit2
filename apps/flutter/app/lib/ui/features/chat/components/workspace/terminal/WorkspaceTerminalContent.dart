@@ -623,7 +623,10 @@ TerminalStyle _terminalStyleFromTheme(BuildContext context, TextStyle style) {
   var fontFamilyFallback = _terminalMonospaceFontFamilies;
   final snapshot = OperitTheme.maybeOf(context)?.themePreferenceSnapshot;
   if (snapshot != null &&
-      (snapshot.codeFontType == 'file' || snapshot.codeFontType == 'device')) {
+      (snapshot.codeFontType == 'file' ||
+          snapshot.codeFontType == 'device' ||
+          (snapshot.codeFontType == 'system' &&
+              snapshot.codeFontSystemName == 'monospace'))) {
     final family = operitCodeFontFamily(snapshot);
     if (family != markdownCodeFontFamily) {
       fontFamily = family;

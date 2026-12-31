@@ -21,6 +21,7 @@ import 'package:operit2/ui/features/chat/components/style/input/agent/AgentChatI
 import 'package:operit2/ui/features/chat/components/style/input/agent/AgentModelSelectorPopup.dart';
 import 'package:operit2/ui/features/chat/viewmodel/ChatViewModel.dart';
 import 'package:operit2/ui/features/settings/model/ProviderLogo.dart';
+import 'package:operit2/ui/main/MainLayoutController.dart';
 import 'package:operit2/ui/theme/OperitTheme.dart';
 import 'support/chat_voice_input_session.dart';
 import 'package:operit2/data/preferences/AppLanguage.dart';
@@ -158,6 +159,58 @@ void main() {
       expect(tester.getSize(find.text('Test Model')).width, greaterThan(0));
     }
   });
+
+  testWidgets(
+    'balances refresh once per visit, independently of settings edits',
+    (tester) async {
+      final bridge = _ModelSettingsBridge();
+      core.ProviderQuotaSnapshot quota(
+        String id,
+        core.ProviderBalanceProtocol protocol,
+      ) => core.ProviderQuotaSnapshot(
+        providerId: id,
+        providerName: id,
+        providerType: core.ApiProviderType.siliconflow,
+        providerTypeId: 'SILICONFLOW',
+        accountKind: core.QuotaAccountKind.balance,
+        protocol: protocol,
+        status: core.QuotaProbeStatus.stale,
+      );
+      bridge.quotaSnapshots = [
+        quota(
+          'test-provider',
+          core.ProviderBalanceProtocol.siliconflowUserInfo,
+        ),
+        quota('relay', core.ProviderBalanceProtocol.auto),
+        quota('off', core.ProviderBalanceProtocol.unsupported),
+        quota('local', core.ProviderBalanceProtocol.localCompute),
+      ];
+      final panel = ModelSettingsPanel(
+        clients: GeneratedCoreProxyClients(bridge),
+      );
+      Future<void> show(bool active) async {
+        await tester.pumpWidget(
+          _themed(
+            MainScreenActivityScope(isCurrentScreen: active, child: panel),
+          ),
+        );
+        await tester.pumpAndSettle();
+      }
+
+      await show(false);
+      expect(bridge.quotaRequests, isEmpty);
+      for (var visit = 1; visit <= 2; visit++) {
+        await show(true);
+        expect(find.textContaining('34.56'), findsOneWidget);
+        bridge.emitProfiles();
+        await tester.pumpAndSettle();
+        await show(false);
+        expect(bridge.quotaRequests, ['test-provider', 'relay']);
+        bridge.quotaRequests.clear();
+      }
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
 
   testWidgets('function model mappings expand without decoding errors', (
     tester,
@@ -418,9 +471,7 @@ void main() {
       expect(popup, findsNothing);
       await tester.tap(selector);
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Test Provider').first);
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Test Model').last);
+      await tester.tap(find.byType(AgentModelProviderRow));
       await tester.pumpAndSettle();
       expect(popup, findsNothing);
       expect(bridge.modelSelectionWrites, 1);
@@ -458,9 +509,7 @@ void main() {
         expect(bridge.thinkingCalls, 0);
         expect(find.byType(AgentThinkingLevelRow), findsNothing);
         expect(tester.takeException(), isNull);
-        await tester.tap(find.text('Test Provider').first);
-        await tester.pumpAndSettle();
-        await tester.tap(find.text('Test Model').last);
+        await tester.tap(find.byType(AgentModelProviderRow));
         await tester.pumpAndSettle();
         expect(selectedModel, 'test-model');
         final chatId = missingProvider ? 'created-chat' : 'existing-chat';
@@ -508,9 +557,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('选择模型'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Test Provider').first);
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Test Model').last);
+    await tester.tap(find.byType(AgentModelProviderRow));
     await tester.pumpAndSettle();
     expect(bridge.chatBindings['embedded-chat']?.modelId, 'test-model');
     expect(bridge.chatBinding.modelId, 'global-model');
@@ -569,10 +616,9 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Test Provider').first);
-      await tester.pumpAndSettle();
+      expect(find.byType(AgentModelProviderRow), findsOneWidget);
       bridge.participantModels = [_participantModel(followsGlobal: false)];
-      await tester.tap(find.text('Test Model').last);
+      await tester.tap(find.byType(AgentModelProviderRow));
       await tester.pumpAndSettle();
       expect(bridge.modelSelectionWrites, 0);
       expect(find.textContaining('当前会话包含固定模型'), findsOneWidget);
@@ -1454,6 +1500,7 @@ class _ModelSettingsBridge extends OperitRuntimeBridge {
   List<Object?> parameters = const [];
   bool transferredSnapshots = false;
   List<core.ProviderQuotaSnapshot> quotaSnapshots = const [];
+  final quotaRequests = <String>[];
 
   /// Reports whether a mounted consumer still observes model settings.
   bool get hasListeners => _bindings.hasListener || _profiles.hasListener;
@@ -1500,9 +1547,7 @@ class _ModelSettingsBridge extends OperitRuntimeBridge {
       decodeValue: (bytes) => decodeCoreLink<Object?>(bytes),
     );
     yield snapshot(initial);
-    await for (final value in changes) {
-      yield snapshot(value);
-    }
+    yield* changes.map(snapshot);
   }
 
   final Map<String, core.FunctionModelBinding> chatBindings = {};
@@ -1804,6 +1849,21 @@ class _ModelSettingsBridge extends OperitRuntimeBridge {
         result = core.ProviderQuotaCenterState(
           snapshots: quotaSnapshots,
         ).toJson();
+      case 'refreshProviderQuota':
+        final id = (request.args as Map)['providerId'] as String;
+        quotaRequests.add(id);
+        final previous = quotaSnapshots.singleWhere((s) => s.providerId == id);
+        result = {
+          ...previous.toJson(),
+          'status': core.QuotaProbeStatus.ok.toJson(),
+          'balance': (previous.balance ??
+                  const core.QuotaBalanceBreakdown(
+                    currency: 'CNY',
+                    totalBalance: 34.56,
+                    isAvailable: true,
+                  ))
+              .toJson(),
+        };
       case 'getProviderProfiles':
         result = [
           provider.toJson(),
@@ -2055,6 +2115,10 @@ class _ModelSettingsBridge extends OperitRuntimeBridge {
   Stream<CoreEvent> watchStream(CoreWatchRequest request) {
     final Object? value;
     switch (request.propertyName) {
+      case 'deviceSpaceSnapshotFlow':
+      case 'spaceSyncProgressFlow':
+        // Keep the composer's device watches open without remote devices.
+        return Stream<CoreEvent>.multi((_) {});
       case 'chatHistoriesFlow':
         value = <Object?>[];
       case 'functionModelBindingFlow':

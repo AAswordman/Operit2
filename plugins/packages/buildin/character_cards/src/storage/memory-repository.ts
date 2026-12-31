@@ -3,7 +3,8 @@ import type { StorageRecordGuard } from "../../../../../types/v201/storage.gener
 import type { Storage } from "../../../../../types/v201/storage";
 import type { DocumentChunk, Memory, MemoryAutoSaveStatus, MemoryGraph, MemoryImportResult, MemoryJobState, MemoryLink, MemoryLinkUpdate, MemoryLinkValues, MemoryRebuildProgress, MemorySearchConfig, MemorySearchDebug, MemorySearchOptions, MemorySettings, MemorySpace, MemoryValues } from "../model";
 import { uuid } from "../identity";
-import { assertMemory, assertMemoryValues, assertObject, assertMemorySettings, normalizeMemorySettings, assertNumber, assertSearchConfig, assertSearchOptions, assertString, normalizeNames, requireId, requireName } from "../validation";
+import { forcedMemoryData, FORCED_MEMORY_LIMITS } from "../forced-memory";
+import { assertMemory, assertMemoryValues, assertObject, assertMemorySettings, normalizeMemorySettings, normalizeMemoryRecord, assertNumber, assertSearchConfig, assertSearchOptions, assertString, normalizeNames, requireId, requireName } from "../validation";
 import { assertMemorySpace, createMemorySpace } from "./state";
 import { clone, equal, storedValue } from "./records";
 import { CharacterMemoryDatabase } from "./memory";
@@ -189,11 +190,14 @@ export class DatabaseMemoryRepository {
     if (folderPath !== null) { conditions.push("COALESCE(json_extract(value,'$.record.folderPath'),'')=?"); params.push(folderPath); }
     if (ids !== undefined) { conditions.push("key IN (SELECT ?||value FROM json_each(?))"); params.push(ownerKey + "/", JSON.stringify(ids)); }
     if (titles !== undefined) { conditions.push("json_extract(value,'$.record.title') IN (SELECT value FROM json_each(?))"); params.push(JSON.stringify(titles)); }
+    if (options.alwaysInject !== undefined) { conditions.push("COALESCE(json_extract(value,'$.record.alwaysInject'),0)=?"); params.push(options.alwaysInject ? 1 : 0); }
     const where = conditions.join(" AND ");
     const [count] = await this.memoryDatabase.query("SELECT COUNT(*) AS total FROM plugin_objects WHERE " + where, params);
-    const order = ids === undefined ? "key" : "(SELECT CAST(r.key AS INTEGER) FROM json_each(?) r WHERE r.value=json_extract(plugin_objects.value,'$.record.id'))";
+    const order = ids === undefined
+      ? (options.importantFirst ? "json_extract(value,'$.record.importance') DESC, json_extract(value,'$.record.updatedAt') DESC, key" : "key")
+      : "(SELECT CAST(r.key AS INTEGER) FROM json_each(?) r WHERE r.value=json_extract(plugin_objects.value,'$.record.id'))";
     const rows = await this.memoryDatabase.query("SELECT json_extract(value,'$.record') AS record FROM plugin_objects WHERE " + where + " ORDER BY " + order + " LIMIT ? OFFSET ?", [...params, ...(ids === undefined ? [] : [JSON.stringify(ids)]), limit, offset]);
-    const items: Memory[] = rows.map(row => JSON.parse(String(row.record)));
+    const items: Memory[] = rows.map(row => normalizeMemoryRecord(JSON.parse(String(row.record))));
     return { items, total: Number(count.total) };
   }
 
@@ -201,7 +205,7 @@ export class DatabaseMemoryRepository {
   async readMemoriesByTitles(ownerKey: string, titles: string[]): Promise<Memory[]> {
     if (!(await this.hasMemoryOwner(ownerKey))) return [];
     const rows = await this.memoryDatabase.all<Envelope<Memory>>("memories", ownerKey, "json_extract(value,'$.record.title') IN (SELECT value FROM json_each(?))", [JSON.stringify(titles)]);
-    return rows.map(/** Projects only selected source records. */ row => row.value.record);
+    return rows.map(/** Projects only selected source records. */ row => normalizeMemoryRecord(row.value.record));
   }
 
   /** Requires one exact title and rejects ambiguity within a two-record database page. */
@@ -210,7 +214,7 @@ export class DatabaseMemoryRepository {
     const rows = await this.memoryDatabase.select<Envelope<Memory>>("memories", ownerKey, "json_extract(value,'$.record.title')=?", [name], 2);
     if (rows.length === 0) throw new Error("记忆不存在：" + name);
     if (rows.length !== 1) throw new Error("记忆标题不唯一：" + name);
-    return rows[0].value.record;
+    return normalizeMemoryRecord(rows[0].value.record);
   }
 
   /** Reads distinct folder paths in the database and expands their parent directories. */
@@ -229,7 +233,7 @@ export class DatabaseMemoryRepository {
   /** Creates an intentional new non-document memory. */
   async createMemory(ownerKey: string, values: MemoryValues): Promise<Memory> {
     assertMemoryValues(values); const now = Date.now();
-    return this.saveMemory(ownerKey, { ...values, id: "", uuid: "", title: requireName(values.title, "memory title"), folderPath: folder(values.folderPath),
+    return this.saveMemory(ownerKey, { ...values, alwaysInject: values.alwaysInject ?? false, id: "", uuid: "", title: requireName(values.title, "memory title"), folderPath: folder(values.folderPath),
       documentPath: null, isDocumentNode: false, chunkIndexFilePath: null, createdAt: now, updatedAt: now, lastAccessedAt: now,
       tags: normalizeNames(values.tags).map(/** Allocates explicit authored tag identities. */ name => ({ id: uuid(), name })), properties: [] });
   }
@@ -238,6 +242,13 @@ export class DatabaseMemoryRepository {
   async saveMemory(ownerKey: string, memory: Memory): Promise<Memory> {
     const original = memory.id === "" ? null : await this.entry<Memory>("memories", ownerKey, memory.id);
     return this.saveMemoryRecord(ownerKey, memory, original);
+  }
+
+  /** Reject oversized changes before writing, so an accepted rule never silently displaces another. */
+  private async checkForcedMemories(ownerKey: string, incoming: Memory[], replaced: string[]): Promise<void> {
+    if (!incoming.some(item => item.alwaysInject)) return;
+    const { items } = await this.readMemoryPage(ownerKey, { alwaysInject: true, limit: FORCED_MEMORY_LIMITS.maxCount + 1 });
+    forcedMemoryData([...items.filter(item => !replaced.includes(item.id)), ...incoming], true);
   }
 
   /** Commits a source and its vector under the version that supplied its original fields. */
@@ -253,6 +264,7 @@ export class DatabaseMemoryRepository {
       incoming.createdAt = original.value.record.createdAt;
     }
     incoming.updatedAt = now; assertMemory(incoming);
+    await this.checkForcedMemories(ownerKey, [incoming], [incoming.id]);
     const occupied = await this.memoryDatabase.select<Envelope<Memory>>("memories", ownerKey,
       "(json_extract(value,'$.record.title')=? OR json_extract(value,'$.record.uuid')=?) AND json_extract(value,'$.record.id')<>?", [incoming.title, incoming.uuid, incoming.id], 1);
     if (occupied.length !== 0) throw new MemoryTitleConflict("Memory title or UUID already exists");
@@ -280,10 +292,11 @@ export class DatabaseMemoryRepository {
     const occupied = await this.memoryDatabase.select("memories", ownerKey, "json_extract(value,'$.record.title')=? AND json_extract(value,'$.record.id') NOT IN (SELECT value FROM json_each(?))", [values.title.trim(), JSON.stringify(ids)], 1);
     if (occupied.length !== 0) throw new Error("Memory merge target title already exists");
     const now = Date.now(), id = uuid();
-    const record: Memory = { ...values, id, uuid: id, title: requireName(values.title, "memory title"), folderPath: folder(values.folderPath),
+    const record: Memory = { ...values, alwaysInject: values.alwaysInject ?? memories.some(memory => memory.alwaysInject === true), id, uuid: id, title: requireName(values.title, "memory title"), folderPath: folder(values.folderPath),
       tags: normalizeNames(values.tags).map(/** Allocates the merged record's authored tags. */ name => ({ id: uuid(), name })), properties: [],
       createdAt: now, updatedAt: now, lastAccessedAt: now, documentPath: null, isDocumentNode: false, chunkIndexFilePath: null };
     assertMemory(record);
+    await this.checkForcedMemories(ownerKey, [record], ids);
     const chunks = await this.rows("chunks", ownerKey, "json_extract(value,'$.record.memoryUuid') IN (SELECT value FROM json_each(?))", [JSON.stringify(uuids)]);
     const links = await this.rows("links", ownerKey, "json_extract(value,'$.record.sourceMemoryId') IN (SELECT value FROM json_each(?)) OR json_extract(value,'$.record.targetMemoryId') IN (SELECT value FROM json_each(?))", [JSON.stringify(ids), JSON.stringify(ids)]);
     const embedding = await this.sourceEmbedding(record.content, owner.value.settings, null);
@@ -309,10 +322,14 @@ export class DatabaseMemoryRepository {
   /** Moves selected records without regenerating unchanged source vectors. */
   async moveMemories(ownerKey: string, ids: string[], folderPath: string): Promise<void> {
     await this.owner(ownerKey); const destination = folder(folderPath), mutations: ObjectMutation[] = [];
+    const forced: Memory[] = [];
     for (const id of new Set(ids)) {
       const entry = await this.entry<Memory>("memories", ownerKey, id);
-      mutations.push(put("memories", key(ownerKey, id), { ...entry.value, record: { ...entry.value.record, folderPath: destination, updatedAt: Date.now() } }, entry.version));
+      const record = { ...normalizeMemoryRecord(entry.value.record), folderPath: destination, updatedAt: Date.now() };
+      if (record.alwaysInject) forced.push(record);
+      mutations.push(put("memories", key(ownerKey, id), { ...entry.value, record }, entry.version));
     }
+    await this.checkForcedMemories(ownerKey, forced, ids);
     await this.commit(mutations);
   }
 
@@ -465,7 +482,10 @@ export class DatabaseMemoryRepository {
     const before: Row[] = [{ collection: "owners", key: ownerKey, value: storedValue(owner.value), version: owner.version }];
     for (const collection of ["memories", "links", "chunks", "candidates"] as const) {
       const rows = await this.rows(collection, ownerKey); before.push(...rows);
-      for (const row of rows) (state[collection] as object[]).push((row.value as unknown as Envelope<object>).record);
+      for (const row of rows) {
+        const record = (row.value as unknown as Envelope<object>).record;
+        (state[collection] as object[]).push(collection === "memories" ? normalizeMemoryRecord(record as Memory) : record);
+      }
     }
     this.snapshots.set(state, clone(before)); return state;
   }
@@ -473,6 +493,7 @@ export class DatabaseMemoryRepository {
   /** Applies an explicit owner import while retaining unchanged source vectors. */
   async writeMemorySpace(ownerKey: string, state: MemorySpace): Promise<void> {
     assertMemorySpace(state);
+    forcedMemoryData(state.memories, true);
     if (state.ownerKey !== ownerKey) throw new Error("Memory owner identity cannot change");
     const before = this.snapshots.get(state);
     if (before === undefined) throw new Error("Memory imports require their original database snapshot");

@@ -23,6 +23,7 @@ import '../../../../../../common/contributions/ChatWaitTrace.dart';
 import '../../../../../../common/contributions/ToolPkgChatUiCatalog.dart';
 import '../../../../viewmodel/ChatViewModel.dart';
 import '../../../../../settings/model/ProviderLogo.dart';
+import '../../../../../../common/components/M3LoadingIndicator.dart';
 
 class AgentModelSelectorPopup extends StatefulWidget {
   const AgentModelSelectorPopup({
@@ -2209,6 +2210,12 @@ _AgentModelSelectorData? _updateCachedThinkingSettings(
   return updated;
 }
 
+/// Popup opening already refreshes cached data. Avoid repeating that work on switches.
+bool hasAgentModelSelectorData(
+  GeneratedCoreProxyClients clients,
+  String? chatId,
+) => _cachedAgentModelSelectorData(clients, chatId) != null;
+
 /// Preloads model selector data for [chatId] so opening the popup renders immediately.
 void prewarmAgentModelSelectorData(
   GeneratedCoreProxyClients clients,
@@ -2332,7 +2339,7 @@ class _DelayedLoadingSpinnerState extends State<_DelayedLoadingSpinner> {
           duration: const Duration(milliseconds: 140),
           child: const SizedBox.square(
             dimension: 20,
-            child: CircularProgressIndicator(strokeWidth: 2.2),
+            child: M3LoadingIndicator(strokeWidth: 2.2),
           ),
         ),
       ),

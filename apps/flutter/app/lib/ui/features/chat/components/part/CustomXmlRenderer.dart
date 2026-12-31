@@ -220,6 +220,7 @@ class CustomXmlRenderer extends StatelessWidget {
         );
       case 'status':
         return _StatusChip(
+          splitMarkdownContent: splitMarkdownContent,
           parsed: parsed,
           textColor: textColor,
           isStreaming: isStreaming,
@@ -1456,13 +1457,7 @@ class _SearchPanelState extends State<_SearchPanel> {
             rotationTurns: _expanded ? 0.25 : 0,
             onClick: _handleHeaderTap,
           ),
-          AnimatedSwitcher(
-            duration: const Duration(milliseconds: 200),
-            switchInCurve: Curves.linear,
-            switchOutCurve: Curves.linear,
-            transitionBuilder: (child, animation) {
-              return FadeTransition(opacity: animation, child: child);
-            },
+          ChatActivityDisclosure(
             child: _expanded && bodyText.isNotEmpty
                 ? CanvasIndentedGuide(
                     key: const ValueKey<String>('search-expanded'),
@@ -1475,9 +1470,7 @@ class _SearchPanelState extends State<_SearchPanel> {
                       splitMarkdownContent: widget.splitMarkdownContent,
                     ),
                   )
-                : const SizedBox.shrink(
-                    key: ValueKey<String>('search-collapsed'),
-                  ),
+                : null,
           ),
         ],
       ),
@@ -1950,11 +1943,13 @@ class _StatusChip extends StatelessWidget {
     required this.parsed,
     required this.textColor,
     required this.isStreaming,
+    required this.splitMarkdownContent,
   });
 
   final _ParsedXml parsed;
   final Color textColor;
   final bool isStreaming;
+  final MarkdownContentSplitter splitMarkdownContent;
 
   @override
   Widget build(BuildContext context) {
@@ -1975,6 +1970,11 @@ class _StatusChip extends StatelessWidget {
         detailTitle: l10n.statusWarningAiErrorDetailTitle,
         isStreaming: isStreaming,
       );
+    }
+
+    if (statusText.replaceAll(RegExp(r'[\s\u200B\uFEFF]'), '').isEmpty ||
+        RegExp(r'^\s*\[\s*\]\(\s*\)\s*$').hasMatch(statusText)) {
+      return const SizedBox.shrink();
     }
 
     final backgroundColor = switch (statusType) {
@@ -1998,6 +1998,7 @@ class _StatusChip extends StatelessWidget {
     };
 
     return _StatusCard(
+      splitMarkdownContent: splitMarkdownContent,
       text: statusText,
       textColor: effectiveTextColor,
       backgroundColor: backgroundColor,
@@ -2014,6 +2015,7 @@ class _StatusCard extends StatelessWidget {
     required this.backgroundColor,
     required this.borderColor,
     required this.isStreaming,
+    required this.splitMarkdownContent,
   });
 
   final String text;
@@ -2021,10 +2023,10 @@ class _StatusCard extends StatelessWidget {
   final Color backgroundColor;
   final Color borderColor;
   final bool isStreaming;
+  final MarkdownContentSplitter splitMarkdownContent;
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
     return Container(
       width: double.infinity,
       margin: const EdgeInsets.symmetric(vertical: 4),
@@ -2038,10 +2040,19 @@ class _StatusCard extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.center,
         children: <Widget>[
           Expanded(
-            child: Text(
-              text,
-              style: theme.textTheme.bodySmall?.copyWith(color: textColor),
-            ),
+            child: text.contains(RegExp(r'[\[!*`_~#>|$\n]|https?://|^\s*(?:[-+]|\d+\.)\s'))
+                ? StreamMarkdownRenderer(
+                    content: text,
+                    isStreaming: false,
+                    textColor: textColor,
+                    backgroundColor: Colors.transparent,
+                    selectionRoot: false,
+                    splitMarkdownContent: splitMarkdownContent,
+                  )
+                : Text(
+                    text,
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(color: textColor),
+                  ),
           ),
           if (isStreaming)
             const Padding(

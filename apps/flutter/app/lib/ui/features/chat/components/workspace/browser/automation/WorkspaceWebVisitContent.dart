@@ -7,6 +7,7 @@ import 'package:operit2/core/web_visit/WebVisitModels.dart';
 import 'package:operit2/core/host/browser/RuntimeBrowserSurfaceRegistry.dart';
 import '../WorkspaceBrowserViewStore.dart';
 import '../surface/WorkspaceBrowserSurface.dart';
+import '../../../../../../common/components/M3LoadingIndicator.dart';
 
 /// Displays the authoritative visit browser without creating or executing a second visit.
 class WorkspaceWebVisitContent extends StatefulWidget {
@@ -89,7 +90,7 @@ class _WorkspaceWebVisitContentState extends State<WorkspaceWebVisitContent> {
     if (host != null) return host.buildSurface(task.request.requestId);
     final session = task.browserSession;
     if (session == null) {
-      return const Center(child: CircularProgressIndicator());
+      return const Center(child: M3LoadingIndicator());
     }
     if (store.usesNativeSurface) {
       return RuntimeBrowserSurfaceTarget(sessionId: session.sessionId);
@@ -107,7 +108,7 @@ class _WorkspaceWebVisitContentState extends State<WorkspaceWebVisitContent> {
         }
         final tab = snapshot.data;
         if (tab == null) {
-          return const Center(child: CircularProgressIndicator());
+          return const Center(child: M3LoadingIndicator());
         }
         return WorkspaceBrowserSurface(tab: tab, store: store);
       },

@@ -2511,12 +2511,17 @@ mod tests {
             Self::build_package_fixture(package_assets, provider).await
         }
 
-        /// Installs the real scheduler before constructing providers that prepare engines eagerly.
+        /// Installs the real scheduler and JavaScript runtime before constructing providers that prepare engines eagerly.
         fn configure_package_scheduler() {
             static SCHEDULER: std::sync::Once = std::sync::Once::new();
-            SCHEDULER.call_once(|| operit_host_api::HostManager::setDefaultHostRuntimeTaskSchedulerHost(Arc::new(
-                operit_host_native_scheduler::NativeHostRuntimeTaskSchedulerHost::new(),
-            )));
+            SCHEDULER.call_once(|| {
+                operit_host_api::HostManager::setDefaultHostRuntimeTaskSchedulerHost(Arc::new(
+                    operit_host_native_scheduler::NativeHostRuntimeTaskSchedulerHost::new(),
+                ));
+                operit_host_api::HostManager::setDefaultHostJavaScriptRuntimeHost(Arc::new(
+                    operit_host_native_scheduler::NativeHostJavaScriptRuntimeHost::new(),
+                ));
+            });
         }
 
         /// Constructs isolated storage and registry state around the selected provider.
@@ -2591,7 +2596,7 @@ mod tests {
     impl operit_plugin_sdk::javascript::JsExecutionProvider for CountingPackageProvider {
         /// Records each creation of a temporary registration engine.
         fn create_execution_engine(&self, host: Arc<dyn operit_plugin_sdk::javascript::JsExecutionHost>)
-            -> Result<Arc<dyn operit_plugin_sdk::javascript::JsExecutionEngine>, String> {
+            -> operit_plugin_sdk::javascript::JsExecutionCompletion<Result<Arc<dyn operit_plugin_sdk::javascript::JsExecutionEngine>, String>> {
             self.registrations.fetch_add(1, Ordering::SeqCst);
             if let Some(owner) = self.scanningOwner.lock().unwrap().as_ref().and_then(|owner| owner.upgrade()) {
                 assert!(futures_util::FutureExt::now_or_never(RuntimePackageManager::edit(&owner, |_| ())).is_some(),
@@ -2604,7 +2609,7 @@ mod tests {
         fn create_toolpkg_execution_engine(&self,
             host: Arc<dyn operit_plugin_sdk::javascript::JsExecutionHost>,
             context: operit_plugin_sdk::javascript::ToolPkgExecutionContext,
-        ) -> Result<Arc<dyn operit_plugin_sdk::javascript::JsExecutionEngine>, String> {
+        ) -> operit_plugin_sdk::javascript::JsExecutionCompletion<Result<Arc<dyn operit_plugin_sdk::javascript::JsExecutionEngine>, String>> {
             self.inner.create_toolpkg_execution_engine(host, context)
         }
 

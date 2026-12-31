@@ -54,6 +54,7 @@ export interface MemoryRebuildProgress {
 /** Publishes the complete MemorySearchOptions contract in the standalone dependency client. */
 export interface MemorySearchOptions {
   limit?: number;
+  alwaysInject?: boolean;
   excludeIds?: string[];
   ownerKey: string;
   query: string;
@@ -162,7 +163,7 @@ export interface TagRecord { id: string; name: string; description: string; prom
 export interface StoreRecord { id: string; name: string; createdAt: number; updatedAt: number }
 /** Defines a complete stored memory item. */
 export interface MemoryRecord {
-  id: string; uuid: string; title: string; content: string; contentType: string; source: string; credibility: number; importance: number;
+  id: string; uuid: string; title: string; content: string; contentType: string; source: string; credibility: number; importance: number; alwaysInject: boolean;
   documentPath: string | null; isDocumentNode: boolean; chunkIndexFilePath: string | null; folderPath: string | null;
   createdAt: number; updatedAt: number; lastAccessedAt: number;
   tags: { id: string; name: string }[]; properties: { id: string; key: string; value: string }[];
@@ -176,6 +177,8 @@ export interface MemoryGraphRecord {
 export interface LinkRecord { id: string; sourceMemoryId: string; targetMemoryId: string; type_: string; weight: number; description: string }
 /** Filters and paginates a memory library. */
 export interface MemoryPageOptions {
+  importantFirst?: boolean;
+  alwaysInject?: boolean;
   after?: string;
   offset?: number;
   limit?: number;
@@ -261,7 +264,7 @@ export type EmptyParams = Record<string, never>;
 /** Selects one participant's memory query and an explicit optional deduplication snapshot. */
 export interface MemoryQueryRequest { participantId: string; query: string; limit: number; snapshotId: string | null }
 /** Publishes a complete query match, including selected document chunks. */
-export interface MemoryQueryMatch { ownerKey: string; title: string; content: string; source: string; tags: string[]; createdAt: string; chunkInfo: string | null; chunkIndices: number[] | null }
+export interface MemoryQueryMatch { ownerKey: string; title: string; content: string; source: string; tags: string[]; createdAt: string; chunkInfo: string | null; chunkIndices: number[] | null; alwaysInject: boolean }
 /** Reports query matches and owner-scoped deduplication state from the provider runtime. */
 export interface MemoryQueryResult { memories: MemoryQueryMatch[]; snapshotId: string | null; snapshotCreated: boolean; excludedBySnapshotCount: number }
 /** Maps every published domain method to its exact input and output contract. */

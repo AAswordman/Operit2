@@ -18,6 +18,7 @@ export interface ChatPort {
   /** Requests cancellation of this package's active send in the named chat. */
   cancel(chatId: string): Promise<{ chatId: string; cancelRequested: boolean }>;
   /** Reads the host's structured processing state without inferring completion from message text. */
+  observe?(chatId:string,since:number): Promise<{running:boolean;round:number;reply?:string}>;
   isProcessing(chatId: string): Promise<boolean>;
   /** Host atomically checks ownership and idleness before closing. */
   closeIdleTerminal(sessionId: string, sessionName: string): Promise<void>;
@@ -195,8 +196,17 @@ export class AgentManager {
   }
 
   /** Lists both active and retained finished children of the selected parent. */
-  private list(parentChatId: string): ParentSnapshot {
-    return { schemaVersion: 1, agents: [...this.agents.values()].filter(agent => agent.parentChatId === parentChatId) };
+  private async observed(agent:Agent): Promise<Agent> {
+    if (!this.chat.observe || isActive(agent.status)) return agent;
+    const live=await this.chat.observe(agent.id,agent.updatedAt);
+    if (live.running) return {...agent,managedStatus:agent.status,status:"running",nativeRound:live.round,error:null,result:null};
+    if (live.reply !== undefined) return {...agent,managedStatus:agent.status,status:"completed",nativeReply:live.reply,error:null,result:null};
+    return agent;
+  }
+
+  private async list(parentChatId: string): Promise<ParentSnapshot> {
+    const children=[...this.agents.values()].filter(agent=>agent.parentChatId===parentChatId);
+    return {schemaVersion:1,agents:await Promise.all(children.map(a=>this.observed(a)))};
   }
 
   /** Reserves creation capacity and protects active parent controls without locking retained closed conversations. */
@@ -217,12 +227,16 @@ export class AgentManager {
     const creating = this.creatingChildren.get(request.parentChatId);
     this.creatingChildren.set(request.parentChatId, creating === undefined ? 1 : creating + 1);
     try {
+      if (request.modelChoice && !this.settings.models) throw new Error("子代理模型选择未开启");
+      const modelChoice = this.settings.models ? request.modelChoice ?? null : null;
+      if (modelChoice && !(await Tools.Models.listSummaries()).models.some(m =>
+        m.providerId === modelChoice.providerId && m.modelId === modelChoice.modelId)) throw new Error("子代理模型不可用，请重新选择");
       const chatId = requireText(await this.chat.create(request.parentChatId), "created chatId");
       if (this.agents.has(chatId) || chatId === request.parentChatId) throw new Error("Native creation returned a reused conversation identity");
       const now = this.clock.now();
       const agent: Agent = {
         schemaVersion: 1, id: chatId, chatId, parentChatId: request.parentChatId,
-        name: request.name, task: request.task, participantId: request.participantId,
+        modelChoice, fromAgent: true, name: request.name, task: request.task, participantId: request.participantId,
         status: "running", runNumber: 1, lastInput: request.task,
         createdAt: now, updatedAt: now, error: null, result: null,
       };
@@ -273,7 +287,7 @@ export class AgentManager {
     const agent = this.current(execution.agentId);
     const request: Chat.SendRequest = {
       kind: "submit", chatId: agent.chatId, runtime: "main", notifyReply: false,
-      input: { text: agent.lastInput, attachments: [], replyToMessageTimestamp: null },
+      input: { text: agent.runNumber === 1 ? (this.agents.has(agent.parentChatId) ? "[父代理 " : "[主代理 ") + agent.parentChatId + "] " + agent.lastInput : agent.lastInput, attachments: [], replyToMessageTimestamp: null },
       turn: agent.participantId === null ? { kind: "execute" } : { kind: "execute", participantId: agent.participantId },
     };
     try {
@@ -306,6 +320,12 @@ export class AgentManager {
         ...current, status: current.status === "closing" ? "closed" : status,
         updatedAt: this.clock.now(), error, result,
       };
+      if (agent.teamSource && outcome.type === "committed" && outcome.userMessageTimestamp !== undefined) {
+        finished.teamInputs = {...current.teamInputs, [String(outcome.userMessageTimestamp)]:agent.teamSource};
+      }
+      if (agent.fromAgent && outcome.type === "committed" && outcome.userMessageTimestamp !== undefined) {
+        finished.parentInputs = [...(current.parentInputs ?? []), outcome.userMessageTimestamp];
+      }
       if (evidence) finished.diagnostics = evidence;
       await this.save(finished);
       this.publish(finished);
@@ -317,6 +337,17 @@ export class AgentManager {
 
   /** Restores visible output for a waited turn from its native revision after a restart. */
   private async waitWithReceipts(parentChatId: string, agentIds: string[], timeoutMs: number): Promise<WaitResult> {
+    if (this.chat.observe && agentIds.length && agentIds.length<=16 && Number.isSafeInteger(timeoutMs) && timeoutMs>0 && timeoutMs<=30000) {
+      const deadline=this.clock.now()+timeoutMs;
+      while (true) {
+        const views=await Promise.all(agentIds.map(id=>this.observed(this.owned(parentChatId,id))));
+        if (!views.some(a=>a.managedStatus !== undefined)) break;
+        if (views.some(a=>!isActive(a.status))) return {timed_out:false,agents:views};
+        const left=deadline-this.clock.now();
+        if (left<=0) return {timed_out:true,agents:views};
+        await this.clock.delay(Math.min(left,600));
+      }
+    }
     const result = await this.wait(parentChatId, agentIds, timeoutMs);
     const agents = await Promise.all(result.agents.map(async agent => {
       const receipt = agent.result;
@@ -356,15 +387,27 @@ export class AgentManager {
     if (current.status === "closed" || current.status === "closing") throw new Error("Subagent is closed or closing");
     const execution = this.executions.get(current.id);
     if (execution !== undefined && !execution.settled) {
-      if (!request.interrupt) throw new Error("Subagent is running; set interrupt=true to replace its current turn");
-      await this.cancelExecution(execution);
+      if (request.teamSource && !request.interrupt) {
+        // Native idle may precede persistence of the previous plugin receipt.
+        await execution.done;
+      } else {
+        if (!request.interrupt) throw new Error("Subagent is running; set interrupt=true to replace its current turn");
+        await this.cancelExecution(execution);
+      }
     }
     await this.reserveStart();
     try {
       if (await this.chat.isProcessing(current.chatId)) throw new Error("The native conversation still has an active execution; a new turn cannot start");
       const latest = this.current(current.id);
-      const next: Agent = { ...latest, status: "running", runNumber: latest.runNumber + 1, lastInput: request.message,
+      const sender = this.agents.has(request.parentChatId) ? "父代理" : "主代理";
+      const next: Agent = {
+        ...latest, fromAgent: request.fromAgent === true,
+        modelChoice: this.settings.models ? latest.modelChoice ?? null : null,
+        status: "running", runNumber: latest.runNumber + 1,
+        lastInput: request.fromAgent ? "[" + sender + " " + request.parentChatId + "] " + request.message : request.message,
         updatedAt: this.clock.now(), result: null, error: null };
+      if (request.teamSource) next.teamSource=request.teamSource;
+      else delete next.teamSource;
       delete next.diagnostics;
       await this.save(next);
       this.launch(next);

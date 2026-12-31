@@ -10,6 +10,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart'
     show listEquals, debugPrintSynchronously;
+import 'package:operit2/ui/common/OperitPopupAnimation.dart';
 import 'package:flutter/material.dart';
 import 'package:operit_ui/operit_ui.dart'
     show

@@ -11,6 +11,7 @@ import 'package:operit2/core/bridge/PlatformCoreProxy.dart';
 import 'package:operit2/core/bridge/ProxyCoreRuntimeBridge.dart';
 import 'package:operit2/core/proxy/generated/CoreProxyClients.g.dart';
 import '../../../../../packages/screens/ComposeDslImageSource.dart';
+import '../../../../../../common/components/M3LoadingIndicator.dart';
 
 /// Renders a chat attachment image from client-readable attachment bytes.
 class ChatAttachmentImagePreview extends StatelessWidget {
@@ -129,7 +130,7 @@ class _AttachmentImageBytesState extends State<_AttachmentImageBytes> {
         return Center(
           child: SizedBox.square(
             dimension: 18,
-            child: CircularProgressIndicator(
+            child: M3LoadingIndicator(
               strokeWidth: 2,
               color: colorScheme.primary,
             ),

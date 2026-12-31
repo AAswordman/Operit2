@@ -1,15 +1,14 @@
 // ignore_for_file: file_names
 
 import 'package:flutter/material.dart';
-import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
+import 'package:operit_ui/operit_ui.dart';
 
 import 'package:operit2/l10n/AppLocalization.dart';
 import '../../../../../../theme/OperitTheme.dart';
 import 'PendingQueueMessageItem.dart';
 
-/// Displays the shared pending queue as a folder-ear tab / drawer above chat input.
+/// Displays queued messages with the same surface and controls as the composer.
 class ChatPendingMessageQueuePanel extends StatelessWidget {
-  /// Creates the queue with host-owned message actions.
   const ChatPendingMessageQueuePanel({
     super.key,
     required this.queuedMessages,
@@ -18,8 +17,6 @@ class ChatPendingMessageQueuePanel extends StatelessWidget {
     required this.onDeleteMessage,
     required this.onEditMessage,
     required this.onSendMessage,
-    this.onGuideMessage,
-    this.canGuide = false,
   });
 
   final List<PendingQueueMessageItem> queuedMessages;
@@ -28,323 +25,207 @@ class ChatPendingMessageQueuePanel extends StatelessWidget {
   final ValueChanged<int>? onDeleteMessage;
   final ValueChanged<int>? onEditMessage;
   final ValueChanged<int>? onSendMessage;
-  final ValueChanged<int>? onGuideMessage;
-  final bool canGuide;
 
   @override
   Widget build(BuildContext context) {
-    if (queuedMessages.isEmpty) {
-      return const SizedBox.shrink();
-    }
-    final theme = Theme.of(context);
-    final colorScheme = theme.colorScheme;
-    final l10n = context.l10n;
-    final floating = OperitTheme.of(
-      context,
-    ).themePreferenceSnapshot.chatInputFloating;
+    if (queuedMessages.isEmpty) return const SizedBox.shrink();
 
-    // Collapsed: Compact folder-ear tab sticking out above input box (Image #1)
-    final tabContent = Align(
-      alignment: Alignment.centerLeft,
-      child: Padding(
-        padding: EdgeInsets.only(left: floating ? 22 : 12),
-        child: Material(
-          key: const ValueKey("chat.pending-queue.surface"),
-          color: colorScheme.surfaceContainerHigh.withValues(alpha: 0.85),
-          shape: RoundedRectangleBorder(
-            borderRadius: const BorderRadius.vertical(top: Radius.circular(10)),
-            side: BorderSide(
-              color: colorScheme.outlineVariant.withValues(alpha: 0.25),
-              width: 0.8,
-            ),
-          ),
-          clipBehavior: Clip.antiAlias,
-          child: InkWell(
-            key: const ValueKey("chat.pending-queue.header"),
-            onTap: onExpandedChange == null
-                ? null
-                : () => onExpandedChange!(true),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: <Widget>[
-                  Icon(
-                    Icons.schedule_rounded,
-                    size: 13,
-                    color: colorScheme.onSurfaceVariant.withValues(alpha: 0.8),
-                  ),
-                  const SizedBox(width: 5),
-                  Text(
-                    l10n.chatPendingQueueTitle(queuedMessages.length),
-                    style: theme.textTheme.labelSmall?.copyWith(
-                      color: colorScheme.onSurfaceVariant,
-                      fontWeight: OperitFontWeight.medium,
-                      fontSize: 11.5,
-                    ),
-                  ),
-                  const SizedBox(width: 3),
-                  Icon(
-                    Icons.keyboard_arrow_up_rounded,
-                    size: 15,
-                    color: colorScheme.onSurfaceVariant.withValues(alpha: 0.7),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-      ),
+    final snapshot = OperitTheme.of(context).themePreferenceSnapshot;
+    final title = context.l10n.chatPendingQueueTitle(queuedMessages.length);
+    final header = _PendingQueueHeader(
+      title: title,
+      expanded: expanded,
+      onTap: onExpandedChange == null
+          ? null
+          : () => onExpandedChange!(!expanded),
     );
-
-    // Expanded: Full-width attached drawer shelf directly joined to the input box
-    final drawerContent = Padding(
-      padding: EdgeInsets.symmetric(horizontal: floating ? 8 : 0),
-      child: Material(
-        key: const ValueKey("chat.pending-queue.surface"),
-        color: colorScheme.surfaceContainerHigh.withValues(alpha: 0.95),
-        shape: RoundedRectangleBorder(
-          borderRadius: const BorderRadius.vertical(top: Radius.circular(14)),
-          side: BorderSide(
-            color: colorScheme.outlineVariant.withValues(alpha: 0.25),
-            width: 0.8,
-          ),
-        ),
-        clipBehavior: Clip.antiAlias,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: <Widget>[
-            InkWell(
-              key: const ValueKey("chat.pending-queue.header"),
-              onTap: onExpandedChange == null
-                  ? null
-                  : () => onExpandedChange!(false),
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(12, 6, 10, 5),
-                child: Row(
-                  children: <Widget>[
-                    Icon(
-                      Icons.schedule_rounded,
-                      size: 13,
-                      color: colorScheme.onSurfaceVariant.withValues(
-                        alpha: 0.8,
-                      ),
-                    ),
-                    const SizedBox(width: 5),
-                    Expanded(
-                      child: Text(
-                        l10n.chatPendingQueueTitle(queuedMessages.length),
-                        style: theme.textTheme.labelMedium?.copyWith(
-                          color: colorScheme.onSurface,
-                          fontWeight: OperitFontWeight.bold,
-                          fontSize: 11.5,
-                        ),
-                      ),
-                    ),
-                    Icon(
-                      Icons.keyboard_arrow_down_rounded,
-                      size: 16,
-                      color: colorScheme.onSurfaceVariant.withValues(
-                        alpha: 0.7,
-                      ),
-                    ),
-                  ],
+    final child = expanded
+        ? Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              header,
+              Divider(
+                height: 1,
+                thickness: 0.6,
+                color: Theme.of(
+                  context,
+                ).colorScheme.outlineVariant.withValues(alpha: 0.24),
+              ),
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxHeight: 200),
+                child: ListView.separated(
+                  padding: const EdgeInsets.fromLTRB(4, 6, 4, 4),
+                  shrinkWrap: true,
+                  itemCount: queuedMessages.length,
+                  separatorBuilder: (_, _) => const SizedBox(height: 4),
+                  itemBuilder: (context, index) {
+                    final item = queuedMessages[index];
+                    return _PendingQueueMessageTile(
+                      item: item,
+                      onDeleteMessage: onDeleteMessage,
+                      onEditMessage: onEditMessage,
+                      onSendMessage: onSendMessage,
+                    );
+                  },
                 ),
               ),
-            ),
-            Divider(
-              height: 1,
-              thickness: 0.6,
-              color: colorScheme.outlineVariant.withValues(alpha: 0.2),
-            ),
-            ConstrainedBox(
-              constraints: const BoxConstraints(maxHeight: 200),
-              child: ListView.separated(
-                padding: const EdgeInsets.fromLTRB(8, 6, 8, 12),
-                shrinkWrap: true,
-                itemCount: queuedMessages.length,
-                separatorBuilder: (_, _) => const SizedBox(height: 4),
-                itemBuilder: (context, index) {
-                  final item = queuedMessages[index];
-                  return _PendingQueueMessageTile(
-                    item: item,
-                    onDeleteMessage: onDeleteMessage,
-                    onEditMessage: onEditMessage,
-                    onSendMessage: onSendMessage,
-                    onGuideMessage: canGuide ? onGuideMessage : null,
-                  );
-                },
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
+            ],
+          )
+        : header;
 
-    return Padding(
-      key: const ValueKey("chat.pending-queue.inset"),
-      padding: EdgeInsets.zero,
-      child: Transform.translate(
-        offset: const Offset(0, 10),
-        child: expanded ? drawerContent : tabContent,
+    return ThemeComposerCard(
+      key: const ValueKey('chat.pending-queue.inset'),
+      inputStyle: snapshot.inputStyle,
+      floating: snapshot.chatInputFloating,
+      surfaceStyle: snapshot.surfaceStyleFor(ThemeSurfaceRegion.input),
+      backgroundColor: snapshot.inputBackgroundColor == null
+          ? null
+          : Color(snapshot.inputBackgroundColor!),
+      roundedCorners: snapshot.inputRoundedCornersEnabled,
+      imageStyle: buildThemeInputImageStyle(snapshot),
+      surfaceKey: const ValueKey('chat.pending-queue.surface'),
+      child: child,
+    );
+  }
+}
+
+class _PendingQueueHeader extends StatelessWidget {
+  const _PendingQueueHeader({
+    required this.title,
+    required this.expanded,
+    required this.onTap,
+  });
+
+  final String title;
+  final bool expanded;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        key: const ValueKey('chat.pending-queue.header'),
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+          child: Row(
+            children: <Widget>[
+              Icon(
+                Icons.schedule_rounded,
+                size: 16,
+                color: scheme.onSurfaceVariant,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                    color: scheme.onSurface,
+                    fontWeight: OperitFontWeight.bold,
+                    height: 1,
+                  ),
+                ),
+              ),
+              Icon(
+                expanded
+                    ? Icons.keyboard_arrow_down_rounded
+                    : Icons.keyboard_arrow_up_rounded,
+                size: 20,
+                color: scheme.onSurfaceVariant,
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }
 }
 
 class _PendingQueueMessageTile extends StatelessWidget {
-  /// Creates a message row with its existing queue actions.
   const _PendingQueueMessageTile({
     required this.item,
     required this.onDeleteMessage,
     required this.onEditMessage,
     required this.onSendMessage,
-    this.onGuideMessage,
   });
 
   final PendingQueueMessageItem item;
   final ValueChanged<int>? onDeleteMessage;
   final ValueChanged<int>? onEditMessage;
   final ValueChanged<int>? onSendMessage;
-  final ValueChanged<int>? onGuideMessage;
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final colorScheme = theme.colorScheme;
-    final l10n = context.l10n;
-    final defaultIconColor = colorScheme.onSurfaceVariant.withValues(
-      alpha: 0.7,
-    );
-
-    return Container(
+    final scheme = Theme.of(context).colorScheme;
+    final textColor = scheme.onSurfaceVariant;
+    return DecoratedBox(
       decoration: BoxDecoration(
-        color: colorScheme.surface.withValues(alpha: 0.5),
-        borderRadius: BorderRadius.circular(6),
-        border: Border.all(
-          color: colorScheme.outlineVariant.withValues(alpha: 0.18),
-          width: 0.6,
-        ),
+        color: scheme.surface.withValues(alpha: 0.5),
+        borderRadius: BorderRadius.circular(10),
       ),
-      padding: const EdgeInsets.fromLTRB(8, 4, 6, 4),
-      child: Row(
-        children: <Widget>[
-          _QueueIconAction(
-            icon: Icons.edit_note_rounded,
-            tooltip: l10n.chatQueueWithdrawToEditor,
-            color: defaultIconColor,
-            onTap: onEditMessage == null ? null : () => onEditMessage!(item.id),
-          ),
-          const SizedBox(width: 6),
-          Expanded(
-            child: Text(
-              item.text,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: colorScheme.onSurface.withValues(alpha: 0.88),
-                fontSize: 11.5,
-                height: 1.35,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(4, 3, 2, 3),
+        child: Row(
+          children: <Widget>[
+            ThemeComposerIconTarget(
+              icon: Icons.edit_note_rounded,
+              tooltip: context.l10n.chatQueueWithdrawToEditor,
+              color: textColor,
+              size: 16,
+              targetSize: 32,
+              onTap: onEditMessage == null
+                  ? null
+                  : () => onEditMessage!(item.id),
+            ),
+            const SizedBox(width: 4),
+            Expanded(
+              child: Text(
+                item.text,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  color: scheme.onSurface.withValues(alpha: 0.88),
+                  height: 1.35,
+                ),
               ),
             ),
-          ),
-          const SizedBox(width: 6),
-          if (item.attachments.isNotEmpty) ...<Widget>[
-            Icon(Icons.attach_file_rounded, size: 13, color: defaultIconColor),
-            const SizedBox(width: 2),
-            Text(
-              '${item.attachments.length}',
-              style: theme.textTheme.labelSmall?.copyWith(
-                color: colorScheme.onSurfaceVariant,
-                fontSize: 10.5,
+            if (item.attachments.isNotEmpty) ...<Widget>[
+              Icon(Icons.attach_file_rounded, size: 15, color: textColor),
+              const SizedBox(width: 2),
+              Text(
+                '${item.attachments.length}',
+                style: Theme.of(
+                  context,
+                ).textTheme.labelSmall?.copyWith(color: textColor),
               ),
+              const SizedBox(width: 2),
+            ],
+            ThemeComposerIconTarget(
+              icon: Icons.arrow_upward_rounded,
+              tooltip: context.l10n.chatWaitForTool,
+              color: textColor,
+              size: 20,
+              targetSize: 40,
+              onTap: onSendMessage == null
+                  ? null
+                  : () => onSendMessage!(item.id),
             ),
-            const SizedBox(width: 6),
+            ThemeComposerIconTarget(
+              icon: Icons.close_rounded,
+              tooltip: context.l10n.delete,
+              color: textColor,
+              size: 20,
+              targetSize: 40,
+              onTap: onDeleteMessage == null
+                  ? null
+                  : () => onDeleteMessage!(item.id),
+            ),
           ],
-          if (onGuideMessage != null)
-            _QueueIconAction(
-              icon: Icons.call_split_rounded,
-              tooltip: l10n.chatGuideCurrentTurn,
-              color: defaultIconColor,
-              hoverColor: colorScheme.primary,
-              onTap: () => onGuideMessage!(item.id),
-            ),
-          _QueueIconAction(
-            icon: Icons.arrow_upward_rounded,
-            tooltip: l10n.chatInterruptAndSend,
-            color: defaultIconColor,
-            hoverColor: colorScheme.primary,
-            onTap: onSendMessage == null ? null : () => onSendMessage!(item.id),
-          ),
-          _QueueIconAction(
-            icon: Icons.close_rounded,
-            tooltip: l10n.delete,
-            color: defaultIconColor,
-            hoverColor: colorScheme.error,
-            onTap: onDeleteMessage == null
-                ? null
-                : () => onDeleteMessage!(item.id),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _QueueIconAction extends StatefulWidget {
-  /// Creates a compact message action.
-  const _QueueIconAction({
-    required this.icon,
-    required this.tooltip,
-    required this.color,
-    this.hoverColor,
-    required this.onTap,
-  });
-
-  final IconData icon;
-  final String tooltip;
-  final Color color;
-  final Color? hoverColor;
-  final VoidCallback? onTap;
-
-  @override
-  State<_QueueIconAction> createState() => _QueueIconActionState();
-}
-
-class _QueueIconActionState extends State<_QueueIconAction> {
-  bool _isHovered = false;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final activeColor = _isHovered
-        ? (widget.hoverColor ?? theme.colorScheme.onSurface)
-        : widget.color;
-
-    return Tooltip(
-      message: widget.tooltip,
-      child: MouseRegion(
-        onEnter: (_) => setState(() => _isHovered = true),
-        onExit: (_) => setState(() => _isHovered = false),
-        child: InkResponse(
-          onTap: widget.onTap,
-          radius: 13,
-          child: Container(
-            width: 24,
-            height: 24,
-            decoration: BoxDecoration(
-              color: _isHovered
-                  ? theme.colorScheme.surfaceContainerHighest.withValues(
-                      alpha: 0.4,
-                    )
-                  : Colors.transparent,
-              borderRadius: BorderRadius.circular(5),
-            ),
-            child: Center(
-              child: Icon(widget.icon, size: 14, color: activeColor),
-            ),
-          ),
         ),
       ),
     );

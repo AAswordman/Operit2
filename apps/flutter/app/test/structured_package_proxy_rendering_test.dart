@@ -8,6 +8,8 @@ import 'package:operit2/l10n/generated/app_localizations.dart';
 import 'package:operit2/ui/common/markdown/MarkdownNodeGrouper.dart';
 import 'package:operit2/ui/common/markdown/StreamMarkdownRenderer.dart';
 import 'package:operit2/ui/common/markdown/StreamMarkdownRendererState.dart';
+import 'package:operit2/ui/features/chat/components/part/CustomXmlRenderer.dart'
+    show SemanticMessagePart;
 import 'package:operit2/ui/features/chat/components/part/StructuredMessagePartRenderer.dart';
 
 import 'package:operit2/ui/features/chat/components/part/ThinkToolsXmlNodeGrouper.dart';
@@ -16,6 +18,37 @@ import 'support/markdown_event_fixture.dart';
 
 /// Checks package presentation for both stored parts and live receipts.
 void main() {
+  test('proxy rendering accepts the same legacy selector as Core', () {
+    final (name, args) = structuredToolTarget(
+      'package_proxy',
+      ToolCallArguments(
+        values: {
+          'params': ToolArgumentValue.string(
+            text: jsonEncode({
+              'tool_name': 'super_admin:terminal',
+              'params': {
+                'command': 'pwd',
+                'options': [1, true, null],
+              },
+            }),
+          ),
+        },
+      ),
+    );
+    expect(name, 'super_admin:terminal');
+    expect(args!.values['command']!.text, 'pwd');
+    expect(args.values['options']!.items.length, 3);
+  });
+
+  testWidgets('missing tool results never claim success', (tester) async {
+    await tester.pumpWidget(
+      _messageApp([_proxyCall(incomplete: true, includeParams: false)]),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byIcon(Icons.check), findsNothing);
+    expect(find.byIcon(Icons.help_outline_rounded), findsOneWidget);
+  });
+
   testWidgets('attaches repeated and implicit waits to their own proxy', (
     tester,
   ) async {
@@ -164,6 +197,61 @@ void main() {
   );
 
   testWidgets(
+    'a parsed call supersedes cached raw arguments before stream end',
+    (tester) async {
+      final source = StreamController<Object>();
+      addTearDown(source.close);
+      await tester.pumpWidget(
+        _messageApp([
+          const MessagePart(
+            partId: 'package-call-1',
+            sequence: 0,
+            kind: MessagePartKind.toolCall,
+            content: '{"tool_name":"super_admin:terminal","params":',
+            toolCallId: 'call-1',
+            toolName: 'package_proxy',
+            attributes: {},
+            incomplete: true,
+          ),
+        ], contentStream: source.stream),
+      );
+      expect(find.text('正在接收工具参数'), findsOneWidget);
+      source.add(_partEvent(_proxyCall()));
+      source.add(_partEvent(_receipt(1, 'call-1', 'a', 'completed')));
+      source.add(
+        _partEvent(
+          const MessagePart(
+            partId: 'next',
+            sequence: 2,
+            kind: MessagePartKind.thinking,
+            content: 'next step',
+            toolCallId: null,
+            toolName: null,
+            attributes: {},
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(markdownStreamRenderInterval);
+      expect(find.text('正在接收工具参数'), findsNothing);
+      expect(
+        tester
+            .widget<ToolCallRow>(find.byType(ToolCallRow))
+            .presentation
+            .isSuccess,
+        isTrue,
+      );
+      expect(
+        tester
+            .widget<SemanticMessagePart>(find.byType(SemanticMessagePart))
+            .part
+            .content,
+        'next step',
+      );
+    },
+  );
+
+  testWidgets(
     'shows a pending state while streamed proxy arguments are incomplete',
     (tester) async {
       final source = StreamController<Object>();
@@ -191,7 +279,7 @@ void main() {
       await tester.pump();
       await tester.pump(markdownStreamRenderInterval);
 
-      expect(find.text('正在等待工具详情'), findsOneWidget);
+      expect(find.text('正在接收工具参数'), findsOneWidget);
       expect(
         tester
             .widgetList<StreamMarkdownRenderer>(

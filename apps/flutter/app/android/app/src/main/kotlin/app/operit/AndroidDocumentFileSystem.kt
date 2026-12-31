@@ -617,13 +617,19 @@ class AndroidDocumentFileSystem(
         val context = request.optInt("contextLines", 0).coerceIn(0, 1000)
         var total = 0
         var searched = 0
+        val searchLimit = 8L * 1024 * 1024
         walk(node(request.getString("path")), -1, { checkDeadline(); total < maximum }) { current, relative ->
-            if (total < maximum && !current.stat().getBoolean("isDirectory") && (filter.matches(current.name()) || filter.matches(relative))) {
+            val stat = current.stat()
+            if (total < maximum && !stat.getBoolean("isDirectory") && (filter.matches(current.name()) || filter.matches(relative))) {
+                // A directory may contain build artifacts. Keep explicit file errors actionable.
+                if (relative.isNotEmpty() && stat.optLong("size") > searchLimit) return@walk
                 // Bound individual search reads so a provider cannot exhaust the runtime heap.
                 checkDeadline()
-                val bytes = current.input().use { readBounded(it, 8L * 1024 * 1024 + 1, ::checkDeadline) }
+                val bytes = current.input().use { readBounded(it, searchLimit + 1, ::checkDeadline) }
                 checkDeadline()
-                require(bytes.size <= 8 * 1024 * 1024) { "Document exceeds the 8 MiB content-search limit: ${current.name()}" }
+                if (relative.isNotEmpty() && bytes.size > searchLimit) return@walk
+                require(bytes.size <= searchLimit) { "Document exceeds the 8 MiB content-search limit: ${current.name()}" }
+                if (bytes.contains(0.toByte())) return@walk
                 val text = bytes.toString(Charsets.UTF_8)
                 searched++
                 if (!text.contains('\u0000')) {

@@ -3,6 +3,7 @@ import type { CharacterRepository } from "../canonical";
 import type { Memory, MemoryChatMessage, MemoryExtractionResult, MemorySettings } from "../model";
 import { assertNumber, assertObject, assertString, assertStrings, requireName } from "../validation";
 import { MEMORY_SEARCH_THRESHOLD } from "../memory-search";
+import { lowValueText } from "../memory-quality";
 import { extractionTemplate } from "./prompt-template";
 import { readMessages, readChatMetadata, requireMessageOwner } from "./chat";
 
@@ -28,7 +29,7 @@ export function parseModelJson(text: string): unknown {
 
 /** Checks each required named field before any domain record is modified. */
 function entity(value: unknown, alias: boolean): asserts value is Entity {
-  assertObject(value, "analysis entity"); requireName(value.title, "entity title"); assertString(value.content, "entity content"); assertStrings(value.tags, "entity tags"); assertString(value.folder_path, "entity folder");
+  assertObject(value, "analysis entity"); requireName(value.title, "entity title"); requireName(value.content, "entity content"); assertStrings(value.tags, "entity tags"); assertString(value.folder_path, "entity folder");
   if (alias && value.alias_for !== undefined && value.alias_for !== null) requireName(value.alias_for, "alias target");
 }
 
@@ -37,7 +38,7 @@ function newEntity(value: unknown): asserts value is Entity { entity(value, true
 
 /** Validates all complete fields for one named memory update. */
 function update(value: unknown): asserts value is Update {
-  assertObject(value, "memory update"); requireName(value.title, "update title"); assertString(value.content, "update content"); assertString(value.reason, "update reason");
+  assertObject(value, "memory update"); requireName(value.title, "update title"); requireName(value.content, "update content"); assertString(value.reason, "update reason");
   for (const key of ["credibility", "importance"] as const) if (value[key] !== undefined && value[key] !== null) assertNumber(value[key], key, 0, 1);
 }
 
@@ -153,7 +154,7 @@ function memoryByTitle(memories: Memory[], title: string): Memory {
 function extractionPrompt(candidates: Memory[], memories: Memory[], folders: string[], settings: MemorySettings, profile: string): string {
   const existing = candidates.length === 0 ? "没有已有记忆。" : "已有记忆（仅是检索线索，不是事实证据）：\n" + candidates.map(
     /** Preserves the title and a bounded real-record content sample. */
-    memory => "- " + JSON.stringify(memory.title) + ": " + [...memory.content.replace(/\n/g, " ")].slice(0, 150).join(""),
+    memory => (memory.alwaysInject ? "- [强制记忆，只读] " : "- ") + JSON.stringify(memory.title) + ": " + [...memory.content.replace(/\n/g, " ")].slice(0, 150).join(""),
   ).join("\n");
   const titleCounts = new Map<string, number>();
   for (const memory of memories) {
@@ -179,7 +180,7 @@ function extractionPrompt(candidates: Memory[], memories: Memory[], folders: str
   ];
   let prompt = extractionTemplate;
   for (const [token, content] of fields) prompt = prompt.split(token).join(content);
-  return prompt;
+  return prompt + "标注为强制记忆的条目只用于核对，禁止自动改写、合并或重复创建。已存在的内容没有变化时省略该项。\n";
 }
 
 /** Creates a no-change report for empty source text or an analysis with no reusable facts. */
@@ -198,7 +199,10 @@ async function applyAnalysis(ownerKey: string, result: Analysis | null, settings
   const referenced = new Set<string>();
   if (result.main !== null) referenced.add(result.main.title);
   for (const item of result.update) referenced.add(item.title);
-  for (const item of result.merge) for (const title of item.source_titles) referenced.add(title);
+  for (const item of result.merge) {
+    referenced.add(item.title.trim());
+    for (const title of item.source_titles) referenced.add(title.trim());
+  }
   for (const item of result.new) { referenced.add(item.title); if (item.alias_for !== undefined && item.alias_for !== null) referenced.add(item.alias_for); }
   for (const item of result.links) { referenced.add(item.source); referenced.add(item.target); }
   for (const memory of await repository.readMemoriesByTitles(ownerKey, [...referenced])) {
@@ -211,29 +215,40 @@ async function applyAnalysis(ownerKey: string, result: Analysis | null, settings
     if (matches === undefined || matches.length !== 1) throw new MemoryReferenceError("Memory title does not identify exactly one record: " + title);
     return matches[0];
   }
+  // Background extraction must never rewrite or absorb a constraint maintained by the user or chat tools.
+  function protectedTitle(title: string): boolean { return index.get(title.trim())?.some(memory => memory.alwaysInject) === true; }
   for (const item of result.merge) try {
+    if (lowValueText(item.content) || protectedTitle(item.title) || item.source_titles.some(protectedTitle)) { report.skipped += 1; continue; }
     const memory = await repository.mergeMemories(ownerKey, item.source_titles, { title: item.title, content: item.content,
       contentType: "text/plain", source: "merged_from_memory", credibility: 0.5, importance: 0.5, folderPath: item.folder_path, tags: item.tags });
     for (const title of item.source_titles) index.delete(title);
     index.set(memory.title, [memory]); report.merged += 1;
   } catch (error) { if (!(error instanceof MemoryReferenceError)) throw error; report.skipped += 1; }
   for (const item of result.update) try {
-    const memory = { ...resolve(item.title), content: item.content };
+    const original = resolve(item.title);
+    if (original.alwaysInject || lowValueText(item.content)) { report.skipped += 1; continue; }
+    const memory = { ...original, content: item.content };
     if (item.credibility !== undefined && item.credibility !== null) memory.credibility = item.credibility;
     if (item.importance !== undefined && item.importance !== null) memory.importance = item.importance;
+    if (memory.content.trim() === original.content.trim() && memory.credibility === original.credibility && memory.importance === original.importance) { report.skipped += 1; continue; }
     const saved = await repository.saveMemory(ownerKey, memory); index.set(saved.title, [saved]); report.updated += 1;
   } catch (error) { if (!(error instanceof MemoryReferenceError)) throw error; report.skipped += 1; }
   if (result.main !== null) {
     const item = result.main;
     try {
-      let saved: Memory;
-      if (index.has(item.title)) { saved = await repository.saveMemory(ownerKey, { ...resolve(item.title), content: item.content }); report.updated += 1; }
-      else { saved = await repository.createMemory(ownerKey, { title: item.title, content: item.content, contentType: "text/plain", source: "memory_analysis",
-        credibility: 1, importance: 0.8, folderPath: item.folder_path, tags: item.tags }); report.created += 1; }
-      index.set(saved.title, [saved]);
+      const original = index.has(item.title) ? resolve(item.title) : null;
+      if (original?.alwaysInject || lowValueText(item.content) || original?.content.trim() === item.content.trim()) report.skipped += 1;
+      else {
+        const saved = original ? await repository.saveMemory(ownerKey, { ...original, content: item.content })
+          : await repository.createMemory(ownerKey, { title: item.title, content: item.content, contentType: "text/plain", source: "memory_analysis",
+            credibility: 1, importance: 0.8, folderPath: item.folder_path, tags: item.tags });
+        if (original) report.updated += 1; else report.created += 1;
+        index.set(saved.title, [saved]);
+      }
     } catch (error) { if (!(error instanceof MemoryReferenceError)) throw error; report.skipped += 1; }
   }
   for (const item of result.new) try {
+    if (index.has(item.title) || lowValueText(item.content)) { report.skipped += 1; continue; }
     if (item.alias_for !== undefined && item.alias_for !== null) index.set(item.title, [resolve(item.alias_for)]);
     else {
       const saved = await repository.createMemory(ownerKey, { title: item.title, content: item.content, contentType: "text/plain", source: "memory_analysis",
@@ -261,11 +276,7 @@ export async function extractMessages(ownerKey: string, messages: MemoryChatMess
     /** Selects actual conversation content, excluding unsupported senders and blank records. */
     message => (message.sender === "user" || message.sender === "ai" || message.sender === "assistant") && message.content !== "",
   );
-  const user = [...history].reverse().find(
-    /** Requires genuine user context rather than analyzing an orphan assistant reply. */
-    message => message.sender === "user",
-  );
-  if (user === undefined) return emptyExtractionResult(ownerKey);
+  if (!history.some(message => message.sender === "user" && !lowValueText(message.content))) return emptyExtractionResult(ownerKey);
   const settings = await repository.readMemorySettings(ownerKey);
   const profile = settings.profileAutoUpdateEnabled && !settings.profileAutoUpdateLocked ? (await repository.readUser(ownerKey)).content : "";
   const query = buildCandidateSearchQuery(history);
@@ -305,7 +316,7 @@ export async function updateChatMemory(ownerKey: string, chatId: string, reposit
 export async function autoCategorizeMemory(ownerKey: string, repository: CharacterRepository): Promise<number> {
   const folders = await repository.listMemoryFolders(ownerKey); let changed = 0, after: string | undefined;
   for (;;) {
-    const { items: batch } = await repository.readMemoryPage(ownerKey, { folderPath: "", after, limit: 10 });
+    const { items: batch } = await repository.readMemoryPage(ownerKey, { folderPath: "", alwaysInject: false, after, limit: 10 });
     if (batch.length === 0) break;
     const digest = batch.map(
       /** Supplies real titles and a bounded full-record content preview. */

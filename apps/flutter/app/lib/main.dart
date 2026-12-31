@@ -262,12 +262,7 @@ void _runMainWindow() {
     tag: _appStartupLogTag,
     verboseLevel: VerboseLevel.level1,
   );
-  runApp(
-    FloatingWindowsHost(
-      windowBuilder: (launch) => FloatingWindowApp(launch: launch),
-      child: const OperitDesignCaptureScope(child: OperitApp()),
-    ),
-  );
+  runApp(const OperitDesignCaptureScope(child: OperitApp()));
 }
 
 /// Starts a detached chat window after runtime configuration is loaded.

@@ -25,13 +25,19 @@
     },
     {
       "name": "query_memory",
-      "description": "Search complete memories and document chunks with reusable owner-scoped pagination.",
+      "description": "Search complete memories and document chunks. Before continuing earlier work or relying on prior decisions, preferences or project details, search by topic and read relevant results. Use query='*' with always_inject=true to review stored rules.",
       "parameters": [
         {
           "name": "query",
           "type": "string",
           "required": true,
           "description": "Search expression or * to list all."
+        },
+        {
+          "name": "always_inject",
+          "type": "boolean",
+          "required": false,
+          "description": "True for forced memories only, false for ordinary memories only. Omit to search both."
         },
         {
           "name": "target_owner_key",
@@ -73,19 +79,19 @@
           "name": "threshold",
           "type": "number",
           "required": false,
-          "description": "Nonnegative relevance threshold, default 0."
+          "description": "Nonnegative relevance threshold, default 0.025."
         },
         {
           "name": "limit",
           "type": "integer",
           "required": false,
-          "description": "Maximum records; default 20 for search and all for *."
+          "description": "Maximum records; default 20. Use snapshot_id for further pages."
         }
       ]
     },
     {
       "name": "get_memory_by_title",
-      "description": "Read an exact memory title or real document chunks by query or one-based index/range.",
+      "description": "Read a full memory by exact title or select document chunks by query or one-based index/range. Use when the directory or recall preview lacks necessary details.",
       "parameters": [
         {
           "name": "target_owner_key",
@@ -133,7 +139,7 @@
     },
     {
       "name": "create_memory",
-      "description": "Create a full memory record with plugin-owned identity and persistence.",
+      "description": "Save one verified fact that will change future responses: a stable preference, boundary, relationship change, lasting project decision or story-world fact. Search first and update an existing entry where possible. Use a topical folder such as 用户偏好, 关系, 世界观 or 项目/规则. Skip chatter, generic facts, task progress, guesses, secrets and repeated summaries. Do not delegate memory writing.",
       "parameters": [
         {
           "name": "target_owner_key",
@@ -175,19 +181,25 @@
           "name": "folder_path",
           "type": "string",
           "required": false,
-          "description": "Destination folder."
+          "description": "Meaningful folder path. For character and companion chats prefer 关系, 共同经历, 用户偏好, 边界, 生活背景, or 世界观; add a subfolder only for a real recurring topic."
         },
         {
           "name": "tags",
           "type": "string",
           "required": false,
           "description": "Comma-delimited tag names."
+        },
+        {
+          "name": "always_inject",
+          "type": "boolean",
+          "required": false,
+          "description": "Default false. Set true only for confirmed mandatory rules, requirements and cautions needed every turn. State the scope. Maximum 20 per library, 120 title and 1200 body characters, 6000 serialized characters total."
         }
       ]
     },
     {
       "name": "update_memory",
-      "description": "Patch an exact memory title without replacing unspecified fields.",
+      "description": "Patch an exact memory title. Preserve unspecified fields. Correct stale information when the user confirms a change; clear obsolete forced status with always_inject=false.",
       "parameters": [
         {
           "name": "target_owner_key",
@@ -247,13 +259,19 @@
           "name": "folder_path",
           "type": "string",
           "required": false,
-          "description": "New folder."
+          "description": "New meaningful folder path, using the role-card memory scheme: 关系, 共同经历, 用户偏好, 边界, 生活背景, or 世界观, with focused subfolders when needed."
         },
         {
           "name": "tags",
           "type": "string",
           "required": false,
           "description": "Comma-delimited tag names."
+        },
+        {
+          "name": "always_inject",
+          "type": "boolean",
+          "required": false,
+          "description": "True only for confirmed constraints needed every turn. False removes automatic injection while keeping the memory. Omit to preserve current status."
         }
       ]
     },
@@ -283,7 +301,7 @@
     },
     {
       "name": "move_memory",
-      "description": "Move memories selected by titles and/or a source-folder intersection.",
+      "description": "Move selected memories into a consistent semantic folder. For role-card conversations prefer 关系, 共同经历, 用户偏好, 边界, 生活背景, or 世界观; preserve character and relationship context rather than applying coding-project categories.",
       "parameters": [
         {
           "name": "target_owner_key",

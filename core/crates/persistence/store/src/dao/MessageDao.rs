@@ -27,6 +27,12 @@ pub struct MessageTranscriptRow {
     pub content: String,
 }
 
+/// History pages need only the visible revision's content. Exports and exact reads need all parts.
+pub(crate) enum SnapshotParts {
+    Selected,
+    All,
+}
+
 /// Message records and their revisions read from one SQLite snapshot.
 pub(crate) struct MessageSnapshot {
     pub messages: Vec<MessageEntity>,
@@ -51,9 +57,10 @@ impl MessageDao {
         chatId: &str,
         sql: &str,
         params: Vec<SqliteValue>,
+        parts: SnapshotParts,
     ) -> Result<MessageSnapshot, SqliteStoreError> {
         self.store.transaction(|transaction| {
-            Self::getSnapshotInTransaction(transaction, chatId, sql, params)
+            Self::getSnapshotInTransaction(transaction, chatId, sql, params, parts)
         }).await
     }
 
@@ -63,6 +70,7 @@ impl MessageDao {
         chatId: &str,
         sql: &str,
         params: Vec<SqliteValue>,
+        parts: SnapshotParts,
     ) -> Result<MessageSnapshot, SqliteStoreError> {
         let messages = transaction.queryRows(sql, params)?
             .iter().map(mapMessageEntity).collect::<Result<Vec<_>, _>>()?;
@@ -77,11 +85,17 @@ impl MessageDao {
              ORDER BY messageTimestamp, variantIndex",
             sqliteParams![chatId, lower, upper],
         )?.iter().map(mapMessageVariantEntity).collect::<Result<_, _>>()?;
-        let parts = transaction.queryRows(
-            "SELECT * FROM message_parts WHERE chatId = ?1 AND messageTimestamp BETWEEN ?2 AND ?3
+        // Sort selected parts after grouping: ORDER BY across this join materializes
+        // the full message payloads in a temporary SQLite B-tree.
+        let partsSql = match parts {
+            SnapshotParts::Selected => "SELECT p.* FROM messages m JOIN message_parts p
+               ON p.chatId = m.chatId AND p.messageTimestamp = m.timestamp AND p.variantIndex = m.selectedVariantIndex
+             WHERE m.chatId = ?1 AND m.timestamp BETWEEN ?2 AND ?3",
+            SnapshotParts::All => "SELECT * FROM message_parts WHERE chatId = ?1 AND messageTimestamp BETWEEN ?2 AND ?3
              ORDER BY messageTimestamp, variantIndex, sequence",
-            sqliteParams![chatId, lower, upper],
-        )?.iter().map(mapMessagePartEntity).collect::<Result<_, _>>()?;
+        };
+        let parts = transaction.queryRows(partsSql, sqliteParams![chatId, lower, upper])?
+            .iter().map(mapMessagePartEntity).collect::<Result<_, _>>()?;
         Ok(MessageSnapshot { messages, variants, parts })
     }
 

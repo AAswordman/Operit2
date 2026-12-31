@@ -9,6 +9,7 @@ import '../../../common/markdown/MarkdownImageRenderer.dart';
 import '../../../common/markdown/MarkdownLatexBlock.dart';
 import '../../../common/markdown/MarkdownNodeGrouper.dart';
 import '../../../common/markdown/StreamMarkdownRendererState.dart';
+import '../../../common/components/M3LoadingIndicator.dart';
 
 enum MessageCopyFormat { plainText, markdownSource }
 
@@ -114,7 +115,7 @@ class _MessageCopyPreviewSheetState extends State<MessageCopyPreviewSheet> {
                         if (snapshot.connectionState ==
                             ConnectionState.waiting) {
                           return const Center(
-                            child: CircularProgressIndicator(),
+                            child: M3LoadingIndicator(),
                           );
                         }
                         if (snapshot.hasError) {

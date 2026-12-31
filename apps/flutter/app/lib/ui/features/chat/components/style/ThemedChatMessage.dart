@@ -42,6 +42,45 @@ Widget buildThemedChatMessage({
     );
   }
   final presentation = readChatResponsePresentation(message);
+  final bubblesOnly = presentation?.bubblesOnly ?? false;
+  final structural = <core_proxy.MessagePart>[
+    if (!bubblesOnly)
+      for (final part in message.parts)
+        if (part.kind != core_proxy.MessagePartKind.markdown &&
+            (part.kind != core_proxy.MessagePartKind.thinking ||
+                snapshot.showThinkingProcess))
+          part,
+  ];
+  final presentedBubbles =
+      presentation?.bubbles
+          .where(
+            (parts) => _hasVisibleAssistantOutput(
+              parts,
+              showThinkingProcess: snapshot.showThinkingProcess,
+            ),
+          )
+          .toList(growable: false) ??
+      const <List<core_proxy.MessagePart>>[];
+  final visibleOutputParts = presentation == null
+      ? message.parts
+      : <core_proxy.MessagePart>[
+          ...structural,
+          ...presentedBubbles.expand((parts) => parts),
+        ];
+  final showsOriginalReply =
+      presentation != null &&
+      bubblesOnly &&
+      presentation.bubbles.isEmpty &&
+      !presentation.pending;
+  if (message.sender == 'ai' &&
+      (message.contentStream == null || message.completedAt > 0) &&
+      !showsOriginalReply &&
+      !_hasVisibleAssistantOutput(
+        visibleOutputParts,
+        showThinkingProcess: snapshot.showThinkingProcess,
+      )) {
+    return SizedBox.shrink(key: key);
+  }
   if (presentation != null) {
     // A split reply without a personal portrait belongs to the chat avatar.
     final portrait = readChatMessageIdentity(message)?.avatarUri;
@@ -49,9 +88,7 @@ Widget buildThemedChatMessage({
         message.sender == 'ai' && (portrait == null || portrait.trim().isEmpty)
         ? chatAvatarUri
         : portrait;
-    if (presentation.bubblesOnly &&
-        presentation.bubbles.isEmpty &&
-        !presentation.pending) {
+    if (showsOriginalReply) {
       return Builder(
         key: key,
         builder: (context) => GestureDetector(
@@ -66,18 +103,10 @@ Widget buildThemedChatMessage({
         ),
       );
     }
-    final structural = <core_proxy.MessagePart>[
-      if (!presentation.bubblesOnly)
-        for (final part in message.parts)
-          if (part.kind != core_proxy.MessagePartKind.markdown &&
-              (part.kind != core_proxy.MessagePartKind.thinking ||
-                  snapshot.showThinkingProcess))
-            part,
-    ];
     final groups = <({String key, List<core_proxy.MessagePart> parts})>[
       if (structural.isNotEmpty) (key: 'response-structure', parts: structural),
-      for (var index = 0; index < presentation.bubbles.length; index++)
-        (key: 'response-bubble-$index', parts: presentation.bubbles[index]),
+      for (var index = 0; index < presentedBubbles.length; index++)
+        (key: 'response-bubble-$index', parts: presentedBubbles[index]),
     ];
     return Column(
       key: key,
@@ -163,7 +192,7 @@ Widget _buildMessageBody({
     systemTextColor: colors.systemTextColor,
     userSurfaceStyle: snapshot.surfaceStyleFor(ThemeSurfaceRegion.userBubble),
     aiSurfaceStyle: snapshot.surfaceStyleFor(ThemeSurfaceRegion.aiBubble),
-    userBubbleImageStyle: _userBubbleImageStyle(snapshot),
+    userBubbleImageStyle: userBubbleImageStyle(snapshot),
     aiBubbleImageStyle: _aiBubbleImageStyle(snapshot),
     bubbleUserRoundedCornersEnabled: snapshot.bubbleUserRoundedCornersEnabled,
     bubbleAiRoundedCornersEnabled: snapshot.bubbleAiRoundedCornersEnabled,
@@ -179,6 +208,23 @@ Widget _buildMessageBody({
     enableDialogs: enableDialogs,
   );
 }
+
+/// Distinguishes empty answer text from visible structured assistant activity.
+bool _hasVisibleAssistantOutput(
+  Iterable<core_proxy.MessagePart> parts, {
+  required bool showThinkingProcess,
+}) => parts.any((part) {
+  switch (part.kind) {
+    case core_proxy.MessagePartKind.markdown:
+      return part.content.trim().isNotEmpty;
+    case core_proxy.MessagePartKind.thinking:
+      return showThinkingProcess;
+    case core_proxy.MessagePartKind.status:
+    case core_proxy.MessagePartKind.toolCall:
+    case core_proxy.MessagePartKind.toolResult:
+      return true;
+  }
+});
 
 /// Captures concrete theme-dependent colors used by one cached message row.
 typedef ChatMessageThemeColors = ({
@@ -213,7 +259,7 @@ ChatMessageThemeColors resolveChatMessageThemeColors(
 }
 
 /// Builds user bubble image settings from the active theme snapshot.
-BubbleImageStyle? _userBubbleImageStyle(ThemePreferenceSnapshot snapshot) {
+BubbleImageStyle? userBubbleImageStyle(ThemePreferenceSnapshot snapshot) {
   final imagePath = snapshot.bubbleUserImageUri;
   if (!snapshot.bubbleUserUseImage || imagePath == null || imagePath.isEmpty) {
     return null;

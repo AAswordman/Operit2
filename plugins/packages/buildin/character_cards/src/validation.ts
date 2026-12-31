@@ -148,8 +148,17 @@ export function assertMemoryValues(value: unknown): asserts value is MemoryValue
   for (const field of ["title", "content", "contentType", "source"] as const) assertString(value[field], field);
   assertNumber(value.credibility, "可信度", 0, 1);
   assertNumber(value.importance, "重要性", 0, 1);
+  if (value.alwaysInject !== undefined) assertBoolean(value.alwaysInject, "强制记忆标识");
   assertNullableString(value.folderPath, "记忆文件夹");
   assertStrings(value.tags, "记忆标签");
+}
+
+/** Normalizes legacy full records that predate forced-memory storage without discarding the flag. */
+export function normalizeMemoryRecord<T extends object>(record: T): T & { alwaysInject: boolean } {
+  assertObject(record, "记忆记录");
+  if (record.alwaysInject === undefined) Object.assign(record, { alwaysInject: false });
+  else assertBoolean(record.alwaysInject, "强制记忆标识");
+  return record as T & { alwaysInject: boolean };
 }
 
 /** Validates full repository memories rather than accepting a lossy MemoryInfo projection. */
@@ -160,6 +169,7 @@ export function assertMemory(value: unknown): asserts value is Memory {
   for (const field of ["title", "content", "contentType", "source"] as const) assertString(value[field], field);
   assertNumber(value.credibility, "可信度", 0, 1);
   assertNumber(value.importance, "重要性", 0, 1);
+  normalizeMemoryRecord(value);
   for (const field of ["documentPath", "chunkIndexFilePath", "folderPath"] as const) assertNullableString(value[field], field);
   assertBoolean(value.isDocumentNode, "文档节点标识");
   for (const field of ["createdAt", "updatedAt", "lastAccessedAt"] as const) assertInteger(value[field], field, 0);
@@ -219,6 +229,7 @@ export function assertSearchOptions(value: unknown): asserts value is MemorySear
   assertObject(value, "记忆搜索参数");
   if (value.limit !== undefined) { assertInteger(value.limit, "search limit", 1); if (value.limit > 1000) throw new Error("Memory search limit exceeds 1000"); }
   if (value.excludeIds !== undefined) assertStrings(value.excludeIds, "excluded memory ids");
+  if (value.alwaysInject !== undefined) assertBoolean(value.alwaysInject, "强制记忆筛选");
   assertString(value.ownerKey, "记忆库标识");
   assertString(value.query, "搜索文本");
   assertNullableString(value.folderPath, "搜索文件夹");

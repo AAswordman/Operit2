@@ -1038,7 +1038,7 @@ void main() {
             'an earlier Markdown block must release its cursor before the message completes',
       );
       final state = tester.state(renderer);
-      final retainedStream = rendered.contentStream;
+      expect(rendered.contentStream, isNotNull);
       source.add(_markdownEvent('completed'));
       await tester.pumpAndSettle();
       await tester.pumpWidget(
@@ -1053,7 +1053,8 @@ void main() {
       expect(tester.state(renderer), same(state));
       expect(
         tester.widget<StreamMarkdownRenderer>(renderer).contentStream,
-        same(retainedStream),
+        isNull,
+        reason: 'The persisted Markdown replaces the completed stream.',
       );
       expect(find.byType(MarkdownTextReveal), findsNothing);
       expect(tester.takeException(), isNull);

@@ -180,6 +180,13 @@ test("sidebar static checker rejects fake embedding launcher chrome discarded pa
   ]) assert.notDeepEqual(inspect(replaced(sourceFixture(), paths.host, before, after)), [], "Nonembedded or disconnected content must fail: " + before);
 });
 
+test("sidebar checker follows build through the retained surface to its live embedded route", () => {
+  const sources = replaced(sourceFixture(), paths.host, "Widget _content(tabs) {", "Widget _embedded(tabs) {");
+  const mounted = replaced(sources, paths.host, "return _content(tabs);", "return _surface(context); } Widget _surface(context) { return _embedded(tabs);");
+  assert.deepEqual(inspect(mounted), []);
+  assert.notDeepEqual(inspect(replaced(mounted, paths.host, "return _embedded(tabs);", "return fakeTab();")), []);
+});
+
 /** Makes a dead helper and commented constructor insufficient to prove a real Main build mount. */
 test("sidebar static checker does not accept disconnected same-name widget calls as production mounts", () => {
   const sources = replaced(sourceFixture(), paths.main, "AdaptiveMainLayout(drawerConversationState: _state, onConversationActivated: _activateConversationRoute)", "OtherLayout()");

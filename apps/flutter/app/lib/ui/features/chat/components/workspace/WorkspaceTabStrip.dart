@@ -1,6 +1,7 @@
 // ignore_for_file: file_names
 
 import 'package:flutter/material.dart';
+import 'package:operit2/ui/common/OperitPopupAnimation.dart';
 import 'package:operit_ui/operit_ui.dart';
 
 import 'package:operit2/l10n/AppLocalization.dart';
@@ -147,12 +148,9 @@ class WorkspaceTabStrip extends StatelessWidget {
     final overlay =
         Navigator.of(context).overlay!.context.findRenderObject()! as RenderBox;
     final localPosition = overlay.globalToLocal(position);
-    final action = await showMenu<int>(
-      context: context,
-      position: RelativeRect.fromSize(
-        Rect.fromLTWH(localPosition.dx, localPosition.dy, 0, 0),
-        overlay.size,
-      ),
+    final action = await showOperitPopupMenu<int>(
+      context,
+      anchor: Rect.fromLTWH(localPosition.dx, localPosition.dy, 24, 24),
       items: [
         if (tab.kind == WorkspaceTabKind.filePreview && onOpenWith != null)
           PopupMenuItem<int>(value: -1, child: Text(l10n.workspaceOpenWith)),

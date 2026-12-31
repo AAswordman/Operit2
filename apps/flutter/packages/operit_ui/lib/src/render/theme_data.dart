@@ -5,14 +5,60 @@ import '../model/theme_preference_snapshot.dart';
 import '../model/theme_surface_style.dart';
 import '../fonts/operit_font_weight.dart';
 
+/// Shared Material 3 Expressive defaults for the app and standalone windows.
+/// StadiumBorder interpolates to the pressed shape at any text scale.
+ThemeData applyOperitMaterial3(ThemeData theme) {
+  final colors = theme.colorScheme;
+  final action = ButtonStyle(
+    animationDuration: const Duration(milliseconds: 150),
+    shape: WidgetStateProperty.resolveWith<OutlinedBorder>((states) {
+      if (!states.contains(WidgetState.pressed)) return const StadiumBorder();
+      return const RoundedRectangleBorder(
+        borderRadius: BorderRadius.all(Radius.circular(8)),
+      );
+    }),
+  );
+  return theme.copyWith(
+    filledButtonTheme: FilledButtonThemeData(style: action),
+    elevatedButtonTheme: ElevatedButtonThemeData(style: action),
+    outlinedButtonTheme: OutlinedButtonThemeData(style: action),
+    textButtonTheme: TextButtonThemeData(style: action),
+    iconButtonTheme: IconButtonThemeData(style: action),
+    // ignore: deprecated_member_use
+    sliderTheme: const SliderThemeData(year2023: false),
+    // ignore: deprecated_member_use
+    progressIndicatorTheme: const ProgressIndicatorThemeData(year2023: false),
+    cardTheme: CardThemeData(
+      color: colors.surfaceContainerLow,
+      surfaceTintColor: Colors.transparent,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.all(Radius.circular(16)),
+      ),
+    ),
+    bottomSheetTheme: BottomSheetThemeData(
+      backgroundColor: colors.surfaceContainerLow,
+      surfaceTintColor: Colors.transparent,
+      dragHandleColor: colors.onSurfaceVariant,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+      ),
+    ),
+    navigationBarTheme: NavigationBarThemeData(
+      backgroundColor: colors.surfaceContainer,
+      indicatorColor: colors.secondaryContainer,
+      indicatorShape: const StadiumBorder(),
+    ),
+  );
+}
+
 /// Builds Material theme data for the effective user theme state.
 ThemeData buildOperitThemeData(
   ColorScheme colorScheme,
   ThemePreferenceSnapshot themePreferenceSnapshot, {
-  required String fontFamily,
+  required String? fontFamily,
   required List<String> fontFamilyFallback,
 }) {
-  final typography = Typography.material2021();
+  final typography = Typography.material2021(colorScheme: colorScheme);
   final backgroundVisible =
       themePreferenceSnapshot.useBackgroundImage &&
       themePreferenceSnapshot.backgroundImageUri != null &&
@@ -63,8 +109,6 @@ ThemeData buildOperitThemeData(
     popupMenuTheme: _popupMenuTheme(colorScheme, textTheme),
     buttonTheme: _buttonTheme(colorScheme),
     dialogTheme: _dialogTheme(colorScheme, textTheme),
-    // ignore: deprecated_member_use
-    progressIndicatorTheme: const ProgressIndicatorThemeData(year2023: false),
     appBarTheme: AppBarTheme(
       backgroundColor: appBarBackgroundColor,
       foregroundColor: colorScheme.onSurface,
@@ -74,7 +118,7 @@ ThemeData buildOperitThemeData(
       scrolledUnderElevation: 0,
       centerTitle: false,
       toolbarHeight: 64,
-      titleTextStyle: textTheme.titleSmall?.copyWith(
+      titleTextStyle: textTheme.titleLarge?.copyWith(
         color: colorScheme.onSurface,
         fontFamily: fontFamily,
         fontFamilyFallback: fontFamilyFallback,
@@ -85,8 +129,10 @@ ThemeData buildOperitThemeData(
     fontFamilyFallback: fontFamilyFallback,
     useMaterial3: true,
   );
-  return theme.copyWith(
-    primaryTextTheme: OperitFontWeight.applyTo(theme.primaryTextTheme),
+  return applyOperitMaterial3(
+    theme.copyWith(
+      primaryTextTheme: OperitFontWeight.applyTo(theme.primaryTextTheme),
+    ),
   );
 }
 
@@ -130,7 +176,7 @@ DropdownMenuThemeData _dropdownMenuTheme(
   TextTheme textTheme,
 ) {
   final menuShape = RoundedRectangleBorder(
-    borderRadius: BorderRadius.circular(8),
+    borderRadius: BorderRadius.circular(16),
   );
   return DropdownMenuThemeData(
     textStyle: textTheme.bodyMedium?.copyWith(color: colorScheme.onSurface),
@@ -150,7 +196,7 @@ DropdownMenuThemeData _dropdownMenuTheme(
 /// Builds the shared menu theme used by MenuAnchor and MenuItemButton.
 MenuThemeData _menuTheme(ColorScheme colorScheme, TextTheme textTheme) {
   final menuShape = RoundedRectangleBorder(
-    borderRadius: BorderRadius.circular(8),
+    borderRadius: BorderRadius.circular(16),
   );
   return MenuThemeData(
     style: MenuStyle(
@@ -178,9 +224,9 @@ MenuButtonThemeData _menuButtonTheme(
       padding: const WidgetStatePropertyAll(
         EdgeInsets.symmetric(horizontal: 12, vertical: 8),
       ),
-      minimumSize: const WidgetStatePropertyAll(Size(0, 40)),
+      minimumSize: const WidgetStatePropertyAll(Size(0, 48)),
       shape: WidgetStatePropertyAll(
-        RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
+        RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
       ),
     ),
   );
@@ -193,7 +239,7 @@ PopupMenuThemeData _popupMenuTheme(
 ) {
   return PopupMenuThemeData(
     color: colorScheme.surfaceContainerHigh,
-    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
     menuPadding: const EdgeInsets.symmetric(vertical: 4),
     elevation: 3,
     shadowColor: colorScheme.shadow.withValues(alpha: 0.18),
@@ -213,11 +259,11 @@ DialogThemeData _dialogTheme(ColorScheme colorScheme, TextTheme textTheme) {
     surfaceTintColor: Colors.transparent,
     elevation: 6,
     shadowColor: colorScheme.shadow.withValues(alpha: 0.18),
-    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(28)),
     constraints: const BoxConstraints(minWidth: 280, maxWidth: 560),
     clipBehavior: Clip.antiAlias,
     insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
-    actionsPadding: const EdgeInsets.fromLTRB(24, 0, 24, 20),
+    actionsPadding: const EdgeInsets.fromLTRB(24, 0, 24, 24),
     titleTextStyle: textTheme.titleLarge?.copyWith(
       color: colorScheme.onSurface,
       fontWeight: OperitFontWeight.bold,
@@ -227,7 +273,7 @@ DialogThemeData _dialogTheme(ColorScheme colorScheme, TextTheme textTheme) {
       height: 1.5,
     ),
     iconColor: colorScheme.primary,
-    barrierColor: Colors.black.withValues(alpha: 0.38),
+    barrierColor: colorScheme.scrim.withValues(alpha: 0.32),
   );
 }
 
@@ -235,11 +281,11 @@ InputDecorationTheme _inputDecorationTheme(
   ColorScheme colorScheme,
   TextTheme textTheme,
 ) {
-  final radius = BorderRadius.circular(8);
+  final radius = BorderRadius.circular(12);
   final baseBorder = OutlineInputBorder(
     borderRadius: radius,
     borderSide: BorderSide(
-      color: colorScheme.outlineVariant.withValues(alpha: 0.72),
+      color: colorScheme.outline,
       width: 1,
     ),
   );
@@ -252,7 +298,7 @@ InputDecorationTheme _inputDecorationTheme(
   );
   final focusedBorder = OutlineInputBorder(
     borderRadius: radius,
-    borderSide: BorderSide(color: colorScheme.primary, width: 1.4),
+    borderSide: BorderSide(color: colorScheme.primary, width: 2),
   );
   final errorBorder = OutlineInputBorder(
     borderRadius: radius,
@@ -270,7 +316,7 @@ InputDecorationTheme _inputDecorationTheme(
     focusedBorder: focusedBorder,
     errorBorder: errorBorder,
     focusedErrorBorder: errorBorder.copyWith(
-      borderSide: BorderSide(color: colorScheme.error, width: 1.4),
+      borderSide: BorderSide(color: colorScheme.error, width: 2),
     ),
     labelStyle: textTheme.labelMedium?.copyWith(
       color: colorScheme.onSurfaceVariant,

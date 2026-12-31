@@ -415,11 +415,12 @@ impl TerminalStreamExecutor {
         continuous: bool,
     ) -> Result<String, String> {
         let executor = self.selfRef.upgrade().ok_or("Terminal executor was released")?;
+        let tools = self.tools.forInvocation().await;
         let context = ToolExecutionManager::currentToolInvocationContext();
         let scheduler = self.scheduler.clone().ok_or("Runtime task scheduler host is unavailable")?;
         operit_host_api::TerminalCommand::runTerminalBlocking(scheduler, "terminal-start", move || {
             let prepare = || {
-                let session = executor.tools.openSelectedSession(&name, terminalType.as_deref(), profileId.as_deref(), cwd.as_deref(), Some(command.clone()))
+                let session = tools.openSelectedSession(&name, terminalType.as_deref(), profileId.as_deref(), cwd.as_deref(), Some(command.clone()))
                     .map_err(|error| error.message)?;
                 let opened = executor.openExecution(owner, TerminalExecRequest { sessionId: session.sessionId.clone(), command, timeoutMs: Some(waitMs) },
                     receiptOnly, continuous, Some(session.clone()));
@@ -616,7 +617,7 @@ impl SharedToolExecutor for TerminalStreamExecutor {
             async move {
                 let result = match arguments.observation {
                     Operation::Session { sessionName, terminalType, profileId, cwd } => {
-                        let tools = self.tools.clone();
+                        let tools = self.tools.forInvocation().await;
                         let context = ToolExecutionManager::currentToolInvocationContext();
                         let scheduler = self.scheduler.clone().ok_or("Runtime task scheduler host is unavailable")?;
                         let session = operit_host_api::TerminalCommand::runTerminalBlocking(scheduler, "terminal-open", move || {

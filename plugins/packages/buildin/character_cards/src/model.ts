@@ -163,6 +163,7 @@ export interface Memory {
   source: string;
   credibility: number;
   importance: number;
+  alwaysInject: boolean;
   documentPath: string | null;
   isDocumentNode: boolean;
   chunkIndexFilePath: string | null;
@@ -190,11 +191,13 @@ export interface MemoryValues {
   source: string;
   credibility: number;
   importance: number;
+  alwaysInject?: boolean;
   folderPath: string | null;
   tags: string[];
 }
 export interface MemorySearchOptions {
   limit?: number;
+  alwaysInject?: boolean;
   excludeIds?: string[];
   ownerKey: string;
   query: string;
@@ -218,7 +221,7 @@ export interface MemoryGraph {
   edges: { id: string; sourceId: string; targetId: string; label: string | null; weight: number; metadata: Record<string, string>; isCrossFolderLink: boolean }[];
 }
 export interface MemoryGraphResult { graph: MemoryGraph; items: Memory[] }
-export type MemoryPageOptions = { after?: string; offset?: number; limit?: number; folderPath?: string | null; ids?: string[]; titles?: string[] }
+export type MemoryPageOptions = { importantFirst?: boolean; alwaysInject?: boolean; after?: string; offset?: number; limit?: number; folderPath?: string | null; ids?: string[]; titles?: string[] }
 export interface MemoryPage { items: Memory[]; total: number }
 export interface MemoryGraphPage extends MemoryGraphResult { total: number }
 export interface MemoryLinkFilter { linkId?: string; sourceMemoryId?: string; targetMemoryId?: string; linkType?: string; memoryIds?: string[]; limit: number }
@@ -271,7 +274,7 @@ export type Request =
   | { action: "readMemoryRecallSettings"; characterId?: string }
   | { action: "writeMemoryRecallSettings"; settings: MemoryRecallSettings }
   | { action: "searchMemoryDebug"; ownerKey: string; query: string; config: MemorySearchConfig; relevanceThreshold: number }
-  | { action: "previewMemorySearch"; ownerKey: string; query: string; folderPath: string | null }
+  | { action: "previewMemorySearch"; ownerKey: string; query: string; folderPath: string | null; alwaysInject?: boolean }
   | { action: "readMemoryLink"; ownerKey: string; linkId: string }
   | { action: "listThemeChoices" }
   | { action: "listCharacters" }
@@ -304,7 +307,7 @@ export type Request =
   | ({ action: "memoryPage"; ownerKey: string } & MemoryPageOptions)
   | { action: "searchMemory"; ownerKey: string; query: string }
   | { action: "searchMemories"; options: MemorySearchOptions }
-  | { action: "saveMemory"; ownerKey: string; title: string; originalTitle: string | null; content: string; folderPath: string; tags: string; contentType: string; source: string; credibility: number; importance: number }
+  | { action: "saveMemory"; ownerKey: string; title: string; originalTitle: string | null; content: string; folderPath: string; tags: string; contentType: string; source: string; credibility: number; importance: number; alwaysInject?: boolean }
   | { action: "deleteMemory"; ownerKey: string; title: string }
   | { action: "createLink"; ownerKey: string; sourceTitle: string; targetTitle: string; linkType: string; weight: number; description: string }
   | { action: "deleteLink"; ownerKey: string; linkId: string }

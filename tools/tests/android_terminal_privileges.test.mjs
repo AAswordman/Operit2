@@ -16,7 +16,12 @@ test('Rust owns priority selection and only the non-proot shell reads privileges
   const terminal = source('hosts/android/src/terminal.rs');
   const bash = terminal.slice(terminal.indexOf('fn buildAndroidBashPtyCommand('), terminal.indexOf('fn buildAndroidShellPtyCommand('));
   assert.doesNotMatch(bash, /privileges\(\)|Shizuku|suArguments/);
-  assert.match(terminal, /fn buildAndroidShellPtyCommand[\s\S]*?terminal_privilege::privileges\(\)\?\.select\(\)\?/);
+  assert.match(terminal, /androidShellTransport\(native\.is_some\(\), fullAccess, crate::terminal_privilege::privileges\)\?/);
+  assert.match(terminal, /if nativeBash && !fullAccess[\s\S]*?ShellTransport::App[\s\S]*?read\(\)\?\.select\(\)/);
+  assert.match(terminal, /buildAndroidShellProcess\(directory, script, false, profile, fullAccess\)/);
+  assert.match(terminal, /buildAndroidShellProcess\(workingDir, None, true, Some\(profile\), fullAccess\)/);
+  const bridge = source('apps/flutter/native/operit-flutter-bridge/src/platform_runtime/android.rs');
+  assert.match(bridge, /withManualBashAccess[\s\S]*?getAiPermissionMode\(\)[\s\S]*?AiPermissionMode::Full/);
 });
 
 test('native bridge exposes the same terminal method and keeps direct process entry points', () => {
@@ -29,7 +34,7 @@ test('native bridge exposes the same terminal method and keeps direct process en
 });
 
 /** Verifies the cross-language bootstrap boundary used by both chroot execution modes. */
-test('chroot enters through the host JNI bootstrap and executes guest code only as the app', () => {
+test('chroot enters through the host JNI bootstrap and executes guest code only as the app unless fullAccess is authorized', () => {
   const bootstrap = source('hosts/android/src/terminal_chroot.sh');
   assert.match(bootstrap, /exec \/system\/bin\/app_process \/ app\.operit\.AndroidChrootProcess/);
   assert.doesNotMatch(bootstrap, /exec \/system\/bin\/chroot|\/usr\/bin\/env|^\s*(?:exec\s+)?[^\s]*\/bin\/bash\b/m);
@@ -39,25 +44,31 @@ test('chroot enters through the host JNI bootstrap and executes guest code only 
   const native = source('hosts/android/src/terminal_chroot.rs');
   assert.doesNotMatch(native, /proot|terminalBridgeEndpoint|documentBridge/i);
   const enter = native.slice(native.indexOf('pub fn enter('));
-  const order = ['libc::chroot(', 'libc::setgroups(', 'libc::setresgid(', 'libc::setresuid(', 'libc::execve('].map(call => enter.indexOf(call));
+  const restricted = enter.slice(enter.indexOf('if libc::prctl('));
+  const order = ['libc::setgroups(', 'libc::setresgid(', 'libc::setresuid(', 'libc::SYS_capset', 'libc::execve('].map(call => restricted.indexOf(call));
+  assert.ok(enter.indexOf('libc::chroot(') < enter.indexOf('if launch.retainRoot {\n            libc::execve('));
   assert.ok(order.every((position, index) => position >= 0 && (index === 0 || position > order[index - 1])));
   assert.match(enter, /libc::SYS_capset/);
+  assert.match(enter, /PATH=\/run\/operit\/bin:.*:\/system\/bin:\/system\/xbin:\/vendor\/bin/);
+  assert.match(enter, /if launch\.retainRoot \{[\s\S]*ANDROID_ROOT/);
   assert.doesNotMatch(enter, /PR_SET_NO_NEW_PRIVS/);
   const launcher = source('hosts/android/src/terminal.rs');
-  assert.match(launcher, /buildAndroidChrootProcess\(rootfs, workingDir, mounts, None, true, &\[\]\)/);
-  assert.match(launcher, /buildAndroidChrootProcess\(&rootfs, directory, &mounts, script, false, workspaceDirectories\)/);
+  assert.match(launcher, /buildAndroidChrootProcess\(rootfs, workingDir, mounts, None, true, fullAccess, workspaceDirectories, &\[\]\)/);
+  assert.match(launcher, /buildAndroidChrootProcess\(&rootfs, directory, &mounts, script, false, fullAccess, workspaceDirectories, &\[\]\)/);
 });
 
 /** Keep native directories and provider grants scoped to the requested session. */
 test('chroot binds local directories and keeps the FUSE device out of the app', () => {
   const host = source('hosts/android/src/terminal.rs');
-  const launch = host.slice(host.indexOf('fn buildAndroidChrootProcess('), host.indexOf('fn buildAndroidProfileCommand('));
-  assert.match(launch, /"operation": "chrootMounts"/);
-  assert.doesNotMatch(launch, /androidWorkspaceRoots|mount\.source|\bproot|AndroidProot|_PROOT/i);
-  assert.match(launch, /for path in \[[^\]]*"\/storage"[^\]]*\] \{\s*arguments.extend\(\[path.into\(\), path.into\(\), "rbind"/);
+  const launch = host.slice(host.indexOf('fn buildAndroidChrootProcess('), host.indexOf('pub(crate) fn buildAndroidChrootRuntimeCommand('));
+  const restrictedLaunch = launch.slice(0, launch.indexOf('if fullAccess {\n        for mount in mounts'));
+  assert.match(restrictedLaunch, /"operation": "chrootMounts"/);
+  assert.doesNotMatch(restrictedLaunch, /androidWorkspaceRoots|mount\.source|\bproot|AndroidProot|_PROOT/i);
+  assert.match(launch, /if fullAccess \{\s*for mount in mounts/);
+  assert.match(launch, /for path in \[[^\]]*"\/storage"[^\]]*\] \{\s*arguments\.extend\(\[path\.into\(\), path\.into\(\), "rbind"/);
   assert.match(launch, /"\/sdcard"\.into\(\), "bind"/);
   assert.match(launch, /for path in \["\/system", "\/apex", "\/linkerconfig"\]/);
-  assert.match(source('hosts/android/src/terminal_chroot.rs'), /PATH=[^"\n]*:\/system\/bin:\/system\/xbin"/);
+  assert.match(source('hosts/android/src/terminal_chroot.rs'), /PATH=[^"\n]*:\/system\/bin:\/system\/xbin(?::\/vendor\/bin)?"/);
   const bootstrap = source(android + 'AndroidChrootProcess.kt');
   const app = source(android + 'ChrootFuse.kt');
   assert.match(app, /if \(documents\.isEmpty\(\)\) return plan[\s\S]*LocalServerSocket\(endpoint\)/);

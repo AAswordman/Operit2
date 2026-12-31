@@ -20,6 +20,7 @@ import '../../features/settings/components/SettingsLayoutMetrics.dart';
 import '../../features/settings/models/SettingsModels.dart';
 import '../../features/settings/screens/SettingsScreen.dart';
 import '../navigation/AppNavigationModels.dart';
+import '../../common/components/M3LoadingIndicator.dart';
 
 abstract class OperitScreen {
   /// Creates a route with explicit ownership of its bottom system inset.
@@ -81,6 +82,7 @@ class AiChatScreenRoute extends OperitScreen {
     : super(
         routeTypeName: 'AiChat',
         title: 'AI Chat',
+        keepAlive: true,
         handlesBottomSafeArea: true,
       );
 
@@ -278,16 +280,22 @@ class ToolPkgComposeDslScreenRoute extends OperitScreen {
   const ToolPkgComposeDslScreenRoute({
     required this.containerPackageName,
     required this.uiModuleId,
+    this.initialState = const <String, Object?>{},
     super.title,
     super.keepAlive = false,
   }) : super(routeTypeName: 'ToolPkgComposeDsl');
 
   final String containerPackageName;
   final String uiModuleId;
+  final Map<String, Object?> initialState;
 
   @override
   String? stableScreenKey() {
-    return 'ToolPkgComposeDsl:$containerPackageName:$uiModuleId';
+    final input = initialState['input'];
+    final record = input is Map ? input['record'] : null;
+    final recordId = record is Map ? record['id']?.toString() : null;
+    return 'ToolPkgComposeDsl:$containerPackageName:$uiModuleId'
+        '${recordId == null ? '' : ':$recordId'}';
   }
 
   @override
@@ -295,6 +303,7 @@ class ToolPkgComposeDslScreenRoute extends OperitScreen {
     return _ToolPkgComposeDslRouteHost(
       containerPackageName: containerPackageName,
       uiModuleId: uiModuleId,
+      initialState: initialState,
     );
   }
 }
@@ -303,8 +312,10 @@ class _ToolPkgComposeDslRouteHost extends StatefulWidget {
   const _ToolPkgComposeDslRouteHost({
     required this.containerPackageName,
     required this.uiModuleId,
+    required this.initialState,
   });
 
+  final Map<String, Object?> initialState;
   final String containerPackageName;
   final String uiModuleId;
 
@@ -360,13 +371,20 @@ class _ToolPkgComposeDslRouteHostState
         }
         final plugin = snapshot.data;
         if (plugin == null) {
-          return const Center(child: CircularProgressIndicator());
+          return const Center(child: M3LoadingIndicator());
         }
-        return ToolPkgUiLauncherScreen(
+        final detailRoute = widget.uiModuleId.endsWith(':ui:memory-detail');
+        final page = ToolPkgUiLauncherScreen(
           clients: _clients,
           plugin: plugin,
           initialRouteId: widget.uiModuleId,
+          initialState: widget.initialState,
           showLauncherChrome: false,
+        );
+        if (!detailRoute) return page;
+        return Scaffold(
+          appBar: AppBar(title: const Text('记忆详情')),
+          body: SafeArea(child: page),
         );
       },
     );

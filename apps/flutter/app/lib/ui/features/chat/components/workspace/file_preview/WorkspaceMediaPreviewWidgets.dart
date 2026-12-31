@@ -9,6 +9,7 @@ import 'package:operit2/core/logging/ClientLogger.dart';
 import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import 'WorkspaceMediaSource.dart';
+import '../../../../../common/components/M3LoadingIndicator.dart';
 
 /// Owns a player URL for exactly one mounted file, including pending opens.
 class WorkspaceMediaPreview extends StatefulWidget {
@@ -62,7 +63,7 @@ class _WorkspaceMediaPreviewState extends State<WorkspaceMediaPreview> {
       if (snapshot.hasError) return widget.error(snapshot.error!);
       final source = snapshot.data;
       if (source == null) {
-        return const Center(child: CircularProgressIndicator());
+        return const Center(child: M3LoadingIndicator());
       }
       return widget.video
           ? WorkspaceVideoPreview(uri: source.uri)
@@ -254,7 +255,7 @@ class _WorkspaceVideoPreviewState extends State<WorkspaceVideoPreview> {
       future: _initialized,
       builder: (context, snapshot) {
         if (snapshot.connectionState != ConnectionState.done) {
-          return const Center(child: CircularProgressIndicator());
+          return const Center(child: M3LoadingIndicator());
         }
         if (snapshot.hasError) {
           return Center(child: Text(snapshot.error.toString()));

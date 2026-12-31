@@ -36,6 +36,7 @@ const PROOT_TERMINAL: &str = "proot";
 const CHROOT_TERMINAL: &str = "chroot";
 const TERMUX_TERMINAL: &str = "termux";
 const ANDROID_SYSTEM_TERMINAL: &str = "android-system";
+const MT_EXTENSION: &str = "mtExtension";
 const PRIMARY_TERMINAL_TYPE: &str = "bash";
 
 /// Keeps downloaded Linux systems and installation files in the owner's fixed private storage.
@@ -84,6 +85,7 @@ pub struct AndroidTerminalHost {
     state: Arc<Mutex<AndroidTerminalState>>,
     profile: Option<operit_host_api::TerminalProfile>,
     termuxLauncher: Option<TermuxLauncher>,
+    manualBashAccess: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
 }
 
 #[derive(Default)]
@@ -107,6 +109,7 @@ struct AndroidPtySession {
     screenOutput: Arc<Mutex<VecDeque<u8>>>,
     commandRunning: bool,
     processOwned: bool,
+    fullAccess: bool,
     exit: PtyExit,
     exitReader: Option<Box<dyn FnOnce() + Send>>,
 }
@@ -162,6 +165,17 @@ impl AndroidTerminalHost {
         self
     }
 
+    /// Read the current permission mode for each new manual native Bash PTY.
+    pub fn withManualBashAccess(mut self, access: Arc<dyn Fn() -> bool + Send + Sync>) -> Self {
+        self.manualBashAccess = Some(access);
+        self
+    }
+
+    fn manualFullAccess(&self, terminal: &str, kind: &str) -> bool {
+        terminal == ANDROID_SYSTEM_TERMINAL && kind == "bash"
+            && self.manualBashAccess.as_ref().is_some_and(|read| read())
+    }
+
     /// Starts an Android PTY session for one exact terminal implementation and type.
     pub fn startPtySession(
         &self,
@@ -178,6 +192,7 @@ impl AndroidTerminalHost {
             return Err(HostError::new("Android terminal requires a matching launch profile"));
         }
         let workDir = nonBlank(workingDir, "working_directory")?;
+        let fullAccess = self.manualFullAccess(terminal.trim(), &normalizedTerminalType);
         let session = createAndroidPtySession(
             self.profile.as_ref(),
             self.termuxLauncher.as_ref(),
@@ -186,6 +201,7 @@ impl AndroidTerminalHost {
             workDir,
             rows,
             cols,
+            fullAccess,
         )?;
         let sessionId = nextTerminalId();
         let mut state = self.lockState()?;
@@ -196,6 +212,9 @@ impl AndroidTerminalHost {
     /// Resolves an exact implementation without conflating two Bash launchers.
     fn implementation(&self, terminalType: &str) -> HostResult<&str> {
         if let Some(profile) = &self.profile {
+            if profile.terminalType != terminalType {
+                return Err(HostError::new("Interpreter does not match Android terminal profile"));
+            }
             requireAndroidTerminal(&profile.terminal, terminalType)?;
             return Ok(&profile.terminal);
         }
@@ -264,6 +283,66 @@ impl AndroidTerminalHost {
             .lock()
             .map_err(|_| HostError::new("android terminal state mutex poisoned"))
     }
+
+    fn createOrGetTypedSessionWithAccess(
+        &self,
+        sessionName: &str,
+        terminalType: &str,
+        fullAccess: bool,
+    ) -> HostResult<TerminalSessionInfo> {
+        let normalizedSessionName = nonBlank(sessionName, "session_name")?;
+        let normalizedTerminalType = nonBlank(terminalType, "type")?;
+        let terminal = self.implementation(&normalizedTerminalType)?;
+        let key = sessionKey(&normalizedTerminalType, &normalizedSessionName);
+        let stale = {
+            let mut state = self.lockState()?;
+            if let Some(sessionId) = state.sessionNameToId.get(&key).cloned() {
+                if let Some(session) = state.ptySessions.get(&sessionId) {
+                    if session.fullAccess == fullAccess {
+                        return Ok(TerminalSessionInfo {
+                            sessionId,
+                            sessionName: normalizedSessionName,
+                            platform: PLATFORM.to_string(),
+                            terminal: terminal.to_string(),
+                            terminalType: normalizedTerminalType,
+                            isNewSession: false,
+                        });
+                    }
+                }
+                state.sessionNameToId.remove(&key);
+                state.ptySessions.remove(&sessionId)
+            } else {
+                None
+            }
+        };
+        if let Some(mut stale) = stale {
+            stale.shutdown()?;
+        }
+
+        let workingDir = initialAndroidWorkingDir(terminal, &normalizedTerminalType)?;
+        let session = createAndroidPtySession(
+            self.profile.as_ref(),
+            self.termuxLauncher.as_ref(),
+            normalizedSessionName.clone(),
+            normalizedTerminalType.clone(),
+            workingDir,
+            24,
+            80,
+            fullAccess,
+        )?;
+        let sessionId = nextTerminalId();
+        let mut state = self.lockState()?;
+        state.sessionNameToId.insert(key, sessionId.clone());
+        state.ptySessions.insert(sessionId.clone(), session);
+        Ok(TerminalSessionInfo {
+            sessionId,
+            sessionName: normalizedSessionName,
+            platform: PLATFORM.to_string(),
+            terminal: terminal.to_string(),
+            terminalType: normalizedTerminalType,
+            isNewSession: true,
+        })
+    }
 }
 
 struct PeerBridge(String);
@@ -298,7 +377,7 @@ impl TerminalHost for AndroidTerminalHost {
             None => initialAndroidWorkingDir(&request.terminal, &kind)?,
         };
         let session = createAndroidPtyProcess(self.profile.as_ref(), self.termuxLauncher.as_ref(),
-            name.clone(), kind.clone(), directory, 24, 80, request.command.as_deref(), false, &request.workspaceDirectories)?;
+            name.clone(), kind.clone(), directory, 24, 80, request.command.as_deref(), false, request.fullAccess, &request.workspaceDirectories)?;
         let terminal = session.terminal.clone();
         let id = nextTerminalId();
         self.lockState()?.ptySessions.insert(id.clone(), session);
@@ -388,6 +467,20 @@ impl TerminalHost for AndroidTerminalHost {
                 fieldChoices: None,
             })
             .collect();
+        if NativeBash::supported() {
+            let mut choices = vec!["off".into()];
+            if crate::terminal_privilege::call(serde_json::json!({"operation":"mtTerminalAvailable"}))
+                .is_ok_and(|result| result["available"] == true)
+            {
+                choices.push("on".into());
+            }
+            support.push(operit_host_api::TerminalProfileSupport {
+                terminal: ANDROID_SYSTEM_TERMINAL.into(),
+                terminalType: "bash".into(),
+                fields: vec![MT_EXTENSION.into()],
+                fieldChoices: Some(BTreeMap::from([(MT_EXTENSION.into(), choices)])),
+            });
+        }
         if self.termuxLauncher.is_some() {
             support.push(operit_host_api::TerminalProfileSupport {
                 terminal: TERMUX_TERMINAL.into(),
@@ -407,7 +500,13 @@ impl TerminalHost for AndroidTerminalHost {
         profile: &operit_host_api::TerminalProfile,
     ) -> HostResult<Arc<dyn TerminalHost>> {
         requireAndroidTerminal(&profile.terminal, &profile.terminalType)?;
-        if profile.terminal == TERMUX_TERMINAL {
+        if profile.terminal == CHROOT_TERMINAL {
+            #[cfg(target_os = "android")]
+            crate::terminal_privilege::requireRootArguments()?;
+        }
+        if profile.terminal == ANDROID_SYSTEM_TERMINAL && profile.terminalType == "bash" {
+            nativeBashUsesMt(profile)?;
+        } else if profile.terminal == TERMUX_TERMINAL {
             if self.termuxLauncher.is_none() {
                 return Err(HostError::new("Termux requires an Android app owner"));
             }
@@ -423,6 +522,7 @@ impl TerminalHost for AndroidTerminalHost {
             state: Arc::default(),
             profile: Some(profile.clone()),
             termuxLauncher: self.termuxLauncher.clone(),
+            manualBashAccess: self.manualBashAccess.clone(),
         }))
     }
 
@@ -467,6 +567,9 @@ impl TerminalHost for AndroidTerminalHost {
         resolveHostDirectory: &dyn Fn(&str) -> HostResult<String>,
     ) -> HostResult<String> {
         let terminalType = requireAndroidTerminal(terminal, terminalType)?;
+        if terminal == ANDROID_SYSTEM_TERMINAL {
+            return resolveHostDirectory(workingDir);
+        }
         if terminal == TERMUX_TERMINAL {
             return match self.profile.as_ref().and_then(|profile| profile.options.get("directoryMode")).map(String::as_str) {
                 Some("home") => Ok(terminal_termux::HOME.into()),
@@ -492,7 +595,6 @@ impl TerminalHost for AndroidTerminalHost {
                     Ok(androidMountedWorkingDirectory(&directory, &mounts))
                 },
             ),
-            "shell" => resolveHostDirectory(workingDir),
             value => Err(HostError::new(format!(
                 "Unsupported Android terminal type: {value}"
             ))),
@@ -626,49 +728,21 @@ impl TerminalHost for AndroidTerminalHost {
         sessionName: &str,
         terminalType: &str,
     ) -> HostResult<TerminalSessionInfo> {
-        let normalizedSessionName = nonBlank(sessionName, "session_name")?;
-        let normalizedTerminalType = nonBlank(terminalType, "type")?;
-        let terminal = self.implementation(&normalizedTerminalType)?;
-        let key = sessionKey(&normalizedTerminalType, &normalizedSessionName);
-        {
-            let mut state = self.lockState()?;
-            if let Some(sessionId) = state.sessionNameToId.get(&key).cloned() {
-                if state.ptySessions.contains_key(&sessionId) {
-                    return Ok(TerminalSessionInfo {
-                        sessionId,
-                        sessionName: normalizedSessionName,
-                        platform: PLATFORM.to_string(),
-                        terminal: terminal.to_string(),
-                        terminalType: normalizedTerminalType,
-                        isNewSession: false,
-                    });
-                }
-                state.sessionNameToId.remove(&key);
-            }
-        }
+        self.createOrGetTypedSessionWithAccess(sessionName, terminalType, false)
+    }
 
-        let workingDir = initialAndroidWorkingDir(terminal, &normalizedTerminalType)?;
-        let session = createAndroidPtySession(
-            self.profile.as_ref(),
-            self.termuxLauncher.as_ref(),
-            normalizedSessionName.clone(),
-            normalizedTerminalType.clone(),
-            workingDir,
-            24,
-            80,
-        )?;
-        let sessionId = nextTerminalId();
-        let mut state = self.lockState()?;
-        state.sessionNameToId.insert(key, sessionId.clone());
-        state.ptySessions.insert(sessionId.clone(), session);
-        Ok(TerminalSessionInfo {
-            sessionId,
-            sessionName: normalizedSessionName,
-            platform: PLATFORM.to_string(),
-            terminal: terminal.to_string(),
-            terminalType: normalizedTerminalType,
-            isNewSession: true,
-        })
+    fn createOrGetTerminalSessionWithAccess(
+        &self,
+        sessionName: &str,
+        terminal: &str,
+        terminalType: &str,
+        fullAccess: bool,
+    ) -> HostResult<TerminalSessionInfo> {
+        let normalizedType = requireAndroidTerminal(terminal, terminalType)?;
+        if self.implementation(&normalizedType)? != terminal {
+            return Err(HostError::new("Android terminal requires a matching launch profile"));
+        }
+        self.createOrGetTypedSessionWithAccess(sessionName, &normalizedType, fullAccess)
     }
 
     fn executeInSession(
@@ -704,16 +778,49 @@ impl TerminalHost for AndroidTerminalHost {
         executorKey: &str,
         timeoutMs: u64,
     ) -> HostResult<HiddenTerminalCommandOutput> {
+        self.executeHiddenCommandWithAccess(command, executorKey, timeoutMs, false)
+    }
+
+    fn executeHiddenCommandWithAccess(
+        &self,
+        command: &str,
+        executorKey: &str,
+        timeoutMs: u64,
+        fullAccess: bool,
+    ) -> HostResult<HiddenTerminalCommandOutput> {
         let normalizedCommand = nonBlank(command, "command")?;
         let normalizedTerminalType = PRIMARY_TERMINAL_TYPE.to_string();
         let normalizedExecutorKey = match executorKey.trim() {
             "" => "default".to_string(),
             value => value.to_string(),
         };
-        let key = sessionKey(&normalizedTerminalType, &normalizedExecutorKey);
-        let sessionId =
-            hiddenAndroidPtySessionId(self, &key, &normalizedExecutorKey, &normalizedTerminalType)?;
-        let output = self.executeInSession(&sessionId, &normalizedCommand, timeoutMs)?;
+        let oneShotKey = format!("{normalizedExecutorKey}:once:{}", nextTerminalId());
+        let key = sessionKey(&normalizedTerminalType, &oneShotKey);
+        let sessionId = hiddenAndroidPtySessionId(
+            self,
+            &key,
+            &oneShotKey,
+            &normalizedTerminalType,
+            fullAccess,
+        )?;
+        let output = self.executeInSession(&sessionId, &normalizedCommand, timeoutMs);
+        let cleanup = self.closePtySession(&sessionId);
+        let output = match (output, cleanup) {
+            (Ok(output), Ok(())) => output,
+            (Err(error), Ok(())) => return Err(error),
+            (Ok(_), Err(cleanup)) => {
+                return Err(HostError::new(format!(
+                    "Terminal command completed but its shell could not be closed: {}",
+                    cleanup.message
+                )))
+            }
+            (Err(error), Err(cleanup)) => {
+                return Err(HostError::new(format!(
+                    "{}; terminal shell cleanup failed: {}",
+                    error.message, cleanup.message
+                )))
+            }
+        };
         Ok(HiddenTerminalCommandOutput {
             command: normalizedCommand,
             output: output.output,
@@ -988,6 +1095,7 @@ fn hiddenAndroidPtySessionId(
     executorKey: &str,
     executorLabel: &str,
     terminalType: &str,
+    fullAccess: bool,
 ) -> HostResult<String> {
     {
         let mut state = host.lockState()?;
@@ -1008,6 +1116,7 @@ fn hiddenAndroidPtySessionId(
         initialAndroidWorkingDir(host.implementation(terminalType)?, terminalType)?,
         24,
         80,
+        fullAccess,
     )?;
     let sessionId = nextTerminalId();
     let mut state = host.lockState()?;
@@ -1026,15 +1135,16 @@ fn createAndroidPtySession(
     workingDir: String,
     rows: u16,
     cols: u16,
+    fullAccess: bool,
 ) -> HostResult<AndroidPtySession> {
-    createAndroidPtyProcess(profile, termuxLauncher, sessionName, terminalType, workingDir, rows, cols, None, true, &[])
+    createAndroidPtyProcess(profile, termuxLauncher, sessionName, terminalType, workingDir, rows, cols, None, true, fullAccess, &[])
 }
 
 /// Starts a PTY process without routing commands through an interactive line editor.
 fn createAndroidPtyProcess(
     profile: Option<&operit_host_api::TerminalProfile>, termuxLauncher: Option<&TermuxLauncher>,
     sessionName: String, terminalType: String, workingDir: String, rows: u16, cols: u16,
-    script: Option<&str>, managedPrompt: bool, workspaceDirectories: &[String],
+    script: Option<&str>, managedPrompt: bool, fullAccess: bool, workspaceDirectories: &[String],
 ) -> HostResult<AndroidPtySession> {
     let terminal = match profile {
         Some(profile) => profile.terminal.as_str(),
@@ -1049,11 +1159,11 @@ fn createAndroidPtyProcess(
     } else {
         let command = if managedPrompt {
             match profile {
-                Some(profile) => buildAndroidProfileCommand(profile, &workingDir)?,
+                Some(profile) => buildAndroidProfileCommand(profile, &workingDir, fullAccess, workspaceDirectories)?,
                 None => buildAndroidPtyCommand(&terminalType, &workingDir)?,
             }
         } else {
-            buildAndroidProcessCommand(profile, &terminalType, &workingDir, script, workspaceDirectories)?
+            buildAndroidProcessCommand(profile, &terminalType, &workingDir, script, fullAccess, workspaceDirectories)?
         };
         let (process, reader, writer, exit) = startAndroidPtyProcess(&command, rows, cols)?;
         (process, reader, writer, exit, command.workingDir.unwrap_or(workingDir), command.startupInput)
@@ -1079,6 +1189,7 @@ fn createAndroidPtyProcess(
         screenOutput: screenOutput.clone(),
         commandRunning: !managedPrompt,
         processOwned: !managedPrompt,
+        fullAccess,
         exit: PtyExit::new(),
         exitReader: None,
     };
@@ -1316,7 +1427,7 @@ fn normalizeAndroidTerminalType(terminalType: &str) -> HostResult<String> {
 fn requireAndroidTerminal(terminal: &str, terminalType: &str) -> HostResult<String> {
     let normalizedTerminalType = normalizeAndroidTerminalType(terminalType)?;
     match (terminal.trim(), normalizedTerminalType.as_str()) {
-        (PROOT_TERMINAL | CHROOT_TERMINAL | TERMUX_TERMINAL, "bash") | (ANDROID_SYSTEM_TERMINAL, "shell") => Ok(normalizedTerminalType),
+        (PROOT_TERMINAL | CHROOT_TERMINAL | TERMUX_TERMINAL, "bash") | (ANDROID_SYSTEM_TERMINAL, "shell" | "bash") => Ok(normalizedTerminalType),
         (implementation, terminalType) => Err(HostError::new(format!(
             "Unsupported Android terminal implementation and type: {implementation}/{terminalType}"
         ))),
@@ -1336,6 +1447,9 @@ fn androidTerminalName(terminalType: &str) -> HostResult<&'static str> {
 
 /// Returns the initial working directory for an Android terminal type.
 fn initialAndroidWorkingDir(terminal: &str, terminalType: &str) -> HostResult<String> {
+    if terminal == ANDROID_SYSTEM_TERMINAL && terminalType == "bash" {
+        return Ok(nativeBashHome()?.to_string_lossy().into_owned());
+    }
     if terminal == TERMUX_TERMINAL {
         return Ok(terminal_termux::HOME.into());
     }
@@ -1420,6 +1534,36 @@ fn androidProfileRootfs(profile: &operit_host_api::TerminalProfile) -> HostResul
     Ok(rootfs)
 }
 
+/// Reports whether the configured chroot can be launched through the approved Root transport.
+pub(crate) fn androidChrootProfileAvailable(profile: &operit_host_api::TerminalProfile) -> bool {
+    profile.terminal == CHROOT_TERMINAL
+        && profile.terminalType == "bash"
+        && androidProfileRootfs(profile).is_ok()
+        && androidProfileMounts(profile).is_ok()
+        && crate::terminal_privilege::requireRootArguments().is_ok()
+}
+
+/// Validates an absolute managed executable against the selected chroot rootfs.
+pub(crate) fn validateAndroidChrootExecutable(
+    profile: &operit_host_api::TerminalProfile,
+    executable: &str,
+) -> HostResult<()> {
+    if !executable.starts_with('/') {
+        return Ok(());
+    }
+    let rootfs = androidProfileRootfs(profile)?;
+    if !rootfs.is_dir() {
+        return Ok(());
+    }
+    if rootfs.join(executable.trim_start_matches('/')).is_file() {
+        Ok(())
+    } else {
+        Err(HostError::new(format!(
+            "Android managed runtime executable does not exist in chroot: {executable}"
+        )))
+    }
+}
+
 /// Supplies the host-owned workspaces to both Android Linux launchers.
 fn androidWorkspaceRoots() -> HostResult<Vec<std::path::PathBuf>> {
     ["OPERIT_ANDROID_INTERNAL_ROOT", "OPERIT_ANDROID_RUNTIME_ROOT", "OPERIT_ANDROID_WORKSPACE_ROOT"]
@@ -1454,7 +1598,8 @@ fn androidProfileMounts(profile: &operit_host_api::TerminalProfile) -> HostResul
     let mut reserved = androidWorkspaceRoots()?;
     reserved.extend(["/dev", "/proc", "/sys", "/storage", "/sdcard", "/data/local/tmp"].map(std::path::PathBuf::from));
     if profile.terminal == CHROOT_TERMINAL {
-        reserved.extend(["/system", "/apex", "/linkerconfig", "/data/adb", "/run/operit"].map(std::path::PathBuf::from));
+        reserved.push(androidChrootHome()?);
+        reserved.extend(["/system", "/apex", "/linkerconfig", "/data/adb", "/run/operit", "/android-host"].map(std::path::PathBuf::from));
     }
     for mount in &mounts {
         let source = Path::new(&mount.source);
@@ -1475,8 +1620,14 @@ fn androidProfileMounts(profile: &operit_host_api::TerminalProfile) -> HostResul
 }
 
 /// Enters a session-owned mount namespace before invoking chroot with literal arguments.
-fn buildAndroidChrootCommand(rootfs: &Path, workingDir: &str, mounts: &[TerminalMount]) -> HostResult<AndroidPtyCommand> {
-    buildAndroidChrootProcess(rootfs, workingDir, mounts, None, true, &[])
+fn buildAndroidChrootCommand(
+    rootfs: &Path,
+    workingDir: &str,
+    mounts: &[TerminalMount],
+    fullAccess: bool,
+    workspaceDirectories: &[String],
+) -> HostResult<AndroidPtyCommand> {
+    buildAndroidChrootProcess(rootfs, workingDir, mounts, None, true, fullAccess, workspaceDirectories, &[])
 }
 
 /// Keeps the unprivileged guest home in app-owned storage mounted at the same path.
@@ -1511,17 +1662,65 @@ fn androidChrootSuDirectory(rootArguments: &[String], systemPath: &str) -> HostR
     Ok(directory)
 }
 
+/// Recognizes standard Linux guest roots so they are never mistaken for Android host directories.
+fn androidChrootIsGuestDirectory(directory: &str) -> bool {
+    let path = Path::new(directory);
+    directory == "/" || ["/root", "/home", "/usr", "/bin", "/etc", "/var", "/tmp", "/run", "/opt", "/mnt", "/proc", "/dev", "/sys"]
+        .iter().any(|root| path == Path::new(root) || path.starts_with(root))
+}
+
+/// Keeps guest rootfs paths distinct from full-access Android host paths.
+fn androidChrootGuestDirectory(directory: &str, home: &str, workspaces: &[String], mounts: &[TerminalMount], fullAccess: bool) -> String {
+    if directory == "/android-host" || directory.starts_with("/android-host/") {
+        return directory.to_string();
+    }
+    let path = Path::new(directory);
+    if directory == home {
+        return directory.to_string();
+    }
+    if workspaces.iter().any(|root| path.starts_with(root)) {
+        return androidMountedWorkingDirectory(directory, mounts);
+    }
+    if !fullAccess || mounts.iter().any(|mount| path.starts_with(Path::new(&mount.target))) ||
+        androidChrootIsGuestDirectory(directory) {
+        return directory.to_string();
+    }
+    format!("/android-host{directory}")
+}
+
 /// Passes launch mode and script literally across the root and mount namespace boundary.
-fn buildAndroidChrootProcess(rootfs: &Path, workingDir: &str, mounts: &[TerminalMount], script: Option<&str>, managedPrompt: bool, workspaceDirectories: &[String]) -> HostResult<AndroidPtyCommand> {
-    let launch = crate::terminal_chroot::launch(
+fn buildAndroidChrootProcess(
+    rootfs: &Path,
+    workingDir: &str,
+    mounts: &[TerminalMount],
+    script: Option<&str>,
+    managedPrompt: bool,
+    fullAccess: bool,
+    workspaceDirectories: &[String],
+    guestEnvironment: &[(String, String)],
+) -> HostResult<AndroidPtyCommand> {
+    let mut launch = crate::terminal_chroot::launch(
         androidChrootHome()?.to_string_lossy().into_owned(), workingDir.into(),
         if managedPrompt { androidPtyPromptCommand() } else { String::new() }, script.map(str::to_owned),
+        guestEnvironment.to_vec(),
     )?;
+    launch.retainRoot = fullAccess;
+    if fullAccess {
+        launch.directory = androidChrootGuestDirectory(
+            &launch.directory,
+            &launch.home,
+            workspaceDirectories,
+            mounts,
+            true,
+        );
+    }
     let mut request = serde_json::to_value(&launch).map_err(|error| HostError::new(error.to_string()))?;
-    request["fuse"] = crate::document_filesystem::call(serde_json::json!({
-        "operation": "chrootMounts", "directory": workingDir, "home": launch.home,
-        "workspaces": workspaceDirectories, "mounts": mounts,
-    }))?;
+    if !fullAccess {
+        request["fuse"] = crate::document_filesystem::call(serde_json::json!({
+            "operation": "chrootMounts", "directory": workingDir, "home": launch.home,
+            "workspaces": workspaceDirectories, "mounts": mounts,
+        }))?;
+    }
     let bootstrap = crate::terminal_privilege::call(serde_json::json!({"operation": "chrootBootstrap"}))?;
     let classpath = bootstrap.get("classpath").and_then(serde_json::Value::as_str)
         .ok_or_else(|| HostError::new("Android chroot bootstrap classpath is missing"))?;
@@ -1550,6 +1749,30 @@ fn buildAndroidChrootProcess(rootfs: &Path, workingDir: &str, mounts: &[Terminal
     arguments.extend([primaryStorage.into(), "/sdcard".into(), "bind".into()]);
     arguments.extend([suDirectory.to_string_lossy().into_owned(), "/run/operit/bin".into(), "bind".into()]);
     arguments.extend([launch.home.clone(), launch.home, "bind".into()]);
+    if fullAccess {
+        for mount in mounts {
+            arguments.extend([mount.source.clone(), mount.target.clone(), "bind".into()]);
+        }
+        for source in workspaceDirectories {
+            if source != "/" && Path::new(source).is_absolute() && Path::new(source).is_dir()
+                && !mounts.iter().any(|mount| Path::new(source).starts_with(Path::new(&mount.source)))
+            {
+                let target = androidMountedWorkingDirectory(source, mounts);
+                arguments.extend([source.clone(), target, "bind".into()]);
+            }
+        }
+        // Native Android scripts need their linker, property service and framework paths.
+        for path in ["/vendor", "/product", "/system_ext", "/odm", "/storage", "/sdcard", "/data/adb"] {
+            if Path::new(path).is_dir() {
+                arguments.extend([path.into(), path.into(), "rbind".into()]);
+            }
+        }
+        // Keep the Linux rootfs intact while exposing Android at a separate path.
+        // Mask its host-side location to prevent a recursive view of the chroot.
+        let rootfsPath = rootfs.to_string_lossy();
+        arguments.extend(["/".into(), "/android-host".into(), "rbind".into()]);
+        arguments.extend(["/".into(), format!("/android-host{rootfsPath}"), "mask".into()]);
+    }
     let argv = if rootArguments.is_empty() {
         arguments.iter().map(|argument| cstring(argument)).collect::<HostResult<Vec<_>>>()?
     } else {
@@ -1580,16 +1803,96 @@ fn buildAndroidChrootProcess(rootfs: &Path, workingDir: &str, mounts: &[Terminal
     })
 }
 
+/// Builds a piped process command for Android managed runtimes using a configured chroot profile.
+pub(crate) fn buildAndroidChrootRuntimeCommand(
+    profile: &operit_host_api::TerminalProfile,
+    executable: &str,
+    arguments: &[String],
+    workingDirectory: Option<&str>,
+    environment: &std::collections::BTreeMap<String, String>,
+) -> HostResult<std::process::Command> {
+    if profile.terminal != CHROOT_TERMINAL || profile.terminalType != "bash" {
+        return Err(HostError::new("Managed runtime requires a chroot Bash profile"));
+    }
+    let rootfs = androidProfileRootfs(profile)?;
+    let mounts = androidProfileMounts(profile)?;
+    let workingDirectory = workingDirectory.unwrap_or("/root");
+    let mut workspaces = Vec::new();
+    let mut addWorkspace = |path: &str| -> HostResult<()> {
+        if androidChrootIsGuestDirectory(path) {
+            return Ok(());
+        }
+        if operit_host_api::FileSystemResource::FileSystemResource::parse(path)?.is_some()
+            || Path::new(path).is_dir()
+        {
+            workspaces.push(path.to_string());
+        }
+        Ok(())
+    };
+    addWorkspace(workingDirectory)?;
+    for path in std::iter::once(executable).chain(arguments.iter().map(String::as_str)) {
+        if Path::new(path).is_absolute() && !androidChrootIsGuestDirectory(path) {
+            let rootfsPath = rootfs.join(path.trim_start_matches('/'));
+            if rootfsPath.exists() {
+                continue;
+            }
+            let parent = Path::new(path).parent().and_then(Path::to_str).unwrap_or(path);
+            addWorkspace(parent)?;
+        }
+    }
+    let mut commandText = String::from("exec ");
+    commandText.push_str(&quoteAndroidShellArgument(executable));
+    for argument in arguments {
+        commandText.push(' ');
+        commandText.push_str(&quoteAndroidShellArgument(argument));
+    }
+    let command = buildAndroidChrootProcess(
+        &rootfs,
+        workingDirectory,
+        &mounts,
+        Some(&commandText),
+        false,
+        false,
+        &workspaces,
+        &environment.iter().map(|(name, value)| (name.clone(), value.clone())).collect::<Vec<_>>(),
+    )?;
+    androidPtyCommandToProcess(command)
+}
+
+/// Converts a prepared Android launcher into a Child process while retaining its exact argv.
+fn androidPtyCommandToProcess(command: AndroidPtyCommand) -> HostResult<std::process::Command> {
+    let executable = command.executable.to_string_lossy().into_owned();
+    let mut process = std::process::Command::new(executable);
+    process.args(command.argv.iter().skip(1).map(|argument| argument.to_string_lossy().into_owned()));
+    process.env_clear();
+    for entry in command.envp {
+        let entry = entry.to_string_lossy();
+        let (name, value) = entry
+            .split_once('=')
+            .ok_or_else(|| HostError::new("Android chroot environment entry is invalid"))?;
+        process.env(name, value);
+    }
+    process.current_dir(command.cwd.to_string_lossy().into_owned());
+    process.stdin(std::process::Stdio::piped());
+    process.stdout(std::process::Stdio::piped());
+    process.stderr(std::process::Stdio::piped());
+    Ok(process)
+}
+
 /// Starts Bash using the profile's exact Linux launcher and custom mounts.
 fn buildAndroidProfileCommand(
     profile: &operit_host_api::TerminalProfile,
     workingDir: &str,
+    fullAccess: bool,
+    workspaceDirectories: &[String],
 ) -> HostResult<AndroidPtyCommand> {
-    if profile.terminal == ANDROID_SYSTEM_TERMINAL { return buildAndroidShellPtyCommand(workingDir); }
+    if profile.terminal == ANDROID_SYSTEM_TERMINAL {
+        return buildAndroidShellProcess(workingDir, None, true, Some(profile), fullAccess);
+    }
     let rootfs = androidProfileRootfs(profile)?;
     let mounts = androidProfileMounts(profile)?;
     if profile.terminal == CHROOT_TERMINAL {
-        return buildAndroidChrootCommand(&rootfs, workingDir, &mounts);
+        return buildAndroidChrootCommand(&rootfs, workingDir, &mounts, fullAccess, workspaceDirectories);
     }
     buildAndroidProotPtyCommand(&rootfs, workingDir, &mounts, &["--noprofile", "--norc", "-i"])
 }
@@ -1657,15 +1960,17 @@ fn buildAndroidProotPtyCommand(
 }
 
 /// Builds raw process arguments for every Android launcher without prompt instrumentation.
-fn buildAndroidProcessCommand(profile: Option<&operit_host_api::TerminalProfile>, kind: &str, directory: &str, script: Option<&str>, workspaceDirectories: &[String]) -> HostResult<AndroidPtyCommand> {
-    if kind == "shell" { return buildAndroidShellProcess(directory, script, false); }
+fn buildAndroidProcessCommand(profile: Option<&operit_host_api::TerminalProfile>, kind: &str, directory: &str, script: Option<&str>, fullAccess: bool, workspaceDirectories: &[String]) -> HostResult<AndroidPtyCommand> {
+    if kind == "shell" || profile.is_some_and(|p| p.terminal == ANDROID_SYSTEM_TERMINAL) {
+        return buildAndroidShellProcess(directory, script, false, profile, fullAccess);
+    }
     let rootfs = match profile {
         Some(profile) => androidProfileRootfs(profile)?,
         None => requiredAndroidRuntimePath("OPERIT_ANDROID_ROOTFS_DIR")?,
     };
     let mounts = match profile { Some(profile) => androidProfileMounts(profile)?, None => Vec::new() };
     if profile.is_some_and(|profile| profile.terminal == CHROOT_TERMINAL) {
-        return buildAndroidChrootProcess(&rootfs, directory, &mounts, script, false, workspaceDirectories);
+        return buildAndroidChrootProcess(&rootfs, directory, &mounts, script, false, fullAccess, workspaceDirectories, &[]);
     }
     let args = match script { Some(script) => vec!["--noprofile", "--norc", "-c", script], None => vec!["--noprofile", "--norc", "-i"] };
     let mut command = buildAndroidProotPtyCommand(&rootfs, directory, &mounts, &args)?;
@@ -1696,12 +2001,79 @@ fn buildAndroidBashPtyCommand(workingDir: &str) -> HostResult<AndroidPtyCommand>
 
 /// Builds the PTY startup command for Android system shell.
 fn buildAndroidShellPtyCommand(workingDir: &str) -> HostResult<AndroidPtyCommand> {
-    buildAndroidShellProcess(workingDir, None, true)
+    buildAndroidShellProcess(workingDir, None, true, None, false)
 }
 
-/// Selects Android's real privilege transport before constructing the process arguments.
-fn buildAndroidShellProcess(workingDir: &str, script: Option<&str>, managedPrompt: bool) -> HostResult<AndroidPtyCommand> {
-    let transport = crate::terminal_privilege::privileges()?.select()?;
+struct NativeBash {
+    executable: std::path::PathBuf,
+    home: std::path::PathBuf,
+    mtPrefix: Option<std::path::PathBuf>,
+}
+
+fn nativeBashHome() -> HostResult<std::path::PathBuf> {
+    let home = requiredAndroidRuntimePath("OPERIT_ANDROID_INTERNAL_ROOT")?.join("android-bash/home");
+    std::fs::create_dir_all(&home)?;
+    Ok(home)
+}
+
+fn nativeBashUsesMt(profile: &operit_host_api::TerminalProfile) -> HostResult<bool> {
+    match profile.options.get(MT_EXTENSION).map(String::as_str) {
+        Some(value @ ("off" | "on")) if profile.options.len() == 1 => Ok(value == "on"),
+        _ => Err(HostError::new("Android Bash requires mtExtension set to off or on")),
+    }
+}
+
+impl NativeBash {
+    /// Only the app process owns the private home and package manager bridge.
+    fn supported() -> bool {
+        #[cfg(target_os = "android")]
+        { (unsafe { libc::geteuid() } % 100_000) >= 10_000 }
+        #[cfg(not(target_os = "android"))]
+        { true }
+    }
+
+    fn prepare(profile: &operit_host_api::TerminalProfile, shizuku: bool) -> HostResult<Self> {
+        if !Self::supported() {
+            return Err(HostError::new("Native Bash requires an Android application UID"));
+        }
+        let mt = nativeBashUsesMt(profile)?;
+        if shizuku {
+            let result = crate::terminal_privilege::call(serde_json::json!({
+                "operation":"shizukuBashPrepare", "mt":mt,
+            }))?;
+            let path = |key: &str| -> HostResult<std::path::PathBuf> {
+                result[key].as_str().filter(|p| p.starts_with("/data/local/tmp/") && !p.contains(':'))
+                    .map(Into::into).ok_or_else(|| HostError::new("Invalid Shizuku Bash path"))
+            };
+            let root = path("root")?;
+            return Ok(Self {
+                executable: root.join("bin/bash"), home: root.join("home"),
+                mtPrefix: if mt { Some(path("prefix")?) } else { None },
+            });
+        }
+        let mtPrefix = if mt {
+            let result = crate::terminal_privilege::call(serde_json::json!({"operation":"mtTerminalPrepare"}))?;
+            Some(result["prefix"].as_str().filter(|s| s.starts_with('/') && !s.contains(':'))
+                .ok_or_else(|| HostError::new("Invalid MT terminal extension directory"))?.into())
+        } else { None };
+        Ok(Self { executable: requiredAndroidRuntimePath("OPERIT_ANDROID_BASH")?, home: nativeBashHome()?, mtPrefix })
+    }
+}
+
+fn androidShellTransport(nativeBash: bool, fullAccess: bool,
+    read: impl FnOnce() -> HostResult<crate::terminal_privilege::ShellPrivileges>,
+) -> HostResult<crate::terminal_privilege::ShellTransport> {
+    if nativeBash && !fullAccess { return Ok(crate::terminal_privilege::ShellTransport::App); }
+    read()?.select()
+}
+
+/// Select Android's authorized transport before resolving any identity-specific paths.
+fn buildAndroidShellProcess(workingDir: &str, script: Option<&str>, managedPrompt: bool,
+    profile: Option<&operit_host_api::TerminalProfile>, fullAccess: bool) -> HostResult<AndroidPtyCommand> {
+    let native = profile.filter(|p| p.terminalType == "bash");
+    let transport = androidShellTransport(native.is_some(), fullAccess, crate::terminal_privilege::privileges)?;
+    let shizuku = transport == crate::terminal_privilege::ShellTransport::Shizuku;
+    let bash = native.map(|p| NativeBash::prepare(p, shizuku)).transpose()?;
     let runtimeDir = requiredAndroidRuntimePath("OPERIT_ANDROID_RUNTIME_DIR")?;
     let internalRoot = requiredAndroidRuntimePath("OPERIT_ANDROID_INTERNAL_ROOT")?;
     let tmpDir = requiredAndroidRuntimePath("OPERIT_ANDROID_RUNTIME_TMP")?;
@@ -1712,7 +2084,7 @@ fn buildAndroidShellProcess(workingDir: &str, script: Option<&str>, managedPromp
     let systemPath = env::var("PATH")
         .map_err(|error| HostError::new(format!("Android terminal PATH is required: {error}")))?;
     buildAndroidSystemShellProcess(
-        script, managedPrompt, transport,
+        script, managedPrompt, transport, bash.as_ref(),
         workingDir,
         &runtimeDir,
         &internalRoot,
@@ -1742,15 +2114,22 @@ fn isAndroidPrivateDirectory(directory: &Path, internalRoot: &Path) -> bool {
 /// Supplies the full script to sh before startup; no startup text is typed into the terminal.
 fn buildAndroidSystemShellProcess(
     command: Option<&str>, managedPrompt: bool, transport: crate::terminal_privilege::ShellTransport,
+    bash: Option<&NativeBash>,
     workingDir: &str, runtimeDir: &Path, internalRoot: &Path, tmpDir: &Path,
     nativeLibraryDir: &Path, systemPath: &str,
 ) -> HostResult<AndroidPtyCommand> {
     use crate::terminal_privilege::ShellTransport;
 
-    let workDir = nonBlank(workingDir, "working_directory")?;
-    let workspace = if transport == ShellTransport::Shizuku
-        && isAndroidPrivateDirectory(Path::new(&workDir), internalRoot)
-    {
+    let mut workDir = nonBlank(workingDir, "working_directory")?;
+    let shizuku = transport == ShellTransport::Shizuku;
+    // The implicit app home cannot be opened by uid 2000. Real private workspaces
+    // still use the existing scoped Binder mount below.
+    if let Some(bash) = bash.filter(|_| shizuku) {
+        if Path::new(&workDir) == internalRoot.join("android-bash/home") {
+            workDir = bash.home.to_string_lossy().into_owned();
+        }
+    }
+    let workspace = if transport == ShellTransport::Shizuku && isAndroidPrivateDirectory(Path::new(&workDir), internalRoot) {
         Some(format!("operit-workspace-{}", uuid::Uuid::new_v4().simple()))
     } else {
         None
@@ -1760,12 +2139,16 @@ fn buildAndroidSystemShellProcess(
         nativeLibraryDir.to_string_lossy(),
         runtimeDir.to_string_lossy()
     );
-    let mut commandText = match command {
-        Some(command) => format!("exec /system/bin/sh -c {}", quoteAndroidShellArgument(command)),
-        None => "exec /system/bin/sh -i".into(),
-    };
     let shell = Path::new("/system/bin/sh");
-    let mut environment = if transport == ShellTransport::Shizuku {
+    let interpreter = bash.map_or(shell, |b| b.executable.as_path()).to_string_lossy();
+    let mut arguments = Vec::<String>::new();
+    if bash.is_some() { arguments.push("--noprofile".into()); }
+    match command {
+        Some(script) => arguments.extend(["-c".into(), script.into()]),
+        None => arguments.push("-i".into()),
+    }
+    let commandText;
+    let mut environment = if shizuku && bash.is_none() {
         vec![
             "PATH=/system/bin:/system/xbin".to_string(),
             "HOME=/sdcard".to_string(),
@@ -1773,6 +2156,31 @@ fn buildAndroidSystemShellProcess(
             "TERM=xterm-256color".to_string(),
             "LANG=en_US.UTF-8".to_string(),
         ]
+    } else if let Some(bash) = bash {
+        let home = bash.home.display();
+        let runtimeDir = if shizuku {
+            bash.executable.parent().ok_or_else(|| HostError::new("Missing Shizuku Bash directory"))?
+        } else { runtimeDir };
+        let tmpDir = if shizuku { Path::new("/data/local/tmp") } else { tmpDir };
+        let ldLibraryPath = if shizuku { nativeLibraryDir.to_string_lossy().into_owned() } else { ldLibraryPath };
+        let mut path = format!("{}:{home}/bin:{systemPath}", runtimeDir.display());
+        let mut libs = ldLibraryPath;
+        let mut vars = vec![
+            format!("HOME={home}"), format!("SHELL={interpreter}"), format!("TMPDIR={}", tmpDir.display()),
+            "TERM=xterm-256color".into(), "LANG=en_US.UTF-8".into(), "HISTCONTROL=ignoreboth".into(),
+            r"PS1=\w \$ ".into(),
+        ];
+        if let Some(prefix) = &bash.mtPrefix {
+            let prefix = prefix.display();
+            path = format!("{prefix}/bin:{path}");
+            libs = format!("{prefix}/lib:{libs}");
+            vars.extend([format!("PREFIX={prefix}"), format!("SSL_CERT_FILE={prefix}/etc/ssl/cert.pem"),
+                format!("CURL_CA_BUNDLE={prefix}/etc/ssl/cert.pem"), format!("OPENSSL_CONF={prefix}/etc/ssl/openssl.cnf"),
+                format!("WGETRC={prefix}/etc/wgetrc")]);
+        }
+        vars.extend([format!("PATH={path}"), format!("LD_LIBRARY_PATH={libs}")]);
+        if managedPrompt { vars.push(format!("PROMPT_COMMAND={}", androidPtyPromptCommand())); }
+        vars
     } else {
         vec![
             format!("PATH={}:{}", runtimeDir.to_string_lossy(), systemPath),
@@ -1808,10 +2216,18 @@ fn buildAndroidSystemShellProcess(
         } else {
             args.push(workDir.clone());
         }
-        args.push("/system/bin/sh".into());
-        match command { Some(script) => args.extend(["-c".into(), script.into()]), None => args.push("-i".into()) }
+        args.push(interpreter.into_owned());
+        args.extend(arguments);
         commandText = format!("exec {}", args.iter().map(|arg| quoteAndroidShellArgument(arg)).collect::<Vec<_>>().join(" "));
         startDirectory = if transport == ShellTransport::Shizuku { "/".into() } else { internalRoot.to_string_lossy().into_owned() };
+    } else if bash.is_some() {
+        commandText = format!("exec {} {}", quoteAndroidShellArgument(&interpreter),
+            arguments.iter().map(|arg| quoteAndroidShellArgument(arg)).collect::<Vec<_>>().join(" "));
+    } else {
+        commandText = match command {
+            Some(command) => format!("exec /system/bin/sh -c {}", quoteAndroidShellArgument(command)),
+            None => "exec /system/bin/sh -i".into(),
+        };
     }
     let exports = environment
         .iter()
@@ -1871,7 +2287,7 @@ fn buildAndroidSystemShellProcess(
         },
         dropRootToShell: false,
         workingDir: Some(workDir),
-        startupInput: managedPrompt.then(|| include_str!("system_shell_init.sh").to_string()),
+        startupInput: (managedPrompt && bash.is_none()).then(|| include_str!("system_shell_init.sh").to_string()),
     })
 }
 
@@ -2782,6 +3198,28 @@ mod tests {
         }
     }
 
+    #[test]
+    fn chroot_working_directories_respect_host_and_workspace_namespaces() {
+        let home = "/private/chroot-home";
+        let workspaces = vec!["/storage/emulated/0/projects".to_string()];
+        let mounts = [TerminalMount {
+            source: "/storage/emulated/0/projects".into(),
+            target: "/workspace".into(),
+        }];
+        assert_eq!(androidChrootGuestDirectory(
+            "/storage/emulated/0/projects/app", home, &workspaces, &mounts, false,
+        ), "/workspace/app");
+        assert_eq!(androidChrootGuestDirectory(
+            "/storage/emulated/0/projects/app", home, &workspaces, &mounts, true,
+        ), "/workspace/app");
+        assert_eq!(androidChrootGuestDirectory("/data/local/tmp", home, &[], &[], true),
+            "/android-host/data/local/tmp");
+        assert_eq!(androidChrootGuestDirectory("/data/local/tmp", home, &[], &[], false),
+            "/data/local/tmp");
+        assert_eq!(androidChrootGuestDirectory("/root/project", home, &[], &[], true),
+            "/root/project");
+    }
+
     /// Tool sessions must consult the Termux profile before opening the chat workspace.
     #[test]
     fn termux_tool_directory_respects_profile_mode() {
@@ -2887,6 +3325,7 @@ mod tests {
             None,
             true,
             transport,
+            None,
             directory,
             Path::new("/private/runtime"),
             Path::new("/data/user/0/app.operit/files"),
@@ -2895,6 +3334,106 @@ mod tests {
             "/system/bin",
         )
         .unwrap()
+    }
+
+    #[test]
+    fn native_bash_profiles_stay_in_android_and_validate_extension_choice() {
+        let mut profile = operit_host_api::TerminalProfile {
+            id: "native_bash".into(), name: "Android Bash".into(), nameKey: None,
+            terminal: ANDROID_SYSTEM_TERMINAL.into(), terminalType: "bash".into(),
+            options: BTreeMap::from([(MT_EXTENSION.into(), "off".into())]),
+        };
+        let base = AndroidTerminalHost::new();
+        let entries = base.terminalProfileSupport().unwrap();
+        let support = entries.iter().find(|s| s.terminal == ANDROID_SYSTEM_TERMINAL && s.terminalType == "bash").unwrap();
+        assert_eq!(support.fields, [MT_EXTENSION]);
+        assert_eq!(support.fieldChoices.as_ref().unwrap()[MT_EXTENSION], ["off"]);
+        let host = base.configuredTerminal(&profile).unwrap();
+        assert_eq!(host.terminalInfo().unwrap().terminalType, "bash");
+        assert_eq!(host.resolveWorkingDirectory(ANDROID_SYSTEM_TERMINAL, "bash", "/virtual/linux/root",
+            &|_| Ok("/android/path".into())).unwrap(), "/android/path");
+        assert!(!nativeBashUsesMt(&profile).unwrap());
+        profile.options.insert(MT_EXTENSION.into(), "on".into());
+        assert!(nativeBashUsesMt(&profile).unwrap());
+        profile.options.insert(MT_EXTENSION.into(), "/tmp/other".into());
+        assert!(base.configuredTerminal(&profile).is_err());
+        assert_eq!(base.terminalInfo().unwrap().terminal, PROOT_TERMINAL);
+    }
+
+    #[test]
+    fn native_bash_uses_live_permission_mode_and_best_authorized_transport() {
+        use crate::terminal_privilege::{ShellPrivileges, ShellTransport};
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let setting = Arc::new(AtomicBool::new(false));
+        let read = setting.clone();
+        let host = AndroidTerminalHost::new().withManualBashAccess(Arc::new(move || read.load(Ordering::Relaxed)));
+        assert!(!host.manualFullAccess(ANDROID_SYSTEM_TERMINAL, "bash"));
+        setting.store(true, Ordering::Relaxed);
+        assert!(host.manualFullAccess(ANDROID_SYSTEM_TERMINAL, "bash"));
+        assert!(!host.manualFullAccess(CHROOT_TERMINAL, "bash"));
+        assert_eq!(androidShellTransport(true, false, || panic!("no privilege query")).unwrap(), ShellTransport::App);
+        for (root, authorized, expected) in [
+            (true, true, ShellTransport::Root(vec!["su".into()])),
+            (false, true, ShellTransport::Shizuku),
+            (false, false, ShellTransport::App),
+        ] {
+            let actual = androidShellTransport(true, true, || Ok(ShellPrivileges {
+                root_su_arguments: root.then(|| vec!["su".into()]), shizuku_authorized: authorized,
+            })).unwrap();
+            assert_eq!(actual, expected);
+        }
+    }
+
+    #[test]
+    fn privileged_native_bash_keeps_the_profile_and_maps_only_the_implicit_home() {
+        use crate::terminal_privilege::ShellTransport;
+        let launch = |transport, directory: &str| {
+            let base = if transport == ShellTransport::Shizuku { "/data/local/tmp/shell" } else { "/app" };
+            let bash = NativeBash {
+                executable: Path::new(base).join("bin/bash"), home: Path::new(base).join("home"),
+                mtPrefix: Some(Path::new(base).join("mtermex")),
+            };
+            buildAndroidSystemShellProcess(None, true, transport, Some(&bash), directory,
+                Path::new("/app/runtime"), Path::new("/app"), Path::new("/app/tmp"), Path::new("/native"), "/system/bin").unwrap()
+        };
+        let root = launch(ShellTransport::Root(vec!["su".into()]), "/data");
+        let text = root.argv.last().unwrap().to_str().unwrap().replace('\\', "/");
+        assert!(text.contains("/system/bin/id -u") && text.contains("exec '/app/bin/bash'"));
+        assert_eq!(root.rootArguments, ["su"]);
+        let shell = launch(ShellTransport::Shizuku, "/app/android-bash/home");
+        assert!(shell.shizuku && shell.workspace.is_none());
+        assert_eq!(shell.workingDir.as_deref().map(Path::new), Some(Path::new("/data/local/tmp/shell/home")));
+        let text = shell.argv[2].to_str().unwrap().replace('\\', "/");
+        assert!(text.contains("PROMPT_COMMAND=") && text.contains("exec '/data/local/tmp/shell/bin/bash'"));
+        assert!(text.contains("LD_LIBRARY_PATH=/data/local/tmp/shell/mtermex/lib:/native"));
+        assert!(!text.contains("/app/"));
+        let mounted = launch(ShellTransport::Shizuku, "/app/workspaces/chat");
+        assert!(mounted.workspace.is_some());
+        assert!(mounted.argv[2].to_str().unwrap().replace('\\', "/").contains("/native/liboperit_proot.so"));
+    }
+
+    #[test]
+    fn native_bash_launch_keeps_mt_scoped_and_script_literal() {
+        let launch = |mt: bool, script: Option<&str>| {
+            let bash = NativeBash { executable: "/runtime/bash".into(), home: "/app/home".into(),
+                mtPrefix: mt.then(|| "/cache/mt".into()) };
+            buildAndroidSystemShellProcess(script, script.is_none(), crate::terminal_privilege::ShellTransport::App,
+                Some(&bash), "/sdcard/My project", Path::new("/runtime"), Path::new("/app"),
+                Path::new("/tmp"), Path::new("/native"), "/system/bin").unwrap()
+        };
+        let interactive = launch(false, None);
+        let text = interactive.argv[2].to_str().unwrap();
+        assert!(text.contains("PROMPT_COMMAND=") && text.contains("OperitPrompt="));
+        assert!(!text.contains("/cache/mt") && !text.contains("proot"));
+        assert!(text.ends_with("cd '/sdcard/My project' || exit; exec '/runtime/bash' '--noprofile' '-i'"));
+        assert!(interactive.startupInput.is_none());
+        let script = "printf '%s' \"$HOME\"";
+        let task = launch(true, Some(script));
+        let text = task.argv[2].to_str().unwrap();
+        assert!(text.contains("PATH=/cache/mt/bin:/runtime:/app/home/bin:/system/bin"));
+        assert!(text.contains("LD_LIBRARY_PATH=/cache/mt/lib:/native:/runtime"));
+        assert!(text.ends_with(&format!("'-c' {}", quoteAndroidShellArgument(script))));
+        assert!(!text.contains("PROMPT_COMMAND=") && !task.shizuku && task.rootArguments.is_empty());
     }
 
     /// A Root session launches su once and verifies its identity before accepting commands.

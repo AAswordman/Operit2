@@ -73,6 +73,7 @@ impl ChatHistoryManager {
             chatId,
             "SELECT * FROM messages WHERE chatId = ?1 AND timestamp = ?2",
             sqliteParams![chatId, messageTimestamp],
+            SnapshotParts::All,
         ).await?;
         let base = snapshot.messages.into_iter().next().ok_or_else(|| {
             ChatHistoryManagerError::IllegalArgument(format!(
@@ -84,7 +85,7 @@ impl ChatHistoryManager {
             .parts
             .into_iter()
             .filter(|part| part.variantIndex == variantIndex)
-            .map(|part| part.toMessagePart())
+            .map(MessagePartEntity::intoMessagePart)
             .collect();
         if variantIndex == 0 {
             let mut message = base.toChatMessage(parts);

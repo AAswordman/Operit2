@@ -47,6 +47,8 @@ fn generated_summary_follows_source_chat_and_rejects_edited_history() {
             use crate::core::chat::ChatRuntimeSlot::ChatRuntimeSlot;
             use crate::data::preferences::ModelConfigManager::ModelConfigManager;
             use crate::data::preferences::FunctionalConfigManager::FunctionalConfigManager;
+            use crate::data::preferences::PreferenceStorageManager::PreferenceStorageManager;
+            use operit_providers::chat::config::FunctionalPrompts::FunctionalPrompts;
             use operit_host_api::HostManager::HostManager;
             let root = std::env::temp_dir().join(format!("operit-summary-lifecycle-{}", uuid::Uuid::new_v4()));
             let storage = Arc::new(operit_host_native_storage::NativeRuntimeStorageHost::new(
@@ -79,6 +81,7 @@ fn generated_summary_follows_source_chat_and_rejects_edited_history() {
             let manager = coordinator.chatHistoryDelegate.chatHistoryManager.clone();
             drop(holder);
             let preferences = crate::data::preferences::UserPreferencesManager::UserPreferencesManager::withStorage(storage.clone());
+            let preferenceStorage = PreferenceStorageManager::withStorage(storage.clone());
             let database = operit_store::db::AppDatabase::AppDatabase::getDatabaseWithStorage(storage, RuntimeStorePaths::default()).await.unwrap();
             let profile = serde_json::json!({"id":"model:chat", "name":"Fixture", "avatarUri":null,
                 "introPrompt":"", "userPreferencesText":"", "openingStatement":"", "ttsConfigId":"voice",
@@ -117,12 +120,17 @@ fn generated_summary_follows_source_chat_and_rejects_edited_history() {
                     autoContinue: scenario == "empty-auto", trigger: None,
                 };
                 if matches!(scenario, "empty" | "empty-auto" | "limit") {
+                    // Switch modes on the same runtime and inspect the outbound manual and automatic requests.
+                    let mode = match scenario { "limit" => "detailed", "empty-auto" => "dynamic", _ => "minimal" };
+                    preferenceStorage.setPreference(
+                        "user_preferences.preferences.json", "context_compression_mode", mode.into(),
+                    ).await.unwrap();
                     // A new draft on each trigger catches stale runtime snapshots as well as missing overrides.
                     let mut draft = preferences.getSummaryPromptSettings().await.unwrap().defaults;
                     draft.sections[0].title = format!("Progress for {scenario}");
                     draft.sections[1].enabled = false;
                     draft.globalRules = format!("Preserve the {scenario} example.");
-                    let preview = preferences.previewSummaryPrompt(draft.clone()).unwrap();
+                    let preview = preferences.previewSummaryPrompt(draft.clone()).await.unwrap();
                     preferences.saveSummaryPrompt(draft).await.unwrap();
                     let limit = scenario == "limit";
                     http.2.store(limit, std::sync::atomic::Ordering::SeqCst);
@@ -142,6 +150,9 @@ fn generated_summary_follows_source_chat_and_rejects_edited_history() {
                         let directive = payload["messages"].as_array().unwrap().last().unwrap();
                         assert_eq!(directive["role"], "user");
                         assert!(directive["content"].to_string().contains(&serde_json::to_string(&preview).unwrap()));
+                        let preservation = FunctionalPrompts::dynamicSummaryPreservationInstruction(false);
+                        assert_eq!(directive["content"].to_string().matches(preservation).count(), usize::from(mode == "dynamic"), "{scenario}");
+                        assert_eq!(directive["content"].to_string().contains("详细保留模式"), mode == "detailed");
                         if limit {
                             chunk(br#"{"error":{"message":"This model's maximum context length is 1048576 tokens. However, you requested 1049578 tokens.","code":"invalid_request_error"}}"#.to_vec());
                         } else {

@@ -22,20 +22,6 @@ class AndroidTerminalPrivilegesTest {
         private val serviceField = AndroidTerminalPrivileges::class.java
             .getDeclaredField("service").apply { isAccessible = true }
 
-        init {
-            AndroidTerminalPrivileges::class.java.getDeclaredField("sessions").apply {
-                isAccessible = true
-                set(client, sessions)
-            }
-            val remoteSession = AndroidTerminalPrivileges::class.java.declaredClasses
-                .single { it.simpleName == "RemoteSession" }
-                .getDeclaredConstructor(IBinder::class.java, Int::class.javaPrimitiveType)
-                .apply { isAccessible = true }
-            sessions[1] = remoteSession.newInstance(binder, 1234)
-            sessions[2] = remoteSession.newInstance(binder, 5678)
-            cachedService = binder
-        }
-
         var cachedService: IBinder?
             get() = serviceField.get(client)?.let { remote ->
                 remote.javaClass.getDeclaredField("binder").apply { isAccessible = true }.get(remote) as IBinder
@@ -50,6 +36,20 @@ class AndroidTerminalPrivilegesTest {
                 }
                 serviceField.set(client, remote)
             }
+
+        init {
+            AndroidTerminalPrivileges::class.java.getDeclaredField("sessions").apply {
+                isAccessible = true
+                set(client, sessions)
+            }
+            val remoteSession = AndroidTerminalPrivileges::class.java.declaredClasses
+                .single { it.simpleName == "RemoteSession" }
+                .getDeclaredConstructor(IBinder::class.java, Int::class.javaPrimitiveType)
+                .apply { isAccessible = true }
+            sessions[1] = remoteSession.newInstance(binder, 1234)
+            sessions[2] = remoteSession.newInstance(binder, 5678)
+            cachedService = binder
+        }
 
         fun failTransaction() {
             `when`(binder.transact(1, data, reply, 0))

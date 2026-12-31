@@ -84,6 +84,9 @@ class WebViewPermissionResourceType {
 /// ```
 @immutable
 abstract class PlatformWebViewPermissionRequest {
+  /// Requesting frame origin, if provided by the host.
+  String? get requestingOrigin => null;
+
   /// Creates a [PlatformWebViewPermissionRequest].
   const PlatformWebViewPermissionRequest({required this.types});
 

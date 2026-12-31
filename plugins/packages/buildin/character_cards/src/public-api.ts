@@ -143,6 +143,7 @@ export async function memoryRecallQuery(participantId: string, query: string, li
   return memoryQueries.execute("query_memory", {
     query,
     limit,
+    always_inject: false,
     ...(snapshotId === null ? {} : { snapshot_id: snapshotId }),
   }, { chatId: null, participantId, callerName: null });
 }

@@ -374,7 +374,7 @@ async fn retries_after_first_output_timeout(
         }
         deadline.expired.send(()).unwrap();
         let retry = timers.recv().await.unwrap();
-        assert_eq!(retry.delay_ms, 1000);
+        assert_eq!(retry.delay_ms, 6000);
         assert_eq!(*http.cancelled.lock().unwrap(), [first.id]);
         assert_eq!(
             errors.lock().unwrap().as_slice(),
@@ -469,7 +469,7 @@ async fn terminal_cases(harness: &mut Harness, protocol: Protocol, retries: bool
             }
             if attempt + 1 < attempts {
                 let retry = timers.recv().await.unwrap();
-                assert_eq!(retry.delay_ms, 1000 << attempt);
+                assert_eq!(retry.delay_ms, 6000);
                 assert!(http.cancelled.lock().unwrap().contains(&opened.id));
                 retry.expired.send(()).unwrap();
             }
@@ -508,7 +508,7 @@ async fn retries_discard_partial_output(harness: &mut Harness, protocol: Protoco
         (first.closed)(Err("fixture connection interrupted".into()));
         idle.expired.closed().await;
         let retry = harness.timers.recv().await.unwrap();
-        assert_eq!(retry.delay_ms, 1000);
+        assert_eq!(retry.delay_ms, 6000);
         retry.expired.send(()).unwrap();
         let _deadline = harness.timers.recv().await.unwrap();
         let second = harness.requests.recv().await.unwrap();
@@ -540,7 +540,7 @@ async fn retries_after_stream_idle(harness: &mut Harness, protocol: Protocol) {
         first.bytes("");
         renewed.expired.send(()).unwrap();
         let retry = harness.timers.recv().await.unwrap();
-        assert_eq!(retry.delay_ms, 1000);
+        assert_eq!(retry.delay_ms, 6000);
         assert_eq!(*harness.http.cancelled.lock().unwrap(), [first.id]);
         retry.expired.send(()).unwrap();
         let _deadline = harness.timers.recv().await.unwrap();

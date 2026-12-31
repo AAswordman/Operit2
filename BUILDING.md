@@ -186,7 +186,7 @@ the referenced source files and CI workflows when changing a build dependency.
 
 | Input | Version or pin | Source of truth |
 | --- | --- | --- |
-| Flutter SDK | AAswordman/flutter-ohos, 3.41.10-ohos-0.0.2-beta.operit.24 | `apps/flutter/app/.fvmrc`, installed through FVM |
+| Flutter SDK | AAswordman/flutter-ohos, 3.41.10-ohos-0.0.2-beta.operit.25.2 | `apps/flutter/app/.fvmrc`, installed through FVM |
 | FVM | 4.3.0 | `FVM_VERSION` in the Flutter CI workflows; Dart pub global package |
 | Dart SDK | `^3.10.8` | `apps/flutter/app/pubspec.yaml`; supplied by the pinned Flutter SDK |
 | Rust toolchain | 1.95.0 | `RUST_TOOLCHAIN_VERSION` in `.github/workflows/`; rustup |
@@ -743,12 +743,13 @@ OpenHarmony builds require the OpenHarmony Flutter SDK maintained at:
 https://github.com/AAswordman/flutter-ohos.git
 ```
 
-All platforms use the pinned Operit fork release **3.41.10-ohos-0.0.2-beta.operit.24** configured in
+The default build uses the Operit fork release **3.41.10-ohos-0.0.2-beta.operit.25.2** configured in
 `apps/flutter/app/.fvmrc`. FVM installs the tagged source at
-`.fvm/flutter_sdk`. Android resolves the Java embedding and arm64 engine for
-Debug, Profile, and Release from Maven version `1.0.0-42d3d75a-operit.24-34d229f11`.
-Android and OpenHarmony use the same engine source commit
-`34d229f11e91e33d05fd603758c934e08238c95e`.
+`.fvm/flutter_sdk`. Android resolves the Java embedding and native engine using
+the engine revision reported by the selected Flutter SDK, so the Dart AOT snapshot
+and runtime always come from the same SDK revision. The Java embedding patch is built from SDK commit
+`ef35f4ca811d617e15aa7a561326a85a8bc81e92`; its native Android engines are reused
+from Operit `.25` at commit `12f5ea50fd4f376e75df615946dfb08c7e84e5eb`.
 The operit.23 release retains in-flight Impeller HostBuffer allocations until
 GPU submission retirement, preventing premature reuse across frames.
 The operit.24 release explicitly resets SurfaceControl damage on full repaints.
@@ -756,7 +757,7 @@ The Android Vulkan backend preserves pixels outside the damaged rectangle on
 both AHB and KHR swapchains. On Adreno, partial MSAA updates copy only the
 damaged region from a reusable resolve texture.
 OpenHarmony downloads six native engine and ArkUI embedding archives from
-the `.24` release, covering arm64 and x64 in Debug, Profile, and Release. The WebView
+the `.25.2` release, covering arm64 and x64 in Debug, Profile, and Release. The WebView
 uses native ArkUI display composition and native input; Flutter content above it
 is rendered into transparent overlay surfaces. This requires engine `.19` or later.
 Keep the SDK's platform compiler selection: Android and desktop use

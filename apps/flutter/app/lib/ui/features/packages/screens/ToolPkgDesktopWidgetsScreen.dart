@@ -7,6 +7,7 @@ import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
 import 'package:operit2/l10n/AppLocalization.dart';
 import 'ToolPkgUiLauncherScreen.dart';
+import '../../../common/components/M3LoadingIndicator.dart';
 
 /// Shows a package's registered widget render routes through the shared Flutter host.
 class ToolPkgDesktopWidgetsScreen extends StatefulWidget {
@@ -102,7 +103,7 @@ class _ToolPkgDesktopWidgetsScreenState
             return Center(child: Text(snapshot.error.toString()));
           }
           if (!snapshot.hasData) {
-            return const Center(child: CircularProgressIndicator());
+            return const Center(child: M3LoadingIndicator());
           }
           final definitions = snapshot.data!;
           return GridView.builder(

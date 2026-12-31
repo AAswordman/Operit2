@@ -1,8 +1,8 @@
 # Operit2 Flutter app
 
 All platforms use [AAswordman/flutter-ohos](https://github.com/AAswordman/flutter-ohos)
-release **3.41.10-ohos-0.0.2-beta.operit.1**, pinned in `.fvmrc`. The release source and its Windows
-engine archives share this version. FVM installs the fork at `.fvm/flutter_sdk`.
+release **3.41.10-ohos-0.0.2-beta.operit.25.2**, pinned in `.fvmrc`. FVM installs the fork at
+`.fvm/flutter_sdk`.
 
 Run Flutter and Dart commands through FVM from `apps/flutter/app`:
 

@@ -5,7 +5,7 @@ import 'dart:async';
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 import 'package:operit_ui/operit_ui.dart'
-    show OperitFontWeight, PreparedThemeVisual;
+    show OperitFontWeight, PreparedThemeVisual, ThemePreferenceDefaults;
 
 import '../../../../core/bridge/ProxyCoreRuntimeBridge.dart';
 import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
@@ -17,8 +17,10 @@ import '../../../main/navigation/AppNavigationModels.dart';
 import '../../../main/navigation/ToolPkgCatalogChangeBus.dart';
 import '../../../main/screens/OperitScreens.dart';
 import '../../../main/screens/ScreenRouteRegistry.dart';
+import '../../../theme/OperitTheme.dart';
 import '../../../theme/OperitThemeAssets.dart';
 import '../../../theme/ThemeTemplateService.dart';
+import '../components/SettingsSatinControls.dart';
 import 'ThemeCreationDialog.dart';
 import 'ThemeGalleryComponents.dart';
 import 'ThemeLivePreviewDialog.dart';
@@ -197,6 +199,10 @@ class _ThemeConfigurationControlState extends State<ThemeConfigurationControl> {
                         return Column(
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
+                            _buildUiEngineCard(
+                              context,
+                              activeSnapshot?.uiEngine,
+                            ),
                             if (activeConfig != null &&
                                 activeSnapshot != null) ...[
                               ThemeActiveHeroStage(
@@ -354,6 +360,98 @@ class _ThemeConfigurationControlState extends State<ThemeConfigurationControl> {
         );
       },
     );
+  }
+
+  /// Shows the shared UI engine switch directly in the appearance library.
+  Widget _buildUiEngineCard(BuildContext context, String? storedEngine) {
+    final l10n = context.l10n;
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
+    final themeController = OperitTheme.maybeOf(context);
+    final engine =
+        themeController?.themePreferenceSnapshot.uiEngine ??
+        storedEngine ??
+        ThemePreferenceDefaults.UI_ENGINE_MATERIAL;
+    return Container(
+      key: const ValueKey('appearance-ui-engine-card'),
+      margin: const EdgeInsets.only(bottom: 16),
+      padding: const EdgeInsets.fromLTRB(13, 11, 13, 13),
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerHigh.withValues(
+          alpha: isDark ? 0.26 : 0.56,
+        ),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+          color: scheme.onSurface.withValues(alpha: isDark ? 0.065 : 0.08),
+          width: 0.9,
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              Container(
+                width: 22,
+                height: 22,
+                decoration: BoxDecoration(
+                  color: scheme.primary.withValues(alpha: isDark ? 0.14 : 0.11),
+                  borderRadius: BorderRadius.circular(6.5),
+                ),
+                child: Icon(
+                  Icons.widgets_outlined,
+                  size: 13.5,
+                  color: scheme.primary,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  l10n.settingsAppearanceUiEngineTitle,
+                  style: theme.textTheme.titleSmall?.copyWith(
+                    fontSize: 13.5,
+                    letterSpacing: 0.15,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          SatinSegmentedControl<String>(
+            key: const ValueKey('appearance-ui-engine-control'),
+            value: engine,
+            onChanged: (value) {
+              final controller = OperitTheme.maybeOf(context);
+              if (controller != null) {
+                unawaited(controller.saveThemeSettings(uiEngine: value));
+              } else {
+                unawaited(_saveUiEnginePreference(value));
+              }
+            },
+            items: <({String value, IconData? icon, String label})>[
+              (
+                value: ThemePreferenceDefaults.UI_ENGINE_MATERIAL,
+                icon: Icons.widgets_outlined,
+                label: l10n.settingsAppearanceUiEngineMaterial,
+              ),
+              (
+                value: ThemePreferenceDefaults.UI_ENGINE_MIUIX,
+                icon: Icons.auto_awesome_outlined,
+                label: l10n.settingsAppearanceUiEngineMiuix,
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// Persists the engine when this control is hosted without the theme scope.
+  Future<void> _saveUiEnginePreference(String engine) async {
+    await _preferences.saveThemeSettings(uiEngine: engine);
+    await widget.onAppearanceChanged?.call();
   }
 
   /// Preserves the original operation failure and exposes it without changing selections.

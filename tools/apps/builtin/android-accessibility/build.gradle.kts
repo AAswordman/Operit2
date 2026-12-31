@@ -13,6 +13,8 @@ val providerVersion = Properties().apply {
     layout.projectDirectory.file("version.properties").asFile.inputStream().use { load(it) }
 }
 
+kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) } }
+
 android {
     namespace = "app.operit.accessibility"
     compileSdk = 35
@@ -29,7 +31,6 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    kotlinOptions { jvmTarget = "17" }
     buildTypes.getByName("debug").applicationIdSuffix = ".debug"
     if (embedded) {
         val main = requireNotNull(mainAndroid)

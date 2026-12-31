@@ -813,16 +813,6 @@ class CodeEditorInputState extends State<CodeEditorInput>
     ),
     ExpandSelectionToDocumentBoundaryIntent:
         _action<ExpandSelectionToDocumentBoundaryIntent>(_expandIntent),
-    ExtendSelectionByPageIntent: _action<ExtendSelectionByPageIntent>(
-      (intent) => _moveCaret(
-        intent.forward
-            ? LogicalKeyboardKey.pageDown
-            : LogicalKeyboardKey.pageUp,
-        true,
-        false,
-        false,
-      ),
-    ),
     ScrollToDocumentBoundaryIntent: _action<ScrollToDocumentBoundaryIntent>(
       (intent) => widget.scrollController.jumpTo(
         intent.forward ? widget.scrollController.position.maxScrollExtent : 0,

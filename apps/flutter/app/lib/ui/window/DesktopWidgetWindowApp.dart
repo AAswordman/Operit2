@@ -2,6 +2,8 @@
 
 import 'package:desktop_widgets/desktop_widgets.dart';
 import 'package:flutter/material.dart';
+import 'package:operit_ui/operit_ui.dart' show applyOperitMaterial3;
+import 'package:operit2/ui/common/OperitPopupAnimation.dart';
 import '../../core/bridge/ProxyCoreRuntimeBridge.dart';
 import '../../core/errors/UnhandledErrorReporter.dart';
 import '../../core/proxy/generated/CoreProxyClients.g.dart';
@@ -42,11 +44,9 @@ class _DesktopWidgetWindowAppState extends State<DesktopWidgetWindowApp> {
   /// Presents controls only in response to an explicit secondary click.
   Future<void> _menu(BuildContext context, Offset position) async {
     final l10n = context.l10n;
-    final overlay =
-        Overlay.of(context).context.findRenderObject()! as RenderBox;
-    final choice = await showMenu<String>(
-      context: context,
-      position: RelativeRect.fromSize(position & Size.zero, overlay.size),
+    final choice = await showOperitPopupMenu<String>(
+      context,
+      anchor: Rect.fromLTWH(position.dx, position.dy, 24, 24),
       items: [
         PopupMenuItem(value: 'refresh', child: Text(l10n.refresh)),
         PopupMenuItem(value: 'larger', child: Text(l10n.zoomIn)),
@@ -107,10 +107,12 @@ class _DesktopWidgetWindowAppState extends State<DesktopWidgetWindowApp> {
       locale: language.locale,
       localizationsDelegates: AppLocalizations.localizationsDelegates,
       supportedLocales: AppLocalizations.supportedLocales,
-      theme: ThemeData(
-        useMaterial3: true,
-        scaffoldBackgroundColor: Colors.transparent,
-        canvasColor: Colors.transparent,
+      theme: applyOperitMaterial3(
+        ThemeData(
+          useMaterial3: true,
+          scaffoldBackgroundColor: Colors.transparent,
+          canvasColor: Colors.transparent,
+        ),
       ),
       home: UnhandledErrorHost(
         child: Material(

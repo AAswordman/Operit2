@@ -7,7 +7,7 @@ fn build_automation(directory: &std::path::Path) {
     println!("cargo:rerun-if-changed=ui_automation.rsp");
     println!("cargo:rerun-if-changed=build_automation.ps1");
     let status = std::process::Command::new("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-File", "build_automation.ps1"])
+        .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", "build_automation.ps1"])
         .arg(directory.join("operit-ui-automation.exe"))
         .status().expect("Could not invoke the Windows .NET Framework compiler");
     assert!(status.success(), "Windows UI automation helper compilation failed");

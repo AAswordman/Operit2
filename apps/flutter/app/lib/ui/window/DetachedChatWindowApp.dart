@@ -9,6 +9,7 @@ import '../features/chat/screens/AIChatScreen.dart';
 import '../features/chat/viewmodel/ChatViewModel.dart';
 import '../theme/OperitTheme.dart';
 import 'OperitWindowArguments.dart';
+import '../common/components/M3LoadingIndicator.dart';
 
 class DetachedChatWindowApp extends StatefulWidget {
   const DetachedChatWindowApp({super.key, required this.arguments});
@@ -79,20 +80,25 @@ class _DetachedChatWindowAppState extends State<DetachedChatWindowApp> {
     return OperitTheme(
       initialThemePreferenceSnapshot: widget.arguments.themePreferenceSnapshot,
       initialThemeIsReady: true,
+      detachedChat: _chatViewModel,
+      detachedReady: _ready,
+      detachedError: _error,
       hostInteractionHostsEnabled: false,
       unconfiguredChildEnabled: true,
-      child: Scaffold(
-        // Desktop windows do not need to reserve space for an on-screen
-        // keyboard; large macOS view insets would otherwise collapse chat to
-        // the app-bar height while the editor owns focus.
-        resizeToAvoidBottomInset: false,
-        appBar: AppBar(
-          leading: const SizedBox.shrink(),
-          leadingWidth: 48,
-          titleSpacing: 8,
-          title: Text(widget.arguments.title),
+      child: Builder(
+        builder: (_) => Scaffold(
+          // Desktop windows do not need to reserve space for an on-screen
+          // keyboard; large macOS view insets would otherwise collapse chat to
+          // the app-bar height while the editor owns focus.
+          resizeToAvoidBottomInset: false,
+          appBar: AppBar(
+            leading: const SizedBox.shrink(),
+            leadingWidth: 48,
+            titleSpacing: 8,
+            title: Text(widget.arguments.title),
+          ),
+          body: SizedBox.expand(child: _body()),
         ),
-        body: SizedBox.expand(child: _body()),
       ),
     );
   }
@@ -103,7 +109,7 @@ class _DetachedChatWindowAppState extends State<DetachedChatWindowApp> {
       return Center(child: SelectableText(error.toString()));
     }
     if (!_ready) {
-      return const Center(child: CircularProgressIndicator());
+      return const Center(child: M3LoadingIndicator());
     }
     return AIChatEmbed(viewModel: _chatViewModel);
   }

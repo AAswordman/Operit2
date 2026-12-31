@@ -8,6 +8,7 @@ import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 import 'package:operit2/l10n/AppLocalization.dart';
 import '../viewmodel/ChatViewModel.dart';
 import 'ChatMessageLocatorContent.dart';
+import '../../../common/components/M3LoadingIndicator.dart';
 
 /// Searches persisted history independently of the transcript's display window.
 class ChatMessageLocatorPanel extends StatefulWidget {
@@ -251,7 +252,7 @@ class _ChatMessageLocatorPanelState extends State<ChatMessageLocatorPanel> {
                         child: SizedBox(
                           width: 22,
                           height: 22,
-                          child: CircularProgressIndicator(strokeWidth: 2),
+                          child: M3LoadingIndicator(strokeWidth: 2),
                         ),
                       )
                     : _loadFailed
@@ -444,7 +445,7 @@ class _ChatMessageLocatorPanelState extends State<ChatMessageLocatorPanel> {
                   ? const SizedBox(
                       width: 15,
                       height: 15,
-                      child: CircularProgressIndicator(strokeWidth: 1.5),
+                      child: M3LoadingIndicator(strokeWidth: 1.5),
                     )
                   : Icon(
                       favorite

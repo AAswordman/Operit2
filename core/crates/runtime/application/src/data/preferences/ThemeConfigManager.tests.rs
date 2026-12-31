@@ -214,7 +214,7 @@ fn complete_snapshot_round_trips_all_ordinary_keys() {
         "untouched".to_string(),
     );
     let value = snapshot();
-    assert_eq!(value.len(), 78);
+    assert_eq!(value.len(), 83);
     validateThemePreferenceSnapshot(&value).unwrap();
     writeThemePreferenceSnapshot(&mut preferences, &value).unwrap();
     assertThemePreferenceSnapshot(&preferences, &value).unwrap();
@@ -236,18 +236,24 @@ fn complete_snapshot_round_trips_all_ordinary_keys() {
     );
 }
 
-/// Rejects every missing field and any additional field without supplying defaults.
+/// Rejects every missing required field and any additional field without supplying defaults.
 #[test]
 fn incomplete_and_unknown_snapshots_are_rejected() {
+    use super::super::ThemePreferenceSnapshot::SNAPSHOT_FIELDS;
     let complete = snapshot();
-    for key in complete.keys() {
+    for field in SNAPSHOT_FIELDS {
+        assert!(complete.contains_key(field.json_key), "{}", field.json_key);
         let mut incomplete = complete.clone();
-        incomplete.remove(key);
+        incomplete.remove(field.json_key);
         assert!(
             validateThemePreferenceSnapshot(&incomplete).is_err(),
-            "{key}"
+            "{}",
+            field.json_key
         );
     }
+    let mut legacy = complete.clone();
+    legacy.remove("uiEngine");
+    validateThemePreferenceSnapshot(&legacy).unwrap();
     assert!(
         validateThemePreferenceSnapshot(&changedSnapshot("unknownThemeOption", json!(true)))
             .is_err()
@@ -270,6 +276,7 @@ fn invalid_types_enums_and_ranges_are_rejected() {
         ("inputStyle", json!("unknown")),
         ("bubbleAiImageRenderMode", json!("unknown")),
         ("avatarShape", json!("unknown")),
+        ("uiEngine", json!("unknown")),
         ("fontType", json!("unknown")),
         ("systemFontName", json!("unregistered-font")),
         ("backgroundImageOpacity", json!(1.01)),
@@ -286,6 +293,16 @@ fn invalid_types_enums_and_ranges_are_rejected() {
             validateThemePreferenceSnapshot(&changedSnapshot(key, value)).is_err(),
             "{key}"
         );
+    }
+}
+
+/// Accepts both released UI engines while rejecting others as an enum mismatch.
+#[test]
+fn ui_engine_accepts_material_and_miuix() {
+    for engine in ["material", "miuix"] {
+        let mut value = snapshot();
+        value.insert("uiEngine".to_string(), json!(engine));
+        validateThemePreferenceSnapshot(&value).unwrap();
     }
 }
 
@@ -1065,14 +1082,16 @@ async fn input_appearance_extensions_share_atomic_named_theme_commits() {
     validateThemePreferenceSnapshot(&snapshot()).unwrap();
 }
 
-/// Clears every extended template field when applying an original 78-field configuration.
+/// Clears every extended preference when applying a snapshot that does not own those fields.
 #[tokio::test]
 async fn released_named_theme_clears_previous_template_input_preferences() {
     use super::super::ThemePreferenceSnapshot::{EXTENDED_SNAPSHOT_FIELDS, FieldKind};
     let fixture = StoreFixture::new();
     let manager = fixture.manager();
     let mut released_snapshot = snapshot();
-    released_snapshot.remove("chatContentHorizontalPadding");
+    for field in EXTENDED_SNAPSHOT_FIELDS {
+        released_snapshot.remove(field.json_key);
+    }
     let released = manager.create("Released appearance".into(), released_snapshot).await.unwrap();
     let visual: Value = serde_json::from_slice(&operit_plugin_theme::normalize_draft(b"{}").unwrap().canonical_bytes()).unwrap();
     let mut extended_values = BTreeMap::new();
@@ -1617,6 +1636,9 @@ async fn october_eighth_preferences_migrate_all_released_field_types() {
         serde_json::from_value(released["snapshot"].clone()).unwrap();
     for name in ["userChatStyle", "aiChatStyle"] {
         expected.insert(name.to_string(), expected["chatStyle"].clone());
+    }
+    for (key, value) in snapshot() {
+        expected.entry(key).or_insert(value);
     }
     for version in [0, 1, 2, 3] {
         let fixture = StoreFixture::new();

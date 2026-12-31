@@ -39,6 +39,8 @@ class CoreApplicationService with WidgetsBindingObserver {
   AppVisibility? _lastEmittedVisibility;
   Future<void> _visibilityDelivery = Future.value();
   KeepAliveLease? _coreResidency;
+  bool _restoringResidency = false;
+  bool _stoppingCore = false;
   StreamSubscription<KeepAliveExitRequest>? _exitActions;
   Future<void>? _runtimeServicesStart;
   Object? _pendingStartupError;
@@ -147,6 +149,9 @@ class CoreApplicationService with WidgetsBindingObserver {
       tag: _logTag,
     );
     if (!_runtimeManager.runtimeConfigured) return;
+    if (state == AppLifecycleState.inactive || state == AppLifecycleState.resumed) {
+      _restoreLostProtection();
+    }
     if (state == AppLifecycleState.resumed) {
       unawaited(_syncHostSubscriber());
       if (_ownsRuntime) {
@@ -416,11 +421,42 @@ class CoreApplicationService with WidgetsBindingObserver {
   void _handleResidencyChanged() {
     final report = OperitKeepAlive.instance.report.value;
     if (report == null) return;
+    _restoreLostProtection();
     ClientLogger.i(
       'Core residency changed protection=${report.protection.name} '
       'leases=${report.activeLeases} detail=${report.detail}',
       tag: _logTag,
     );
+  }
+
+  // Android can detach the foreground service while Flutter still owns its
+  // lease. A stale lease does not protect the next background tool round.
+  void _restoreLostProtection() {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android ||
+        !_ownsRuntime || _stoppingCore || _restoringResidency ||
+        !_runtimeManager.runtimeConfigured || _coreResidency == null ||
+        OperitKeepAlive.instance.report.value?.protection != KeepAliveProtection.unavailable) {
+      return;
+    }
+    _restoringResidency = true;
+    unawaited(_replaceResidency(_coreResidency!));
+  }
+
+  Future<void> _replaceResidency(KeepAliveLease old) async {
+    try {
+      final lease = await OperitKeepAlive.instance.acquire(reason: 'Core runtime');
+      if (_stoppingCore || lease.report.protection == KeepAliveProtection.unavailable) {
+        await lease.release();
+        return;
+      }
+      _coreResidency = lease;
+      await old.release();
+    } catch (error, stack) {
+      ClientLogger.e('Android Core protection recovery failed', tag: _logTag,
+          error: error, stackTrace: stack);
+    } finally {
+      _restoringResidency = false;
+    }
   }
 
   /// Handles the tray's explicit stop-core exit: shuts the gateway down (best
@@ -430,6 +466,7 @@ class CoreApplicationService with WidgetsBindingObserver {
   Future<void> _handleTrayExitAction(KeepAliveExitRequest action) async {
     switch (action.mode) {
       case KeepAliveExitMode.stopCore:
+        _stoppingCore = true;
         ClientLogger.i('tray exit requested mode=stopCore', tag: _logTag);
         await _runtimeManager.leaveDesktopWindow();
         try {

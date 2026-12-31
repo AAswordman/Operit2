@@ -66,6 +66,12 @@ async fn missing_selected_chat_is_cleared_at_startup() {
     database.chatDao().insertChat(ChatEntity::new("live-chat".into(), "Keep this".into(), 2)).await.unwrap();
     let sync = SqlChatSyncStore::newWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(), paths.clone(), &database).await.unwrap();
     assert!(sync.deleteChat("deleted-chat").await.unwrap());
+    // The fresh database already has the part columns introduced after v28.
+    for table in ["message_parts", "sync_sql_message_part_rows"] {
+        for column in ["argumentsJson", "providerDataJson", "incomplete"] {
+            database.store().executeBatch(&format!("ALTER TABLE {table} DROP COLUMN {column}")).await.unwrap();
+        }
+    }
     // Recreate the exact pre-fix inconsistency: a retained deletion plus its resurrected business row.
     database.store().executeBatch("INSERT INTO chats(id,title,createdAt,updatedAt) VALUES('deleted-chat','Legacy resurrection',1,1); DROP INDEX index_sync_sql_deletions_chat_lifecycle; PRAGMA user_version=28;").await.unwrap();
     drop(sync);

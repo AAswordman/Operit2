@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import 'package:operit2/l10n/AppLocalization.dart';
+import '../WorkspaceFileAccess.dart';
 import '../WorkspaceTabModels.dart';
 import 'WorkspaceExternalOpenAction.dart';
 
