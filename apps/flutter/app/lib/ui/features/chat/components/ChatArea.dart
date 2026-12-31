@@ -19,6 +19,7 @@ import '../../../common/markdown/StreamMarkdownRenderer.dart';
 import '../../../common/markdown/MarkdownFileScope.dart';
 import '../../../common/interactions/ChainedScrollController.dart';
 import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
+import '../../../../core/proxy/ToolArguments.dart';
 import '../../../../data/preferences/UserPreferencesManager.dart';
 import '../../../theme/OperitTheme.dart';
 import '../viewmodel/ChatViewModel.dart';
@@ -1815,15 +1816,16 @@ class _CachedMessageRow {
 /// Reports whether one cached message row can be reused unchanged.
 bool _sameMessageForRender(ChatUiMessage left, ChatUiMessage right) {
   final contentStreamSame = identical(left.contentStream, right.contentStream);
-  return const DeepCollectionEquality().equals(
+  return contentStreamSame &&
+      const DeepCollectionEquality().equals(
         left.pluginExtensions,
         right.pluginExtensions,
       ) &&
       left.sender == right.sender &&
       markdownFileContextForParts(left.parts) ==
           markdownFileContextForParts(right.parts) &&
-      (_sameMessagePartsForRender(left, right) ||
-          _sameLiveAiStreamForRender(left, right, contentStreamSame)) &&
+      (_sameLiveAiStreamForRender(left, right, contentStreamSame) ||
+          _sameMessagePartsForRender(left, right)) &&
       left.timestamp == right.timestamp &&
       left.roleName == right.roleName &&
       left.selectedVariantIndex == right.selectedVariantIndex &&
@@ -1839,8 +1841,7 @@ bool _sameMessageForRender(ChatUiMessage left, ChatUiMessage right) {
       left.displayMode == right.displayMode &&
       left.isFavorite == right.isFavorite &&
       left.isVariantPreview == right.isVariantPreview &&
-      left.completedAt == right.completedAt &&
-      contentStreamSame;
+      left.completedAt == right.completedAt;
 }
 
 /// Reports whether one live AI stream should keep its mounted row.
@@ -1863,13 +1864,21 @@ bool _sameMessagePartsForRender(ChatUiMessage left, ChatUiMessage right) {
   for (var index = 0; index < left.parts.length; index++) {
     final leftPart = left.parts[index];
     final rightPart = right.parts[index];
+    if (identical(leftPart, rightPart)) continue;
     if (leftPart.partId != rightPart.partId ||
         leftPart.sequence != rightPart.sequence ||
         leftPart.kind != rightPart.kind ||
         leftPart.content != rightPart.content ||
         leftPart.toolCallId != rightPart.toolCallId ||
         leftPart.toolName != rightPart.toolName ||
+        leftPart.incomplete != rightPart.incomplete ||
         !mapEquals(leftPart.attributes, rightPart.attributes)) {
+      return false;
+    }
+    if (!sameToolCallArgumentsForDisplay(
+      leftPart.arguments,
+      rightPart.arguments,
+    )) {
       return false;
     }
   }
