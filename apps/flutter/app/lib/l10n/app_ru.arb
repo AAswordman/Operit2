@@ -5948,6 +5948,15 @@
   "uiDataRescueAppLabel3": "Файлы приложения",
   "rescueImportPending": "Завершите прерванный импорт, чтобы продолжить.",
   "uiDataRescueAppChild": "Завершить прерванный импорт",
+  "uiDataRescueAppAbortLabel": "Отменить импорт, вернуть старые данные",
+  "uiDataRescueAppAbortTitle": "Отменить этот импорт?",
+  "uiDataRescueAppAbortContent": "Импортированные данные будут отложены в сторону, а каждый каталог вернётся к точному состоянию до импорта, включая системные секреты. Прерванный импорт архивируется для диагностики. После этого обычный запуск разблокируется.",
+  "uiDataRescueAppAbortConfirm": "Отменить и восстановить",
+  "uiDataRescueAppAbort": "Отмена импорта и восстановление данных до импорта...",
+  "uiDataRescueAppAbort2": "Импорт отменён. Данные до импорта восстановлены. Закройте сеанс обслуживания и перезапустите приложение.\n{result}",
+  "@uiDataRescueAppAbort2": {
+    "placeholders": { "result": { "type": "String" } }
+  },
   "uiDataRescueAppSemanticsLabel": "Ход текущего этапа",
   "uiDataRescueAppSemanticsLabel2": "Выполнено и всего для текущего этапа",
   "uiDataRescueAppChild2": "Снова открыть сеанс обслуживания",

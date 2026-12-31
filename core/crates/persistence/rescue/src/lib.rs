@@ -96,6 +96,10 @@ pub trait RescueHost: Send + Sync {
     fn commit_restore(&self, id: &str, manifest: &RescueManifest) -> Result<Value, String>;
     /// Resumes an explicitly requested interrupted publication from its journal.
     fn resume_restore(&self) -> Result<Value, String>;
+    /// Abandons a pending import and restores the retained pre-import data.
+    fn abort_restore(&self) -> Result<Value, String> {
+        Err("This Host cannot abort a pending import".into())
+    }
     /// Removes only uncommitted files owned by this import identifier.
     fn discard_restore(&self, id: &str) -> Result<(), String>;
 }
@@ -129,6 +133,7 @@ impl DataRescue {
             "inspect" => Ok(serde_json::to_value(self.inspect(archive_id(&request)?)?).map_err(text)?),
             "restore" => self.restore(archive_id(&request)?),
             "resumeRestore" => self.host.resume_restore(),
+            "abortRestore" => self.host.abort_restore(),
             "verifyFiles" => {
                 let manifest: RescueManifest = serde_json::from_value(request["manifest"].clone()).map_err(text)?;
                 self.verify_storage_manifest(&manifest)?;
