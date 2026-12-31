@@ -1,13 +1,14 @@
 //! Accessibility tools shared by every host, without platform dispatch.
 use operit_host_api::UiAutomation::{UiAction, UiAutomationHost, UiNode, UiScope};
 use operit_tools::tools::ToolResultDataClasses::{
-    stringResultData, JsonResultData, SimplifiedUINode, ToolResultData, UIActionResultData, UIPageResultData,
+    JsonResultData, SimplifiedUINode, ToolResultData, UIActionResultData, UIPageResultData,
 };
 use operit_tools::ConversationMarkupManager::ToolResult;
 use operit_tools::ToolExecutionManager::{
     AITool, ToolAccessSpec, ToolBoundary, ToolEffect, AsyncToolExecutor, ToolInvocationContext, ToolInvocationFuture, ToolValidationResult,
 };
 use serde_json::{Map, Value};
+use operit_plugin_sdk::js_sdk::ui::UIErrorCode;
 use std::sync::Arc;
 
 /// Executes all UI operations against the owning host's accessibility provider.
@@ -18,10 +19,19 @@ pub struct UiToolExecutor {
 impl UiToolExecutor {
     /// Validates arguments and dispatches a snapshot or input command.
     async fn execute(&self, tool: &AITool) -> Result<ToolResultData, String> {
+        // Releasing the last chat is idempotent even on a capture-only host.
+        if self.host.is_none() && tool.name == "focus_window" && tool.parameters.len() == 1
+            && tool.parameters[0].name == "close_windows" && tool.parameters[0].value == "true" {
+            return Ok(ToolResultData::UIActionResultData(UIActionResultData {
+                effect_verified: false,
+                action_type: tool.name.clone(), action_description: "No window selected".into(),
+                coordinates: None, element_id: None,
+            }));
+        }
         let host = self
             .host
             .as_ref()
-            .ok_or("This host does not support whole-device UI automation")?;
+            .ok_or("UI_UNSUPPORTED: This host does not support whole-device UI automation")?;
         if tool
             .parameters
             .iter()
@@ -41,14 +51,14 @@ impl UiToolExecutor {
             }
             let include_image = include_image.ok_or("include_image is required")?;
             let frame = host.capture_surface(window, if include_image { 896 } else { 256 }, 80)
-                .await.map_err(|error| error.message)?;
-            return frame_result(frame, include_image);
+                .await.map_err(|error| host_failure(&tool.name, error))?;
+            return frame_result(frame, include_image).map_err(|reason| format!("UI_CAPTURE_FAILED: {reason}"));
         }
         if tool.name == "list_windows" {
             if !tool.parameters.is_empty() {
                 return Err("list_windows accepts no parameters".into());
             }
-            let inventory = host.window_inventory().await.map_err(|error| error.message)?;
+            let inventory = host.window_inventory().await.map_err(|error| host_failure(&tool.name, error))?;
             return Ok(ToolResultData::JsonResultData(JsonResultData {
                 value: serde_json::json!(inventory),
             }));
@@ -58,7 +68,7 @@ impl UiToolExecutor {
                 return Err("get_page_info accepts only an optional nonempty window_id".into());
             }
             let window_id = tool.parameters.first().map(|p| p.value.as_str());
-            let page = host.get_page_info(window_id).await.map_err(|error| error.message)?;
+            let page = host.get_page_info(window_id).await.map_err(|error| host_failure(&tool.name, error))?;
             let ui_elements = plugin_node(page.ui_elements);
             let summary = ui_elements.toTreeString(None);
             let data = UIPageResultData {
@@ -78,12 +88,19 @@ impl UiToolExecutor {
         }
         let mut parameters = Map::new();
         for parameter in &tool.parameters {
+            if parameters.contains_key(&parameter.name) {
+                return Err(format!("Duplicate UI argument: {}", parameter.name));
+            }
             parameters.insert(
                 parameter.name.clone(),
                 Value::String(parameter.value.clone()),
             );
         }
         let mut operation = tool.name.as_str();
+        let target = if operation == "focus_window" { None } else {
+            parameters.remove("window_id").map(|value| text(&value).trim().to_owned())
+        };
+        if target.as_deref() == Some("") { return Err("window_id must not be empty".into()); }
         let allowed = match operation {
             "focus_window" => &["window_id", "close_windows"][..],
             "tap" | "long_press" => &["x", "y"][..],
@@ -103,7 +120,7 @@ impl UiToolExecutor {
         }
         if operation == "click_element" {
             let criteria = click_criteria(&parameters)?;
-            let page = host.get_page_info(None).await.map_err(|error| error.message)?;
+            let page = host.get_page_info(target.as_deref()).await.map_err(|error| host_failure(&tool.name, error))?;
             let mut matches = Vec::new();
             collect_matches(&page.ui_elements, &criteria, &mut matches)?;
             let index = criteria
@@ -137,9 +154,9 @@ impl UiToolExecutor {
                     .ok_or_else(|| format!("{key} is required"))?,
             )
             .parse::<f64>()
-            .map_err(|_| format!("Invalid coordinate: {key}"))?;
+            .map_err(|_| format!("UI_INVALID_COORDINATES: Invalid coordinate: {key}"))?;
             if !number.is_finite() || number < i32::MIN as f64 || number > i32::MAX as f64 {
-                return Err(format!("Coordinate out of range: {key}"));
+                return Err(format!("UI_INVALID_COORDINATES: Coordinate out of range: {key}"));
             }
             parameters.insert((*key).into(), Value::from(number));
         }
@@ -181,11 +198,16 @@ impl UiToolExecutor {
             "operation": operation, "parameters": parameters,
         }))
         .map_err(|error| format!("Invalid UI action: {error}"))?;
-        host.perform_action(&action).await
-            .map_err(|error| error.message)?;
+        host.perform_action_on(target.as_deref(), &action).await
+            .map_err(|error| host_failure(&tool.name, error))?;
         Ok(ToolResultData::UIActionResultData(UIActionResultData {
+            effect_verified: false,
             action_type: tool.name.clone(),
-            action_description: format!("{} completed", tool.name),
+            action_description: if operation == "focus_window" {
+                "Window selection updated".into()
+            } else {
+                format!("{} dispatched, application effect unverified", tool.name)
+            },
             coordinates,
             element_id: None,
         }))
@@ -257,13 +279,60 @@ impl AsyncToolExecutor for UiToolExecutor {
                 result,
                 error: None,
             },
-            Err(error) => ToolResult {
-                toolName: tool.name.clone(),
-                success: false,
-                result: stringResultData(""),
-                error: Some(error),
-            },
+            Err(error) => ui_failure(&tool.name, error),
         }] })
+    }
+}
+
+/// Only consume explicit protocol tags at the start of a provider diagnostic. Never
+/// search application names, selectors, user text or OS messages for keywords.
+fn tagged_code(message: &str) -> Option<UIErrorCode> {
+    let (code, _) = message.split_once(": ")?;
+    serde_json::from_value(Value::String(code.to_owned())).ok()
+}
+
+pub(super) fn host_failure(operation: &str, error: operit_host_api::HostError) -> String {
+    use operit_host_api::HostErrorKind;
+    let mut diagnostic = error.message.as_str();
+    // Android's owner transport nests Java exceptions inside a Flutter PlatformException.
+    for prefix in ["PlatformException(OWNER_SYSTEM_OPERATION_ERROR, ", "ui_automation failed: ",
+        "Failed to start Windows application: ",
+        "start_app failed: ", "list_installed_apps failed: ", "capture_screenshot failed: "] {
+        diagnostic = diagnostic.strip_prefix(prefix).unwrap_or(diagnostic);
+    }
+    while let Some(rest) = diagnostic.strip_prefix("java.lang.IllegalStateException: ")
+        .or_else(|| diagnostic.strip_prefix("java.lang.IllegalArgumentException: ")) {
+        diagnostic = rest;
+    }
+    if tagged_code(diagnostic).is_some() { return diagnostic.to_owned(); }
+    let code = match error.kind {
+        HostErrorKind::Timeout => "UI_TIMEOUT",
+        HostErrorKind::PermissionDenied => "UI_PERMISSION_DENIED",
+        _ if diagnostic.starts_with("java.lang.SecurityException: ") => "UI_PERMISSION_DENIED",
+        _ => match operation {
+            "list_installed_apps" => "UI_APP_LIST_FAILED",
+            "start_app" => "UI_LAUNCH_FAILED",
+            "capture_screenshot" | "capture_ui_frame" => "UI_CAPTURE_FAILED",
+            "get_page_info" | "list_windows" => "UI_READ_FAILED",
+            "focus_window" => "UI_SELECTION_FAILED",
+            "tap" | "click_element" | "swipe" | "long_press" | "press_key" | "scroll" | "set_input_text" => "UI_INPUT_FAILED",
+            _ => "UI_INTERNAL_ERROR",
+        },
+    };
+    format!("{code}: {}", error.message)
+}
+
+/// Untagged errors here are argument checks made before any provider call.
+pub(super) fn ui_failure(operation: &str, message: String) -> ToolResult {
+    let code = tagged_code(&message).unwrap_or(UIErrorCode::InvalidArgument);
+    let retryable = matches!(operation, "get_page_info" | "list_windows" | "capture_screenshot" | "capture_ui_frame" | "list_installed_apps")
+        && matches!(code, UIErrorCode::UiNotReady | UIErrorCode::UiTimeout);
+    ToolResult {
+        toolName: operation.to_owned(), success: false,
+        result: ToolResultData::JsonResultData(JsonResultData {
+            value: serde_json::json!({"code":code,"message":message,"retryable":retryable}),
+        }),
+        error: Some(message),
     }
 }
 
@@ -502,7 +571,11 @@ mod tests {
         }
         /// Records input without touching the user's desktop.
         async fn perform_action(&self, action: &UiAction) -> HostResult<()> {
-            let envelope = serde_json::to_value(action).unwrap();
+            self.perform_action_on(None, action).await
+        }
+        async fn perform_action_on(&self, target: Option<&str>, action: &UiAction) -> HostResult<()> {
+            let mut envelope = serde_json::to_value(action).unwrap();
+            if let Some(id) = target { envelope["parameters"]["window_id"] = id.into(); }
             self.actions.lock().unwrap().push((
                 envelope["operation"].as_str().unwrap().into(),
                 envelope["parameters"].clone(),
@@ -525,10 +598,28 @@ mod tests {
         }
     }
 
-    /// Rejects every UI entry point when no whole-device provider is registered.
+    #[test]
+    fn ui_failure_codes_ignore_dynamic_text_and_inputs_never_retry() {
+        for (tool, reason, code, retryable) in [
+            ("get_page_info", "PlatformException(OWNER_SYSTEM_OPERATION_ERROR, ui_automation failed: java.lang.IllegalStateException: UI_NOT_READY: no tree, null, null)", "UI_NOT_READY", true),
+            ("get_page_info", "UI_NOT_READY: No drawable frame", "UI_NOT_READY", true),
+            ("tap", "UI_TIMEOUT: input timed out", "UI_TIMEOUT", false),
+            ("click_element", "UI_INPUT_REJECTED: target=Permission", "UI_INPUT_REJECTED", false),
+            ("start_app", "UI_APP_DISABLED: com.example.permission", "UI_APP_DISABLED", false),
+            ("start_app", "com.example.permission.timeout", "UI_LAUNCH_FAILED", false),
+            ("press_key", "UI_UNSUPPORTED_KEY: Permission", "UI_UNSUPPORTED_KEY", false),
+        ] {
+            let message = host_failure(tool, operit_host_api::HostError::new(reason));
+            let result = ui_failure(tool, message.clone());
+            assert!(!result.success);
+            assert_eq!(result.result.toBusinessValue(), serde_json::json!({"code":code,"message":message,"retryable":retryable}));
+        }
+    }
+
     #[tokio::test]
     async fn unavailable_system_provider_is_an_explicit_error() {
         let executor = UiToolExecutor { host: None };
+        assert!(executor.execute(&call("focus_window", &[("close_windows", "true")])).await.is_ok());
         for name in [
             "list_windows",
             "focus_window",
@@ -543,7 +634,7 @@ mod tests {
         ] {
             assert_eq!(
                 executor.execute(&call(name, &[])).await.err().as_deref(),
-                Some("This host does not support whole-device UI automation"),
+                Some("UI_UNSUPPORTED: This host does not support whole-device UI automation"),
             );
         }
     }
@@ -566,6 +657,20 @@ mod tests {
         assert_eq!(page.ui_elements.children[0].text.as_deref(), Some("Save"));
         assert_eq!(page.ui_elements.children[0].properties["role"], "button");
         assert_eq!(page.window_id, "editor:1");
+    }
+
+    #[tokio::test]
+    async fn explicit_input_keeps_its_target_without_a_focus_action() {
+        let host = Arc::new(FakeHost { actions: Mutex::new(vec![]) });
+        let executor = UiToolExecutor { host: Some(host.clone()) };
+        executor.execute(&call("tap", &[("window_id","a"),("x","1"),("y","2")])).await.unwrap();
+        executor.execute(&call("click_element", &[("window_id","editor:1"),("text","Save")])).await.unwrap();
+        assert!(executor.execute(&call("click_element", &[("window_id","gone"),("text","Save")])).await.is_err());
+        let actions = host.actions.lock().unwrap();
+        assert_eq!(actions.len(), 2);
+        assert_eq!(actions[0].1["window_id"], "a");
+        assert_eq!(actions[1].1["window_id"], "editor:1");
+        assert!(actions.iter().all(|(op, _)| op == "tap"));
     }
 
     /// Keeps discovery read-only, forwards focus and rejects stale explicit targets.

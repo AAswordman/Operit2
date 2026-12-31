@@ -410,7 +410,11 @@ impl JsToolManager {
             .await;
         match result {
             Ok(value) => Self::success(&request.tool_name, value),
-            Err(error) => Self::failure(&request.tool_name, error.message),
+            Err(error) => {
+                let mut result = Self::failure(&request.tool_name, error.message);
+                if let Some(details) = error.details { result.result = details.to_string(); }
+                result
+            }
         }
     }
 

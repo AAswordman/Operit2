@@ -75,7 +75,7 @@ Rect geometry(Display *display, Window window) {
   XWindowAttributes attributes{};
   if (!XGetWindowAttributes(display, window, &attributes)) {
     sync(display);
-    throw std::runtime_error("The selected X11 surface has ended");
+    throw std::runtime_error("UI_WINDOW_UNAVAILABLE: The selected X11 surface has ended");
   }
   Window child;
   int x, y;
@@ -83,7 +83,7 @@ Rect geometry(Display *display, Window window) {
                         &y, &child);
   sync(display);
   if (attributes.map_state != IsViewable)
-    throw std::runtime_error("The selected X11 surface is not viewable");
+    throw std::runtime_error("UI_NOT_READY: The selected X11 surface is not viewable");
   return {x, y, attributes.width, attributes.height};
 }
 /// Reads optional accessible screen extents without inventing a rectangle.
@@ -121,7 +121,7 @@ void accessibility() {
   if (!initialized) {
     if (atspi_init() != 0)
       throw std::runtime_error(
-          "The desktop accessibility service could not be initialized");
+          "UI_NOT_READY: The desktop accessibility service could not be initialized");
     atspi_set_timeout(3000, 10000);
     initialized = true;
   }
@@ -133,7 +133,7 @@ std::vector<Accessible> windows() {
   Ref<AtspiAccessible> desktop(atspi_get_desktop(0));
   if (!desktop)
     throw std::runtime_error(
-        "The desktop accessibility service is unavailable");
+        "UI_NOT_READY: The desktop accessibility service is unavailable");
   std::vector<Accessible> result;
   int apps = atspi_accessible_get_child_count(desktop.get(), nullptr);
   for (int i = 0; i < apps; ++i) {
@@ -254,7 +254,7 @@ int evdev(unsigned usage) {
       {231, 126}};
   auto it = codes.find(usage);
   if (it == codes.end())
-    throw std::runtime_error("Unsupported physical USB keyboard usage");
+    throw std::runtime_error("UI_UNSUPPORTED_KEY: Unsupported physical USB keyboard usage");
   return it->second;
 }
 } // namespace
@@ -307,7 +307,7 @@ void Desktop::stop_preview() {
   preview_id_.clear();
 }
 /// Reuses only a live preview of the exact selected X11 accessible window.
-void Desktop::show_preview(const Json &target) {
+void Desktop::show_preview(const Json &target) try {
   if (wayland())
     return;
   if (target.is_null()) {
@@ -351,11 +351,15 @@ void Desktop::show_preview(const Json &target) {
         result.value("error", std::string("Native preview failed")));
   }
   preview_id_ = id;
+} catch (const std::exception &error) {
+  // Preview startup is optional. Keep the validated identity for targeted I/O.
+  stop_preview();
+  g_warning("Window preview unavailable: %s", error.what());
 }
 /// Opens only the X11 backend selected by the actual desktop session.
 Display *Desktop::display() {
   if (wayland())
-    throw std::runtime_error("This operation requires an X11 window; select a "
+    throw std::runtime_error("UI_SELECTION_REQUIRED: This operation requires an X11 window; select a "
                              "Wayland source through the desktop portal");
   if (!display_)
     display_ = XOpenDisplay(nullptr);
@@ -398,7 +402,7 @@ Accessible Desktop::selected(const Json &id) {
   if (native_matches.size() == 1)
     return std::move(native_matches[0]);
   throw std::runtime_error(
-      "The selected accessible window is unavailable; enable desktop "
+      "UI_WINDOW_UNAVAILABLE: The selected accessible window is unavailable; enable desktop "
       "accessibility and refresh the window list");
 }
 /// Lists physical displays without loading the Python accessibility stack.
@@ -463,7 +467,7 @@ Rect Desktop::target_bounds(const Json &target) {
     XRRFreeMonitors(monitors);
   if (!found)
     throw std::runtime_error(
-        "The selected XRandR monitor is unavailable; refresh the display list");
+        "UI_WINDOW_UNAVAILABLE: The selected XRandR monitor is unavailable; refresh the display list");
   return result;
 }
 /// Matches the exact accessible process and rectangle to a single native
@@ -474,11 +478,11 @@ Window Desktop::target_window(const Json &target) {
     size_t consumed = 0;
     auto value = std::stoul(text, &consumed);
     if (consumed != text.size() || value == 0)
-      throw std::runtime_error("Invalid native X11 window identity");
+      throw std::runtime_error("UI_WINDOW_UNAVAILABLE: Invalid native X11 window identity");
     auto clients =
         property(display(), DefaultRootWindow(display()), "_NET_CLIENT_LIST");
     if (std::find(clients.begin(), clients.end(), value) == clients.end())
-      throw std::runtime_error("The selected native X11 window has ended");
+      throw std::runtime_error("UI_WINDOW_UNAVAILABLE: The selected native X11 window has ended");
     return value;
   }
   auto accessible = selected(target);
@@ -503,7 +507,7 @@ Window Desktop::target_window(const Json &target) {
   }
   if (matches.size() != 1)
     throw std::runtime_error(
-        "The accessible window cannot be matched to one native X11 client");
+        "UI_WINDOW_UNAVAILABLE: The accessible window cannot be matched to one native X11 client");
   return matches[0];
 }
 /// Allocates one MIT-SHM capture image for the exact XComposite window or
@@ -530,7 +534,7 @@ Capture::Capture(const Json &target) {
           !XCompositeQueryVersion(display_, &major, &minor) ||
           (major == 0 && minor < 2))
         throw std::runtime_error(
-            "The X server does not support XComposite window capture");
+            "UI_UNSUPPORTED: The X server does not support XComposite window capture");
       XCompositeRedirectWindow(display_, window_, CompositeRedirectAutomatic);
       sync(display_);
       redirected_ = true;
@@ -549,7 +553,7 @@ Capture::Capture(const Json &target) {
         image_->red_mask != 0xff0000 || image_->green_mask != 0xff00 ||
         image_->blue_mask != 0xff || image_->byte_order != LSBFirst)
       throw std::runtime_error(
-          "The selected native pixel format is unsupported");
+          "UI_UNSUPPORTED: The selected native pixel format is unsupported");
     shm_.shmid = shmget(IPC_PRIVATE, image_->bytes_per_line * image_->height,
                         IPC_CREAT | 0600);
     if (shm_.shmid < 0)
@@ -675,7 +679,7 @@ Json Desktop::screenshot(const Json &target, int max_width, int quality,
       gst_sample_unref(sample);
     if (!buffer)
       throw std::runtime_error(
-          "The authorized PipeWire source produced no frame");
+          "UI_NOT_READY: The authorized PipeWire source produced no frame");
   } else {
     Capture capture(target);
     source = capture.bounds;
@@ -754,7 +758,7 @@ void Desktop::text(const Json &target, const std::string &value, bool replace,
   std::vector<Ref<AtspiAccessible>> matches;
   find_inputs(window.window, resource, matches);
   if (matches.size() != 1)
-    throw std::runtime_error("Select one unique editable accessible element");
+    throw std::runtime_error("UI_INPUT_TARGET: Select one unique editable accessible element");
   auto *field = matches[0].get();
   Ref<AtspiEditableText> editable(
       atspi_accessible_get_editable_text_iface(field));
@@ -770,7 +774,7 @@ void Desktop::text(const Json &target, const std::string &value, bool replace,
   Ref<AtspiText> contents(atspi_accessible_get_text_iface(field));
   if (!contents)
     throw std::runtime_error(
-        "The focused accessible field does not expose a caret");
+        "UI_INPUT_TARGET: The focused accessible field does not expose a caret");
   int selections = atspi_text_get_n_selections(contents.get(), &error);
   check_error(error);
   if (selections > 1)
@@ -784,7 +788,7 @@ void Desktop::text(const Json &target, const std::string &value, bool replace,
     auto *selection = atspi_text_get_selection(contents.get(), 0, &error);
     check_error(error);
     if (!selection)
-      throw std::runtime_error("AT-SPI returned no focused selection");
+      throw std::runtime_error("UI_INPUT_TARGET: AT-SPI returned no focused selection");
     start = selection->start_offset;
     int end = selection->end_offset;
     g_free(selection);
@@ -850,7 +854,7 @@ void Desktop::input(const Json &target, const Json &events) {
         if (children)
           XFree(children);
         sync(display());
-        throw std::runtime_error("The selected input window has ended");
+        throw std::runtime_error("UI_WINDOW_UNAVAILABLE: The selected input window has ended");
       }
       if (children)
         XFree(children);
@@ -873,12 +877,12 @@ void Desktop::input(const Json &target, const Json &events) {
         double x = event.at("x"), y = event.at("y");
         if (x < 0 || y < 0 || x >= rect.width || y >= rect.height)
           throw std::runtime_error(
-              "Input coordinate is outside the selected source");
+              "UI_INVALID_COORDINATES: Input coordinate is outside the selected source");
         if (wayland())
           portal.motion(x, y);
         else if (!XTestFakeMotionEvent(display(), -1, rect.x + x, rect.y + y,
                                        0))
-          throw std::runtime_error("XTest rejected pointer motion");
+          throw std::runtime_error("UI_INPUT_REJECTED: XTest rejected pointer motion");
       }
       if (type == "pointer" && event.at("phase") != "move") {
         unsigned index = event.at("button");
@@ -890,7 +894,7 @@ void Desktop::input(const Json &target, const Json &events) {
         if (wayland())
           portal.button(button, down);
         else if (!XTestFakeButtonEvent(display(), button, down, 0))
-          throw std::runtime_error("XTest rejected a pointer button");
+          throw std::runtime_error("UI_INPUT_REJECTED: XTest rejected a pointer button");
         if (down)
           buttons_.insert(button);
         else
@@ -901,7 +905,7 @@ void Desktop::input(const Json &target, const Json &events) {
         if (wayland())
           portal.key(code, down);
         else if (!XTestFakeKeyEvent(display(), code + 8, down, 0))
-          throw std::runtime_error("XTest rejected a key transition");
+          throw std::runtime_error("UI_INPUT_REJECTED: XTest rejected a key transition");
         if (down)
           keys_.insert(code);
         else
@@ -916,8 +920,9 @@ void Desktop::input(const Json &target, const Json &events) {
             for (int i = 0;
                  i < std::min(24, int(std::abs(axis.first) / 40 + 0.5)); ++i) {
               int button = axis.second + (axis.first > 0 ? 1 : 0);
-              XTestFakeButtonEvent(display(), button, True, 0);
-              XTestFakeButtonEvent(display(), button, False, 0);
+              if (!XTestFakeButtonEvent(display(), button, True, 0) ||
+                  !XTestFakeButtonEvent(display(), button, False, 0))
+                throw std::runtime_error("UI_INPUT_REJECTED: XTest rejected scroll input");
             }
       } else if (type == "text")
         text(target.is_null() ||
@@ -947,12 +952,8 @@ void Desktop::action(const std::string &operation, const Json &p) {
     return;
   }
   if (operation == "focus_window") {
-    if (!target.is_null()) {
-      auto w = selected(target);
-      if (state(w.window, ATSPI_STATE_ICONIFIED))
-        throw std::runtime_error(
-            "Restore the minimized source window before operating it");
-    }
+    if (!target.is_null())
+      selected(target); // Validate identity even when the source is minimized.
     show_preview(target);
     return;
   }
@@ -965,11 +966,28 @@ void Desktop::action(const std::string &operation, const Json &p) {
         g_ascii_strup(p.at("key_code").get<std::string>().c_str(), -1));
     auto found = keys.find(name);
     if (found == keys.end())
-      throw std::runtime_error("Unsupported system key: " + name);
+      throw std::runtime_error("UI_UNSUPPORTED_KEY: Unsupported system key: " + name);
     auto key = found->second;
     input(target,
           Json::array({{{"type", "key"}, {"usage", key}, {"down", true}},
                        {{"type", "key"}, {"usage", key}, {"down", false}}}));
+    return;
+  }
+  if (operation == "scroll") {
+    const auto direction = p.at("direction").get<std::string>();
+    double dx = 0, dy = 0;
+    if (direction == "down") dy = 120;
+    else if (direction == "up") dy = -120;
+    else if (direction == "right") dx = 120;
+    else if (direction == "left") dx = -120;
+    else throw std::runtime_error("Invalid scroll direction");
+    if (p.contains("x") != p.contains("y"))
+      throw std::runtime_error("Provide both scroll coordinates or neither");
+    const auto rect = target_bounds(target);
+    input(target, Json::array({{{"type", "scroll"},
+                                {"x", p.value("x", rect.width / 2.0)},
+                                {"y", p.value("y", rect.height / 2.0)},
+                                {"dx", dx}, {"dy", dy}}}));
     return;
   }
   if (operation == "tap" || operation == "long_press") {
@@ -1021,10 +1039,12 @@ Json Desktop::invoke(const std::string &operation, const Json &p) {
     if (wayland())
       return Json::object();
     int status;
-    if (!preview_pid_ || preview_id_ != p.at("window_id") ||
+    if (!preview_pid_)
+      return Json::object();
+    if (preview_id_ != p.at("window_id") ||
         waitpid(preview_pid_, &status, WNOHANG) != 0)
       throw std::runtime_error(
-          "The native window preview was closed; select the window again or "
+          "UI_WINDOW_UNAVAILABLE: The native window preview was closed; select the window again or "
           "clear selection before automation continues");
     return Json::object();
   }

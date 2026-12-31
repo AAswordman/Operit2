@@ -167,7 +167,8 @@ final class ShellUiAutomation implements AutoCloseable {
             case "prepare_surface_video": return prepareVideo(target);
             case "get_window_frame": return new JSONObject().put("left", target.bounds.left).put("top", target.bounds.top)
                     .put("width", target.bounds.width()).put("height", target.bounds.height());
-            case "focus_window": focus(target); break;
+            // target() already verified the window. Selection must not move the text caret.
+            case "focus_window": break;
             case "tap": case "long_press": case "swipe": gesture(target, operation, parameters); break;
             case "set_input_text": replaceText(target, parameters); break;
             case "press_key": {
@@ -177,7 +178,7 @@ final class ShellUiAutomation implements AutoCloseable {
                 else if (name.equals("DELETE")) name = "FORWARD_DEL";
                 else if (name.equals("LEFT") || name.equals("RIGHT") || name.equals("UP") || name.equals("DOWN")) name = "DPAD_" + name;
                 if (name.equals("NOTIFICATIONS") || name.equals("QUICK_SETTINGS")) {
-                    if (target.display != Display.DEFAULT_DISPLAY) throw new IllegalArgumentException("System panels require the primary display");
+                    if (target.display != Display.DEFAULT_DISPLAY) throw new IllegalArgumentException("UI_UNSUPPORTED_KEY: System panels require the primary display");
                     Object status = Class.forName("android.os.ServiceManager").getMethod("getService", String.class).invoke(null, "statusbar");
                     Object service = Class.forName("com.android.internal.statusbar.IStatusBarService$Stub")
                             .getMethod("asInterface", android.os.IBinder.class).invoke(null, status);
@@ -185,7 +186,10 @@ final class ShellUiAutomation implements AutoCloseable {
                     else service.getClass().getMethod("expandSettingsPanel", String.class).invoke(service, (Object) null);
                 } else {
                     int code = KeyEvent.keyCodeFromString(name.startsWith("KEYCODE_") ? name : "KEYCODE_" + name);
-                    if (code == KeyEvent.KEYCODE_UNKNOWN) throw new IllegalArgumentException("Unknown Android key: " + name);
+                    if (code == KeyEvent.KEYCODE_UNKNOWN) throw new IllegalArgumentException("UI_UNSUPPORTED_KEY: Unknown Android key: " + name);
+                    // KeyEvent is delivered by display, never by accessibility window ID.
+                    if (target.id != null && !target.focused)
+                        throw new IllegalStateException("UI_FOCUS_REQUIRED: The selected Android window does not have keyboard focus");
                     input.key(target.display, code);
                 }
                 break;
@@ -226,7 +230,7 @@ final class ShellUiAutomation implements AutoCloseable {
         if (stopping) throw new IllegalStateException("Android UI server is stopping");
         if (!videoSources.isEmpty()) throw new IllegalStateException("Another shell display video is active");
         Display screen = context.getSystemService(DisplayManager.class).getDisplay(target.display);
-        if (screen == null) throw new IllegalStateException("The captured Android display has closed");
+        if (screen == null) throw new IllegalStateException("UI_WINDOW_UNAVAILABLE: The captured Android display has closed");
         DisplayMetrics metrics = new DisplayMetrics(); screen.getRealMetrics(metrics);
         Rect bounds = target.bounds;
         if (bounds.isEmpty() || !new Rect(0, 0, metrics.widthPixels, metrics.heightPixels).contains(bounds))
@@ -258,7 +262,7 @@ final class ShellUiAutomation implements AutoCloseable {
         VideoSource source = videoSources.get(id);
         if (source == null || source.mirror == null) throw new IllegalStateException("The shell video source has ended");
         Display screen = context.getSystemService(DisplayManager.class).getDisplay(source.target.display);
-        if (screen == null) throw new IllegalStateException("The captured Android display has closed");
+        if (screen == null) throw new IllegalStateException("UI_WINDOW_UNAVAILABLE: The captured Android display has closed");
         DisplayMetrics metrics = new DisplayMetrics(); screen.getRealMetrics(metrics);
         if (metrics.widthPixels != source.width || metrics.heightPixels != source.height)
             throw new IllegalStateException("The captured display changed size; reopen device video");
@@ -284,14 +288,20 @@ final class ShellUiAutomation implements AutoCloseable {
         final String id, title;
         final int display;
         final Rect bounds, origin;
+        final boolean focused;
+        final android.graphics.Region visible;
         /** Retains the selected semantic window and its local coordinate origin. */
         Target(AccessibilityWindowInfo window, boolean selected) {
             id = Integer.toString(window.getId()); title = text(window.getTitle()); display = window.getDisplayId();
             bounds = new Rect(); window.getBoundsInScreen(bounds); origin = selected ? new Rect(bounds) : new Rect();
+            focused = window.isFocused();
+            visible = new android.graphics.Region();
+            window.getRegionInScreen(visible);
         }
         /** Addresses display-wide native input and capture without opening UI semantics. */
         Target(int display, Rect bounds) {
             this.id = null; this.title = ""; this.display = display;
+            focused = false; visible = null;
             this.bounds = bounds; this.origin = new Rect();
         }
     }
@@ -310,7 +320,7 @@ final class ShellUiAutomation implements AutoCloseable {
         int display = parameters.optInt("display_id", Display.DEFAULT_DISPLAY);
         if (id == null) {
             Display screen = context.getSystemService(DisplayManager.class).getDisplay(display);
-            if (screen == null) throw new IllegalStateException("The selected Android display has closed");
+            if (screen == null) throw new IllegalStateException("UI_WINDOW_UNAVAILABLE: The selected Android display has closed");
             DisplayMetrics metrics = new DisplayMetrics(); screen.getRealMetrics(metrics);
             return new Target(display, new Rect(0, 0, metrics.widthPixels, metrics.heightPixels));
         }
@@ -322,7 +332,7 @@ final class ShellUiAutomation implements AutoCloseable {
         List<AccessibilityWindowInfo> windows = windows();
         try {
             AccessibilityWindowInfo selected = selectWindow(windows, id, display);
-            if (selected == null) throw new IllegalStateException("The selected Android window is unavailable; refresh list_windows");
+            if (selected == null) throw new IllegalStateException("UI_WINDOW_UNAVAILABLE: The selected Android window is unavailable; refresh list_windows");
             return new Target(selected, id != null);
         } finally { for (AccessibilityWindowInfo window : windows) window.recycle(); }
     }
@@ -340,25 +350,26 @@ final class ShellUiAutomation implements AutoCloseable {
     }
 
     /** Reads identity and root together. Only a live virtual display may be between activities. */
-    JSONObject pageSnapshot(JSONObject parameters) throws Exception {
+    JSONObject pageSnapshot(JSONObject parameters, boolean timedOut) throws Exception {
         if (stopping) throw new IllegalStateException("Android UI server is stopping");
         String id = parameters.has("window_id") ? parameters.getString("window_id") : null;
         int display = parameters.optInt("display_id", Display.DEFAULT_DISPLAY);
         boolean hosted = id == null && display != Display.DEFAULT_DISPLAY;
         Display screen = hosted ? context.getSystemService(DisplayManager.class).getDisplay(display) : null;
         if (hosted && screen == null)
-            throw new IllegalStateException("The selected Android display has closed");
+            throw new IllegalStateException("UI_WINDOW_UNAVAILABLE: The selected Android display has closed");
         List<AccessibilityWindowInfo> windows = windows();
         try {
             AccessibilityWindowInfo window = selectWindow(windows, id, display);
             if (window == null) {
-                if (hosted) return null;
-                throw new IllegalStateException("The selected Android window is unavailable; refresh list_windows");
+                if (hosted && !timedOut) return null;
+                if (hosted) throw new IllegalStateException("UI_NOT_READY: The selected Android display has no accessible application window. Refresh list_windows");
+                throw new IllegalStateException("UI_WINDOW_UNAVAILABLE: The selected Android window is unavailable; refresh list_windows");
             }
             AccessibilityNodeInfo root = window.getRoot();
             if (root == null) {
-                if (hosted) return null;
-                throw new IllegalStateException("The selected Android window has no UI tree");
+                if (hosted && !timedOut) return null;
+                throw new IllegalStateException("UI_NOT_READY: The selected Android window has no UI tree");
             }
             try {
                 // A window can already expose the next activity while all its nodes
@@ -368,7 +379,10 @@ final class ShellUiAutomation implements AutoCloseable {
                     screen.getRealMetrics(metrics);
                     Rect bounds = new Rect();
                     root.getBoundsInScreen(bounds);
-                    if (bounds.isEmpty() || !new Rect(0, 0, metrics.widthPixels, metrics.heightPixels).contains(bounds)) {
+                    Rect viewport = new Rect(0, 0, metrics.widthPixels, metrics.heightPixels);
+                    // An oversized root can cover the entire display without being translated offscreen.
+                    if (bounds.isEmpty() || (!viewport.contains(bounds) && !bounds.contains(viewport))) {
+                        if (timedOut) throw new IllegalStateException("UI_NOT_READY: Android UI bounds " + bounds + " did not settle within " + viewport);
                         if (Build.VERSION.SDK_INT >= 34) semantic().clearCache();
                         else root.refresh();
                         return null;
@@ -390,10 +404,10 @@ final class ShellUiAutomation implements AutoCloseable {
         try {
             for (AccessibilityWindowInfo window : windows) if (Integer.toString(window.getId()).equals(target.id)) {
                 AccessibilityNodeInfo root = window.getRoot();
-                if (root == null) throw new IllegalStateException("The selected Android window has no UI tree");
+                if (root == null) throw new IllegalStateException("UI_NOT_READY: The selected Android window has no UI tree");
                 return root;
             }
-            throw new IllegalStateException("The selected Android window has closed");
+            throw new IllegalStateException("UI_WINDOW_UNAVAILABLE: The selected Android window has closed");
         } finally { for (AccessibilityWindowInfo window : windows) window.recycle(); }
     }
 
@@ -403,6 +417,7 @@ final class ShellUiAutomation implements AutoCloseable {
         AccessibilityNodeInfo root = window.getRoot();
         try {
             return new JSONObject().put("windowId", Integer.toString(window.getId())).put("displayId", window.getDisplayId())
+                    .put("applicationLayer", window.getType() == AccessibilityWindowInfo.TYPE_APPLICATION ? window.getLayer() : null)
                     .put("title", text(window.getTitle())).put("packageName", root == null ? "" : text(root.getPackageName()))
                     .put("bounds", bounds(bounds)).put("isActive", window.isActive()).put("isFocused", window.isFocused()).put("isMinimized", false);
         } finally { if (root != null) root.recycle(); }
@@ -440,13 +455,13 @@ final class ShellUiAutomation implements AutoCloseable {
     private float[] point(Target target, double x, double y) {
         if (!Double.isFinite(x) || !Double.isFinite(y) || x < 0 || y < 0
                 || x >= target.bounds.width() || y >= target.bounds.height())
-            throw new IllegalArgumentException("Input coordinate is outside the selected window");
+            throw new IllegalArgumentException("UI_INVALID_COORDINATES: Input coordinate is outside the selected window");
         Display screen = context.getSystemService(DisplayManager.class).getDisplay(target.display);
-        if (screen == null) throw new IllegalStateException("The selected Android display has closed");
+        if (screen == null) throw new IllegalStateException("UI_WINDOW_UNAVAILABLE: The selected Android display has closed");
         DisplayMetrics metrics = new DisplayMetrics(); screen.getRealMetrics(metrics);
         if (x + target.origin.left < 0 || y + target.origin.top < 0
                 || x + target.origin.left >= metrics.widthPixels || y + target.origin.top >= metrics.heightPixels)
-            throw new IllegalArgumentException("The selected window point is outside the visible display");
+            throw new IllegalArgumentException("UI_INVALID_COORDINATES: The selected window point is outside the visible display");
         return new float[]{(float) x + target.origin.left, (float) y + target.origin.top};
     }
 
@@ -517,6 +532,8 @@ final class ShellUiAutomation implements AutoCloseable {
         boolean swipe = operation.equals("swipe");
         float[] start = point(target, parameters.getDouble(swipe ? "start_x" : "x"), parameters.getDouble(swipe ? "start_y" : "y"));
         float[] end = swipe ? point(target, parameters.getDouble("end_x"), parameters.getDouble("end_y")) : start;
+        if (target.visible != null && !target.visible.contains((int) start[0], (int) start[1]))
+            throw new IllegalStateException("UI_INPUT_REJECTED: The selected window is obscured at the gesture start");
         // A tap is a pair of ordered events. Only a swipe or long press needs a held interval.
         if (operation.equals("tap")) {
             long down = SystemClock.uptimeMillis();
@@ -599,25 +616,8 @@ final class ShellUiAutomation implements AutoCloseable {
             case 89: case 90: case 91: case 92: case 93: case 94: case 95: case 96: case 97: return KeyEvent.KEYCODE_NUMPAD_1 + usage - 89;
             case 98: return KeyEvent.KEYCODE_NUMPAD_0; case 99: return KeyEvent.KEYCODE_NUMPAD_DOT;
             case 100: return KeyEvent.KEYCODE_BACKSLASH; case 101: return KeyEvent.KEYCODE_MENU; case 103: return KeyEvent.KEYCODE_NUMPAD_EQUALS;
-            default: throw new IllegalArgumentException("Unsupported USB keyboard usage: " + usage);
+            default: throw new IllegalArgumentException("UI_UNSUPPORTED_KEY: Unsupported USB keyboard usage: " + usage);
         }
-    }
-
-    /** Focuses a semantic input only when the caller explicitly selects a window. */
-    private void focus(Target target) throws Exception {
-        AccessibilityNodeInfo root = root(target);
-        try { if (!focusNode(root)) throw new IllegalStateException("Android rejected focus for the selected window"); }
-        finally { root.recycle(); }
-    }
-
-    /** Searches exposed focusable nodes without raising a hosted display's preview. */
-    private boolean focusNode(AccessibilityNodeInfo node) {
-        if (node.isFocused() || (node.isFocusable() && node.performAction(AccessibilityNodeInfo.ACTION_FOCUS))) return true;
-        for (int i = 0; i < node.getChildCount(); i++) {
-            AccessibilityNodeInfo child = node.getChild(i);
-            if (child != null) try { if (focusNode(child)) return true; } finally { child.recycle(); }
-        }
-        return false;
     }
 
     /** Locates one exact editable field for the existing set-input-text operation. */
@@ -626,7 +626,7 @@ final class ShellUiAutomation implements AutoCloseable {
         List<AccessibilityNodeInfo> matches = new ArrayList<>();
         try {
             findInputs(root, parameters.optString("resource_id", null), matches);
-            if (matches.size() != 1) throw new IllegalStateException("Select one unique editable input by resource_id or input focus");
+            if (matches.size() != 1) throw new IllegalStateException("UI_INPUT_TARGET: Select one unique editable input by resource_id or input focus");
             setText(matches.get(0), parameters.getString("text"));
         } finally { for (AccessibilityNodeInfo match : matches) match.recycle(); root.recycle(); }
     }
@@ -646,9 +646,9 @@ final class ShellUiAutomation implements AutoCloseable {
         AccessibilityNodeInfo root = root(target);
         try {
             AccessibilityNodeInfo node = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
-            if (node == null) throw new IllegalStateException("Select an editable field on the controlled device");
+            if (node == null) throw new IllegalStateException("UI_INPUT_TARGET: Select an editable field on the controlled device");
             try {
-                if (!node.isEditable() || node.isPassword()) throw new IllegalStateException("The focused field does not expose an editable text selection");
+                if (!node.isEditable() || node.isPassword()) throw new IllegalStateException("UI_INPUT_TARGET: The focused field does not expose an editable text selection");
                 String current = node.isShowingHintText() ? "" : text(node.getText());
                 // Empty editors expose no caret on some Android implementations; their insertion point is unambiguous.
                 int start = current.isEmpty() ? 0 : Math.min(node.getTextSelectionStart(), node.getTextSelectionEnd());
@@ -670,7 +670,7 @@ final class ShellUiAutomation implements AutoCloseable {
     /** Applies an explicit text replacement through the system automation connection. */
     private void setText(AccessibilityNodeInfo node, String text) {
         Bundle arguments = new Bundle(); arguments.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text);
-        if (!node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, arguments)) throw new IllegalStateException("Android rejected text input");
+        if (!node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, arguments)) throw new IllegalStateException("UI_INPUT_REJECTED: Android rejected text input");
     }
 
     /** Delivers a still frame on the capture worker without waiting for callbacks. */
@@ -685,7 +685,12 @@ final class ShellUiAutomation implements AutoCloseable {
                 if (target.id != null || target.display <= Display.DEFAULT_DISPLAY || target.display != preview.displayId)
                     throw new IllegalStateException("Hosted preview does not match the requested display");
                 previewTail = previewTail.thenComposeAsync(ignored ->
-                        capturePreview(preview, target, parameters, jpeg, worker, complete), worker);
+                        capturePreview(preview, target, parameters, jpeg, worker, (frame, failure) -> {
+                            // A Surface recreation can race PixelCopy. Retry only the same display,
+                            // using its independent capture path without the stale preview.
+                            if (failure != null && !stopping) capture(request, worker, null, complete);
+                            else complete.accept(frame, failure);
+                        }), worker);
                 return;
             }
             if (Build.VERSION.SDK_INT >= 34) {
@@ -693,7 +698,7 @@ final class ShellUiAutomation implements AutoCloseable {
                 return;
             }
             Display screen = context.getSystemService(DisplayManager.class).getDisplay(target.display);
-            if (screen == null) throw new IllegalStateException("The captured Android display has closed");
+            if (screen == null) throw new IllegalStateException("UI_WINDOW_UNAVAILABLE: The captured Android display has closed");
             DisplayMetrics metrics = new DisplayMetrics(); screen.getRealMetrics(metrics);
             Rect bounds = new Rect(0, 0, metrics.widthPixels, metrics.heightPixels);
             // Android 11/12 reject captureLayers on a detached mirror. Render the selected stack
@@ -717,7 +722,7 @@ final class ShellUiAutomation implements AutoCloseable {
                 try {
                     Bitmap image;
                     try (reader; projection) {
-                        if (!received) throw new IllegalStateException("Timed out capturing Android display " + target.display);
+                        if (!received) throw new IllegalStateException("UI_TIMEOUT: Timed out capturing Android display " + target.display);
                         image = readFrame(reader);
                     }
                     complete.accept(encodeScreenshot(image, target, parameters, jpeg), null);
@@ -784,7 +789,7 @@ final class ShellUiAutomation implements AutoCloseable {
     /** Copies the queued frame before returning its hardware buffer to the compositor. */
     private static Bitmap readFrame(ImageReader reader) {
         try (Image frame = reader.acquireLatestImage()) {
-            if (frame == null) throw new IllegalStateException("Android returned no display frame");
+            if (frame == null) throw new IllegalStateException("UI_NOT_READY: Android returned no display frame");
             try (HardwareBuffer buffer = frame.getHardwareBuffer()) {
                 if (buffer == null) throw new IllegalStateException("Android returned no display buffer");
                 Bitmap wrapped = Bitmap.wrapHardwareBuffer(buffer, null);

@@ -65,6 +65,8 @@ impl AndroidSystemOperationHost {
 
 #[operit_host_api::async_trait]
 impl SystemOperationHost for AndroidSystemOperationHost {
+    fn supports_app_management(&self) -> bool { true }
+    fn screenshot_scope(&self) -> &'static str { "display" }
     /// Uses the installed APK as the update base instead of retaining its downloaded copy.
     fn retainsApplicationUpdatePackages(&self) -> bool {
         false

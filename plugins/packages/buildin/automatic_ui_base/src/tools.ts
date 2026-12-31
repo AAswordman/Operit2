@@ -51,8 +51,8 @@
         {
             "name": "usage_advice",
             "description": {
-                "zh": "列出窗口，选择或切换目标，然后读取界面、执行操作。截图、界面树和输入使用目标窗口的同一坐标系。完成后释放控制。",
-                "en": "List windows, select or switch the target, then inspect and operate it. Screenshots, UI trees and input share the target window coordinate system. Release control when finished."
+                "zh": "整机操作需要 Android、Windows、macOS 或 Linux 宿主。列出窗口后用 window_id 指定目标。输入回执仅表示已发送，读页确认效果。失败查看 data.code 和 data.retryable，不要重复已执行的操作。完成后释放控制。",
+                "en": "Whole-device control requires Android, Windows, macOS or Linux. Select a listed window by window_id. Inputs acknowledge dispatch only. Inspect the page before repeating actions. Check data.code and data.retryable on failure. Release control when done."
             },
             "parameters": [],
             "advice": true,
@@ -148,8 +148,8 @@
         {
             "name": "focus_window",
             "description": {
-                "zh": "用窗口 ID 选择或切换操作目标。读取、截图和后续输入都作用于该窗口，不激活原应用、不移动系统鼠标。省略 ID 取消选择。",
-                "en": "Select or switch the target by window ID. Inspection, capture and subsequent input use this window without activating its application or moving the system pointer. Omit the ID to clear selection."
+                "zh": "选择后续操作使用的窗口，不要求应用内控件获得键盘焦点。省略 window_id 取消选择。",
+                "en": "Select a window for subsequent actions without requiring keyboard focus. Omit window_id to clear selection."
             },
             "parameters": [
                 {
@@ -245,6 +245,15 @@
                     },
                     "type": "number",
                     "required": true
+                },
+                {
+                    "name": "window_id",
+                    "type": "string",
+                    "required": false,
+                    "description": {
+                        "zh": "指定本次输入的目标窗口，省略则沿用当前选择。",
+                        "en": "Target this window for this input, or omit to use the current selection."
+                    }
                 }
             ],
             "display": {
@@ -279,6 +288,15 @@
                     },
                     "type": "number",
                     "required": true
+                },
+                {
+                    "name": "window_id",
+                    "type": "string",
+                    "required": false,
+                    "description": {
+                        "zh": "指定本次输入的目标窗口，省略则沿用当前选择。",
+                        "en": "Target this window for this input, or omit to use the current selection."
+                    }
                 }
             ],
             "display": {
@@ -313,6 +331,15 @@
                     },
                     "type": "number",
                     "required": true
+                },
+                {
+                    "name": "window_id",
+                    "type": "string",
+                    "required": false,
+                    "description": {
+                        "zh": "指定本次输入的目标窗口，省略则沿用当前选择。",
+                        "en": "Target this window for this input, or omit to use the current selection."
+                    }
                 }
             ],
             "display": {
@@ -392,6 +419,15 @@
                     },
                     "type": "string",
                     "required": false
+                },
+                {
+                    "name": "window_id",
+                    "type": "string",
+                    "required": false,
+                    "description": {
+                        "zh": "指定本次输入的目标窗口，省略则沿用当前选择。",
+                        "en": "Target this window for this input, or omit to use the current selection."
+                    }
                 }
             ],
             "display": {
@@ -426,6 +462,15 @@
                     },
                     "type": "string",
                     "required": false
+                },
+                {
+                    "name": "window_id",
+                    "type": "string",
+                    "required": false,
+                    "description": {
+                        "zh": "指定本次输入的目标窗口，省略则沿用当前选择。",
+                        "en": "Target this window for this input, or omit to use the current selection."
+                    }
                 }
             ],
             "display": {
@@ -451,6 +496,15 @@
                     },
                     "type": "string",
                     "required": true
+                },
+                {
+                    "name": "window_id",
+                    "type": "string",
+                    "required": false,
+                    "description": {
+                        "zh": "指定本次输入的目标窗口，省略则沿用当前选择。",
+                        "en": "Target this window for this input, or omit to use the current selection."
+                    }
                 }
             ],
             "display": {
@@ -469,12 +523,48 @@
                 "en": "Scroll toward unseen content. Omit both coordinates for the center or supply both inside a pane. Observe again after scrolling."
             },
             "parameters": [
-                { "name": "direction", "description": { "zh": "方向 up、down、left、right", "en": "up, down, left or right" }, "type": "string", "required": true },
-                { "name": "x", "description": { "zh": "窗口内 X 坐标", "en": "Window-local X coordinate" }, "type": "number", "required": false },
-                { "name": "y", "description": { "zh": "窗口内 Y 坐标", "en": "Window-local Y coordinate" }, "type": "number", "required": false }
+                {
+                    "name": "direction",
+                    "description": {
+                        "zh": "方向 up、down、left、right",
+                        "en": "up, down, left or right"
+                    },
+                    "type": "string",
+                    "required": true
+                },
+                {
+                    "name": "x",
+                    "description": {
+                        "zh": "窗口内 X 坐标",
+                        "en": "Window-local X coordinate"
+                    },
+                    "type": "number",
+                    "required": false
+                },
+                {
+                    "name": "y",
+                    "description": {
+                        "zh": "窗口内 Y 坐标",
+                        "en": "Window-local Y coordinate"
+                    },
+                    "type": "number",
+                    "required": false
+                },
+                {
+                    "name": "window_id",
+                    "type": "string",
+                    "required": false,
+                    "description": {
+                        "zh": "指定本次输入的目标窗口，省略则沿用当前选择。",
+                        "en": "Target this window for this input, or omit to use the current selection."
+                    }
+                }
             ],
             "display": {
-                "label": { "zh": "滚动", "en": "Scroll" },
+                "label": {
+                    "zh": "滚动",
+                    "en": "Scroll"
+                },
                 "icon": "swipe"
             }
         },
@@ -529,6 +619,15 @@
                     },
                     "type": "number",
                     "required": false
+                },
+                {
+                    "name": "window_id",
+                    "type": "string",
+                    "required": false,
+                    "description": {
+                        "zh": "指定本次输入的目标窗口，省略则沿用当前选择。",
+                        "en": "Target this window for this input, or omit to use the current selection."
+                    }
                 }
             ],
             "display": {
@@ -543,7 +642,8 @@
 }
 */
 
-import { showClick, showCursor, AutomationSession, automationMode, selectWindow } from "./freefall";
+import type { UI } from "../../../../types/v201/ui";
+import { showClick, showCursor, AutomationSession, automationMode } from "./freefall";
 
 const UIAutomationTools = (() => {
 
@@ -553,18 +653,22 @@ const UIAutomationTools = (() => {
         data?: unknown;
     };
 
-    type PointParams = { x: number; y: number };
-    type ElementParams = {
-        resourceId?: string;
-        text?: string;
-        className?: string;
-        contentDesc?: string;
-        index?: number;
-        partialMatch?: boolean;
-        bounds?: string;
-    };
-    type SwipeParams = {
+    // The SDK preserves data.code and data.retryable across failed package executions.
+    function failure(error: unknown, fallback: UI.ErrorCode, data: object = {}, retryable = false): ToolResponse {
+        const cause = error as Partial<UI.Failure> | null;
+        const message = typeof cause?.message === "string" ? cause.message : String(error);
+        const code = typeof cause?.code === "string" && /^(UI_[A-Z_]+|INVALID_ARGUMENT)$/.test(cause.code)
+            ? cause.code : fallback;
+        return {success: false, message, data: {...data, code, retryable: retryable && cause?.retryable === true}};
+    }
 
+    function invalid(message: string): never {
+        throw Object.assign(Error(message), {code: "INVALID_ARGUMENT"});
+    }
+
+    type Target = { window_id?: string };
+    type PointParams = Target & { x: number; y: number };
+    type SwipeParams = Target & {
         start_x: number;
         start_y: number;
         end_x: number;
@@ -582,14 +686,14 @@ const UIAutomationTools = (() => {
     }
 
     /** Selects the caller's native target or clears it through the owning host. */
-    async function focus_window(params: { window_id?: string }): Promise<ToolResponse> {
-        const data = await selectWindow(params.window_id);
+    async function focus_window(params: Target): Promise<ToolResponse> {
+        const data = await Tools.UI.focusWindow(params.window_id);
         await markTarget(params.window_id);
         return { success: true, message: params.window_id ? '成功选择系统窗口' : '已取消窗口选择，回到主屏幕', data };
     }
 
     /** Returns the complete accessibility tree of the selected native window. */
-    async function get_page_info(params: { window_id?: string }): Promise<ToolResponse> {
+    async function get_page_info(params: Target): Promise<ToolResponse> {
         const page = await Tools.UI.getPageInfo(params.window_id);
         if (page.scope === 'window' && page.windowId) await markTarget(page.windowId, page.uiElements?.bounds);
         return {
@@ -607,13 +711,8 @@ const UIAutomationTools = (() => {
     }
 
     /** Captures and registers a screenshot through platform-neutral Host and VFS APIs. */
-    async function get_page_screenshot_image(params: {window_id?: string}): Promise<ToolResponse> {
-        if (params.window_id !== undefined) {
-            const id = params.window_id.trim();
-            if (!id) throw Error("window_id 不能为空");
-            await focus_window({window_id:id});
-        }
-        const path = await toolCall('capture_screenshot', {});
+    async function get_page_screenshot_image(params: Target): Promise<ToolResponse> {
+        const path = await Tools.UI.screenshot(params.window_id);
         const image = await Tools.Media.registerFromPath({ type: 'image', path });
         return {
             success: true,
@@ -622,130 +721,126 @@ const UIAutomationTools = (() => {
         };
     }
 
-    async function tap(params: PointParams): Promise<ToolResponse> {
-        const [x, y] = [params.x, params.y];
-        const result = showClick(await Tools.UI.tap(x, y));
-        return { success: true, message: '点击操作成功', data: result };
+    async function tap({ x, y, window_id }: PointParams) {
+        return showClick(await Tools.UI.tap(x, y, window_id));
     }
 
     async function double_tap(params: PointParams): Promise<ToolResponse> {
-        const [x, y] = [params.x, params.y];
-        const first = showClick(await Tools.UI.tap(x, y));
-        await Tools.System.sleep(120);
-        const second = showClick(await Tools.UI.tap(x, y));
-        return { success: true, message: '双击操作成功', data: { first, second } };
+        const first = await tap(params);
+        try {
+            await Tools.System.sleep(120);
+            const second = await tap(params);
+            return { success: true, message: '已发送两次点击，请核对页面', data: { first, second, effectVerified: false } };
+        } catch (error) {
+            return failure(error, "UI_INPUT_FAILED", {first, acknowledged: 1});
+        }
     }
 
-    async function long_press(params: PointParams): Promise<ToolResponse> {
-        const [x, y] = [params.x, params.y];
+    function long_press({ x, y, window_id }: PointParams) {
         showCursor({ x, y, holdMillis: 600 });
-        const result = await Tools.UI.longPress(x, y);
-        return { success: true, message: '长按操作成功', data: result };
+        return Tools.UI.longPress(x, y, window_id);
     }
 
-    /** Passes explicit element criteria to the common system UI selector. */
-    async function click_element(params: ElementParams): Promise<ToolResponse> {
-        const result = showClick(await Tools.UI.clickElement(params));
-        return { success: true, message: '点击元素操作成功', data: result };
+    function press_key({ key_code, window_id }: Target & { key_code: string }) {
+        const key = key_code.trim().toUpperCase();
+        if (!key || key.includes("+")) invalid("仅支持单键。请使用 get_page_info 的 supportedKeys 或当前窗口内可见控件。");
+        return Tools.UI.pressKey(key, window_id);
     }
 
-    /** Sets or clears the focused field or an explicitly addressed input element. */
-    async function set_input_text(params: { text: string; resource_id?: string }): Promise<ToolResponse> {
-        const result = await Tools.UI.setText(params.text, params.resource_id);
-        return { success: true, message: '输入文本操作成功', data: result };
-    }
-
-    /** Sends a named key supported by the device's system provider. */
-    async function press_key(params: { key_code: string }): Promise<ToolResponse> {
-        const key = params.key_code.trim().toUpperCase();
-        if (/[+]/.test(key)) throw Error("仅支持单键。请使用 get_page_info 的 supportedKeys 或当前窗口内可见控件。");
-        const result = await Tools.UI.pressKey(key);
-        return { success: true, message: '按键操作成功', data: result };
-    }
-
-    async function scroll({ direction, x, y }: { direction: string; x?: number; y?: number }): Promise<ToolResponse> {
-        const result = x === undefined && y === undefined
-            ? await Tools.UI.scroll(direction)
-            : await Tools.UI.scroll(direction, x, y);
-        return { success: true, message: '已发送滚动指令，请重新观察页面', data: result };
-    }
-
-    /** Preserves the caller's swipe duration when forwarding the gesture. */
-    async function swipe(params: SwipeParams): Promise<ToolResponse> {
-        const [x, y] = [params.start_x, params.start_y];
-        const [endX, endY] = [params.end_x, params.end_y];
-        showCursor({ x, y, endX, endY, holdMillis: params.duration ?? 300 });
-        const result = await Tools.UI.swipe(x, y, endX, endY, params.duration);
-        return { success: true, message: '滑动操作成功', data: result };
+    function swipe({ start_x: x, start_y: y, end_x: endX, end_y: endY, duration, window_id }: SwipeParams) {
+        showCursor({ x, y, endX, endY, holdMillis: duration ?? 300 });
+        return Tools.UI.swipe(x, y, endX, endY, duration, window_id);
     }
 
     /** Runs a bounded, visible operation under the current chat tool's cancellation scope. */
     async function operate_ui(params: { task: string; window_id?: string }): Promise<ToolResponse> {
         const task = params.task?.trim();
         const chatId = getChatId();
-        if (!task || !chatId) throw Error("需要主对话和明确的操作任务");
+        if (!task || !chatId) invalid("需要主对话和明确的操作任务");
         let target = params.window_id?.trim();
         if (!target) {
             const current = await Tools.UI.getPageInfo();
-            if (current.scope !== "window" || !current.windowId) throw Error("请先选择操作窗口");
+            if (current.scope !== "window" || !current.windowId) return failure("请先选择操作窗口", "UI_SELECTION_REQUIRED");
             target = current.windowId;
         }
-        const mode = await automationMode();
+        const mode = await automationMode().catch(error => { throw Object.assign(Error(String(error)), {code: "UI_MODEL_UNAVAILABLE"}); });
         const session = new AutomationSession(target, false, line => sendIntermediateResult(line), async () => true, mode.mode, mode.role, mode.model);
         const receiver = { chatId, id: Date.now().toString(36) + "-" + Math.random().toString(36).slice(2) };
         const unsubscribe = ToolPkg.ipc.on<string, boolean>(
             "ui_automation.guide." + receiver.id, phrase => session.guide(phrase));
         const stop = ToolPkg.ipc.on<void, void>(
             "ui_automation.stop." + receiver.id, () => session.stop());
+        const stats = {windowId: target, mode: mode.mode, model: mode.model, coordinateSpace: session.coordinateSpace,
+            metrics: session.metrics, timing: session.timing, pipeline: session.pipeline};
+        let outcome: ToolResponse;
+        let attached = false;
         try {
             sendIntermediateResult(mode.mode === "fast" ? "快速流式 · " + mode.model : "普通串行 · " + mode.model);
             const message = session.reportToChat(await session.run(task, false, async () => {
+                attached = true;
                 await markTarget(target);
                 session.previousAttempt = await ToolPkg.ipc.call<typeof receiver, string>(
                     "ui_automation.attach", receiver, { targetRuntime: "main" });
             }));
-            if (session.status !== "completed" && !session.retryable) {
-                await ToolPkg.ipc.call("ui_automation.complete", { chatId, closeWindows: true }, { targetRuntime: "main" });
-            }
-            return { success: true, message, data: { status: session.status, retryable: session.retryable, windowId: target, mode: mode.mode, model: mode.model, coordinateSpace: session.coordinateSpace, metrics: session.metrics, timing: session.timing, pipeline: session.pipeline, result: message } };
-        } catch (error: unknown) {
-            const reason = error instanceof Error ? error.message : String(error);
-            await ToolPkg.ipc.call("ui_automation.complete", { chatId, closeWindows: true }, { targetRuntime: "main" });
-            return { success: false, data: { mode: mode.mode, metrics: session.metrics, timing: session.timing, pipeline: session.pipeline }, message: session.reportToChat("操作未完成。" + reason + "。已确认 " + session.metrics.actions + " 次输入回执。请核对当前窗口并保留已完成的进度。") };
+            const data = {...stats, status: session.status, retryable: session.retryable, result: message};
+            outcome = session.status === "completed" ? {success: true, message, data}
+                : {success: false, message, data: {...data, code: session.status === "paused" ? "UI_PAUSED" : "UI_STOPPED"}};
+        } catch (error) {
+            outcome = failure(error, "UI_OPERATION_FAILED", {...stats, status: "failed"});
+            outcome.message = session.reportToChat("操作未完成。" + outcome.message + "。已确认 " + session.metrics.actions + " 次输入回执。请核对当前窗口并保留已完成的进度。");
         } finally {
             stop();
-            {
-                unsubscribe();
-                await ToolPkg.ipc.call("ui_automation.detach", { ...receiver, target, history:session.pausedReceipt() }, { targetRuntime: "main" });
-            }
+            unsubscribe();
         }
+        // A failure to select a stale ID must not close the previous working window.
+        const cleanupErrors: string[] = [];
+        if (attached && !outcome.success && !session.retryable) {
+            try { await ToolPkg.ipc.call("ui_automation.complete", {chatId, closeWindows:true}, {targetRuntime:"main"}); }
+            catch (error) { cleanupErrors.push(String(error)); }
+        }
+        try {
+            await ToolPkg.ipc.call("ui_automation.detach", {...receiver, target, history:session.pausedReceipt()}, {targetRuntime:"main"});
+        } catch (error) { cleanupErrors.push(String(error)); }
+        if (cleanupErrors.length) {
+            const data = {...(outcome.data as object), cleanupErrors};
+            if (outcome.success) return failure(cleanupErrors.join("\n"), "UI_CLEANUP_FAILED", data);
+            outcome.data = data;
+        }
+        return outcome;
     }
 
     /** Launches exactly the requested app and preserves the platform operation outcome. */
     async function app_launch(params: { package_name: string }): Promise<ToolResponse> {
-        if (!params.package_name?.trim()) throw new Error('必须提供 package_name 参数');
+        if (!params.package_name?.trim()) invalid('必须提供 package_name 参数');
         const operation = await Tools.System.startApp(params.package_name);
+        if (!operation.success) return failure(operation.details, "UI_LAUNCH_FAILED", {operation});
         return {
-            success: operation.success,
+            success: true,
             message: operation.details,
             data: { operation },
         };
     }
 
-    /** Adapts a typed handler to the package completion boundary without alternate actions. */
-    function asTool<P>(handler: (params: P) => Promise<ToolResponse>, start: "input" | "none" = "input"): (params: P) => Promise<void> {
-        /** Reports the actual operation result or failure to the package caller. */
-        return async function (params: P): Promise<void> {
+    /** Keep the target in the same request as the operation. */
+    function asTool<P>(handler: (params: P) => Promise<ToolResponse>, fallback: UI.ErrorCode) {
+        return async (params: P & Target): Promise<void> => {
             try {
-                const chatId = getChatId();
-                if (start === "input" && chatId) {
-                    await ToolPkg.ipc.call("ui_automation.begin", { chatId }, { targetRuntime: "main" });
+                const id = params.window_id?.trim();
+                if (params.window_id !== undefined && !id) invalid("window_id 不能为空");
+                if (id) params = {...params, window_id: id};
+                if (fallback === "UI_INPUT_FAILED" || fallback === "UI_CAPTURE_FAILED") {
+                    const chatId = getChatId();
+                    if (chatId) await ToolPkg.ipc.call("ui_automation.begin", {chatId}, {targetRuntime:"main"});
                 }
                 complete(await handler(params));
-            } catch (error: unknown) {
-                complete({ success: false, message: error instanceof Error ? error.message : String(error) });
+            } catch (error) {
+                complete(failure(error, fallback, {}, fallback === "UI_READ_FAILED" || fallback === "UI_CAPTURE_FAILED"));
             }
         };
+    }
+
+    function input<P>(message: string, dispatch: (params: P) => Promise<UIActionResultData>) {
+        return asTool(async (params: P) => ({ success: true, message, data: await dispatch(params) }), "UI_INPUT_FAILED");
     }
 
     /** Reconciles a focused/restored window or the actual window returned by a snapshot. */
@@ -768,22 +863,25 @@ const UIAutomationTools = (() => {
     }
 
     return {
-        operate_ui: asTool(operate_ui, "none"),
-        complete_ui_operation: asTool(complete_ui_operation, "none"),
-        list_installed_apps: asTool(list_installed_apps, "none"),
-        list_windows: asTool(list_windows, "none"),
-        focus_window: asTool(focus_window, "none"),
-        get_page_info: asTool(get_page_info, "none"),
-        app_launch: asTool(app_launch, "none"),
-        get_page_screenshot_image: asTool(get_page_screenshot_image),
-        tap: asTool(tap),
-        double_tap: asTool(double_tap),
-        long_press: asTool(long_press),
-        click_element: asTool(click_element),
-        set_input_text: asTool(set_input_text),
-        press_key: asTool(press_key),
-        scroll: asTool(scroll),
-        swipe: asTool(swipe),
+        operate_ui: asTool(operate_ui, "UI_OPERATION_FAILED"),
+        complete_ui_operation: asTool(complete_ui_operation, "UI_CLEANUP_FAILED"),
+        list_installed_apps: asTool(list_installed_apps, "UI_APP_LIST_FAILED"),
+        list_windows: asTool(list_windows, "UI_READ_FAILED"),
+        focus_window: asTool(focus_window, "UI_SELECTION_FAILED"),
+        get_page_info: asTool(get_page_info, "UI_READ_FAILED"),
+        app_launch: asTool(app_launch, "UI_LAUNCH_FAILED"),
+        get_page_screenshot_image: asTool(get_page_screenshot_image, "UI_CAPTURE_FAILED"),
+        tap: input('已发送点击，请核对页面', tap),
+        double_tap: asTool(double_tap, "UI_INPUT_FAILED"),
+        long_press: input('已发送长按，请核对页面', long_press),
+        click_element: input('已发送元素点击，请核对页面', async (params: UI.HostClickElementParams) =>
+            showClick(await Tools.UI.clickElement(params))),
+        set_input_text: input('已发送文本替换，请核对页面', (p: Target & { text: string; resource_id?: string }) =>
+            Tools.UI.setText(p.text, p.resource_id, p.window_id)),
+        press_key: input('已发送按键，请核对页面', press_key),
+        scroll: input('已发送滚动指令，请重新观察页面', (p: Target & { direction: string; x?: number; y?: number }) =>
+            Tools.UI.scroll(p.direction, p.x, p.y, p.window_id)),
+        swipe: input('已发送滑动，请核对页面', swipe),
         main,
     };
 })();

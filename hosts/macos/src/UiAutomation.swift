@@ -192,7 +192,7 @@ enum UiAutomation {
     }
 
     private static func screenshot(_ frame: CGRect, window: CGWindowID?) throws -> [String: String] {
-        guard CGPreflightScreenCaptureAccess() else { throw failure("Grant Screen Recording permission to Operit") }
+        guard CGPreflightScreenCaptureAccess() else { throw failure("UI_PERMISSION_DENIED: Grant Screen Recording permission to Operit") }
         guard let image = CGWindowListCreateImage(window == nil ? frame : .null,
                   window == nil ? .optionOnScreenOnly : .optionIncludingWindow, window ?? kCGNullWindowID,
                   [.boundsIgnoreFraming, .nominalResolution]),
@@ -265,8 +265,8 @@ enum UiAutomation {
             return node
         }
         guard let element = try find(window, depth: 0) else { return false }
-        guard try DeviceSurfaceInput.frame(element).contains(point) else { throw failure("The hit target moved") }
-        guard let action = activation(element) else { throw failure("Target no longer supports activation") }
+        guard try DeviceSurfaceInput.frame(element).contains(point) else { throw failure("UI_INPUT_REJECTED: The hit target moved") }
+        guard let action = activation(element) else { throw failure("UI_INPUT_REJECTED: Target no longer supports activation") }
         // A timed-out AX call may already have delivered the action. Never replay it.
         try activate(element, action: action)
         return true
@@ -282,23 +282,28 @@ enum UiAutomation {
         let selected = params["window_id"] as? String
         // A lost selection must never redirect automation to the user's desktop.
         if selected == nil && !["list_windows", "list_surface_windows", "get_page_info", "capture_screenshot"].contains(operation) {
-            throw failure("Select a window before sending input. macOS automation cannot control the system pointer.")
+            throw failure("UI_SELECTION_REQUIRED: Select a window before sending input. macOS automation cannot control the system pointer.")
         }
         if operation == "capture_screenshot", selected == nil { return try screenshot(desktopFrame(), window: nil) }
-        guard AXIsProcessTrusted() else { throw failure("Grant Accessibility permission to Operit in System Settings") }
+        guard AXIsProcessTrusted() else { throw failure("UI_PERMISSION_DENIED: Grant Accessibility permission to Operit in System Settings") }
         if operation == "list_windows" || operation == "list_surface_windows" { return listWindows(params) }
         let pid: pid_t, window: AXUIElement
         if let selected = selected {
             (pid, window) = try DeviceSurfaceInput.window(selected)
         } else {
-            guard let active = NSWorkspace.shared.frontmostApplication else { throw failure("No active application") }
+            guard let active = NSWorkspace.shared.frontmostApplication else { throw failure("UI_NOT_READY: No active application") }
             pid = active.processIdentifier
             let current = try DeviceSurfaceInput.attribute(AXUIElementCreateApplication(pid), kAXFocusedWindowAttribute)
-            guard CFGetTypeID(current) == AXUIElementGetTypeID() else { throw failure("No active window") }
+            guard CFGetTypeID(current) == AXUIElementGetTypeID() else { throw failure("UI_NOT_READY: No active window") }
             window = current as! AXUIElement
         }
         let minimized = (try? DeviceSurfaceInput.attribute(window, kAXMinimizedAttribute)) as? Bool == true
-        guard !minimized else { throw failure("Cannot automate a minimized window without restoring it") }
+        if minimized && operation == "focus_window" {
+            // Restore this exact AX window without activating an unrelated application.
+            _ = AXUIElementSetAttributeValue(window, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
+        } else if minimized {
+            throw failure("UI_FOCUS_REQUIRED: Cannot automate a minimized window without restoring it")
+        }
         if operation == "focus_window" {
             // Ask the selected application to expose lazy web content without
             // raising its window or changing the system keyboard destination.
@@ -318,7 +323,7 @@ enum UiAutomation {
         if operation == "capture_screenshot" {
             return try screenshot(frame, window: DeviceSurfaceInput.windowNumber(DeviceSurfaceInput.nativeWindows(), pid: pid, frame: frame))
         }
-        guard CGPreflightPostEventAccess() else { throw failure("Grant Accessibility permission to Operit in System Settings") }
+        guard CGPreflightPostEventAccess() else { throw failure("UI_PERMISSION_DENIED: Grant Accessibility permission to Operit in System Settings") }
         let action: [String: Any] = ["operation": operation, "parameters": params]
         let input = DeviceSurfaceInput(post: { _ in throw failure("Missing window input destination") })
         if operation != "set_input_text" {

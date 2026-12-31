@@ -4859,8 +4859,12 @@ ${session.launch.command === null ? "exec /bin/sh -i" : "GIT_PAGER=cat exec /bin
       },
       /** Transfers a user-selected screen image to the runtime-owned file-system host. */
       async captureScreenshot() {
-        const bytes = await captureBrowserScreen();
-        return { path: `temp/clean_on_exit/browser_screen_${createRandomUuid()}.png`, bytes };
+        try {
+          const bytes = await captureBrowserScreen();
+          return { path: `temp/clean_on_exit/browser_screen_${createRandomUuid()}.png`, bytes };
+        } catch (error) {
+          return { error: error instanceof Error ? error.message : String(error) };
+        }
       },
       /** Recognizes worker-owned image bytes using the application's bundled OCR assets. */
       async recognizeText(bytes: Uint8Array, language: string, quality: string) {

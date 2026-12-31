@@ -3917,6 +3917,9 @@ pub trait SystemOperationHost: Send + Sync {
     /// Installs a file reference, resolving its native location inside the platform provider.
     async fn installApp(&self, source: &dyn FileSource, timing: AppInstallTiming) -> HostResult<AppOperationData>;
     async fn uninstallApp(&self, packageName: &str) -> HostResult<AppOperationData>;
+    /// Advertise system operations independently from whole-device UI input.
+    fn supports_app_management(&self) -> bool { false }
+    fn screenshot_scope(&self) -> &'static str { "none" }
     async fn listInstalledApps(&self, includeSystemApps: bool) -> HostResult<AppListData>;
     async fn startApp(&self, packageName: &str) -> HostResult<AppOperationData>;
     async fn startAppWithActivity(&self, packageName: &str, activity: Option<&str>) -> HostResult<AppOperationData> {

@@ -291,6 +291,7 @@ declare global {
 
     /** Explicit-device tool view, with the same namespace overloads and result types. */
     interface DeviceTools {
+        UI: typeof UIType;
         Files: typeof FilesType;
         Net: typeof NetType;
         System: typeof SystemType;

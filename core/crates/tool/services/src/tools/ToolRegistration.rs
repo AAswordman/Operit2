@@ -561,6 +561,12 @@ fn registerSystemOperationTools(
     registerSystemOperationTool(
         handler,
         &systemOperationTools,
+        BuiltinToolName::UiCapabilities,
+        SystemOperationToolOperation::UiCapabilities,
+    );
+    registerSystemOperationTool(
+        handler,
+        &systemOperationTools,
         BuiltinToolName::CaptureScreenshot,
         SystemOperationToolOperation::CaptureScreenshot,
     );

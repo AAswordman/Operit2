@@ -1581,7 +1581,7 @@ impl JsEngineState {
         clearNativeExecutionSession(&callId);
         clearThreadLocalCallState();
         if let Some(failure) = extractJsExecutionFailure(output.as_deref()) {
-            Err(JsExecutionError::runtime(failure.message))
+            Err(JsExecutionError::from_failure(failure))
         } else {
             Ok(output)
         }
@@ -3208,7 +3208,7 @@ fn textScriptResult(result: JsExecutionResult<Option<Value>>) -> JsExecutionResu
     match result? {
         None => Ok(None),
         Some(Value::String(text)) => match extractJsExecutionFailure(Some(&text)) {
-            Some(failure) => Err(JsExecutionError::runtime(failure.message)),
+            Some(failure) => Err(JsExecutionError::from_failure(failure)),
             None => Ok(Some(text)),
         },
         Some(_) => Err(JsExecutionError::serialization("Ordinary script returned a structured DSL result")),

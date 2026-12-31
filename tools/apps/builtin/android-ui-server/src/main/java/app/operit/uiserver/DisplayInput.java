@@ -38,7 +38,7 @@ final class DisplayInput {
 
     /** Sends both key transitions to the selected display without global key actions. */
     void key(int displayId, int keyCode) throws Exception {
-        if (keyCode == KeyEvent.KEYCODE_UNKNOWN) throw new IllegalArgumentException("Unknown Android key");
+        if (keyCode == KeyEvent.KEYCODE_UNKNOWN) throw new IllegalArgumentException("UI_UNSUPPORTED_KEY: Unknown Android key");
         long timestamp = SystemClock.uptimeMillis();
         for (int action : new int[]{KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP}) {
             KeyEvent event = new KeyEvent(timestamp, timestamp, action, keyCode, 0, 0,
