@@ -343,7 +343,7 @@ pub struct Operit1SnapshotImportManager {
 struct Operit1Room {
     connection: Box<dyn RuntimeSqliteConnection>,
     schema: Operit1RoomSchemaVersion,
-    messageKeys: HashMap<String, Vec<(String, i64)>>,
+    messageKeys: HashMap<String, Vec<(SqliteValue, i64)>>,
 }
 
 /// Owns a private staging directory, including any sidecars created by SQLite itself.

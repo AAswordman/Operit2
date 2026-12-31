@@ -685,7 +685,7 @@ fn verifySourceProjection(version: i32, expectedPinned: bool) {
     assert!(issues.is_empty());
     assert_eq!(records.len(), 2);
     assert_eq!(records[0].2["record"]["triggerVariantIndex"], message.selectedVariantIndex);
-    assert_eq!(room.messageKeys[&chat.id], vec![("message-1".into(), message.timestamp)]);
+    assert_eq!(room.messageKeys[&chat.id], vec![(SqliteValue::Text("message-1".into()), message.timestamp)]);
     assert_eq!(chat.id, "source-chat");
     assert_eq!(chat.inputTokens, i64::MAX - 1);
     assert_eq!(chat.displayOrder, 14);
@@ -1832,6 +1832,88 @@ async fn room_import_streams_duplicate_timestamps_across_pages() {
     assert_eq!(rows.len(), 131);
     assert_eq!(rows.iter().map(|row| row.timestamp).collect::<HashSet<_>>().len(), 131);
     assert!(rows.iter().any(|row| row.timestamp == 64 && row.displayText() == "body-64"));
+}
+
+/// Creates Room's integer primary keys, including values above the exact JavaScript integer range.
+fn integerRoomMessages(connection: &mut TestSqliteConnection, version: i32) {
+    let schema = ROOM_V10_SQL
+        .replace("messageId TEXT PRIMARY KEY", "messageId INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL")
+        .replace("'message-1'", "878");
+    connection.executeBatch(&schema);
+    if matches!(version, 20 | 21) {
+        connection.executeBatch(ROOM_V20_SQL);
+    }
+    if version == 21 { connection.executeBatch("PRAGMA user_version = 21;"); }
+    connection.executeBatch(
+        "DELETE FROM messages;
+         WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i<130)
+         INSERT INTO messages(messageId,chatId,sender,content,timestamp,orderIndex,roleName,provider,modelName)
+         SELECT 9007199254740992+i,'source-chat','user','body-'||i,
+         CASE WHEN i=64 THEN 63 ELSE i END,i,'','','' FROM n;"
+    );
+    if matches!(version, 20 | 21) {
+        connection.executeBatch(
+            "UPDATE messages SET selectedVariantIndex=1 WHERE orderIndex=65;
+             INSERT INTO message_variants VALUES ('source-chat',65,1,'selected revision','','','',0,0,0,0,0,0,0);"
+        );
+    }
+}
+
+/// Tests both the ordinary page reader and keys cached by the memory revision reader.
+#[test]
+fn integer_room_message_keys_preserve_pages_and_memory_revisions() {
+    for version in [10, 20, 21] {
+        let mut connection = TestSqliteConnection::new();
+        integerRoomMessages(&mut connection, version);
+        let schema = prepareOperit1RoomImport(&mut connection).unwrap();
+        let mut uncached = Vec::new();
+        streamOperit1Messages(&mut connection, schema, "source-chat", None, |message| {
+            uncached.push(message);
+            Ok(())
+        }).unwrap();
+        assert_eq!(uncached.len(), 131);
+        let mut room = Operit1Room { connection: Box::new(connection), schema, messageKeys: HashMap::new() };
+        let revisions = room.memoryRevisions("source-chat", true).unwrap();
+        let keys = room.messageKeys.remove("source-chat").unwrap();
+        let mut cached = Vec::new();
+        streamOperit1Messages(room.connection.as_mut(), schema, "source-chat", Some(keys), |message| {
+            cached.push(message);
+            Ok(())
+        }).unwrap();
+        assert_eq!(cached.len(), 131);
+        assert_eq!(serde_json::to_value(&cached).unwrap(), serde_json::to_value(&uncached).unwrap());
+        for (index, message) in cached.iter().enumerate() {
+            assert_eq!(message.baseMessage.displayText(), format!("body-{index}"));
+            assert_eq!(message.baseMessage.timestamp, index as i64);
+            assert_eq!(revisions[index].0, index as i64);
+        }
+        if version != 10 {
+            assert_eq!(cached[65].baseMessage.selectedVariantIndex, 1);
+            assert_eq!(cached[65].variants.len(), 1);
+            assert_eq!(cached[65].variants[0].parts[0].content, "selected revision");
+        }
+    }
+}
+
+/// Imports an integer-key Room 21 snapshot through the production archive and reads the target history.
+#[tokio::test]
+async fn integer_room_message_keys_survive_snapshot_import() {
+    let root = std::env::temp_dir().join(format!("operit1-int-keys-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&root).unwrap();
+    let path = root.join("source.db");
+    integerRoomMessages(&mut TestSqliteConnection::open(&path), 21);
+    let source = std::fs::read(&path).unwrap();
+    let snapshot = snapshotReplacingEntry(ENTRY_DATABASE, &source);
+    let (manager, host) = snapshotImportManager(&root).await;
+    let result = manager.importSnapshotSource(snapshot, vec!["characters".into(), "chats".into()]).await.unwrap();
+    assert_eq!(result.importedChats, 1, "{:?}", result.issues);
+    assert_eq!(result.importedMessages, 131, "{:?}", result.issues);
+    let history = ChatHistoryManager::getInstanceWithStorage(host.clone(), host, manager.paths.clone()).await.unwrap();
+    let rows = history.loadChatMessagesRange("source-chat".into(), "asc".into(), 0, 130).await.unwrap();
+    assert_eq!(rows.len(), 131);
+    assert_eq!(rows.iter().map(|message| message.timestamp).collect::<HashSet<_>>().len(), 131);
+    assert!(rows.iter().any(|message| message.timestamp == 64 && message.displayText() == "body-64"));
+    assert_eq!(std::fs::read(&path).unwrap(), source);
 }
 
 /// A broken model protobuf must not prevent preview or importing only historical chats.

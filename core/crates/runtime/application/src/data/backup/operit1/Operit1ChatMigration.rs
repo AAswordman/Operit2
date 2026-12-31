@@ -186,7 +186,7 @@ impl Operit1Room {
                 sqliteRowString(&row, 2, "messages.sender")?,
             ));
             if importChats {
-                keys.push(sqliteRowString(&row, 3, "messages.messageId")?);
+                keys.push(readOperit1MessageKey(&row, 3)?);
             }
         }
         assignOperit1Timestamps(&mut revisions, |message| &mut message.0)?;
@@ -254,7 +254,7 @@ fn streamOperit1Messages(
     connection: &mut dyn RuntimeSqliteConnection,
     schema: Operit1RoomSchemaVersion,
     chatId: &str,
-    index: Option<Vec<(String, i64)>>,
+    index: Option<Vec<(SqliteValue, i64)>>,
     mut emit: impl FnMut(OperitArchivedMessage) -> Result<(), String>,
 ) -> Result<(), String> {
     let keys = match index {
@@ -266,7 +266,7 @@ fn streamOperit1Messages(
             ).map_err(|error| error.to_string())?;
             let mut keys = Vec::with_capacity(rows.len());
             for row in rows {
-                keys.push((sqliteRowString(&row, 0, "messages.messageId")?, sqliteRowI64(&row, 1, "messages.timestamp")?));
+                keys.push((readOperit1MessageKey(&row, 0)?, sqliteRowI64(&row, 1, "messages.timestamp")?));
             }
             assignOperit1Timestamps(&mut keys, |key| &mut key.1)?;
             keys
@@ -285,7 +285,7 @@ fn streamOperit1Messages(
         let sql = format!("SELECT {columns} FROM messages WHERE chatId = ? AND messageId IN ({placeholders})
             ORDER BY orderIndex, timestamp, messageId");
         let mut params = vec![SqliteValue::Text(chatId.into())];
-        params.extend(page.iter().map(|(id, _)| SqliteValue::Text(id.clone())));
+        params.extend(page.iter().map(|(id, _)| id.clone()));
         let rows = connection.query(&sql, params).map_err(|error| error.to_string())?;
         if rows.len() != page.len() {
             return Err(format!("Room message count changed at offset {position}"));
@@ -504,6 +504,14 @@ fn queryCount(connection: &mut dyn RuntimeSqliteConnection, sql: &str) -> Result
         .ok_or_else(|| "SQLite count query returned no row".to_string())?;
     i32::try_from(sqliteRowI64(row, 0, "count")?)
         .map_err(|_| "SQLite count does not fit i32".to_string())
+}
+
+/// Keeps Room's primary key in its native SQLite type while retaining legacy text keys.
+fn readOperit1MessageKey(row: &SqliteRow, index: usize) -> Result<SqliteValue, String> {
+    match row.valueAt(index).map_err(|error| error.to_string())? {
+        value @ (SqliteValue::Integer(_) | SqliteValue::Text(_)) => Ok(value.clone()),
+        other => Err(format!("messages.messageId: expected sqlite integer or text, got {other:?}")),
+    }
 }
 
 /// Reads one required integer from a host-neutral SQLite row.
