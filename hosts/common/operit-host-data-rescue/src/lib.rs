@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use fs2::FileExt;
 use operit_data_rescue::{DataRescue, RescueFile, RescueHost, RescueManifest, payload_bytes, validate_path};
-use operit_host_api::{HostSecretStore, RuntimeStorageHost};
+use operit_host_api::{HostSecretStore, RuntimeStorageHost, RuntimeStorageLayout::stagingCutoffMicros};
 use operit_host_native_storage::{ARCHIVE_STAGING_DIRECTORY_NAME, NativeArchiveStagingHost, NativeFileSecretStore, NativeRuntimeStorageHost};
 use operit_host_native_storage::snapshot_policy::{host_private_runtime_roots, is_host_private_runtime_path};
 use serde::{Deserialize, Serialize};
@@ -211,7 +211,7 @@ impl NativeRescueSession {
             host.profile_file_secrets = self.profile_file_secrets;
             host.progress = self.progress.clone();
             host.cleanup_abandoned_archives()?;
-            if let Err(error) = storage::cleanup_at(&self.default_runtime, Some(&host), std::time::SystemTime::now()) {
+            if let Err(error) = storage::cleanup_at(&self.default_runtime, Some(&host), stagingCutoffMicros()) {
                 eprintln!("Rescue archive cleanup: {error}");
             }
             let host = Arc::new(host);

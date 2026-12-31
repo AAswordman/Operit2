@@ -150,15 +150,8 @@ impl DataRescue {
     /// Streams portable payloads and their integrity manifest into Host staging.
     pub fn export(&self) -> Result<Value, String> {
         let id = uuid::Uuid::new_v4().to_string();
-        self.archives.createExportArchive(&id).map_err(text)?;
-        let result = self.write_export(&id);
-        match result {
-            Ok(value) => Ok(value),
-            Err(error) => {
-                self.archives.removeArchive(&id).map_err(|cleanup| format!("{error}; archive cleanup failed: {cleanup}"))?;
-                Err(error)
-            }
-        }
+        let pending = PendingExport::new(self.archives.as_ref(), &id)?;
+        pending.finish(self.write_export(&id))
     }
 
     /// Rechecks persisted staged payloads through the Host before resuming publication.
@@ -312,12 +305,57 @@ fn archive_id(request: &Value) -> Result<&str, String> {
 /// Converts a concrete error without hiding its original diagnostic text.
 fn text(error: impl std::fmt::Display) -> String { error.to_string() }
 
+/// Owns export cleanup until a sealed archive has been handed to the caller.
+pub struct PendingExport<'a> {
+    host: &'a dyn ArchiveStagingHost,
+    id: Option<&'a str>,
+}
+
+impl<'a> PendingExport<'a> {
+    /// Acquire cleanup responsibility only after the host accepts the ID.
+    pub fn new(host: &'a dyn ArchiveStagingHost, id: &'a str) -> Result<Self, String> {
+        host.createExportArchive(id).map_err(text)?;
+        Ok(Self { host, id: Some(id) })
+    }
+
+    /// Preserve both errors when explicit cleanup fails.
+    pub fn finish<T>(mut self, result: Result<T, String>) -> Result<T, String> {
+        if let (Some(id), Err(error)) = (self.id.take(), &result) {
+            self.host.removeArchive(id).map_err(|cleanup| format!("{error}; archive cleanup failed: {cleanup}"))?;
+        }
+        result
+    }
+}
+
+impl Drop for PendingExport<'_> {
+    /// Release the archive when an asynchronous export is cancelled.
+    fn drop(&mut self) {
+        if let Some(id) = self.id {
+            if let Err(error) = self.host.removeArchive(id) {
+                operit_host_api::logHostError("ArchiveTransfer", &error.message);
+            }
+        }
+    }
+}
+
 /// Adapts Host-owned bounded staging to the standard ZIP seekable I/O contract.
-struct ArchiveIo { host: Arc<dyn ArchiveStagingHost>, id: String, position: u64, length: u64 }
+pub struct ArchiveIo { host: Arc<dyn ArchiveStagingHost>, id: String, position: u64, length: u64 }
 impl ArchiveIo {
     /// Creates an independent cursor over one staged archive.
-    fn new(host: Arc<dyn ArchiveStagingHost>, id: &str, length: u64) -> Self {
+    pub fn new(host: Arc<dyn ArchiveStagingHost>, id: &str, length: u64) -> Self {
         Self { host, id: id.into(), position: 0, length }
+    }
+
+    /// Return the current archive size without querying the host again.
+    pub fn byte_length(&self) -> u64 { self.length }
+
+    /// Check host reads against the sealed length shared by both import paths.
+    pub fn read_at(&self, offset: u64, length: usize) -> io::Result<Vec<u8>> {
+        let remaining = self.length.checked_sub(offset).ok_or_else(|| io::Error::other("Archive offset outside upload"))?;
+        let count = remaining.min(length as u64) as usize;
+        let bytes = self.host.readArchive(&self.id, offset, count).map_err(io::Error::other)?;
+        if bytes.len() != count { return Err(io::Error::other("Truncated staged archive")); }
+        Ok(bytes)
     }
 }
 impl Read for ArchiveIo {
@@ -325,8 +363,7 @@ impl Read for ArchiveIo {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         let count = buffer.len().min(CHUNK_BYTES).min(self.length.saturating_sub(self.position) as usize);
         if count == 0 { return Ok(0); }
-        let bytes = self.host.readArchive(&self.id, self.position, count).map_err(io::Error::other)?;
-        if bytes.len() != count { return Err(io::Error::other("Truncated staged archive")); }
+        let bytes = self.read_at(self.position, count)?;
         buffer[..count].copy_from_slice(&bytes);
         self.position += count as u64;
         Ok(count)
@@ -336,8 +373,9 @@ impl Write for ArchiveIo {
     /// Writes ZIP payloads and header updates in bounded Host chunks.
     fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
         for chunk in buffer.chunks(CHUNK_BYTES) {
+            let next = self.position.checked_add(chunk.len() as u64).ok_or_else(|| io::Error::other("Snapshot size overflow"))?;
             self.host.writeExportArchive(&self.id, self.position, chunk).map_err(io::Error::other)?;
-            self.position += chunk.len() as u64;
+            self.position = next;
             self.length = self.length.max(self.position);
         }
         Ok(buffer.len())
@@ -353,6 +391,7 @@ impl Seek for ArchiveIo {
             SeekFrom::Current(delta) => i128::from(self.position) + i128::from(delta),
             SeekFrom::End(delta) => i128::from(self.length) + i128::from(delta),
         };
+        if position > i128::from(self.length) { return Err(io::Error::other("Snapshot seek is outside the output")); }
         self.position = u64::try_from(position).map_err(io::Error::other)?;
         Ok(self.position)
     }

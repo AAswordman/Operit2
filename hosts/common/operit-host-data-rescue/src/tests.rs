@@ -1621,17 +1621,15 @@ fn expired_staging_respects_pending_and_retained_data() {
     let data = dir.join("staged/runtime/data");
     cleanup_expired_copies(&runtime).unwrap();
     assert!(data.exists());
-    let later = std::time::SystemTime::now() + operit_host_native_storage::ARCHIVE_RETENTION
-        + std::time::Duration::from_secs(60);
     fixture.write("data-rescue/commit.json", b"pending");
-    storage::cleanup_at(&runtime, None, later).unwrap();
+    storage::cleanup_at(&runtime, None, i64::MAX).unwrap();
     assert!(data.exists());
     fs::remove_file(fixture.0.join("data-rescue/commit.json")).unwrap();
     fixture.write(&format!("{base}/retained/runtime/original"), b"original");
-    storage::cleanup_at(&runtime, None, later).unwrap();
+    storage::cleanup_at(&runtime, None, i64::MAX).unwrap();
     assert!(dir.join("retained/runtime/original").exists());
     fs::remove_dir_all(dir.join("retained/runtime")).unwrap();
-    storage::cleanup_at(&runtime, None, later).unwrap();
+    storage::cleanup_at(&runtime, None, i64::MAX).unwrap();
     assert!(!dir.exists());
 }
 
@@ -1649,14 +1647,12 @@ fn expired_staging_uses_selected_external_roots() {
     fixture.write(&format!("{base}/client/file"), b"partial");
     external.write(&format!("{base}/cli-config/file"), b"partial");
     external.write("cli/user", b"live");
-    let later = std::time::SystemTime::now() + operit_host_native_storage::ARCHIVE_RETENTION
-        + std::time::Duration::from_secs(60);
-    storage::cleanup_at(&runtime, None, later).unwrap();
+    storage::cleanup_at(&runtime, None, i64::MAX).unwrap();
     assert!(!fixture.0.join(&base).exists());
     assert!(external.0.join(&base).exists());
     let local = NativeRescueHost::new(&runtime, fixture.roots(), None).unwrap();
-    storage::cleanup_at(&runtime, Some(&local), later).unwrap();
-    storage::cleanup_at(&runtime, Some(&host), later).unwrap();
+    storage::cleanup_at(&runtime, Some(&local), i64::MAX).unwrap();
+    storage::cleanup_at(&runtime, Some(&host), i64::MAX).unwrap();
     assert!(!external.0.join(&base).exists());
     assert!(external.0.join("cli/user").exists());
 }
@@ -1674,8 +1670,7 @@ fn assert_copy_retention(fixture: &Fixture, name: &str) {
     let path = if name == "completed.json" { &plan.retained } else { &plan.staged };
     cleanup_expired_copies(&runtime).unwrap();
     assert!(path.is_dir());
-    File::options().write(true).open(&record).unwrap().set_modified(std::time::SystemTime::now() - operit_host_native_storage::ARCHIVE_RETENTION).unwrap();
-    cleanup_expired_copies(&runtime).unwrap();
+    storage::cleanup_at(&runtime, None, i64::MAX).unwrap();
     assert!(!path.exists());
     assert!(!record.exists());
     assert!(!dir.exists());

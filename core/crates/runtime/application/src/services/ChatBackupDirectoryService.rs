@@ -236,37 +236,15 @@ impl ChatBackupDirectoryService {
         drop(backup);
         let database = &self.database;
         let store = database.store();
-        let live = store.path().to_string_lossy();
-        let saved = format!("{live}.previous-{}", uuid::Uuid::new_v4().simple());
         let sync = || SqlChatSyncStore::newWithStorage(self.storage.clone(), RuntimeStorePaths::default(), database);
         let previous = sync().await.map_err(|e| e.to_string())?.restoration().await.map_err(|e| e.to_string())?;
-        store.withIdleConversations(|| async {
-            let mut preserved = false;
-            let result = store.withDatabaseFile(|| {
-                self.files.copyFile(&live, &saved, false).map_err(SqliteStoreError::Message)?;
-                preserved = true;
-                self.files.moveFile(&path, &live).map_err(SqliteStoreError::Message)
-            }).await;
-            let result = async {
-                result?;
-                if database.chatCounts().await? != (preview.chats, preview.messages) {
-                    return Err(SqliteStoreError::Message("Restored database counts do not match the backup".into()));
-                }
-                sync().await.map_err(|e| SqliteStoreError::Message(e.to_string()))?
-                    .establishRestoreBaseline(previous).await
-                    .map_err(|e| SqliteStoreError::Message(e.to_string()))
-            }.await;
-            if let Err(error) = result {
-                if preserved {
-                    store.undoFileReplacement(|| self.files.moveFile(&saved, &live).map_err(SqliteStoreError::Message)).await
-                        .map_err(|undo| SqliteStoreError::Message(format!("{error}; cannot restore original database from {saved}: {undo}")))?;
-                } else {
-                    self.removeTemporary(&saved);
-                }
-                return Err(error);
+        store.replaceDatabaseFile(&selectionStoragePath(&path)?, async {
+            if database.chatCounts().await? != (preview.chats, preview.messages) {
+                return Err(SqliteStoreError::Message("Restored database counts do not match the backup".into()));
             }
-            self.removeTemporary(&saved);
-            Ok(())
+            sync().await.map_err(|e| SqliteStoreError::Message(e.to_string()))?
+                .establishRestoreBaseline(previous).await
+                .map_err(|e| SqliteStoreError::Message(e.to_string()))
         }).await.map_err(|e| e.to_string())?;
         store.notifyInvalidated().await.map_err(|e| e.to_string())?;
         self.clearUnavailableCurrentChatSelection().await

@@ -109,17 +109,11 @@ impl FileCache {
 
     /// Retrieves the node's budget in whole MiB.
     pub fn limitMiB(&self) -> Result<i64, String> {
-        if !self
-            .storage
-            .exists(FILE_CACHE_LIMIT.path)
-            .map_err(|e| e.to_string())?
-        {
+        let path = FILE_CACHE_LIMIT.path;
+        if !self.storage.exists(path).map_err(|e| e.to_string())? {
             return Ok(DEFAULT_MIB);
         }
-        let data = self
-            .storage
-            .readBytes(FILE_CACHE_LIMIT.path)
-            .map_err(|e| e.to_string())?;
+        let data = self.storage.readBytes(path).map_err(|e| e.to_string())?;
         let limit = serde_json::from_slice::<i64>(&data).map_err(|e| e.to_string())?;
         Self::validate(limit)?;
         Ok(limit)
@@ -168,48 +162,30 @@ impl FileCache {
         if budget > 0 && total <= budget {
             return Ok(());
         }
+        if budget == 0 {
+            return files.iter().try_for_each(|file| self.remove(&file.path));
+        }
         let mut victims = Vec::with_capacity(files.len());
         for file in files {
-            let modified = if budget == 0 {
-                0
-            } else {
-                self.storage
-                    .modifiedAt(&file.path)
-                    .map_err(|e| e.to_string())?
-            };
+            let modified = self.storage.modifiedAt(&file.path).map_err(|e| e.to_string())?;
             victims.push((modified, file.path, file.size));
         }
         victims.sort_unstable();
         for (_, path, size) in victims {
-            if budget > 0 && total <= budget {
-                break;
-            }
+            if total <= budget { break; }
             self.remove(&path)?;
             total -= size;
         }
         Ok(())
     }
 
-    /// Prunes empty per-download directories without recursively deleting a live sibling.
-    fn remove(&self, path: &str) -> Result<(), String> {
-        self.storage
-            .delete(path, false)
-            .map_err(|e| e.to_string())?;
-        let mut current = path;
-        while let Some((parent, _)) = current.rsplit_once('/') {
-            if parent == ROOT
-                || !self
-                    .storage
-                    .list(parent)
-                    .map_err(|e| e.to_string())?
-                    .is_empty()
-            {
-                break;
-            }
-            self.storage
-                .delete(parent, false)
-                .map_err(|e| e.to_string())?;
-            current = parent;
+    /// Delete the file and empty ancestors, stopping at the cache root or a live sibling.
+    fn remove(&self, mut path: &str) -> Result<(), String> {
+        loop {
+            self.storage.delete(path, false).map_err(|e| e.to_string())?;
+            let Some((parent, _)) = path.rsplit_once('/') else { break };
+            if parent == ROOT || !self.storage.list(parent).map_err(|e| e.to_string())?.is_empty() { break; }
+            path = parent;
         }
         Ok(())
     }
@@ -225,21 +201,9 @@ mod tests {
     /// Covers nested eviction, staging, retained limits and originals outside the cache.
     #[test]
     fn committed_files_use_one_persistent_budget() {
-        let root = std::env::temp_dir().join(format!(
-            "operit-cache-test-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        let store = Arc::new(NativeRuntimeStorageHost::new(
-            root.clone(),
-            root.join("workspaces"),
-        ));
-        let vfs =
-            VisualFileSystem::fromStorage(Arc::new(PosixFileSystemHost::new()), store.clone())
-                .unwrap();
+        let root = std::env::temp_dir().join(format!("operit-cache-test-{}", uuid::Uuid::new_v4()));
+        let store = Arc::new(NativeRuntimeStorageHost::new(root.clone(), root.join("workspaces")));
+        let vfs = VisualFileSystem::fromStorage(Arc::new(PosixFileSystemHost::new()), store.clone()).unwrap();
         let pool = FileCache::new(store.clone()).unwrap();
         assert_eq!(pool.limitMiB().unwrap(), 512);
         pool.setLimitMiB(1).unwrap();

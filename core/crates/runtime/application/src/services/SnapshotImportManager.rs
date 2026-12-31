@@ -23,7 +23,7 @@ use crate::services::ArchiveTransferManager::{
     ArchiveTransferManager, StagedArchive, StagedArchiveFile,
 };
 
-use super::ArchiveTransferManager::ArchiveExportWriter;
+use operit_data_rescue::ArchiveIo;
 use crate::data::archive::ArchiveSource::ArchiveSourceReader;
 use crate::data::backup::JsonBatch::MODEL_BYTES;
 use crate::data::backup::{ChatJson, JsonBatch, ModelJson};
@@ -255,7 +255,7 @@ impl SnapshotImportManager {
         &self,
         generate: impl for<'a> FnOnce(
                 &'a Self,
-                &'a mut BufWriter<ArchiveExportWriter>,
+                &'a mut BufWriter<ArchiveIo>,
             ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>>
             + Send
             + 'static,

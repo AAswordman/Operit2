@@ -245,8 +245,13 @@ impl SqliteStore {
         if slot.is_some() { return Ok(()); }
         let host = self.sqliteHost.clone();
         let path = self.storagePath.clone();
-        let storage = self.storage.as_deref().ok_or_else(|| SqliteStoreError::Message("SQLite storage host is unavailable".into()))?;
-        let mut private = crate::RuntimeStorageHost::storageOperation(storage, "sqlite.open", move || {
+        let storage = self.databaseStorage()?;
+        let files = storage.clone();
+        let mut private = crate::RuntimeStorageHost::storageOperation(storage.as_ref(), "sqlite.open", move || {
+            let saved = format!("{path}.restore-pending");
+            if files.exists(&saved)? {
+                Self::restoreOriginal(files.as_ref(), &path, &saved)?;
+            }
             Self::openWithHost(host, &path)
         }).await.map_err(SqliteStoreError::from)??;
         private.path = self.path.clone();
@@ -303,6 +308,57 @@ impl SqliteStore {
             return Err(SqliteStoreError::Message("SQLite database is closed".into()));
         }
         self.reopenAfter(&mut guard, copy)
+    }
+
+    /// Storage operations must use the same host that owns the SQLite connection.
+    fn databaseStorage(&self) -> Result<&Arc<dyn operit_host_api::RuntimeStorageHost>, SqliteStoreError> {
+        self.storage.as_ref().ok_or_else(|| SqliteStoreError::Message("SQLite storage host is unavailable".into()))
+    }
+
+    /// Keep the original as the rollback record until verification and sync both succeed.
+    pub async fn replaceDatabaseFile(
+        &self, source: &str, verify: impl Future<Output = Result<(), SqliteStoreError>>,
+    ) -> Result<(), SqliteStoreError> {
+        let files = self.databaseStorage()?.as_ref();
+        let live = &self.storagePath;
+        let saved = format!("{live}.restore-pending");
+        self.withIdleConversations(|| async {
+            let mut moved = false;
+            let result = async {
+                self.withDatabaseFile(|| {
+                    if files.exists(&saved)? {
+                        return Err(SqliteStoreError::Message("Database recovery is pending".into()));
+                    }
+                    for suffix in ["-wal", "-shm", "-journal"] {
+                        if files.exists(&format!("{live}{suffix}"))? {
+                            return Err(SqliteStoreError::Message("Database still has active sidecars".into()));
+                        }
+                    }
+                    files.publishFile(live, &saved)?;
+                    moved = true;
+                    Ok(files.publishFile(source, live)?)
+                }).await?;
+                verify.await?;
+                files.delete(&saved, false).map_err(SqliteStoreError::from)
+            }.await;
+            if let Err(error) = result {
+                if moved {
+                    self.undoFileReplacement(|| Self::restoreOriginal(files, live, &saved)).await
+                        .map_err(|undo| SqliteStoreError::Message(format!("{error}; cannot restore original database from {saved}: {undo}")))?;
+                }
+                return Err(error);
+            }
+            Ok(())
+        }).await
+    }
+
+    /// Discard only the replacement's journals before atomically reinstating the original.
+    fn restoreOriginal(files: &dyn operit_host_api::RuntimeStorageHost, live: &str, saved: &str) -> Result<(), SqliteStoreError> {
+        for suffix in ["-wal", "-shm", "-journal"] {
+            let path = format!("{live}{suffix}");
+            if files.exists(&path)? { files.delete(&path, false)?; }
+        }
+        Ok(files.publishFile(saved, live)?)
     }
 
     /// Restores the saved file even if the rejected replacement could not be opened.

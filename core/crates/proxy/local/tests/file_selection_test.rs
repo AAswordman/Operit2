@@ -170,6 +170,24 @@ async fn backup_directory_publication_and_missing_directory_checks() {
     assert_eq!(std::fs::read_to_string(fixture.root.join("moved-backups/unrelated.txt")).unwrap(), "keep");
 }
 
+/// Simulates process death after installation but before the restore was confirmed.
+#[tokio::test]
+async fn interrupted_restore_reinstates_original_before_open() {
+    use operit_host_api::{RuntimeSqliteHost, RuntimeStorageHost};
+    let fixture = Fixture::new().await;
+    let live = operit_util::RuntimeStorageLayout::SQLITE_DATABASE_PATH;
+    let saved = format!("{live}.restore-pending");
+    let storage = Arc::new(NativeRuntimeStorageHost::new(fixture.root.join("restart"), fixture.root.join("ws")));
+    storage.openSqliteDatabase(&saved).unwrap().executeBatch("CREATE TABLE original(id INTEGER)").unwrap();
+    storage.writeBytes(live, b"rejected").unwrap();
+    storage.writeBytes(&format!("{live}-wal"), b"interrupted").unwrap();
+    let database = operit_store::db::AppDatabase::AppDatabase::getDatabaseWithStorage(
+        storage.clone(), operit_store::RuntimeStorePaths::RuntimeStorePaths::default(),
+    ).await.unwrap();
+    assert!(database.store().tableExists("original").await.unwrap());
+    assert!(!storage.exists(&saved).unwrap());
+}
+
 /// A restored chat can keep its ID and metadata while every open message window changes.
 #[tokio::test]
 async fn restore_refreshes_open_chat_with_unchanged_id() {

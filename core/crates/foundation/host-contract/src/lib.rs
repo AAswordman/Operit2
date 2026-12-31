@@ -2350,6 +2350,9 @@ pub trait RuntimeStorageHost: Send + Sync {
     /// Host-owned write staging files are private and must not be exposed.
     fn list(&self, prefix: &str) -> HostResult<Vec<RuntimeStorageEntry>>;
 
+    /// Reclaims unpublished files on hosts that stage writes beside their targets.
+    fn pruneAbandonedWrites(&self, _beforeMicros: i64) -> HostResult<()> { Ok(()) }
+
     /// Lists committed entries and reclaims inactive private writes older than the cutoff in microseconds.
     fn listAndPruneWrites(&self, prefix: &str, _beforeMicros: i64) -> HostResult<Vec<RuntimeStorageEntry>> {
         self.list(prefix)
@@ -2368,95 +2371,47 @@ pub trait RuntimeStorageHost: Send + Sync {
 /// Keeping delegation here prevents platform hosts from missing new streaming APIs.
 #[macro_export]
 macro_rules! delegate_runtime_storage {
+    (@forward $field:ident; $($method:ident($($arg:ident: $ty:ty),*) -> $result:ty;)*) => {
+        $(
+            #[doc = concat!("Delegate `", stringify!($method), "` to the storage owner.")]
+            fn $method(&self, $($arg: $ty),*) -> $result {
+                $crate::RuntimeStorageHost::$method(&self.$field, $($arg),*)
+            }
+        )*
+    };
     ($host:ty, $field:ident) => {
         impl $crate::RuntimeStorageHost for $host {
-            /// Use the queue belonging to the storage provider.
-            fn submitStorageTask(&self, name: &'static str, task: $crate::HostRuntimePooledTask) -> $crate::HostRuntimeTurnFuture {
-                $crate::RuntimeStorageHost::submitStorageTask(&self.$field, name, task)
-            }
-
-            /// Use the underlying Host's event loop between storage batches.
-            fn yieldStorageTurn(&self) -> $crate::HostRuntimeTurnFuture {
-                $crate::RuntimeStorageHost::yieldStorageTurn(&self.$field)
-            }
-            /// Delegates portable snapshot ownership to the underlying storage Host.
-            fn isSnapshotExcludedPath(&self, path: &str) -> bool {
-                $crate::RuntimeStorageHost::isSnapshotExcludedPath(&self.$field, path)
-            }
-            /// Keeps the underlying identity's secret ownership across storage wrappers.
-            fn sharesSnapshotSecrets(&self) -> $crate::HostResult<bool> {
-                $crate::RuntimeStorageHost::sharesSnapshotSecrets(&self.$field)
-            }
-            fn openWriteSession(&self, path: &str) -> $crate::HostResult<Option<Box<dyn $crate::RuntimeStorageWriteSession>>> {
-                $crate::RuntimeStorageHost::openWriteSession(&self.$field, path)
-            }
+            $crate::delegate_runtime_storage!(@forward $field;
+                submitStorageTask(name: &'static str, task: $crate::HostRuntimePooledTask) -> $crate::HostRuntimeTurnFuture;
+                yieldStorageTurn() -> $crate::HostRuntimeTurnFuture;
+                isSnapshotExcludedPath(path: &str) -> bool;
+                sharesSnapshotSecrets() -> $crate::HostResult<bool>;
+                openWriteSession(path: &str) -> $crate::HostResult<Option<Box<dyn $crate::RuntimeStorageWriteSession>>>;
+                runtimeRootDir() -> Option<std::path::PathBuf>;
+                workspaceRootDir() -> Option<std::path::PathBuf>;
+                localWorkspaceRootDir() -> $crate::HostResult<std::path::PathBuf>;
+                readBytes(path: &str) -> $crate::HostResult<Vec<u8>>;
+                readBytesRange(path: &str, offset: u64, length: usize) -> $crate::HostResult<Vec<u8>>;
+                writeBytes(path: &str, content: &[u8]) -> $crate::HostResult<()>;
+                modifiedAt(path: &str) -> $crate::HostResult<i64>;
+                setModifiedAt(path: &str, modified: i64) -> $crate::HostResult<()>;
+                writeBytesAtomically(path: &str, content: &[u8]) -> $crate::HostResult<()>;
+                publishFile(source: &str, target: &str) -> $crate::HostResult<()>;
+                appendBytes(path: &str, content: &[u8]) -> $crate::HostResult<()>;
+                writeSyncedFile(path: &str, content: &[u8], modified: Option<i64>) -> $crate::HostResult<()>;
+                flushFile(path: &str) -> $crate::HostResult<()>;
+                flushFiles(paths: &[&str]) -> $crate::HostResult<()>;
+                flushDirectories(paths: &[&str]) -> $crate::HostResult<()>;
+                delete(path: &str, recursive: bool) -> $crate::HostResult<()>;
+                exists(path: &str) -> $crate::HostResult<bool>;
+                list(prefix: &str) -> $crate::HostResult<Vec<$crate::RuntimeStorageEntry>>;
+                pruneAbandonedWrites(beforeMicros: i64) -> $crate::HostResult<()>;
+                listAndPruneWrites(prefix: &str, beforeMicros: i64) -> $crate::HostResult<Vec<$crate::RuntimeStorageEntry>>;
+                listForScan(prefix: &str) -> $crate::HostResult<Vec<($crate::RuntimeStorageEntry, $crate::HostResult<i64>)>>;
+            );
+            /// Open transactions through the platform's SQLite host.
             fn openTransactionDatabase(&self, path: &str) -> $crate::HostResult<Box<dyn $crate::RuntimeSqliteConnection>> {
                 $crate::RuntimeSqliteHost::openSqliteDatabase(self, path)
-            }
-            fn runtimeRootDir(&self) -> Option<std::path::PathBuf> {
-                $crate::RuntimeStorageHost::runtimeRootDir(&self.$field)
-            }
-            fn workspaceRootDir(&self) -> Option<std::path::PathBuf> {
-                $crate::RuntimeStorageHost::workspaceRootDir(&self.$field)
-            }
-            /// Delegates local project placement to the identity-owned storage Host.
-            fn localWorkspaceRootDir(&self) -> $crate::HostResult<std::path::PathBuf> {
-                $crate::RuntimeStorageHost::localWorkspaceRootDir(&self.$field)
-            }
-            fn readBytes(&self, path: &str) -> $crate::HostResult<Vec<u8>> {
-                $crate::RuntimeStorageHost::readBytes(&self.$field, path)
-            }
-            fn readBytesRange(&self, path: &str, offset: u64, length: usize) -> $crate::HostResult<Vec<u8>> {
-                $crate::RuntimeStorageHost::readBytesRange(&self.$field, path, offset, length)
-            }
-            fn writeBytes(&self, path: &str, content: &[u8]) -> $crate::HostResult<()> {
-                $crate::RuntimeStorageHost::writeBytes(&self.$field, path, content)
-            }
-            fn modifiedAt(&self, path: &str) -> $crate::HostResult<i64> {
-                $crate::RuntimeStorageHost::modifiedAt(&self.$field, path)
-            }
-            fn setModifiedAt(&self, path: &str, modified: i64) -> $crate::HostResult<()> {
-                $crate::RuntimeStorageHost::setModifiedAt(&self.$field, path, modified)
-            }
-            fn writeBytesAtomically(&self, path: &str, content: &[u8]) -> $crate::HostResult<()> {
-                $crate::RuntimeStorageHost::writeBytesAtomically(&self.$field, path, content)
-            }
-            /// Publishes a staged file through the owning host.
-            fn publishFile(&self, source: &str, target: &str) -> $crate::HostResult<()> {
-                $crate::RuntimeStorageHost::publishFile(&self.$field, source, target)
-            }
-            fn appendBytes(&self, path: &str, content: &[u8]) -> $crate::HostResult<()> {
-                $crate::RuntimeStorageHost::appendBytes(&self.$field, path, content)
-            }
-            /// Forward the complete publication to the backing host.
-            fn writeSyncedFile(&self, path: &str, content: &[u8], modified: Option<i64>) -> $crate::HostResult<()> {
-                $crate::RuntimeStorageHost::writeSyncedFile(&self.$field, path, content, modified)
-            }
-            fn flushFile(&self, path: &str) -> $crate::HostResult<()> {
-                $crate::RuntimeStorageHost::flushFile(&self.$field, path)
-            }
-            fn flushFiles(&self, paths: &[&str]) -> $crate::HostResult<()> {
-                $crate::RuntimeStorageHost::flushFiles(&self.$field, paths)
-            }
-            fn flushDirectories(&self, paths: &[&str]) -> $crate::HostResult<()> {
-                $crate::RuntimeStorageHost::flushDirectories(&self.$field, paths)
-            }
-            fn delete(&self, path: &str, recursive: bool) -> $crate::HostResult<()> {
-                $crate::RuntimeStorageHost::delete(&self.$field, path, recursive)
-            }
-            fn exists(&self, path: &str) -> $crate::HostResult<bool> {
-                $crate::RuntimeStorageHost::exists(&self.$field, path)
-            }
-            fn list(&self, prefix: &str) -> $crate::HostResult<Vec<$crate::RuntimeStorageEntry>> {
-                $crate::RuntimeStorageHost::list(&self.$field, prefix)
-            }
-            /// Delegate cleanup to the backend that owns the staging files.
-            fn listAndPruneWrites(&self, prefix: &str, beforeMicros: i64) -> $crate::HostResult<Vec<$crate::RuntimeStorageEntry>> {
-                $crate::RuntimeStorageHost::listAndPruneWrites(&self.$field, prefix, beforeMicros)
-            }
-            /// Preserve the storage backend's single-pass metadata enumeration.
-            fn listForScan(&self, prefix: &str) -> $crate::HostResult<Vec<($crate::RuntimeStorageEntry, $crate::HostResult<i64>)>> {
-                $crate::RuntimeStorageHost::listForScan(&self.$field, prefix)
             }
         }
         impl $crate::RuntimeSqliteHost for $host {

@@ -332,6 +332,17 @@ impl OperitApplication {
         self.configureOpenMpEnvironment();
         self.cleanOnExitPath()?;
         let cacheStorage = self.hostManager.runtimeStorageHost.clone().ok_or("Missing runtime storage")?;
+        if let Some(scheduler) = &self.hostManager.hostRuntimeTaskSchedulerHost {
+            let files = cacheStorage.clone();
+            let cleanup: operit_host_api::HostRuntimeAsyncTask = Box::new(move || Box::pin(async move {
+                if let Err(error) = operit_vfs::StorageCleanup::cleanupStaging(files.as_ref()) {
+                    AppLogger::w("OperitApplication", &format!("Staging cleanup failed: {error}"));
+                }
+            }));
+            if let Err(error) = scheduler.scheduleHostRuntimeBlockingAsyncTask("storage-cleanup", cleanup) {
+                AppLogger::w("OperitApplication", &format!("Cannot schedule staging cleanup: {error}"));
+            }
+        }
         if let Err(error) = operit_vfs::FileCache::FileCache::new(cacheStorage).and_then(|cache| cache.onStartup()) {
             AppLogger::w("OperitApplication", &format!("Startup cache cleanup failed: {error}"));
         }
