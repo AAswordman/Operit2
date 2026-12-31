@@ -4601,6 +4601,91 @@ pub(crate) mod pending_queue_attachment_tests {
         assert_eq!(original.messages[0].attachments, vec![sampleAttachment()]);
     }
 
+    /// The real send pipeline confirms input-hook rejection before any user row is committed.
+    #[tokio::test]
+    async fn prompt_input_failure_identifies_uncommitted_composer_draft() {
+        use crate::core::application::OperitApplication::OperitApplication;
+        use crate::services::core::MessageProcessingDelegate::SendUserMessageProcessingRequest;
+        use operit_host_api::HostManager::HostManager;
+        use operit_host_native_scheduler::NativeHostJavaScriptRuntimeHost;
+        use operit_providers::chat::hooks::PromptHookRegistry::{
+            PromptHookContext, PromptHookFuture, PromptHookRegistry, PromptInputHook,
+        };
+        struct RejectInput;
+        impl PromptInputHook for RejectInput {
+            fn id(&self) -> &str { "test-reject-input" }
+            fn on_event_async<'a>(&'a self, context: &'a PromptHookContext) -> PromptHookFuture<'a> {
+                Box::pin(async move {
+                    assert_eq!(context.stage, "before_process");
+                    assert_eq!(context.raw_input.as_deref(), Some("keep this draft"));
+                    Err("TOOLPKG_BEFORE_HOOK_TIMEOUT: test before_process".into())
+                })
+            }
+        }
+        let root = std::env::temp_dir().join(format!("operit-draft-rejection-{}", uuid::Uuid::new_v4()));
+        let storage = Arc::new(NativeRuntimeStorageHost::new(root.join("runtime"), root.join("workspaces")));
+        let scheduler = Arc::new(QueueTestScheduler::default());
+        let mut hosts = HostManager::withFileSystemHost(Arc::new(PosixFileSystemHost::new()))
+            .withRuntimeStorageHost(storage.clone())
+            .withHostJavaScriptRuntimeHost(Arc::new(NativeHostJavaScriptRuntimeHost::new()))
+            .withHostRuntimeTaskSchedulerHost(scheduler);
+        hosts.runtimeSqliteHost = Some(storage);
+        let app = OperitApplication::newWithContext(hosts).await;
+        let mut holder = app.chatRuntimeHolder.lock().await;
+        let core = holder.getCore(ChatRuntimeSlot::MAIN);
+        let manager = core.chatHistoryDelegate.chatHistoryManager.clone();
+        let draft = manager.newChatDraft("Rejected".into(), Default::default(), None, None).await.unwrap();
+        let id = manager.commitChatDraft(draft, None).await.unwrap().id;
+        core.chatHistoryDelegate.currentChatIdFlow.set_value(Some(id.clone()));
+        let mut service = core.newEnhancedAiServiceForChat(&id).expect("AI service is configured");
+        let mut worker = core.messageProcessingDelegate.clone_for_core();
+        worker.promptHooks = Arc::new(PromptHookRegistry::new());
+        worker.promptHooks.registerPromptInputHook(Arc::new(RejectInput));
+        let bindings = worker.functionalConfigManager.functionModelBindingFlow().await.unwrap().first().unwrap();
+        let binding = &bindings[&operit_model::FunctionType::FunctionType::CHAT];
+        let profile = serde_json::json!({
+            "id":"model:chat", "name":"Model", "avatarUri":null, "introPrompt":"",
+            "userPreferencesText":"", "openingStatement":"", "ttsConfigId":"voice",
+            "modelBinding":{"providerId":binding.providerId,"modelId":binding.modelId}, "resources":[],
+            "toolAccess":{"enabled":false,"allowedBuiltinTools":[],"allowedPackages":[],"allowedSkills":[],"allowedMcpServers":[]}
+        });
+        let mut config: operit_providers::runtime_support::ChatConfigurationResult =
+            serde_json::from_value(serde_json::json!({
+                "contextKey":"chat", "historyPolicy":{"isolateParticipants":false,"labelUserMessages":false},
+                "profile":profile, "participants":[profile], "executionData":{"version":1}
+            })).unwrap();
+        config.extensionOwner = "host.chat.model".into();
+        let lease = manager.beginChatExecution(&id).await.unwrap();
+        let error = worker.sendUserMessage(SendUserMessageProcessingRequest {
+            executionLease: lease,
+            chatConfiguration: config,
+            enhancedAiService: &mut service,
+            chatHistoryDelegate: &mut core.chatHistoryDelegate,
+            chatId: id.clone(),
+            messageText: "keep this draft".into(),
+            chatHistory: vec![],
+            promptHistoryOverride: None,
+            workspacePath: None,
+            workspaceFolders: vec![],
+            promptFunctionType: PromptFunctionType::CHAT,
+            attachments: vec![],
+            replyToMessage: None,
+            enableThinking: true,
+            maxTokens: 4096,
+            tokenUsageThreshold: 0.8,
+            chatProviderIdOverride: None,
+            chatModelIdOverride: None,
+            proxySenderNameOverride: None,
+            suppressUserMessageInHistory: false,
+            isAutoContinuation: false,
+            isResume: false,
+            turnOptions: Default::default(),
+        }).await.unwrap_err();
+        assert_eq!(error.to_string(),
+            "request failed: chat.input.not_committed: TOOLPKG_BEFORE_HOOK_TIMEOUT: test before_process");
+        assert!(core.chatHistoryDelegate.getRuntimeChatHistory(id).await.is_empty());
+    }
+
     #[tokio::test]
     async fn enqueue_with_attachments_survives_until_the_chat_is_ready() {
         let mut core = queueTestCore().await;

@@ -2075,6 +2075,16 @@ impl MessageProcessingDelegate {
                         },
                     );
                 }
+                // No user-history write has happened. Only identify ordinary composer
+                // input here; failures after a commit or during transport are ambiguous.
+                if request.turnOptions.persistTurn && request.turnOptions.continuation.is_none()
+                    && !request.suppressUserMessageInHistory && !request.turnOptions.hideUserMessage
+                    && !request.isAutoContinuation && !request.turnOptions.deferSequenceCompletion {
+                    if let operit_providers::chat::llmprovider::AIService::AiServiceError::RequestFailed(reason) = &error {
+                        return Err(operit_providers::chat::llmprovider::AIService::AiServiceError::RequestFailed(
+                            format!("chat.input.not_committed: {reason}")));
+                    }
+                }
                 return Err(error);
             }
         } };

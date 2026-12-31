@@ -3637,6 +3637,8 @@
   "apiErrorModelConfigTitle": "Échec de la configuration du modèle",
   "apiErrorModelConfigMessage": "La configuration du modèle a échoué. Consultez l’erreur d’origine pour plus de détails.",
   "apiErrorModelExistsMessage": "Le modèle « {modelId} » a déjà été ajouté au fournisseur « {providerName} ».",
+  "chatUnsentDraftPreserved": "Un message non envoyé peut être récupéré.",
+  "chatDiscardUnsentDraft": "Supprimer le brouillon non envoyé",
   "chatCopyMessage": "Copier le message",
   "chatViewOriginalReply": "Voir la réponse d’origine",
   "chatEditResend": "Modifier et renvoyer",

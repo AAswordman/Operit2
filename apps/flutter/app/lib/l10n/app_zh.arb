@@ -3531,6 +3531,8 @@
   "apiErrorModelConfigTitle": "模型配置失败",
   "apiErrorModelConfigMessage": "模型配置操作出现异常，请查看原始错误中的具体原因。",
   "apiErrorModelExistsMessage": "模型“{modelId}”已添加到供应商“{providerName}”。",
+  "chatUnsentDraftPreserved": "已保留未发送的消息。",
+  "chatDiscardUnsentDraft": "丢弃未发送草稿",
   "chatCopyMessage": "复制消息",
   "chatViewOriginalReply": "查看原始回复",
   "chatEditResend": "编辑并重发",

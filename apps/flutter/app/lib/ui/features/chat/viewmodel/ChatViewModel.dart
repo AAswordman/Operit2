@@ -10,6 +10,7 @@ import '../../../../core/bridge/OperitRuntimeBridge.dart';
 import '../../../../core/bridge/ProxyCoreRuntimeBridge.dart';
 import '../../../../core/host/SelectedFileInput.dart';
 import '../../../../core/logging/ClientLogger.dart';
+import '../../../../core/link/CoreLinkProtocol.dart';
 import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
 import 'WorkspaceFileModels.dart';
@@ -23,6 +24,16 @@ typedef AttachmentInfo = core_proxy.AttachmentInfo;
 
 const String _pastedTextAttachmentPrefix = 'pasted_text:';
 const String _pastedImageAttachmentPrefix = 'pasted_image:';
+
+/// A normal composer send rejected by Core before it committed the user message.
+class ChatDraftRejected implements Exception {
+  const ChatDraftRejected(this.error);
+  final CoreLinkError error;
+
+  @override
+  String toString() =>
+      error.toString().replaceFirst('chat.input.not_committed: ', '');
+}
 
 enum ChatToolPermissionResult {
   allow('allow'),
@@ -254,13 +265,26 @@ class ChatViewModel {
     // A queued send carries its own captured attachments; Core consumed those
     // records from the composer when the draft entered the queue.
     final attachments = attachmentsOverride ?? await _chat.attachments();
-    await _sendTurn(
-      text,
-      chatIdOverride: chatIdOverride,
-      attachments: attachments,
-      replyToMessage: replyToMessage,
-      automatic: false,
-    );
+    try {
+      await _sendTurn(
+        text,
+        chatIdOverride: chatIdOverride,
+        attachments: attachments,
+        replyToMessage: replyToMessage,
+        automatic: false,
+      );
+    } on CoreLinkError catch (error, stackTrace) {
+      // Only this RPC can prove the originating draft was never persisted.
+      // Attachment lookup/cleanup and later transport errors cannot do so.
+      if (attachmentsOverride == null &&
+          error.code == 'INTERNAL_ERROR' &&
+          error.message.startsWith(
+            'request failed: chat.input.not_committed: ',
+          )) {
+        Error.throwWithStackTrace(ChatDraftRejected(error), stackTrace);
+      }
+      rethrow;
+    }
     debugPrint('Chat send accepted chatId=${chatIdOverride ?? 'current'}');
     if (attachmentsOverride == null && attachments.isNotEmpty) {
       await _chat.clearAttachments();
