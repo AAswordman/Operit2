@@ -5,7 +5,7 @@
 
 use ignore::gitignore::Gitignore;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, Mutex, Weak};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use operit_util::FileUtils::FileUtils;
@@ -35,9 +35,41 @@ struct FileStamp {
     #[serde(default)]
     modifiedAt: Option<i64>,
 }
+// Keep repeated inaccessible-path diagnostics bounded without changing discovery intent.
+const SCAN_WARNING_INTERVAL_MS: i64 = 60_000;
+const MAX_SCAN_WARNING_PATHS: usize = 1024;
+
+#[derive(Default)]
+struct ScanWarningHistory {
+    paths: BTreeMap<String, (HostError, i64)>,
+}
+
+impl ScanWarningHistory {
+    /// Always report a new path or changed error, and periodically repeat persistent failures.
+    fn shouldWarn(&mut self, path: &str, error: &HostError, now: i64) -> bool {
+        if let Some((previous, last)) = self.paths.get_mut(path) {
+            if previous == error && now >= *last && now.saturating_sub(*last) < SCAN_WARNING_INTERVAL_MS {
+                return false;
+            }
+            *previous = error.clone();
+            *last = now;
+            return true;
+        }
+        if self.paths.len() >= MAX_SCAN_WARNING_PATHS {
+            // Only evict diagnostic history, never a pending synchronization path.
+            if let Some(oldest) = self.paths.iter().min_by_key(|(_, (_, time))| *time).map(|(path, _)| path.clone()) {
+                self.paths.remove(&oldest);
+            }
+        }
+        self.paths.insert(path.to_string(), (error.clone(), now));
+        true
+    }
+}
+
 #[derive(Default)]
 struct WorkspaceSyncLocks {
     scan: Arc<tokio::sync::Mutex<()>>,
+    scanWarnings: Mutex<ScanWarningHistory>,
     activity: std::sync::OnceLock<StateFlow<Option<WorkspaceFileActivity>>>,
     schedule: tokio::sync::Mutex<ScanSchedule>,
     inventoryVersion: AtomicU64,
@@ -1154,8 +1186,13 @@ impl WorkspaceFileSyncStore {
         operit_host_api::FileScan::read(result, |error| {
             skipped.unresolved.insert(path.to_string());
             skipped.paths.insert(path.to_string());
-            operit_util::AppLogger::AppLogger::w("WorkspaceFileSyncStore",
-                &format!("Skipping inaccessible workspace path {path}; retaining prior sync state: {error}"));
+            let warn = operit_host_api::TimeUtils::tryCurrentTimeMillis().map_or(true, |now| {
+                self.lock.scanWarnings.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).shouldWarn(path, error, now)
+            });
+            if warn {
+                operit_util::AppLogger::AppLogger::w("WorkspaceFileSyncStore",
+                    &format!("Skipping inaccessible workspace path {path}; retaining prior sync state: {error}"));
+            }
         }).map_err(|error| format!("Workspace path {path}: {error}"))
     }
 
@@ -1732,4 +1769,38 @@ fn validateFilePath(path: &str) -> Result<(), String> {
     validatePath(path)?;
     if managedDirectory(path)? == path { return Err("Managed file must belong to a directory".into()); }
     Ok(())
+}
+
+#[cfg(test)]
+mod scan_warning_tests {
+    use super::*;
+
+    #[test]
+    fn warning_history_reports_new_errors_and_repeats_at_interval() {
+        let mut history = ScanWarningHistory::default();
+        let denied = HostError::from(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+        let missing = HostError::from(std::io::Error::from(std::io::ErrorKind::NotFound));
+        assert!(history.shouldWarn("a", &denied, 100));
+        assert!(!history.shouldWarn("a", &denied, 100 + SCAN_WARNING_INTERVAL_MS - 1));
+        assert!(history.shouldWarn("a", &denied, 100 + SCAN_WARNING_INTERVAL_MS));
+        assert!(history.shouldWarn("b", &denied, 100 + SCAN_WARNING_INTERVAL_MS));
+        assert!(history.shouldWarn("a", &missing, 100 + SCAN_WARNING_INTERVAL_MS));
+        assert!(!history.shouldWarn("a", &missing, 100 + SCAN_WARNING_INTERVAL_MS));
+        // A backwards wall-clock adjustment must not silence the warning indefinitely.
+        assert!(history.shouldWarn("a", &missing, 99));
+    }
+
+    #[test]
+    fn warning_history_is_bounded_and_evicts_only_diagnostics() {
+        let mut history = ScanWarningHistory::default();
+        let denied = HostError::from(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+        for index in 0..MAX_SCAN_WARNING_PATHS {
+            assert!(history.shouldWarn(&index.to_string(), &denied, index as i64));
+        }
+        assert!(history.shouldWarn("new", &denied, MAX_SCAN_WARNING_PATHS as i64));
+        assert_eq!(history.paths.len(), MAX_SCAN_WARNING_PATHS);
+        assert!(!history.shouldWarn("1", &denied, MAX_SCAN_WARNING_PATHS as i64));
+        assert!(history.shouldWarn("0", &denied, MAX_SCAN_WARNING_PATHS as i64));
+        assert_eq!(history.paths.len(), MAX_SCAN_WARNING_PATHS);
+    }
 }
