@@ -194,3 +194,102 @@ fn apply_usage_reports_total_input_tokens_including_cache() {
     assert_eq!(provider.output_token_count(), 3274);
     assert_eq!(provider.reasoning_token_count(), 1757);
 }
+
+/// Gemini accepts parameterless functions and open-ended package arguments separately.
+#[test]
+fn declares_open_object_and_parameterless_tools() {
+    use operit_model::ToolPrompt::{ToolParameterSchema, ToolPrompt};
+    use serde_json::json;
+
+    let mut proxy = ToolPrompt::new("package_proxy".into(), String::new());
+    let mut params = ToolParameterSchema::new("params".into(), "Package arguments".into());
+    params.r#type = "object".into();
+    proxy.parametersStructured = Some(vec![params]);
+    let tools = test_provider().build_tool_definitions_for_gemini(&[
+        proxy,
+        ToolPrompt::new("list_core_nodes".into(), String::new()),
+    ]);
+    let schema = &tools[0]["parametersJsonSchema"];
+    assert_eq!(schema["properties"]["params"]["additionalProperties"], true);
+    assert_eq!(schema["required"], json!(["params"]));
+    assert!(tools[0].get("parameters").is_none());
+    assert_eq!(tools[1], json!({"name":"list_core_nodes", "description":""}));
+}
+
+/// Only Gemini's two supported penalty controls belong in generationConfig.
+#[test]
+fn maps_builtin_penalties() {
+    use operit_model::ModelParameter::{ModelParameter, ParameterCategory, ParameterValueType};
+    use serde_json::{json, Map, Value};
+
+    let parameters = ["presence_penalty", "frequency_penalty", "repetition_penalty"].map(|name| {
+        let mut parameter = ModelParameter::new(
+            name.into(), name.into(), name.into(), json!(0), json!(0.5), true,
+            ParameterValueType::FLOAT,
+        );
+        parameter.category = ParameterCategory::REPETITION;
+        parameter
+    });
+    let mut root = Map::new();
+    let mut config = Map::new();
+    test_provider().apply_model_parameters(&mut root, &mut config, &parameters).unwrap();
+    assert!(root.is_empty());
+    assert_eq!(Value::Object(config), json!({"presencePenalty":0.5, "frequencyPenalty":0.5}));
+}
+
+/// A trailing signature is not output and must not overwrite a preceding signed part.
+#[tokio::test(flavor = "current_thread")]
+async fn standalone_signatures_survive_streaming_and_history() {
+    use crate::chat::llmprovider::ProviderResponse::normalize_text_protocol;
+    use serde_json::json;
+    for native in [true, false] {
+        let mut provider = test_provider();
+        provider.enable_tool_call = native;
+        let mut events = Vec::new();
+        for (part, output) in [
+            (json!({"text":"answer"}), true),
+            (json!({"text":"", "thoughtSignature":"one"}), false),
+            (json!({"thought_signature":"two"}), false),
+            (json!({"text":"mo"}), true),
+            (json!({"text":"re"}), true),
+        ] {
+            let chunk = json!({"candidates":[{"content":{"parts":[part]}}]});
+            let (delta, has_output) = provider.extract_content_from_json(&chunk).unwrap();
+            assert_eq!(has_output, output);
+            events.extend(delta);
+        }
+        if !native {
+            let source = super::response_stream_from_events(std::mem::take(&mut events));
+            let mut stream = normalize_text_protocol(source, vec![]);
+            stream.collect(&mut |event| events.push(event)).await;
+            assert!(stream.terminal_failure().is_none());
+        }
+        let history = [PromptTurn::from_parts(PromptTurnKind::ASSISTANT, response_parts(events))];
+        let (contents, _, _) = provider.build_contents_and_count_tokens(&history, None, false).unwrap();
+        assert_eq!(contents[0]["parts"], json!([
+            {"text":"answer"}, {"text":"", "thoughtSignature":"one"},
+            {"text":"", "thoughtSignature":"two"}, {"text":"more"}
+        ]));
+    }
+}
+
+/// Hiding thought summaries must not expose them or move their signatures onto the answer.
+#[test]
+fn signed_thought_and_answer_keep_separate_boundaries() {
+    use serde_json::json;
+    let mut provider = test_provider();
+    let parts = json!([
+        {"thought":true,"text":"summary","thoughtSignature":"reasoning"},
+        {"text":"answer","thoughtSignature":"answer-signature"}, {"text":"tail"}
+    ]);
+    let response = json!({"candidates":[{"content":{"parts":parts}}]});
+    let (events, _) = provider.extract_content_from_json(&response).unwrap();
+    let history = [PromptTurn::from_parts(PromptTurnKind::ASSISTANT, response_parts(events))];
+    let (shown, _, _) = provider.build_contents_and_count_tokens(&history, None, true).unwrap();
+    assert_eq!(shown[0]["parts"], parts);
+    let (hidden, _, _) = provider.build_contents_and_count_tokens(&history, None, false).unwrap();
+    assert_eq!(hidden[0]["parts"], json!([
+        {"text":"","thoughtSignature":"reasoning"},
+        {"text":"answer","thoughtSignature":"answer-signature"}, {"text":"tail"}
+    ]));
+}
