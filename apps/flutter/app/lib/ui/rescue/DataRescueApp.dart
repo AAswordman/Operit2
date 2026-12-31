@@ -14,6 +14,7 @@ import '../common/RawSnapshot.dart';
 import '../../core/bridge/PlatformCoreProxy.dart';
 import '../../core/host/FileSaveService.dart';
 import '../../core/logging/DiagnosticArchive.dart';
+import '../../core/runtime/RuntimeBootstrapModels.dart';
 
 typedef DataRescueRequest =
     Future<Object?> Function(Map<String, Object?> request);
@@ -106,6 +107,7 @@ class _DataRescueScreenState extends State<_DataRescueScreen> {
   Map<String, Object?>? _startup;
   final _identities = <String, String>{};
   String? _identityId;
+  bool _startupChanged = false;
   Map<String, Object?>? _storage;
   String? _storageError;
 
@@ -280,14 +282,8 @@ class _DataRescueScreenState extends State<_DataRescueScreen> {
         'operation': 'configureAutomatic',
         'scope': 'identity',
       });
-      for (final identity in (description['identities'] as List).cast<Map>()) {
-        _identities[identity['id'] as String] = identity['name'] as String;
-      }
+      _loadIdentities(description);
       final pending = description['commitPending'] == true;
-      final target =
-          description[pending ? 'pendingIdentityId' : 'activeIdentityId']
-              as String?;
-      if (_identities.containsKey(target)) _identityId = target;
       if (pending && _identityId == null)
         throw StateError(context.l10n.rescueNoIdentity);
       _startup = {...startup, ...description};
@@ -630,9 +626,105 @@ class _DataRescueScreenState extends State<_DataRescueScreen> {
     });
   }
 
+  /// Keeps the offline selection distinct from the identity used at the next launch.
+  void _loadIdentities(Map<String, Object?> description) {
+    _identities.clear();
+    for (final item in (description['identities'] as List).cast<Map>()) {
+      _identities[item['id'] as String] = item['name'] as String;
+    }
+    final target =
+        description[description['commitPending'] == true
+                ? 'pendingIdentityId'
+                : 'activeIdentityId']
+            as String?;
+    _identityId = _identities.containsKey(target) ? target : null;
+  }
+
+  /// Updates only the startup registry while the normal runtime is offline.
+  Future<void> _changeIdentity(Map<String, Object?> request) async {
+    final l = context.l10n;
+    await _run(l.runtimeIdentityManage, () async {
+      final catalog = await _taskMap(request);
+      _loadIdentities(catalog);
+      _startup = {...?_startup, ...catalog};
+      if (request['operation'] != 'deleteIdentity') _startupChanged = true;
+      _status = l.rescueIdentitySaved;
+      await _readStorage();
+    });
+  }
+
+  /// Creates a fresh startup identity even when no existing database can open.
+  Future<void> _createIdentity() async {
+    final l = context.l10n;
+    var name = '';
+    final accepted = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(l.runtimeIdentityCreateTitle),
+        content: TextField(
+          autofocus: true,
+          maxLength: 80,
+          decoration: InputDecoration(labelText: l.runtimeIdentityName),
+          onChanged: (value) => name = value,
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: Text(l.cancel),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: Text(l.rescueCreateAndSwitch),
+          ),
+        ],
+      ),
+    );
+    if (accepted != true || !mounted) return;
+    await _changeIdentity({
+      'operation': 'createIdentity',
+      'identity': RuntimeIdentity.create(name).toJson(),
+    });
+  }
+
+  /// Requires confirmation before changing startup ownership or removing a registration.
+  Future<void> _confirmIdentity(String id, {required bool remove}) async {
+    final l = context.l10n;
+    final label = _identityLabel(id);
+    final accepted = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(
+          remove
+              ? l.runtimeIdentityDeleteTitle(label)
+              : l.runtimeIdentitySwitchTitle(label),
+        ),
+        content: Text(
+          remove ? l.runtimeIdentityDeleteDescription : l.rescueSwitchOnRestart,
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: Text(l.cancel),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: Text(remove ? l.delete : l.runtimeIdentitySwitchConfirm),
+          ),
+        ],
+      ),
+    );
+    if (accepted != true || !mounted) return;
+    await _changeIdentity({
+      'operation': remove ? 'deleteIdentity' : 'switchIdentity',
+      'identityId': id,
+    });
+  }
+
   /// Selects a maintenance target without changing the application's active identity.
   Widget _identitySelector() {
     final l = context.l10n;
+    final selected = _identityId;
+    final active = _startup?['activeIdentityId'];
     return _section(
       children: [
         DropdownButtonHideUnderline(
@@ -665,7 +757,9 @@ class _DataRescueScreenState extends State<_DataRescueScreen> {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(
-                              l.rescueIdentity,
+                              id == active
+                                  ? '${l.rescueIdentity} · ${l.runtimeIdentityCurrent}'
+                                  : l.rescueIdentity,
                               style: Theme.of(context).textTheme.labelSmall
                                   ?.copyWith(
                                     color: Theme.of(
@@ -687,6 +781,35 @@ class _DataRescueScreenState extends State<_DataRescueScreen> {
                 ),
             ],
           ),
+        ),
+        Wrap(
+          spacing: 8,
+          children: [
+            TextButton.icon(
+              onPressed: _busy ? null : _createIdentity,
+              icon: const Icon(Icons.person_add_alt_1_outlined),
+              label: Text(l.runtimeIdentityCreate),
+            ),
+            if (selected != null && selected != active) ...[
+              TextButton.icon(
+                onPressed: _busy
+                    ? null
+                    : () => _confirmIdentity(selected, remove: false),
+                icon: const Icon(Icons.switch_account_outlined),
+                label: Text(l.runtimeIdentitySwitchConfirm),
+              ),
+              TextButton.icon(
+                onPressed: _busy
+                    ? null
+                    : () => _confirmIdentity(selected, remove: true),
+                style: TextButton.styleFrom(
+                  foregroundColor: Theme.of(context).colorScheme.error,
+                ),
+                icon: const Icon(Icons.person_remove_outlined),
+                label: Text(l.runtimeIdentityDelete),
+              ),
+            ],
+          ],
         ),
       ],
     );
@@ -1305,7 +1428,7 @@ class _DataRescueScreenState extends State<_DataRescueScreen> {
                       children: [
                         _statusCard(),
                         if (!_closed) ...[
-                          if (widget.startupError != null)
+                          if (widget.startupError != null && !_startupChanged)
                             _section(
                               title: l.identityStartupPaused,
                               icon: Icons.warning_amber_rounded,
@@ -1316,7 +1439,8 @@ class _DataRescueScreenState extends State<_DataRescueScreen> {
                           if (_storage != null || _storageError != null)
                             _storageCard(pending),
                           if (!pending &&
-                              (widget.startupError != null ||
+                              ((widget.startupError != null &&
+                                      !_startupChanged) ||
                                   _identities.isEmpty) &&
                               candidates != null &&
                               candidates.isNotEmpty)

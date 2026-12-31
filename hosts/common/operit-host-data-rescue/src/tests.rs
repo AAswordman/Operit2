@@ -1505,6 +1505,34 @@ fn write_identity_registry(fixture: &Fixture, ids: &[&str]) {
     fixture.write("client/link/local_runtime_storage.json", &serde_json::to_vec(&registry).unwrap());
 }
 
+/// A damaged descriptor cannot block admission or settings writes for other identities.
+#[test]
+fn rescue_manages_identities_without_opening_a_damaged_sibling() {
+    let fixture = Fixture::new();
+    let runtime = fixture.0.join("runtime");
+    write_identity_registry(&fixture, &["identity-bad", "identity-ok"]);
+    let bad = "runtime/identities/identity-bad/identity.json";
+    fixture.write(bad, b"{broken");
+    fixture.write("runtime/identities/identity-ok/identity.json", br#"{"id":"identity-ok","name":"OK","createdAt":1,"pending":true}"#);
+    assert!(bootstrap::check_startup(&runtime).is_err());
+    let mut session = NativeRescueSession::open(runtime.clone(), None).unwrap();
+    session.execute(json!({"operation":"configureAutomatic","scope":"identity"})).unwrap();
+    let create = json!({"operation":"createIdentity","identity":{"id":"identity-new","name":"New","createdAt":42}});
+    assert_eq!(session.execute(create.clone()).unwrap()["activeIdentityId"], "identity-new");
+    assert!(session.execute(create).is_err());
+    bootstrap::check_startup(&runtime).unwrap();
+    assert!(session.execute(json!({"operation":"switchIdentity","identityId":"identity-bad"})).is_err());
+    assert_eq!(session.execute(json!({"operation":"switchIdentity","identityId":"identity-ok"})).unwrap()["activeIdentityId"], "identity-ok");
+    let config = bootstrap::read(&runtime).unwrap().unwrap();
+    bootstrap::write(&runtime, &config).unwrap();
+    assert!(session.execute(json!({"operation":"deleteIdentity","identityId":"identity-ok"})).is_err());
+    let removed = session.execute(json!({"operation":"deleteIdentity","identityId":"identity-bad"})).unwrap();
+    assert_eq!(removed["identities"].as_array().unwrap().len(), 2);
+    assert_eq!(fs::read(fixture.0.join(bad)).unwrap(), b"{broken");
+    drop(session);
+    assert_eq!(serde_json::from_str::<Value>(&bootstrap::read(&runtime).unwrap().unwrap()).unwrap()["activeIdentityId"], "identity-ok");
+}
+
 /// Exports one runtime, guards shared keys, and preserves identity and Host-owned files on replacement.
 #[test]
 fn identity_snapshot_replaces_only_the_selected_runtime() {
@@ -1629,6 +1657,7 @@ fn interrupted_identity_snapshot(abort: bool) {
     let mut session = open();
     assert_eq!(session.execute(setup).unwrap()["pendingIdentityId"], "identity-target");
     assert!(session.execute(json!({"operation":"resumeRestore","identityId":"identity-other"})).is_err());
+    assert!(session.execute(json!({"operation":"createIdentity","identity":{"id":"identity-new","name":"New","createdAt":42}})).is_err());
     secrets.fail_writes.store(false, Ordering::SeqCst);
     let usage = json!({"operation":"rescueStorage", "identityId":"identity-target"});
     assert!(session.execute(usage).unwrap()["backupBytes"].is_null());

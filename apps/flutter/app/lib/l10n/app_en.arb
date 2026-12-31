@@ -7179,6 +7179,9 @@
     }
   },
   "recoverIdentityDone": "Identity registered. Close the app completely and open it again.",
+  "rescueCreateAndSwitch": "Create and switch",
+  "rescueSwitchOnRestart": "The selected identity will be used after you close Data Rescue and restart the app.",
+  "rescueIdentitySaved": "Identity settings saved. Close Data Rescue and restart the app.",
   "rescueIdentity": "Identity to recover",
   "rescueSelectIdentity": "Select an identity",
   "rescueNoIdentity": "No identity available. Recover a local identity first.",

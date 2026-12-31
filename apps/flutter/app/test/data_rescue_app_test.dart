@@ -284,6 +284,46 @@ void main() {
     expect(find.textContaining('中断的导入已完成'), findsOneWidget);
   });
 
+  /// Changes the startup registry separately from browsing a damaged identity.
+  testWidgets('manages startup identities without entering Core', (
+    tester,
+  ) async {
+    final host = _MaintenanceHost();
+    await tester.pumpWidget(
+      DataRescueApp(request: host.request, startupError: 'broken database'),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('删除身份'), findsNothing);
+    await tester.tap(find.text('新建身份'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), '新身份');
+    await tester.tap(find.text('新建并切换'));
+    await tester.pumpAndSettle();
+    expect(host.operations.last, 'createIdentity');
+    expect(find.text('broken database'), findsNothing);
+    await tester.tap(find.byType(DropdownButton<String>));
+    await tester.pumpAndSettle();
+    await tester.tap(find.textContaining('identity-b').last);
+    await tester.pumpAndSettle();
+    expect(host.operations.last, 'createIdentity');
+    await tester.tap(find.text('切换身份'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, '切换身份'));
+    await tester.pumpAndSettle();
+    expect(host.operations.last, 'switchIdentity');
+    await tester.tap(find.byType(DropdownButton<String>));
+    await tester.pumpAndSettle();
+    await tester.tap(find.textContaining('identity-a').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('删除身份'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('本地文件会保留'), findsOneWidget);
+    await tester.tap(find.text('删除'));
+    await tester.pumpAndSettle();
+    expect(host.operations.last, 'deleteIdentity');
+    expect(find.textContaining('identity-b'), findsOneWidget);
+  });
+
   /// A two GiB backup must not start with one GiB of staging space.
   testWidgets('rescue storage warns before an oversized export', (
     tester,
@@ -798,6 +838,28 @@ class _MaintenanceHost {
         expect(request['identityId'], 'identity-b');
         if (failResume) throw StateError('备份完整性检查失败');
         return <String, Object?>{'restored': true};
+      case 'createIdentity':
+      case 'switchIdentity':
+      case 'deleteIdentity':
+        if (operation == 'createIdentity') {
+          expect((request['identity'] as Map)['name'], '新身份');
+        } else {
+          expect(
+            request['identityId'],
+            operation == 'switchIdentity' ? 'identity-b' : 'identity-a',
+          );
+        }
+        return {
+          'activeIdentityId': operation == 'createIdentity'
+              ? 'identity-new'
+              : 'identity-b',
+          'identities': [
+            if (operation != 'deleteIdentity')
+              {'id': 'identity-a', 'name': '个人'},
+            {'id': 'identity-b', 'name': '工作'},
+            {'id': 'identity-new', 'name': '新身份'},
+          ],
+        };
       case 'rescueStorage':
         return {
           'usedBytes': 5 << 30,

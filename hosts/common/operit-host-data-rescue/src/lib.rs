@@ -264,9 +264,13 @@ impl NativeRescueSession {
 
     /// Validates the selection for every command, including archive transfers and plugin records.
     fn execute_identity(&self, roots: &RescueRoots, request: Value) -> Result<Value, String> {
-        let id = request["identityId"].as_str().ok_or("Missing identity selection")?;
         let operation = request["operation"].as_str().ok_or("Missing rescue operation")?;
         let commit_pending = self.application().join("data-rescue/commit.json").try_exists().map_err(text)?;
+        if matches!(operation, "createIdentity" | "switchIdentity" | "deleteIdentity") {
+            if commit_pending { return Err("Finish the interrupted import before changing identities".into()); }
+            return bootstrap::manage_identity(&self.default_runtime, &request);
+        }
+        let id = request["identityId"].as_str().ok_or("Missing identity selection")?;
         if operation == "recoverIdentity" {
             if commit_pending { return Err("Identity recovery requires an idle maintenance session".into()); }
             return bootstrap::recover(&self.default_runtime, roots.clone(), id, true);
