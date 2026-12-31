@@ -187,6 +187,34 @@ test("memory settings restore saved embedding batch and history window values wh
   await action(ui, "memory-settings-back");
 });
 
+test("cloud embedding settings warn when the draft vector weight disables vector retrieval", async t => {
+  const plugin = await environment(t), ownerKey = "character:default", ui = await memory(t, plugin);
+  await more(ui, "memory-settings-open"); await action(ui, "memory-settings-root", "onLoad");
+  await action(ui, "memory-settings-tabs:search");
+  const warning = "向量权重为 0，向量检索不会生效。请将向量权重设为大于 0 的值。";
+  const hasWarning = () => composeNodes(ui.render().tree, node => node.type === "Text" && node.props.text === warning).length === 1;
+  assert.equal(hasWarning(), false);
+  await action(ui, "memory-embedding", "onCheckedChange", true);
+  assert.equal(hasWarning(), true);
+  await action(ui, "memory-vectorWeight", "onValueChange", 0.4);
+  assert.equal(hasWarning(), false);
+  await action(ui, "memory-vectorWeight-input", "onValueChange", "");
+  assert.equal(hasWarning(), false);
+  await action(ui, "memory-vectorWeight-input", "onValueChange", "0.00");
+  assert.equal(hasWarning(), true);
+  await action(ui, "memory-embedding-endpoint", "onValueChange", "https://provider.test");
+  await action(ui, "memory-embedding-model", "onValueChange", "test-model");
+  await action(ui, "memory-settings-save");
+  assert.equal((await plugin.web({ action: "readMemorySearchConfig", ownerKey })).vectorWeight, 0);
+  await action(ui, "memory-settings-back");
+  await more(ui, "memory-settings-open"); await action(ui, "memory-settings-root", "onLoad");
+  await action(ui, "memory-settings-tabs:search");
+  assert.equal(hasWarning(), true);
+  await action(ui, "memory-embedding", "onCheckedChange", false);
+  assert.equal(hasWarning(), false);
+  await action(ui, "memory-settings-back");
+});
+
 test("attachment owner/folder selection uses exact persisted records and emits the existing result", async t => {
   const plugin = await environment(t), ownerKey = "character:default"; await seed(plugin, ownerKey, "根目录"); await seed(plugin, ownerKey, "工作记忆", "工作"); await seed(plugin, ownerKey, "子目录记忆", "工作/子目录");
   const ui = mountRegisteredComposeRoute(plugin, { requestId: "attachment-native", input: { mode: "memory-attachment", ownerKey: null, folderPath: null } }, "memory-attachment"); await ui.load(); nativeOnly(ui);

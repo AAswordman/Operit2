@@ -391,7 +391,9 @@ information injection package.
 
 Retrieval always honors the owner's persisted search weights from the memory
 settings retrieval tab. Disabling cloud embeddings explicitly selects lexical,
-tag and graph retrieval. Cloud search uses the saved endpoint and model. It repairs
+tag and graph retrieval. A vector weight of zero also disables vector retrieval,
+even with cloud embeddings enabled; the settings tab warns when both are selected.
+Cloud search uses the saved endpoint and model. It repairs
 missing or stale vectors in the selected scope before ranking. Changing the service,
 model or vector dimension can cause the next search to send all in-scope source
 text to the provider. The service may charge for these requests.
