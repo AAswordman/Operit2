@@ -94,7 +94,7 @@ impl MultiServiceManager {
     }
 
     /// Resolves a binding and publishes a single shared service for its current configuration.
-    fn resolve_function_service(
+    async fn resolve_function_service(
         &mut self,
         functionType: FunctionType,
     ) -> Result<(ResolvedModelConfig, SharedAIServiceHandle), AiServiceError> {
@@ -103,14 +103,14 @@ impl MultiServiceManager {
             let binding = current
                 .runtime_context
                 .support()
-                .modelBindingForFunction(functionType.clone())
+                .modelBindingForFunction(functionType.clone()).await
                 .map_err(AiServiceError::RequestFailed)?;
             let config = current
                 .runtime_context
                 .support()
-                .resolvedModelConfig(&binding.providerId, &binding.modelId)
+                .resolvedModelConfig(&binding.providerId, &binding.modelId).await
                 .map_err(AiServiceError::RequestFailed)?;
-            let runtimeFingerprint = Self::toolPkgRuntimeFingerprint(&current, &config);
+            let runtimeFingerprint = Self::toolPkgRuntimeFingerprint(&current, &config).await;
             if let Some(instance) = current.serviceInstances.get(&functionType) {
                 if Self::functionServiceMatchesBinding(
                     Some(instance),
@@ -147,15 +147,15 @@ impl MultiServiceManager {
     }
 
     /// Returns a cached or newly created service for a functional model binding.
-    pub fn getServiceForFunction(
+    pub async fn getServiceForFunction(
         &mut self,
         functionType: FunctionType,
     ) -> Result<SharedAIServiceHandle, AiServiceError> {
-        self.resolve_function_service(functionType).map(|(_, service)| service)
+        self.resolve_function_service(functionType).await.map(|(_, service)| service)
     }
 
     /// Resolves an explicit model and publishes a single shared service for its configuration.
-    fn resolve_model_service(
+    async fn resolve_model_service(
         &mut self,
         providerId: String,
         modelId: String,
@@ -166,9 +166,9 @@ impl MultiServiceManager {
             let config = current
                 .runtime_context
                 .support()
-                .resolvedModelConfig(&providerId, &modelId)
+                .resolvedModelConfig(&providerId, &modelId).await
                 .map_err(AiServiceError::RequestFailed)?;
-            let runtimeFingerprint = Self::toolPkgRuntimeFingerprint(&current, &config);
+            let runtimeFingerprint = Self::toolPkgRuntimeFingerprint(&current, &config).await;
             if let Some(instance) = current.modelServiceInstances.get(&serviceKey) {
                 if Self::modelServiceMatchesConfig(Some(instance), &config, &runtimeFingerprint) {
                     return Ok((config, instance.service.clone()));
@@ -194,21 +194,21 @@ impl MultiServiceManager {
     }
 
     /// Returns a cached or newly created service for a concrete provider and model.
-    pub fn getServiceForModel(
+    pub async fn getServiceForModel(
         &mut self,
         providerId: String,
         modelId: String,
     ) -> Result<SharedAIServiceHandle, AiServiceError> {
-        self.resolve_model_service(providerId, modelId).map(|(_, service)| service)
+        self.resolve_model_service(providerId, modelId).await.map(|(_, service)| service)
     }
 
     /// Returns the chat function service.
-    pub fn getDefaultService(&mut self) -> Result<SharedAIServiceHandle, AiServiceError> {
-        self.getServiceForFunction(FunctionType::CHAT)
+    pub async fn getDefaultService(&mut self) -> Result<SharedAIServiceHandle, AiServiceError> {
+        self.getServiceForFunction(FunctionType::CHAT).await
     }
 
     /// Returns the resolved config, parameters, and service for a function binding.
-    pub fn getServiceBundleForFunction(
+    pub async fn getServiceBundleForFunction(
         &mut self,
         functionType: FunctionType,
     ) -> Result<
@@ -219,13 +219,13 @@ impl MultiServiceManager {
         ),
         AiServiceError,
     > {
-        let (config, service) = self.resolve_function_service(functionType)?;
+        let (config, service) = self.resolve_function_service(functionType).await?;
         let parameters = config.parameters.clone();
         Ok((config, parameters, service))
     }
 
     /// Returns the resolved config, parameters, and service for a concrete model.
-    pub fn getServiceBundleForModel(
+    pub async fn getServiceBundleForModel(
         &mut self,
         providerId: String,
         modelId: String,
@@ -237,13 +237,13 @@ impl MultiServiceManager {
         ),
         AiServiceError,
     > {
-        let (config, service) = self.resolve_model_service(providerId, modelId)?;
+        let (config, service) = self.resolve_model_service(providerId, modelId).await?;
         let parameters = config.parameters.clone();
         Ok((config, parameters, service))
     }
 
     /// Creates a non-cached service bundle for a concrete model.
-    pub fn createTransientServiceBundleForModel(
+    pub async fn createTransientServiceBundleForModel(
         &mut self,
         providerId: String,
         modelId: String,
@@ -259,7 +259,7 @@ impl MultiServiceManager {
         let config = inner
             .runtime_context
             .support()
-            .resolvedModelConfig(&providerId, &modelId)
+            .resolvedModelConfig(&providerId, &modelId).await
             .map_err(AiServiceError::RequestFailed)?;
         let modelParameters = config.parameters.clone();
         let service = Self::createServiceFromResolvedConfig(&inner, config.clone())?;
@@ -302,7 +302,7 @@ impl MultiServiceManager {
         &mut self,
         functionType: FunctionType,
     ) -> Result<(), AiServiceError> {
-        let service = self.getServiceForFunction(functionType)?;
+        let service = self.getServiceForFunction(functionType).await?;
         service.lock().await.reset_token_counts();
         Ok(())
     }
@@ -392,7 +392,7 @@ impl MultiServiceManager {
     /// The runtime support registration contains the source-backed handler identity, so a
     /// package update cannot reuse a service built from the old handler. Built-ins have no
     /// dynamic identity and retain the existing config-only cache behavior.
-    fn toolPkgRuntimeFingerprint(
+    async fn toolPkgRuntimeFingerprint(
         inner: &MultiServiceManagerState,
         config: &ResolvedModelConfig,
     ) -> String {
@@ -409,7 +409,7 @@ impl MultiServiceManager {
         let authMethod = inner
             .runtime_context
             .support()
-            .providerProfile(&config.providerId)
+            .providerProfile(&config.providerId).await
             .ok()
             .and_then(|profile| profile.authMethodId);
         format!(
@@ -991,16 +991,16 @@ impl MultiServiceManager {
     }
 
     /// Returns model parameters for a function-bound model.
-    pub fn getModelParametersForFunction(
+    pub async fn getModelParametersForFunction(
         &mut self,
         functionType: FunctionType,
     ) -> Result<Vec<ModelParameter<Value>>, AiServiceError> {
-        let config = self.getModelConfigForFunction(functionType)?;
+        let config = self.getModelConfigForFunction(functionType).await?;
         Ok(config.parameters)
     }
 
     /// Returns resolved model config for a function binding.
-    pub fn getModelConfigForFunction(
+    pub async fn getModelConfigForFunction(
         &mut self,
         functionType: FunctionType,
     ) -> Result<ResolvedModelConfig, AiServiceError> {
@@ -1008,17 +1008,17 @@ impl MultiServiceManager {
         let binding = inner
             .runtime_context
             .support()
-            .modelBindingForFunction(functionType)
+            .modelBindingForFunction(functionType).await
             .map_err(AiServiceError::RequestFailed)?;
         inner
             .runtime_context
             .support()
-            .resolvedModelConfig(&binding.providerId, &binding.modelId)
+            .resolvedModelConfig(&binding.providerId, &binding.modelId).await
             .map_err(AiServiceError::RequestFailed)
     }
 
     /// Returns resolved model config for a concrete provider/model pair.
-    pub fn getModelConfigForModel(
+    pub async fn getModelConfigForModel(
         &mut self,
         providerId: String,
         modelId: String,
@@ -1027,17 +1027,17 @@ impl MultiServiceManager {
         inner
             .runtime_context
             .support()
-            .resolvedModelConfig(&providerId, &modelId)
+            .resolvedModelConfig(&providerId, &modelId).await
             .map_err(AiServiceError::RequestFailed)
     }
 
     /// Returns model parameters for a concrete provider/model pair.
-    pub fn getModelParametersForModel(
+    pub async fn getModelParametersForModel(
         &mut self,
         providerId: String,
         modelId: String,
     ) -> Result<Vec<ModelParameter<Value>>, AiServiceError> {
-        let config = self.getModelConfigForModel(providerId, modelId)?;
+        let config = self.getModelConfigForModel(providerId, modelId).await?;
         Ok(config.parameters)
     }
 
@@ -1047,32 +1047,32 @@ impl MultiServiceManager {
     }
 
     /// Queries capability availability without constructing an auxiliary model service.
-    fn modelCapabilitiesForFunction(
+    async fn modelCapabilitiesForFunction(
         &self,
         functionType: FunctionType,
     ) -> Result<Option<ModelCapabilities>, AiServiceError> {
         let context = self.inner.load().runtime_context.clone();
         context
             .support()
-            .modelCapabilitiesForFunction(functionType)
+            .modelCapabilitiesForFunction(functionType).await
             .map_err(AiServiceError::RequestFailed)
     }
 
     /// Reports whether the image-recognition function binding supports image input.
-    pub fn hasImageRecognitionConfigured(&mut self) -> Result<bool, AiServiceError> {
-        let capabilities = self.modelCapabilitiesForFunction(FunctionType::IMAGE_RECOGNITION)?;
+    pub async fn hasImageRecognitionConfigured(&mut self) -> Result<bool, AiServiceError> {
+        let capabilities = self.modelCapabilitiesForFunction(FunctionType::IMAGE_RECOGNITION).await?;
         Ok(capabilities.is_some_and(|value| value.directImage))
     }
 
     /// Reports whether the audio-recognition function binding supports audio input.
-    pub fn hasAudioRecognitionConfigured(&mut self) -> Result<bool, AiServiceError> {
-        let capabilities = self.modelCapabilitiesForFunction(FunctionType::AUDIO_RECOGNITION)?;
+    pub async fn hasAudioRecognitionConfigured(&mut self) -> Result<bool, AiServiceError> {
+        let capabilities = self.modelCapabilitiesForFunction(FunctionType::AUDIO_RECOGNITION).await?;
         Ok(capabilities.is_some_and(|value| value.directAudio))
     }
 
     /// Reports whether the video-recognition function binding supports video input.
-    pub fn hasVideoRecognitionConfigured(&mut self) -> Result<bool, AiServiceError> {
-        let capabilities = self.modelCapabilitiesForFunction(FunctionType::VIDEO_RECOGNITION)?;
+    pub async fn hasVideoRecognitionConfigured(&mut self) -> Result<bool, AiServiceError> {
+        let capabilities = self.modelCapabilitiesForFunction(FunctionType::VIDEO_RECOGNITION).await?;
         Ok(capabilities.is_some_and(|value| value.directVideo))
     }
 }

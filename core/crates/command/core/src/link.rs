@@ -83,7 +83,7 @@ async fn dispatch(
         }
         Some("space") => Box::pin(space::run(context, &args[1..], output)).await,
         Some("control") => Box::pin(control::run(&context.service, &args[1..], output)).await,
-        Some("doctor") => doctor::run(&context.service, &args[1..], output),
+        Some("doctor") => doctor::run(&context.service, &args[1..], output).await,
         Some("host") => listener::configure(context, &args[1..], output).await,
         Some("listen") => listener::start(context, &args[1..], output).await,
         Some("stop") if args.len() == 1 => listener::stop(context, output).await,

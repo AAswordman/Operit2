@@ -172,7 +172,7 @@ impl HostRuntimePeerService {
         let (id, secret) = match &offer {
             Some(offer) => (offer.id.clone(), None),
             None => {
-                let (id, secret) = self.pairingInvitation(space)?;
+                let (id, secret) = self.pairingInvitation(space).await?;
                 (id, Some(secret))
             }
         };
@@ -409,8 +409,8 @@ impl HostRuntimePeerService {
                 String::new(),
                 PeerTransport::Ice,
                 Some(invitation),
-            )?;
-            let pending = self.beginPairingConfirmation(&id, code)?;
+            ).await?;
+            let pending = self.beginPairingConfirmation(&id, code).await?;
             let secret = match self.confirmPairing(&raw, &id, code, &pending.root).await {
                 Ok(secret) => secret,
                 Err(failure) => {
@@ -418,7 +418,7 @@ impl HostRuntimePeerService {
                     return Err(failure);
                 }
             };
-            self.commitPairingConfirmation(&id, pending, secret)?
+            self.commitPairingConfirmation(&id, pending, secret).await?
         };
         let record = self.outbound(&node)?;
         let secret = BASE64

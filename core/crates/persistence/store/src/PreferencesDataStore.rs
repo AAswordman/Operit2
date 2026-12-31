@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Weak};
 
 use arc_swap::{ArcSwap, ArcSwapOption};
 use operit_host_api::AtomicCounter::AtomicU64;
@@ -12,9 +12,10 @@ use operit_util::RuntimeStorageLayout::RUNTIME_SYNC_DIR_PATH;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 use thiserror::Error;
+use tokio::sync::{Mutex, MutexGuard};
 
 use crate::PreferencesEncryption::PreferencesEncryption;
-use crate::RuntimeStorageHost::runtimeStoragePath;
+use crate::RuntimeStorageHost::{runtimeStoragePath, storageFuture, storageOperation};
 use crate::SyncOperationStore::{
     NewSyncOperation, SyncOperation, SyncOperationSemantics, SyncOperationStore,
     SyncOperationStoreError,
@@ -1792,22 +1793,50 @@ struct PreferencesDataStoreFlowSubscription {
     id: usize,
 }
 
+/// Retain the registered owner as long as an in-flight write holds its file reservation.
+pub(crate) struct FileOwner {
+    _guard: tokio::sync::OwnedMutexGuard<()>,
+    _state: Arc<PreferencesDataStoreSharedState>,
+    notices: crate::SyncOperationStore::CommitNotices,
+}
+
+tokio::task_local! {
+    static FILE_OWNER: Arc<FileOwner>;
+}
+
+/// Keep the current file reservation until its last submitted mutation has stopped.
+pub(crate) fn currentFileOwner() -> Option<Arc<FileOwner>> {
+    FILE_OWNER.try_with(Arc::clone).ok()
+}
+
+/// An interrupted publication may leave the on-disk intent ahead of the cached snapshot.
+struct FileTransaction {
+    invalidate: bool,
+    _guard: Arc<FileOwner>,
+}
+
+impl Drop for FileTransaction {
+    /// Invalidate before the next file owner can acquire the guard.
+    fn drop(&mut self) {
+        if self.invalidate { self._guard._state.preferences.store(None); }
+    }
+}
+
+impl FileTransaction {
+    /// Invalidates an interrupted transaction before relinquishing its file owner.
+    async fn run<T>(mut self, work: impl std::future::Future<Output = T>) -> T {
+        self.invalidate = true;
+        let output = self._guard.notices.scope(FILE_OWNER.scope(self._guard.clone(), work)).await;
+        self.invalidate = false;
+        output
+    }
+}
+
 #[derive(Default)]
 struct PreferencesDataStoreSharedState {
-    // TEMPORARY WASM EXCEPTION (build_platform_api_guard.rs, store_mutex_budget).
-    // The build warning remains intentional. Contention can still block execution.
-    // A file transaction owns schema migration, the private edit and the handoff
-    // from a durable file intent to the SQL outbox. An immutable cached value is
-    // safe for a reader, but does not serialize two read-modify-write operations.
-    // A competing writer or a callback that reenters this file can stall a worker.
-    //
-    // Migration: acquire an asynchronous permit per host and path before loading
-    // mutable state. Pass ownership through migration, replay and recovery. Keep
-    // range reads on one stable version and notify observers only after release.
-    // Remove this exception once concurrent edits, failed migrations, restart with
-    // a pending intent and observer reentry preserve the same committed snapshot.
-    transaction: Mutex<()>,
-    preferences: arc_swap::ArcSwapOption<Preferences>,
+    // One owner serializes migration, edits and the durable file-to-journal handoff.
+    transaction: Arc<Mutex<()>>,
+    preferences: ArcSwapOption<Preferences>,
 }
 
 #[derive(Clone)]
@@ -1976,15 +2005,15 @@ impl PreferencesDataStore {
 
     #[allow(non_snake_case)]
     /// Returns the schema version after applying this store's declared migrations.
-    pub fn schemaVersion(&self) -> Result<u32, PreferencesDataStoreError> {
-        Self::readSchemaVersion(&self.data()?)
+    pub async fn schemaVersion(&self) -> Result<u32, PreferencesDataStoreError> {
+        Self::readSchemaVersion(&self.data().await?)
     }
 
     /// Resolves the owner's replay version without publishing a migrated or absent snapshot.
-    pub(crate) fn syncSchemaVersion(&self) -> Result<u32, PreferencesDataStoreError> {
+    pub(crate) async fn syncSchemaVersion(&self) -> Result<u32, PreferencesDataStoreError> {
         let preferences = match self.loadedPreferences() {
             Some(current) => current,
-            None => self.readFromStorage()?,
+            None => self.readSnapshot().await?,
         };
         let storedVersion = Self::readSchemaVersion(&preferences)?;
         let Some(schema) = &self.schema else {
@@ -2009,45 +2038,73 @@ impl PreferencesDataStore {
         })));
     }
 
-    /// Reads the current preferences snapshot.
-    pub fn data(&self) -> Result<Preferences, PreferencesDataStoreError> {
-        self.dataWithScope::<false>()
+    /// Reads the persisted snapshot, completing any required schema migration on disk.
+    pub async fn data(&self) -> Result<Preferences, PreferencesDataStoreError> {
+        self.dataWithScope::<false>().await
     }
 
-    // Node-local owners cannot carry a preference journal. Specialize at the
-    // owner boundary so constrained builds can discard unreachable replication.
-    fn dataWithScope<const NODE_LOCAL: bool>(&self) -> Result<Preferences, PreferencesDataStoreError> {
-        let retain = self.syncDescriptor.is_some() || self.storageHost.retainPreferencesCache();
-        if retain {
-            if let Some(preferences) = self.loadedPreferences() {
-                if self.schemaIsCurrent(&preferences)? { return Ok(preferences); }
-            }
+    /// Reads the atomically persisted file snapshot with any schema migration applied in memory.
+    /// This can read an existing decryption key. Recovery and durable migration belong to `data`.
+    pub fn committedData(&self) -> Result<Preferences, PreferencesDataStoreError> {
+        let mut preferences = match self.retainedSnapshot() {
+            Some(preferences) => preferences,
+            None => self.readFromStorage()?,
+        };
+        if self.migratePreferencesToCurrentSchema(&mut preferences)? {
+            preferences.pendingMutations.clear();
         }
-        // A current, committed snapshot can be published without joining the writer queue.
-        // Pending intents and legacy replay still require recovery inside the transaction.
-        if !self.sharedState.transaction.is_poisoned() {
-            let snapshot = self.readFromStorage()?;
-            if self.schemaIsCurrent(&snapshot)? && (NODE_LOCAL || self.syncDescriptor.is_none()
-                || (snapshot.commit.is_none() && snapshot.legacy.is_none()
-                    && !crate::Transaction::preference::hasLegacyOwner(self)?)) {
-                if !retain { return Ok(snapshot); }
-                let previous = self.sharedState.preferences.compare_and_swap(
-                    &None::<Arc<Preferences>>, Some(Arc::new(snapshot.clone())),
-                );
-                if let Some(current) = previous.as_deref() {
-                    if self.schemaIsCurrent(current)? { return Ok(current.clone()); }
-                } else { return Ok(snapshot); }
-            }
-        }
-        let _transaction = self.lockTransaction();
-        self.loadUnlocked()?;
-        let migrated = self.migrateSchemaUnlocked::<NODE_LOCAL>()?;
-        let preferences = self.loadedPreferences()
-            .expect("PreferencesDataStore must be loaded after a successful load");
-        self.releaseNodeLocalCacheUnlocked();
-        drop(_transaction);
-        if migrated { self.notifyChanged(); }
         Ok(preferences)
+    }
+
+    /// Inspects a committed snapshot while holding the same transaction lock as writers.
+    /// The callback must not acquire another transaction for this storage host and path.
+    pub async fn inspectCommitted<T>(
+        &self,
+        inspect: impl AsyncFnOnce(&Preferences) -> Result<T, PreferencesDataStoreError>,
+    ) -> Result<T, PreferencesDataStoreError> {
+        let _transaction = self.lockSnapshot().await;
+        let mut preferences = match self.retainedSnapshot() {
+            Some(preferences) => preferences,
+            None => self.readSnapshot().await?,
+        };
+        if self.migratePreferencesToCurrentSchema(&mut preferences)? {
+            preferences.pendingMutations.clear();
+        }
+        inspect(&preferences).await
+    }
+
+    // Node-local owners have no preference journal. Specialize at the owner
+    // boundary so constrained builds can discard unreachable replication.
+    async fn dataWithScope<const NODE_LOCAL: bool>(&self) -> Result<Preferences, PreferencesDataStoreError> {
+        if let Some(preferences) = self.retainedSnapshot() {
+            if preferences.commit.is_none() && self.schemaIsCurrent(&preferences)? {
+                return Ok(preferences);
+            }
+        }
+        let store = self.clone();
+        self.runTransaction("preferences.data", async move {
+            let mut preferences = match store.loadedPreferences() {
+                Some(preferences) => preferences,
+                None => store.readSnapshot().await?,
+            };
+            let migrated = store.migrateSchemaUnlocked::<NODE_LOCAL>(&mut preferences).await?;
+            preferences.pendingMutations.clear();
+            preferences.view = None;
+            if store.syncDescriptor.is_some() || store.storageHost.retainPreferencesCache() {
+                store.publishCommitted(&preferences);
+            }
+            store.releaseNodeLocalCacheUnlocked();
+            if migrated { store.queueChanged(); }
+            Ok(preferences)
+        }).await
+    }
+
+    /// Reads the cached snapshot for owners that retain decoded values between operations.
+    fn retainedSnapshot(&self) -> Option<Preferences> {
+        if self.syncDescriptor.is_some() || self.storageHost.retainPreferencesCache() {
+            return self.loadedPreferences();
+        }
+        None
     }
 
     /// Called under the transaction lock, after reading or an unchanged edit.
@@ -2058,32 +2115,60 @@ impl PreferencesDataStore {
         }
     }
 
-    /// Mutation callbacks work on private snapshots. After an unwind, reload the durable commit
-    /// instead of retaining a possibly stale cache or poisoning all future use of this file.
-    pub(crate) fn lockTransaction(&self) -> std::sync::MutexGuard<'_, ()> {
-        match self.sharedState.transaction.lock() {
-            Ok(transaction) => transaction,
-            Err(poisoned) => {
-                let transaction = poisoned.into_inner();
-                self.sharedState.preferences.store(None);
-                self.sharedState.transaction.clear_poison();
-                transaction
-            }
+    /// Serializes a read-only inspection without changing the published cache.
+    pub(crate) async fn lockSnapshot(&self) -> MutexGuard<'_, ()> {
+        self.sharedState.transaction.lock().await
+    }
+
+    /// A returned error may follow a durable file intent. Only interrupted work loses its cache.
+    pub(crate) async fn withTransaction<T>(&self, work: impl std::future::Future<Output = T>) -> T {
+        self.beginTransaction().await.run(work).await
+    }
+
+    /// Reserves the next file turn before handing owned work to the Host.
+    async fn beginTransaction(&self) -> FileTransaction {
+        FileTransaction {
+            _guard: Arc::new(FileOwner {
+                _guard: self.sharedState.transaction.clone().lock_owned().await,
+                _state: self.sharedState.clone(),
+                notices: crate::SyncOperationStore::CommitNotices::new(),
+            }),
+            invalidate: false,
         }
+    }
+
+    /// Runs an owned transaction and its commit notices on the Host.
+    pub(crate) async fn runTransaction<T: Send + 'static>(
+        &self,
+        name: &'static str,
+        work: impl std::future::Future<Output = Result<T, PreferencesDataStoreError>> + Send + 'static,
+    ) -> Result<T, PreferencesDataStoreError> {
+        let transaction = self.beginTransaction().await;
+        storageFuture(self.storageHost.as_ref(), name, transaction.run(work)).await?
+    }
+
+    /// Finishes an owned write phase while retaining the borrowing edit's file owner.
+    async fn finishOwned<T: Send + 'static>(
+        &self,
+        work: impl std::future::Future<Output = Result<T, PreferencesDataStoreError>> + Send + 'static,
+    ) -> Result<T, PreferencesDataStoreError> {
+        let owner = FILE_OWNER.with(Arc::clone);
+        storageFuture(self.storageHost.as_ref(), "preferences.finish", async move {
+            FILE_OWNER.scope(owner, work).await
+        }).await?
     }
 
     /// Returns the current cached snapshot when this store has already loaded it.
     pub(crate) fn loadedPreferences(&self) -> Option<Preferences> {
-        if self.sharedState.transaction.is_poisoned() { return None; }
         self.sharedState.preferences.load().as_deref().cloned()
     }
 
     /// Loads the storage snapshot while the caller owns the shared transaction lock.
-    pub(crate) fn loadUnlocked(&self) -> Result<(), PreferencesDataStoreError> {
+    pub(crate) async fn loadUnlocked(&self) -> Result<(), PreferencesDataStoreError> {
         if self.sharedState.preferences.load().is_some() {
             return Ok(());
         }
-        let preferences = self.readFromStorage()?;
+        let preferences = self.readSnapshot().await?;
         self.sharedState.preferences.store(Some(Arc::new(preferences)));
         Ok(())
     }
@@ -2108,19 +2193,18 @@ impl PreferencesDataStore {
     }
 
     #[allow(non_snake_case)]
-    /// Migrates the loaded snapshot to the declared schema while the transaction lock is held.
-    fn migrateSchemaUnlocked<const NODE_LOCAL: bool>(&self) -> Result<bool, PreferencesDataStoreError> {
-        let currentPreferences = self
-            .loadedPreferences()
-            .expect("PreferencesDataStore must be loaded before schema migration");
-        let mut preferences = currentPreferences.clone();
-        if !NODE_LOCAL && self.syncDescriptor.is_some() { crate::Transaction::preference::recover(self, &mut preferences)?; }
-
-        if !self.migratePreferencesToCurrentSchema(&mut preferences)? {
+    /// Recovers and migrates a private snapshot while the caller owns the file transaction.
+    async fn migrateSchemaUnlocked<const NODE_LOCAL: bool>(
+        &self,
+        preferences: &mut Preferences,
+    ) -> Result<bool, PreferencesDataStoreError> {
+        if !NODE_LOCAL && self.syncDescriptor.is_some() {
+            Box::pin(crate::Transaction::preference::recover(self, preferences)).await?;
+        }
+        if !self.migratePreferencesToCurrentSchema(preferences)? {
             return Ok(false);
         }
-        self.writeStoredPreferencesUnlocked(&preferences)?;
-        self.publishCommitted(&preferences);
+        self.writeStoredPreferencesUnlocked(preferences).await?;
         Ok(true)
     }
 
@@ -2192,12 +2276,12 @@ impl PreferencesDataStore {
     }
 
     /// Resolves encryption only for an explicitly encrypted write.
-    fn encryptionForWrite(&self) -> Result<Option<PreferencesEncryption>, PreferencesDataStoreError> {
+    async fn encryptionForWrite(&self) -> Result<Option<PreferencesEncryption>, PreferencesDataStoreError> {
         let Some(slot) = &self.encryption else { return Ok(None); };
         if let Some(encryption) = slot.load().as_deref() {
             return Ok(Some(encryption.clone()));
         }
-        let encryption = Arc::new(PreferencesEncryption::load_or_create()?);
+        let encryption = Arc::new(PreferencesEncryption::load_or_create(self.storageHost.as_ref()).await?);
         let previous = slot.compare_and_swap(&None::<Arc<PreferencesEncryption>>, Some(encryption.clone()));
         let selected = match previous.as_deref() {
             Some(existing) => existing,
@@ -2207,7 +2291,15 @@ impl PreferencesDataStore {
     }
 
     /// Allows a no-op edit to finish a pending format conversion on its next write.
-    fn storedFormatMatchesWritePolicy(&self) -> Result<bool, PreferencesDataStoreError> {
+    async fn storedFormatMatchesWritePolicy(&self) -> Result<bool, PreferencesDataStoreError> {
+        let store = self.clone();
+        storageOperation(self.storageHost.as_ref(), "preferences.inspectFormat", move || {
+            store.inspectStoredFormat()
+        }).await?
+    }
+
+    /// Inspects the persisted envelope on the storage Host.
+    fn inspectStoredFormat(&self) -> Result<bool, PreferencesDataStoreError> {
         if !self.storageHost.exists(&self.storagePath)? { return Ok(true); }
         let stored = self.storageHost.readBytes(&self.storagePath)?;
         if stored.iter().all(u8::is_ascii_whitespace) { return Ok(self.encryption.is_none()); }
@@ -2215,79 +2307,115 @@ impl PreferencesDataStore {
         Ok(encrypted == self.encryption.is_some())
     }
 
-    pub(crate) fn readFromStorage(&self) -> Result<Preferences, PreferencesDataStoreError> {
+    /// Reads one atomic file snapshot, including absence after a concurrent deletion.
+    fn readStoredSnapshot(&self) -> Result<Option<Vec<u8>>, PreferencesDataStoreError> {
         if !self.storageHost.exists(&self.storagePath)? {
-            return Ok(emptyPreferences());
+            return Ok(None);
         }
-        let stored = self.storageHost.readBytes(&self.storagePath)?;
+        match self.storageHost.readBytes(&self.storagePath) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(_) if !self.storageHost.exists(&self.storagePath)? => Ok(None),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    /// Decode the exact durable version on the storage Host, publishing only in the caller.
+    pub(crate) async fn readSnapshot(&self) -> Result<Preferences, PreferencesDataStoreError> {
+        let store = self.clone();
+        crate::RuntimeStorageHost::storageOperation(self.storageHost.as_ref(), "preferences.read", move || {
+            store.readFromStorage()
+        }).await?
+    }
+
+    /// Keep the file owner through the atomic replace, including a cancelled caller's last write.
+    pub(crate) async fn publishBytes(&self, bytes: Vec<u8>) -> Result<(), PreferencesDataStoreError> {
+        let lease = FILE_OWNER.with(Arc::clone);
+        let path = self.storagePath.clone();
+        let host = self.storageHost.clone();
+        crate::RuntimeStorageHost::storageOperation(self.storageHost.as_ref(), "preferences.write", move || {
+            let _lease = lease;
+            host.writeBytesAtomically(&path, &bytes)
+        }).await??;
+        Ok(())
+    }
+
+    /// Loads a durable preferences snapshot without migrating it.
+    pub(crate) fn readFromStorage(&self) -> Result<Preferences, PreferencesDataStoreError> {
+        let Some(stored) = self.readStoredSnapshot()? else { return Ok(emptyPreferences()); };
         let bytes = self.decodeStoredContent(&stored)?;
         if bytes.iter().all(u8::is_ascii_whitespace) { return Ok(emptyPreferences()); }
         Ok(serde_json::from_slice(&bytes)?)
     }
 
+    /// Reads and decrypts stored text without initializing a key.
     pub(crate) fn readPlaintextFile(&self) -> Result<String, PreferencesDataStoreError> {
         let stored = self.storageHost.readBytes(&self.storagePath)?;
         let bytes = self.decodeStoredContent(&stored)?.into_owned();
         String::from_utf8(bytes).map_err(|e| PreferencesDataStoreError::Message(e.to_string()))
     }
 
-    pub(crate) fn writePlaintextFile(&self, content: &str) -> Result<(), PreferencesDataStoreError> {
-        let bytes = match self.encryptionForWrite()? {
-            Some(encryption) => encryption.encrypt(&self.storagePath, content.as_bytes())?,
-            None => content.as_bytes().to_vec(),
-        };
-        self.storageHost.writeBytesAtomically(&self.storagePath, &bytes)?;
-        Ok(())
+    /// Writes text atomically using this owner's encryption policy.
+    pub(crate) async fn writePlaintextFile(&self, content: &str) -> Result<(), PreferencesDataStoreError> {
+        let encryption = self.encryptionForWrite().await?;
+        let path = self.storagePath.clone();
+        let content = content.to_owned();
+        let bytes = storageOperation(self.storageHost.as_ref(), "preferences.encodeText", move || {
+            match encryption {
+                Some(encryption) => encryption.encrypt(&path, content.as_bytes()),
+                None => Ok(content.into_bytes()),
+            }
+        }).await??;
+        self.publishBytes(bytes).await
     }
 
     /// Returns an observed flow of preference snapshots.
     pub fn dataFlow(&self) -> Flow<Preferences> {
         let store = self.clone();
         Flow::newObservedWithObservation(
-            move || store.data(),
+            move || store.committedData(),
             preferencesDataStoreFlowObservation(Arc::clone(&self.changeSignal)),
         )
     }
 
     /// Edits preferences in memory and persists the updated snapshot.
-    pub fn edit<F>(&self, transform: F) -> Result<(), PreferencesDataStoreError>
+    pub async fn edit<F>(&self, transform: F) -> Result<(), PreferencesDataStoreError>
     where
         F: FnOnce(&mut Preferences),
     {
         self.try_edit_result(|preferences| {
             transform(preferences);
             Ok(())
-        })
+        }).await
     }
 
     /// Edits preferences and returns a value produced by the edit closure.
-    pub fn edit_result<F, T>(&self, transform: F) -> Result<T, PreferencesDataStoreError>
+    pub async fn edit_result<F, T>(&self, transform: F) -> Result<T, PreferencesDataStoreError>
     where
         F: FnOnce(&mut Preferences) -> T,
     {
-        self.try_edit_result(|preferences| Ok(transform(preferences)))
+        self.try_edit_result(|preferences| Ok(transform(preferences))).await
     }
 
     /// Edits preferences with a caller-defined error type.
-    pub fn try_edit_result<F, T, E>(&self, transform: F) -> Result<T, E>
+    pub async fn try_edit_result<F, T, E>(&self, transform: F) -> Result<T, E>
     where
         F: FnOnce(&mut Preferences) -> Result<T, E>,
         E: From<PreferencesDataStoreError>,
     {
-        self.try_edit_result_internal::<false, _, _, _>(transform, true)
+        self.try_edit_result_internal::<false, _, _, _>(transform, true).await
     }
 
     /// Applies a local migration or repair without emitting synchronization operations.
-    pub fn migrate<F, T, E>(&self, transform: F) -> Result<T, E>
+    pub async fn migrate<F, T, E>(&self, transform: F) -> Result<T, E>
     where
         F: FnOnce(&mut Preferences) -> Result<T, E>,
         E: From<PreferencesDataStoreError>,
     {
-        self.try_edit_result_internal::<false, _, _, _>(transform, false)
+        self.try_edit_result_internal::<false, _, _, _>(transform, false).await
     }
 
     /// Applies one preference mutation with explicit synchronization behavior.
-    pub(crate) fn try_edit_result_internal<const NODE_LOCAL: bool, F, T, E>(
+    pub(crate) async fn try_edit_result_internal<const NODE_LOCAL: bool, F, T, E>(
         &self,
         transform: F,
         recordSyncOperations: bool,
@@ -2296,8 +2424,33 @@ impl PreferencesDataStore {
         F: FnOnce(&mut Preferences) -> Result<T, E>,
         E: From<PreferencesDataStoreError>,
     {
-        let _transaction = self.lockTransaction();
-        self.loadUnlocked().map_err(E::from)?;
+        crate::SyncOperationStore::CommitNotices::new().scope(async {
+            let (result, _) = self.withTransaction(
+                self.editWithNotice::<NODE_LOCAL, _, _, _>(transform, recordSyncOperations, true),
+            ).await?;
+            Ok(result)
+        }).await
+    }
+
+    /// Runs the callback once while the caller owns the current file version.
+    async fn editOwned<const NODE_LOCAL: bool, F, T, E>(&self,
+        transform: F, recordSyncOperations: bool) -> Result<(T, bool), E>
+    where
+        F: FnOnce(&mut Preferences) -> Result<T, E>,
+        E: From<PreferencesDataStoreError>,
+    {
+        self.editWithNotice::<NODE_LOCAL, _, _, _>(transform, recordSyncOperations, false).await
+    }
+
+    /// Keeps the borrowing callback local and transfers the prepared edit to the Host.
+    async fn editWithNotice<const NODE_LOCAL: bool, F, T, E>(
+        &self, transform: F, recordSyncOperations: bool, notify: bool,
+    ) -> Result<(T, bool), E>
+    where
+        F: FnOnce(&mut Preferences) -> Result<T, E>,
+        E: From<PreferencesDataStoreError>,
+    {
+        self.loadUnlocked().await.map_err(E::from)?;
         if self.syncDescriptor.is_none() && !self.storageHost.retainPreferencesCache() {
             // The durable snapshot supplies rollback. Move the parsed state out
             // before editing so a new record does not copy every retained tree.
@@ -2309,17 +2462,24 @@ impl PreferencesDataStore {
             let migrated = self.migratePreferencesToCurrentSchema(&mut preferences).map_err(E::from)?;
             let result = transform(&mut preferences)?;
             let unchanged = before.upgrade().is_some_and(|old| Arc::ptr_eq(&old, &preferences.values));
-            if !migrated && unchanged { return Ok(result); }
-            self.writeStoredPreferencesUnlocked(&preferences).map_err(E::from)?;
-            drop(_transaction);
-            self.notifyChanged();
-            return Ok(result);
+            if !migrated && unchanged { return Ok((result, false)); }
+            let store = self.clone();
+            self.finishOwned(async move {
+                store.writeStoredPreferencesUnlocked(&preferences).await?;
+                if notify { store.queueChanged(); }
+                Ok(())
+            }).await.map_err(E::from)?;
+            return Ok((result, true));
         }
         let mut currentPreferences = self
             .loadedPreferences()
             .expect("PreferencesDataStore must be loaded before editing");
         if !NODE_LOCAL && self.syncDescriptor.is_some() {
-            crate::Transaction::preference::recover(self, &mut currentPreferences).map_err(E::from)?;
+            let store = self.clone();
+            currentPreferences = self.finishOwned(async move {
+                Box::pin(crate::Transaction::preference::recover(&store, &mut currentPreferences)).await?;
+                Ok(currentPreferences)
+            }).await.map_err(E::from)?;
         }
         // Stage schema changes with the edit. A failed first write must not
         // leave a schema-only file where readers expect a complete record.
@@ -2328,103 +2488,124 @@ impl PreferencesDataStore {
         preferences.pendingMutations.clear();
         let result = transform(&mut preferences)?;
         if !migrated && (Arc::ptr_eq(&preferences.values, &currentPreferences.values)
-            || preferences == currentPreferences) && self.storedFormatMatchesWritePolicy().map_err(E::from)? {
+            || preferences == currentPreferences) && self.storedFormatMatchesWritePolicy().await.map_err(E::from)? {
             self.releaseNodeLocalCacheUnlocked();
-            return Ok(result);
+            return Ok((result, false));
         }
-        if !NODE_LOCAL && recordSyncOperations {
-            self.persistEditUnlocked(currentPreferences, &mut preferences)
-                .map_err(E::from)?;
-        } else {
-            self.writeStoredPreferencesUnlocked(&preferences)
-                .map_err(E::from)?;
-        }
-        self.publishCommitted(&preferences);
-        self.releaseNodeLocalCacheUnlocked();
-        drop(_transaction);
-        self.notifyChanged();
-        Ok(result)
+        let store = self.clone();
+        self.finishOwned(async move {
+            if !NODE_LOCAL && recordSyncOperations {
+                store.persistEditUnlocked(currentPreferences, &mut preferences).await?;
+            } else {
+                store.writeStoredPreferencesUnlocked(&preferences).await?;
+            }
+            store.publishCommitted(&preferences);
+            store.releaseNodeLocalCacheUnlocked();
+            if notify { store.queueChanged(); }
+            Ok(())
+        }).await.map_err(E::from)?;
+        Ok((result, true))
     }
 
     /// Replaces the full preferences snapshot and notifies observers.
-    pub fn replace(&self, preferences: Preferences) -> Result<(), PreferencesDataStoreError> {
-        self.replaceWithScope::<false>(preferences)
+    pub async fn replace(&self, preferences: Preferences) -> Result<(), PreferencesDataStoreError> {
+        self.replaceWithScope::<false>(preferences).await
     }
 
-    pub(crate) fn replaceWithScope<const NODE_LOCAL: bool>(&self, mut preferences: Preferences) -> Result<(), PreferencesDataStoreError> {
-        let _transaction = self.lockTransaction();
-        if self.syncDescriptor.is_none() && self.encryption.is_none() && !self.storageHost.retainPreferencesCache() {
-            self.releaseNodeLocalCacheUnlocked();
-            let bytes = if self.storageHost.exists(&self.storagePath)? {
-                self.storageHost.readBytes(&self.storagePath)?
-            } else { Vec::new() };
-            let plaintext = self.decodeStoredContent(&bytes)?;
-            let entries: BTreeMap<String, &serde_json::value::RawValue> = if plaintext.iter().all(u8::is_ascii_whitespace) {
-                BTreeMap::new()
-            } else { serde_json::from_slice(&plaintext)? };
-            let mut probe = emptyPreferences();
-            if let Some(version) = entries.get(PREFERENCES_SCHEMA_VERSION_KEY_NAME) {
-                probe.set(&Self::schemaVersionKey(), serde_json::from_str::<Value>(version.get())?);
-            }
-            if self.schemaIsCurrent(&probe)? {
-                if let Some(schema) = &self.schema {
-                    preferences.set(&Self::schemaVersionKey(), schema.currentVersion);
+    /// Replaces a snapshot using the transaction policy for its owner.
+    pub(crate) async fn replaceWithScope<const NODE_LOCAL: bool>(&self, mut preferences: Preferences) -> Result<(), PreferencesDataStoreError> {
+        let store = self.clone();
+        self.runTransaction("preferences.replace", async move {
+            if store.syncDescriptor.is_none() && store.encryption.is_none() && !store.storageHost.retainPreferencesCache() {
+                store.releaseNodeLocalCacheUnlocked();
+                let bytes = if store.storageHost.exists(&store.storagePath)? {
+                    store.storageHost.readBytes(&store.storagePath)?
+                } else { Vec::new() };
+                let plaintext = store.decodeStoredContent(&bytes)?;
+                let entries: BTreeMap<String, &serde_json::value::RawValue> = if plaintext.iter().all(u8::is_ascii_whitespace) {
+                    BTreeMap::new()
+                } else { serde_json::from_slice(&plaintext)? };
+                let mut probe = emptyPreferences();
+                if let Some(version) = entries.get(PREFERENCES_SCHEMA_VERSION_KEY_NAME) {
+                    probe.set(&Self::schemaVersionKey(), serde_json::from_str::<Value>(version.get())?);
                 }
+                if store.schemaIsCurrent(&probe)? {
+                    if let Some(schema) = &store.schema {
+                        preferences.set(&Self::schemaVersionKey(), schema.currentVersion);
+                    }
 
-                drop(entries);
-                drop(plaintext);
-                let content = self.encodeStoredPreferences(&preferences)?;
-                if content == bytes { return Ok(()); }
-                drop(bytes);
-                self.storageHost.writeBytesAtomically(&self.storagePath, &content)?;
-                drop(_transaction);
-                self.notifyChanged();
+                    drop(entries);
+                    drop(plaintext);
+                    let content = store.encodePlaintextPreferences(&preferences)?;
+                    if content == bytes { return Ok(()); }
+                    drop(bytes);
+                    store.publishBytes(content).await?;
+                    store.queueChanged();
+                    return Ok(());
+                }
+            }
+            store.loadUnlocked().await?;
+            let mut currentPreferences = store
+                .loadedPreferences()
+                .expect("PreferencesDataStore must be loaded before replacement");
+            if !NODE_LOCAL && store.syncDescriptor.is_some() {
+                Box::pin(crate::Transaction::preference::recover(&store, &mut currentPreferences)).await?;
+            }
+            let migrated = store.migratePreferencesToCurrentSchema(&mut currentPreferences)?;
+            if let Some(schema) = &store.schema {
+                preferences.set(&Self::schemaVersionKey(), schema.currentVersion);
+            }
+            if !migrated && currentPreferences == preferences && store.storedFormatMatchesWritePolicy().await? {
+                store.releaseNodeLocalCacheUnlocked();
                 return Ok(());
             }
-        }
-        self.loadUnlocked()?;
-        let mut currentPreferences = self
-            .loadedPreferences()
-            .expect("PreferencesDataStore must be loaded before replacement");
-        if !NODE_LOCAL && self.syncDescriptor.is_some() {
-            crate::Transaction::preference::recover(self, &mut currentPreferences)?;
-        }
-        let migrated = self.migratePreferencesToCurrentSchema(&mut currentPreferences)?;
-        if let Some(schema) = &self.schema {
-            preferences.set(&Self::schemaVersionKey(), schema.currentVersion);
-        }
-        if !migrated && currentPreferences == preferences && self.storedFormatMatchesWritePolicy()? {
-            self.releaseNodeLocalCacheUnlocked();
-            return Ok(());
-        }
-        self.persistEditWithScope::<NODE_LOCAL>(currentPreferences, &mut preferences)?;
-        self.publishCommitted(&preferences);
-        self.releaseNodeLocalCacheUnlocked();
-        drop(_transaction);
-        self.notifyChanged();
-        Ok(())
+            store.persistEditWithScope::<NODE_LOCAL>(currentPreferences, &mut preferences).await?;
+            store.publishCommitted(&preferences);
+            store.releaseNodeLocalCacheUnlocked();
+            store.queueChanged();
+            Ok(())
+        }).await
     }
 
     /// Replaces a complete record through the same atomic state-and-outbox commit as ordinary edits.
     #[allow(non_snake_case)]
-    pub fn replaceRecoverably(
+    pub async fn replaceRecoverably(
         &self,
         preferences: Preferences,
     ) -> Result<(), PreferencesDataStoreError> {
-        self.replace(preferences)
+        self.replace(preferences).await
     }
 
     /// Writes one preferences snapshot while the caller owns the shared transaction lock.
-    pub(crate) fn writeStoredPreferencesUnlocked(
+    pub(crate) async fn writeStoredPreferencesUnlocked(
         &self,
         preferences: &Preferences,
     ) -> Result<(), PreferencesDataStoreError> {
-        let content = self.encodeStoredPreferences(preferences)?;
-        self.storageHost.writeBytesAtomically(&self.storagePath, &content)?;
+        let content = self.encodeStoredPreferences(preferences).await?;
+        self.publishBytes(content).await?;
         Ok(())
     }
 
-    fn encodeStoredPreferences(&self, preferences: &Preferences) -> Result<Vec<u8>, PreferencesDataStoreError> {
+    /// Encodes a private intent using this owner's encryption policy before publishing it.
+    pub(crate) async fn encodeStoredPreferences(&self, preferences: &Preferences) -> Result<Vec<u8>, PreferencesDataStoreError> {
+        let store = self.clone();
+        let snapshot = Preferences {
+            values: preferences.values.clone(),
+            commit: preferences.commit.clone(),
+            ..emptyPreferences()
+        };
+        let content = crate::RuntimeStorageHost::storageOperation(self.storageHost.as_ref(), "preferences.encode", move || {
+            store.encodePlaintextPreferences(&snapshot)
+        }).await??;
+        let Some(encryption) = self.encryptionForWrite().await? else { return Ok(content); };
+        let path = self.storagePath.clone();
+        crate::RuntimeStorageHost::storageOperation(self.storageHost.as_ref(), "preferences.encrypt", move || {
+            encryption.encrypt(&path, &content)
+        }).await?
+    }
+
+    /// Serializes the snapshot without initializing encryption or publishing to storage.
+    fn encodePlaintextPreferences(&self, preferences: &Preferences) -> Result<Vec<u8>, PreferencesDataStoreError> {
         if preferences.values.contains_key(PREFERENCES_REPLICATION_KEY) {
             return Err(PreferencesDataStoreError::Message(
                 "Replication metadata is reserved for the dataset commit protocol".into(),
@@ -2457,48 +2638,52 @@ impl PreferencesDataStore {
             content.countOnly = false;
         }
         encode(&mut content)?;
-        let storedContent = match self.encryptionForWrite()? {
-            Some(encryption) => encryption.encrypt(&self.storagePath, &content.bytes)?,
-            None => content.bytes,
-        };
-        Ok(storedContent)
+        Ok(content.bytes)
     }
 
     /// Node-local edits on constrained Hosts may discard the old parsed cache
     /// while the transaction lock protects publication. Durable rollback bytes
     /// remain authoritative; after failure all handles reload them on demand.
-    fn persistEditUnlocked(
+    async fn persistEditUnlocked(
         &self,
         previous: Preferences,
         preferences: &mut Preferences,
     ) -> Result<(), PreferencesDataStoreError> {
-        self.persistEditWithScope::<false>(previous, preferences)
+        self.persistEditWithScope::<false>(previous, preferences).await
     }
 
-    fn persistEditWithScope<const NODE_LOCAL: bool>(
+    /// Persists an edit using the transaction policy for its owner.
+    async fn persistEditWithScope<const NODE_LOCAL: bool>(
         &self, previous: Preferences, preferences: &mut Preferences,
     ) -> Result<(), PreferencesDataStoreError> {
         if self.syncDescriptor.is_none() && !self.storageHost.retainPreferencesCache() {
             preferences.commit = previous.commit.clone();
             self.sharedState.preferences.store(None);
             drop(previous);
-            self.writeStoredPreferencesUnlocked(preferences)
+            self.writeStoredPreferencesUnlocked(preferences).await
         } else if NODE_LOCAL {
-            self.writeStoredPreferencesUnlocked(preferences)
+            self.writeStoredPreferencesUnlocked(preferences).await
         } else {
-            self.persistUnlocked(&previous, preferences)
+            self.persistUnlocked(&previous, preferences).await
         }
     }
 
     /// Persists imported initial values and the new business edit at one publication point.
-    fn persistUnlocked(&self, previous: &Preferences, preferences: &mut Preferences) -> Result<(), PreferencesDataStoreError> {
+    async fn persistUnlocked(&self, previous: &Preferences, preferences: &mut Preferences) -> Result<(), PreferencesDataStoreError> {
         if self.syncDescriptor.is_some() {
-            crate::Transaction::preference::commit_local(self, previous, preferences)
+            Box::pin(crate::Transaction::preference::commit_local(self, previous, preferences)).await
         } else {
-            self.writeStoredPreferencesUnlocked(preferences)
+            self.writeStoredPreferencesUnlocked(preferences).await
         }
     }
 
+    /// Queues delivery after the file owner releases its guard.
+    pub(crate) fn queueChanged(&self) {
+        let store = self.clone();
+        crate::SyncOperationStore::afterCommit(move || store.notifyChanged());
+    }
+
+    /// Notifies preference and sync observers of a committed change.
     #[allow(non_snake_case)]
     pub(crate) fn notifyChanged(&self) {
         self.changeSignal.version.fetch_add(1, Ordering::AcqRel);
@@ -2819,10 +3004,14 @@ mod preference_codec;
 pub(crate) use preference_codec::local_mutation;
 
 impl PreferencesDataStore {
-    pub fn prepareSync(&self) -> Result<(), PreferencesDataStoreError> { crate::Transaction::preference::prepare(self) }
-    pub fn isSyncPrepared(&self) -> Result<bool, PreferencesDataStoreError> { crate::Transaction::preference::is_prepared(self) }
-    pub fn syncSnapshot(&self) -> Result<crate::Transaction::Snapshot, PreferencesDataStoreError> { crate::Transaction::preference::snapshot(self) }
-    pub fn repairSyncedSnapshot(&self, expected: &str, source: &crate::Transaction::Snapshot) -> Result<bool, PreferencesDataStoreError> { crate::Transaction::preference::repair(self, expected, source) }
+    /// Prepares this preference owner for synchronization.
+    pub async fn prepareSync(&self) -> Result<(), PreferencesDataStoreError> { Box::pin(crate::Transaction::preference::prepare(self)).await }
+    /// Reports whether this preference owner has completed sync preparation.
+    pub async fn isSyncPrepared(&self) -> Result<bool, PreferencesDataStoreError> { crate::Transaction::preference::is_prepared(self).await }
+    /// Reads the snapshot and durable replay coverage for this owner.
+    pub async fn syncSnapshot(&self) -> Result<crate::Transaction::Snapshot, PreferencesDataStoreError> { Box::pin(crate::Transaction::preference::snapshot(self)).await }
+    /// Repairs this owner from a matching synchronization snapshot.
+    pub async fn repairSyncedSnapshot(&self, expected: &str, source: &crate::Transaction::Snapshot) -> Result<bool, PreferencesDataStoreError> { Box::pin(crate::Transaction::preference::repair(self, expected, source)).await }
 }
 
 impl Preferences {
@@ -2855,7 +3044,8 @@ impl PreferencesSyncedEntry {
         Ok(Self { storagePath: owner.path, encrypted, schemaVersion: Some(owner.format), mutation: PreferencesSyncedMutation::Transaction(mutations), id: transaction.id, revision: transaction.revision })
     }
 
-    pub(crate) fn replay(entries: &[Self], preferences: &mut Preferences, compact: bool,
+    /// Replays validated entries against an owner materialization snapshot.
+    pub(crate) async fn replay(entries: &[Self], preferences: &mut Preferences, compact: bool,
         store: &PreferencesDataStore, replaced: Option<&mut BTreeSet<String>>) -> Result<BTreeSet<String>, PreferencesDataStoreError> {
         let transactions = entries.iter().map(Self::transaction).collect::<Result<Vec<_>, _>>()?;
         // Declarations carry an immutable, append-only contract even when their effective value was normalized.
@@ -2870,7 +3060,7 @@ impl PreferencesSyncedEntry {
             .filter(|(key, _)| *key != "__operit_preferences_schema_version")
             .map(|(key, value)| (key.to_owned(), value.clone())).collect();
         if let Some(scopes) = replaced {
-            *scopes = crate::Transaction::preference::load_assigned(store, &mut data, &transactions)?;
+            *scopes = crate::Transaction::preference::load_assigned(store, &mut data, &transactions).await?;
         }
         // Coverage permits payload reclamation only after the complete history
         // has been validated. Do not hide an invalid increment/path merely
@@ -2885,17 +3075,22 @@ impl PreferencesSyncedEntry {
 
 impl PreferencesDataStore {
     /// Publishes unfinished commits and legacy baselines without loading committed replay history.
-    pub(crate) fn publishOutbox(&self, journal: &SyncOperationStore) -> Result<(), PreferencesDataStoreError> {
-        let _lock = self.lockTransaction();
-        self.loadUnlocked()?;
-        let mut values = self.loadedPreferences().expect("loaded file");
-        if values.commit.is_some() || journal.withJournal(|journal| journal.has_legacy_preference_owner(&self.storagePath))? {
-            crate::Transaction::preference::recover(self, &mut values)?;
-        }
-        Ok(())
+    pub(crate) async fn publishOutbox(&self, journal: &SyncOperationStore) -> Result<(), PreferencesDataStoreError> {
+        let store = self.clone();
+        let journal = journal.clone();
+        self.runTransaction("preferences.outbox", async move {
+            store.loadUnlocked().await?;
+            let mut values = store.loadedPreferences().expect("loaded file");
+            let path = store.storagePath.clone();
+            if values.commit.is_some() || journal.readJournalTask(move |journal| journal.has_legacy_preference_owner(&path)).await? {
+                Box::pin(crate::Transaction::preference::recover(&store, &mut values)).await?;
+            }
+            Ok(())
+        }).await
     }
-    pub(crate) fn migrateSyncedEntries(&self, version: u32, baseline: &Preferences, entries: &mut Vec<PreferencesSyncedEntry>) -> Result<(), PreferencesDataStoreError> {
-        crate::Transaction::preference::migrate_entries(self,version,baseline,entries)
+    /// Converts incoming entries to the local schema for replay.
+    pub(crate) async fn migrateSyncedEntries(&self, version: u32, baseline: &Preferences, entries: &mut Vec<PreferencesSyncedEntry>) -> Result<(), PreferencesDataStoreError> {
+        crate::Transaction::preference::migrate_entries(self,version,baseline,entries).await
     }
 }
 

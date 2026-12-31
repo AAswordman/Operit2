@@ -90,24 +90,24 @@ impl ProviderCheckinService {
     }
 
     /// Lists the check-in state of every ToolPkg provider profile.
-    pub fn listStates(&self) -> Result<Vec<ProviderCheckinState>, String> {
+    pub async fn listStates(&self) -> Result<Vec<ProviderCheckinState>, String> {
         let hostManager = self.context.clone();
-        Self::listStatesWith(&hostManager)
+        Self::listStatesWith(&hostManager).await
     }
 
     /// Lists check-in states bound to one application runtime's storage.
-    fn listStatesWith(
+    async fn listStatesWith(
         hostManager: &operit_host_api::HostManager::HostManager,
     ) -> Result<Vec<ProviderCheckinState>, String> {
-        Self::listStatesForStorage(Self::preferencesStorage(hostManager))
+        Self::listStatesForStorage(Self::preferencesStorage(hostManager)).await
     }
 
     /// Reads only the provider catalog and check-in records owned by this storage.
-    pub(crate) fn listStatesForStorage(
+    pub(crate) async fn listStatesForStorage(
         storage: std::sync::Arc<dyn operit_host_api::RuntimeStorageHost>,
     ) -> Result<Vec<ProviderCheckinState>, String> {
         let profiles: Vec<_> = ModelConfigManager::withStorage(storage.clone())
-            .getProviderProfiles()
+            .getProviderProfiles().await
             .map_err(|error| error.to_string())?
             .into_iter()
             .filter(|profile| {
@@ -117,35 +117,38 @@ impl ProviderCheckinService {
             .collect();
         let prefs = ProviderQuotaPreferences::withStorage(storage.clone());
         let autos: std::collections::BTreeMap<String, bool> =
-            prefs.listCheckinAuto()?.into_iter().collect();
+            prefs.listCheckinAuto().await?.into_iter().collect();
         let records: std::collections::BTreeMap<String, ProviderCheckinRecord> = prefs
-            .listCheckinRecords()?
+            .listCheckinRecords().await?
             .into_iter()
             .map(|record| (record.providerId.clone(), record))
             .collect();
         let auth = ToolPkgProviderAuthService::sharedFor(&storage).ok();
-        Ok(profiles
-            .into_iter()
-            .map(|profile| ProviderCheckinState {
-                supportsCheckin: auth.as_ref().is_some_and(|auth| {
-                    auth.activeRegistration(&profile.id)
-                        .is_ok_and(|registration| registration.definition.checkinHandler.is_some())
-                }),
+        let mut states = Vec::with_capacity(profiles.len());
+        for profile in profiles {
+            let supportsCheckin = match &auth {
+                Some(auth) => auth.activeRegistration(&profile.id).await
+                    .is_ok_and(|registration| registration.definition.checkinHandler.is_some()),
+                None => false,
+            };
+            states.push(ProviderCheckinState {
+                supportsCheckin,
                 autoEnabled: autos.get(&profile.id).copied().unwrap_or(false),
                 last: records.get(&profile.id).cloned(),
                 providerId: profile.id,
-            })
-            .collect())
+            });
+        }
+        Ok(states)
     }
 
     /// Saves whether Core presses this provider's check-in once a vendor day by itself.
-    pub fn setAutoCheckin(
+    pub async fn setAutoCheckin(
         &self,
         providerId: String,
         enabled: bool,
     ) -> Result<ProviderCheckinState, String> {
         let state = self
-            .listStates()?
+            .listStates().await?
             .into_iter()
             .find(|state| state.providerId == providerId)
             .ok_or_else(|| format!("Provider profile is not a ToolPkg provider: {providerId}"))?;
@@ -154,11 +157,11 @@ impl ProviderCheckinService {
         }
         let prefs = ProviderQuotaPreferences::withStorage(Self::preferencesStorage(&self.context));
         if enabled {
-            prefs.saveCheckinAuto(&providerId, true)?;
+            prefs.saveCheckinAuto(&providerId, true).await?;
         } else {
-            prefs.deleteCheckinAuto(&providerId)?;
+            prefs.deleteCheckinAuto(&providerId).await?;
         }
-        let mut states = self.listStates()?;
+        let mut states = self.listStates().await?;
         states
             .into_iter()
             .find(|state| state.providerId == providerId)
@@ -176,7 +179,7 @@ impl ProviderCheckinService {
         async move {
             let _ = targetNodeId;
             let state = service
-                .listStates()?
+                .listStates().await?
                 .into_iter()
                 .find(|state| state.providerId == providerId)
                 .ok_or_else(|| {
@@ -188,12 +191,12 @@ impl ProviderCheckinService {
             let hostManager = service.context.clone();
             let record = service
                 .press(&hostManager, &providerId, state.last.as_ref())
-                .await;
+                .await?;
             let hostManager = service.context.clone();
             service
                 .refreshAllowance(&hostManager, &providerId, &record)
                 .await;
-            let mut states = service.listStates()?;
+            let mut states = service.listStates().await?;
             states
                 .into_iter()
                 .find(|state| state.providerId == providerId)
@@ -214,7 +217,7 @@ impl ProviderCheckinService {
         &self,
         hostManager: &operit_host_api::HostManager::HostManager,
     ) -> Result<Vec<ProviderCheckinState>, String> {
-        let states = Self::listStatesWith(hostManager)?;
+        let states = Self::listStatesWith(hostManager).await?;
         let due: Vec<ProviderCheckinState> = states
             .into_iter()
             .filter(|state| state.supportsCheckin)
@@ -228,10 +231,10 @@ impl ProviderCheckinService {
             }
             let record = self
                 .press(hostManager, &state.providerId, state.last.as_ref())
-                .await;
+                .await?;
             self.refreshAllowance(hostManager, &state.providerId, &record)
                 .await;
-            let mut states = self.listStates()?;
+            let mut states = self.listStates().await?;
             pressed.extend(
                 states
                     .drain(..)
@@ -253,7 +256,7 @@ impl ProviderCheckinService {
         if self.state.runInFlight.swap(true, Ordering::SeqCst) {
             return;
         }
-        let states = match Self::listStatesWith(hostManager) {
+        let states = match Self::listStatesWith(hostManager).await {
             Ok(states) => states,
             Err(_) => {
                 self.state.runInFlight.store(false, Ordering::SeqCst);
@@ -268,9 +271,13 @@ impl ProviderCheckinService {
             if !isDue(now, state.last.as_ref()) {
                 continue;
             }
-            let record = self
-                .press(hostManager, &state.providerId, state.last.as_ref())
-                .await;
+            let record = match self.press(hostManager, &state.providerId, state.last.as_ref()).await {
+                Ok(record) => record,
+                Err(error) => {
+                    operit_host_api::logHostError("ProviderCheckinService", &error);
+                    continue;
+                }
+            };
             self.refreshAllowance(hostManager, &state.providerId, &record)
                 .await;
         }
@@ -335,7 +342,7 @@ impl ProviderCheckinService {
         hostManager: &operit_host_api::HostManager::HostManager,
         providerId: &str,
         previous: Option<&ProviderCheckinRecord>,
-    ) -> ProviderCheckinRecord {
+    ) -> Result<ProviderCheckinRecord, String> {
         let now = operit_host_api::TimeUtils::currentTimeMillis();
         let tries = previous
             .filter(|record| record.day == beijing_day(now))
@@ -355,7 +362,7 @@ impl ProviderCheckinService {
             match ToolPkgProviderAuthService::sharedFor(&Self::preferencesStorage(hostManager)) {
                 Err(error) => Err(error),
                 Ok(auth) => match auth
-                    .activeRegistration(providerId)
+                    .activeRegistration(providerId).await
                     .and_then(|registration| {
                         registration
                             .definition
@@ -368,7 +375,7 @@ impl ProviderCheckinService {
                     Ok((_, handler)) => {
                         let payload = match auth.binding_base_payload(providerId).await {
                             Ok(payload) => payload,
-                            Err(error) => return Self::failed(hostManager, record, error),
+                            Err(error) => return Self::failed(hostManager, record, error).await,
                         };
                         auth.invokeProviderHook(
                             providerId,
@@ -389,22 +396,22 @@ impl ProviderCheckinService {
                 record.message = answer.message;
                 record.untilMs = answer.untilMs;
             }
-            Err(error) => return Self::failed(hostManager, record, error),
+            Err(error) => return Self::failed(hostManager, record, error).await,
         }
-        Self::quotaPreferences(hostManager).saveCheckinRecord(&record);
-        record
+        Self::quotaPreferences(hostManager).saveCheckinRecord(&record).await?;
+        Ok(record)
     }
 
     /// Persists a failed attempt in the requesting runtime.
-    fn failed(
+    async fn failed(
         hostManager: &operit_host_api::HostManager::HostManager,
         mut record: ProviderCheckinRecord,
         error: String,
-    ) -> ProviderCheckinRecord {
+    ) -> Result<ProviderCheckinRecord, String> {
         record.outcome = ProviderCheckinOutcome::FAILED;
         record.message = Some(error.chars().take(MAX_MESSAGE_CHARS).collect());
-        Self::quotaPreferences(hostManager).saveCheckinRecord(&record);
-        record
+        Self::quotaPreferences(hostManager).saveCheckinRecord(&record).await?;
+        Ok(record)
     }
 
     /// Re-reads the allowance after a check-in that may have changed it.

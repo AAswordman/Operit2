@@ -8,6 +8,11 @@
 -keep class app.operit.OperitRuntimeNative {
     *;
 }
+# Native completion resolves this method on the Kotlin callback implementation.
+-keep interface app.operit.OperitRuntimeNative$Completion { *; }
+-keepclassmembers class * implements app.operit.OperitRuntimeNative$Completion {
+    public void complete(long, java.lang.String, java.lang.String);
+}
 -keep class app.operit.AndroidDocumentFileSystem { native <methods>; }
 -keep class app.operit.PeerDocuments { native <methods>; }
 

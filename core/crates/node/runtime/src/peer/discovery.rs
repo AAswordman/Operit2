@@ -335,8 +335,8 @@ impl HostRuntimePeerService {
         Ok(endpoints)
     }
     /// Commits only an authenticated address, without restoring removed or replaced credentials.
-    pub(super) fn saveAuthenticatedEndpoint(&self, node: &str, original: &StoredOutbound, address: &str, transport: PeerTransport) -> Result<(), CoreLinkError> {
-        let _guard = self.state.mutation.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    pub(super) async fn saveAuthenticatedEndpoint(&self, node: &str, original: &StoredOutbound, address: &str, transport: PeerTransport) -> Result<(), CoreLinkError> {
+        let _guard = self.state.mutation.lock().await;
         let current = self.outbound(node)?;
         if current.sessionId != original.sessionId || current.sessionSecret != original.sessionSecret {
             return Err(CoreLinkError::new("PEER_PAIRING_CHANGED", "Pairing changed while authenticating the discovered endpoint"));
@@ -347,7 +347,7 @@ impl HostRuntimePeerService {
         if isDomainEndpoint(&current.endpoint, parseTransport(&current.transport)?) { return Ok(()); }
         if current.endpoint == address && current.transport == transportName(transport) { return Ok(()); }
         let endpoint = OperatorEndpoint { rendered: address.into(), transport: Some(transport) };
-        self.updateOutboundEndpointLocked(node, &endpoint, None)?;
+        self.updateOutboundEndpointLocked(node, &endpoint, None).await?;
         drop(_guard);
         operit_util::AppLogger::AppLogger::i("RuntimePeerService", &format!(
             "Authenticated pairing endpoint refreshed peer={node} endpoint={address}"));

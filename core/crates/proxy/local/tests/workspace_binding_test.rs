@@ -6,7 +6,7 @@ use operit_host_native_common::{
     NativeHostJavaScriptRuntimeHost, NativeHostRuntimeTaskSchedulerHost, NativeRuntimeStorageHost,
     PosixFileSystemHost,
 };
-use operit_link::{toCoreValue, CoreCallRequest, CoreLinkSharedClient};
+use operit_link::{fromCoreValue, toCoreValue, CoreCallRequest, CoreEventKind, CoreLinkSharedClient, CoreWatchRequest};
 use operit_model::ChatMessage::ChatMessage;
 use operit_proxy_local::LocalCoreProxy;
 use operit_runtime::core::application::OperitApplication::OperitApplication;
@@ -14,8 +14,20 @@ use operit_runtime::core::application::OperitApplication::OperitApplication;
 use serde_json::json;
 
 /// Exercises Flutter's generated proxy route, not just the CLI's direct Core calls.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn flutter_workspace_binding_is_idempotent_and_errors_remain_recoverable() {
+#[test]
+fn flutter_workspace_binding_is_idempotent_and_errors_remain_recoverable() {
+    // The debug build polls the entire application and generated proxy on the LocalSet thread.
+    std::thread::Builder::new()
+        .stack_size(32 * 1024 * 1024)
+        .spawn(run_workspace_binding)
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+/// Runs the native workspace scenario on its own runtime thread.
+#[tokio::main(flavor = "multi_thread", worker_threads = 2)]
+async fn run_workspace_binding() {
     tokio::task::LocalSet::new()
         .run_until(async {
             let root = std::env::temp_dir().join(format!(
@@ -42,8 +54,8 @@ async fn flutter_workspace_binding_is_idempotent_and_errors_remain_recoverable()
                 )),
                 ..HostManager::default()
             };
-            let application = OperitApplication::newWithContext(host_manager);
-            application.initMcpPlugins().unwrap();
+            let application = OperitApplication::newWithContext(host_manager).await;
+            application.initMcpPlugins().await.unwrap();
             let proxy = LocalCoreProxy::new(application);
             let target = LocalCoreProxy::generatedTargetForSchema("chatRuntimeHolderMain")
                 .expect("Flutter chat runtime target must be generated");
@@ -78,7 +90,7 @@ async fn flutter_workspace_binding_is_idempotent_and_errors_remain_recoverable()
                 let workspace = core
                     .chatHistoryDelegate
                     .chatHistoryManager
-                    .getWorkspaceForChat(&chat_id)
+                    .getWorkspaceForChat(&chat_id).await
                     .unwrap()
                     .unwrap();
                 // Empty chats are deliberately reused; make this one non-empty
@@ -88,7 +100,7 @@ async fn flutter_workspace_binding_is_idempotent_and_errors_remain_recoverable()
                     "Keep the existing workspace".to_string(),
                 );
                 core.chatHistoryDelegate
-                    .addMessageToChat(message, Some(chat_id.clone()));
+                    .addMessageToChat(message, Some(chat_id.clone())).await;
                 core.createNewChat(true, Some(chat_id.clone()), None, None, None)
                     .await
                     .unwrap();
@@ -100,7 +112,7 @@ async fn flutter_workspace_binding_is_idempotent_and_errors_remain_recoverable()
                 let inherited_workspace = core
                     .chatHistoryDelegate
                     .chatHistoryManager
-                    .getWorkspaceForChat(&inherited_chat_id)
+                    .getWorkspaceForChat(&inherited_chat_id).await
                     .unwrap()
                     .unwrap();
                 assert_eq!(inherited_workspace, workspace);
@@ -160,7 +172,7 @@ async fn flutter_workspace_binding_is_idempotent_and_errors_remain_recoverable()
                 let workspace = core
                     .chatHistoryDelegate
                     .chatHistoryManager
-                    .getWorkspaceForChat(&inherited_chat_id)
+                    .getWorkspaceForChat(&inherited_chat_id).await
                     .unwrap()
                     .unwrap();
                 assert_eq!(
@@ -168,6 +180,22 @@ async fn flutter_workspace_binding_is_idempotent_and_errors_remain_recoverable()
                     "rebind/error must not mutate the existing workspace"
                 );
             }
+
+            let mut folders = CoreLinkSharedClient::watch(
+                &proxy,
+                CoreWatchRequest::new(
+                    "flutter-workspace-folders",
+                    LocalCoreProxy::generatedTargetForSchema("application.workspaceService").unwrap(),
+                    "workspaceFoldersFlow",
+                    toCoreValue(json!({"chatId": inherited_chat_id})).unwrap(),
+                ),
+            ).await.expect("Flutter must be able to watch workspace folders");
+            let initial = tokio::time::timeout(std::time::Duration::from_secs(3), folders.recv())
+                .await.unwrap().unwrap();
+            let snapshot = initial.value;
+            let initial: Vec<serde_json::Value> = fromCoreValue(snapshot.clone()).unwrap();
+            assert_eq!(initial.len(), 1);
+            assert_eq!(initial[0]["path"], "/operitapp/workspaces/project");
 
             let response = CoreLinkSharedClient::call(
                 &proxy,
@@ -185,13 +213,24 @@ async fn flutter_workspace_binding_is_idempotent_and_errors_remain_recoverable()
             response
                 .result
                 .expect("a different folder must still be mountable after a bind error");
+            let update = tokio::time::timeout(std::time::Duration::from_secs(3), folders.recv())
+                .await.unwrap().unwrap();
+            let value = match update.kind {
+                CoreEventKind::Snapshot | CoreEventKind::Changed => update.value,
+                CoreEventKind::Delta => snapshot.applyIncrementalDelta(&update.value).unwrap(),
+                kind => panic!("unexpected workspace folder event: {kind:?}"),
+            };
+            let update: Vec<serde_json::Value> = fromCoreValue(value).unwrap();
+            assert_eq!(update.len(), 2);
+            assert_eq!(update[1]["path"], "/operitapp/workspaces/extra");
+            drop(folders);
             let holder = proxy.chatRuntimeHolder();
             let mut holder = holder.lock().await;
             let core = holder.coreForTarget(target).unwrap();
             let workspace = core
                 .chatHistoryDelegate
                 .chatHistoryManager
-                .getWorkspaceForChat(&inherited_chat_id)
+                .getWorkspaceForChat(&inherited_chat_id).await
                 .unwrap()
                 .unwrap();
             assert_eq!(workspace.id, original_workspace.id);
@@ -211,30 +250,30 @@ async fn flutter_workspace_binding_is_idempotent_and_errors_remain_recoverable()
             let holder = proxy.chatRuntimeHolder();
             let mut holder = holder.lock().await;
             let core = holder.coreForTarget(target).unwrap();
-            let workspace = core.chatHistoryDelegate.chatHistoryManager.getWorkspaceForChat(&inherited_chat_id).unwrap().unwrap();
+            let workspace = core.chatHistoryDelegate.chatHistoryManager.getWorkspaceForChat(&inherited_chat_id).await.unwrap().unwrap();
             assert_eq!(workspace.folders.len(), 2);
-            assert!(core.missingInternalWorkspaceFolders(inherited_chat_id.clone()).unwrap().is_empty());
+            assert!(core.missingInternalWorkspaceFolders(inherited_chat_id.clone()).await.unwrap().is_empty());
             assert!(core.createAndBindWorkspace(inherited_chat_id.clone(), "双目录项目".into()).await.is_err());
             assert!(core.createAndMountWorkspaceFolder(inherited_chat_id.clone(), false).await.is_err());
             let local_folder = workspace.folders[1].clone();
-            core.unmountChatWorkspaceFolder(inherited_chat_id.clone(), local_folder.name, local_folder.path).unwrap();
-            assert_eq!(core.missingInternalWorkspaceFolders(inherited_chat_id.clone()).unwrap(), vec![false]);
+            core.unmountChatWorkspaceFolder(inherited_chat_id.clone(), local_folder.name, local_folder.path).await.unwrap();
+            assert_eq!(core.missingInternalWorkspaceFolders(inherited_chat_id.clone()).await.unwrap(), vec![false]);
             core.createAndMountWorkspaceFolder(inherited_chat_id.clone(), false).await.unwrap();
             assert_eq!(std::fs::read(local.join("uncommitted.txt")).unwrap(), b"keep local edits");
-            let restored = core.chatHistoryDelegate.chatHistoryManager.getWorkspaceForChat(&inherited_chat_id).unwrap().unwrap();
+            let restored = core.chatHistoryDelegate.chatHistoryManager.getWorkspaceForChat(&inherited_chat_id).await.unwrap().unwrap();
             assert_eq!(restored.id, workspace.id);
             assert_eq!(restored.folders, workspace.folders);
-            core.moveChatToWorkspace(inherited_chat_id.clone(), original_workspace.id.clone()).unwrap();
-            let mounted = core.mountWorkspaceFolder(workspace.id.clone(), "/operitapp/workspaces/extra".into()).unwrap();
+            core.moveChatToWorkspace(inherited_chat_id.clone(), original_workspace.id.clone()).await.unwrap();
+            let mounted = core.mountWorkspaceFolder(workspace.id.clone(), "/operitapp/workspaces/extra".into()).await.unwrap();
             assert_eq!(mounted.folders.len(), 3);
             let extra = mounted.folders.last().unwrap();
-            assert!(core.unmountWorkspaceFolder(workspace.id.clone(), extra.name.clone(), workspace.folders[1].path.clone()).is_err());
-            let detached = core.unmountWorkspaceFolder(workspace.id.clone(), extra.name.clone(), extra.path.clone()).unwrap();
+            assert!(core.unmountWorkspaceFolder(workspace.id.clone(), extra.name.clone(), workspace.folders[1].path.clone()).await.is_err());
+            let detached = core.unmountWorkspaceFolder(workspace.id.clone(), extra.name.clone(), extra.path.clone()).await.unwrap();
             assert_eq!(detached.folders, workspace.folders);
             core.deleteWorkspace(workspace.id).await.unwrap();
             assert!(!shared.exists());
             assert!(!local.exists());
-            assert_eq!(core.chatHistoryDelegate.chatHistoryManager.getWorkspaceForChat(&inherited_chat_id).unwrap().unwrap().id, original_workspace.id);
+            assert_eq!(core.chatHistoryDelegate.chatHistoryManager.getWorkspaceForChat(&inherited_chat_id).await.unwrap().unwrap().id, original_workspace.id);
         })
         .await;
 }

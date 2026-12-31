@@ -47,10 +47,10 @@ var OperitComposeHost = function () {
         return runtime.callRuntime.getEnv(String(key));
       },
       setEnv: async function (key, value) {
-        __operitNativeSetEnv(String(globalThis.__operitCurrentCallId), String(key), value == null ? '' : String(value));
+        await __operitInvokeHostAsync(__operitNativeSetEnv, [String(globalThis.__operitCurrentCallId), String(key), value == null ? '' : String(value)]);
       },
       setEnvs: async function (values) {
-        __operitNativeSetEnvs(String(globalThis.__operitCurrentCallId), values);
+        await __operitInvokeHostAsync(__operitNativeSetEnvs, [String(globalThis.__operitCurrentCallId), values]);
       },
       callTool: function (toolName, params) {
         if (typeof toolCall === 'function') {

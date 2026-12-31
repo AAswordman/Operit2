@@ -98,15 +98,15 @@ impl RawSnapshotBackupManager {
     }
 
     /// Replaces runtime storage contents from a range-readable snapshot archive source.
-    pub(crate) fn restoreSnapshotSource(
+    pub(crate) async fn restoreSnapshotSource(
         &self,
         source: Arc<dyn ArchiveSource>,
     ) -> Result<(), String> {
-        self.restoreWithIdentity(source, false)
+        self.restoreWithIdentity(source, false).await
     }
 
     /// Validate the archive and destination before staging a restart or replacing files.
-    pub(crate) fn restoreWithIdentity(&self, source: Arc<dyn ArchiveSource>, rebind: bool) -> Result<(), String> {
+    pub(crate) async fn restoreWithIdentity(&self, source: Arc<dyn ArchiveSource>, rebind: bool) -> Result<(), String> {
         let (mut zip, manifest) = self.openSnapshot(source)?;
         let secretFile = manifest
             .files
@@ -132,13 +132,13 @@ impl RawSnapshotBackupManager {
         if rebind {
             let owner = manifest.metadata.get("sourceNodeId").and_then(serde_json::Value::as_str)
                 .ok_or("Snapshot has no source node identity")?;
-            NodeIdentityReplacement::prepareSnapshotRebind(self.storageHost.clone(), owner.to_owned())?;
+            NodeIdentityReplacement::prepareSnapshotRebind(self.storageHost.clone(), owner.to_owned()).await?;
         }
         let result = self.installFiles(&mut zip, &manifest).and_then(|()| {
             if shared { Ok(()) } else { secrets::restore_secrets(&imported, self.secretStore.as_deref()) }
         });
         if rebind && result.is_err() {
-            NodeIdentityReplacement::clearSnapshotRebind(&identity)?;
+            NodeIdentityReplacement::clearSnapshotRebind(&identity).await?;
         }
         result
     }
@@ -289,12 +289,12 @@ mod tests {
             output.into_inner()
         }
         /// Checks that a rejected restore preserves both destination data and secrets.
-        fn restoreError(
+        async fn restoreError(
             &self, manager: RawSnapshotBackupManager, source: Arc<dyn ArchiveSource>,
         ) -> String {
             self.host.writeBytes("runtime/data/keep", b"keep").unwrap();
             self.secrets.writeSecret(secrets::SECRET_KEYS[0], b"existing-key").unwrap();
-            let error = manager.restoreSnapshotSource(source).unwrap_err();
+            let error = manager.restoreSnapshotSource(source).await.unwrap_err();
             assert_eq!(self.host.readBytes("runtime/data/keep").unwrap(), b"keep");
             assert_eq!(
                 self.secrets.readSecret(secrets::SECRET_KEYS[0]).unwrap().unwrap(),
@@ -344,11 +344,11 @@ mod tests {
             assert!(!source.host.exists(&policy).unwrap());
             if includeSync {
                 assert_eq!(WorkspaceFileSyncStore::new(source.host.clone(), RUNTIME_SYNC_DIR_PATH)
-                    .inventory().await.scan().unwrap(), 2);
+                    .inventory().await.scan().await.unwrap(), 2);
             }
             let destination = Fixture::new();
             destination.manager()
-                .restoreSnapshotSource(Arc::new(BytesSource(source.export())))
+                .restoreSnapshotSource(Arc::new(BytesSource(source.export()))).await
                 .unwrap();
             assert_eq!(destination.host.exists(RUNTIME_SYNC_DIR_PATH).unwrap(), includeSync);
             assert_eq!(destination.host.readBytes(&database).unwrap(), b"copied file");
@@ -357,38 +357,38 @@ mod tests {
             let workspace =
                 WorkspaceFileSyncStore::new(destination.host.clone(), RUNTIME_SYNC_DIR_PATH);
             // Archive restore assigns new file times; re-inventory once, then stay idle.
-            assert_eq!(workspace.inventory().await.scan().unwrap(), 2);
+            assert_eq!(workspace.inventory().await.scan().await.unwrap(), 2);
             let journal = SyncOperationStore::new(destination.host.clone(), RUNTIME_SYNC_DIR_PATH);
-            let operations = journal.operationsSince(&SyncClock::empty(), &[], 100).unwrap();
-            let versions = journal.shouldApplyOperations(&operations).unwrap();
+            let operations = journal.operationsSince(&SyncClock::empty(), &[], 100).await.unwrap();
+            let versions = journal.shouldApplyOperations(&operations).await.unwrap();
             for _ in 0..5 {
                 assert_eq!(WorkspaceFileSyncStore::new(destination.host.clone(), RUNTIME_SYNC_DIR_PATH)
-                    .inventory().await.scan().unwrap(), 0);
+                    .inventory().await.scan().await.unwrap(), 0);
             }
-            assert_eq!(journal.operationsSince(&SyncClock::empty(), &[], 100).unwrap(), operations);
-            assert_eq!(journal.shouldApplyOperations(&operations).unwrap(), versions);
+            assert_eq!(journal.operationsSince(&SyncClock::empty(), &[], 100).await.unwrap(), operations);
+            assert_eq!(journal.shouldApplyOperations(&operations).await.unwrap(), versions);
 
             // Subsequent application writes and another device restore use the same path.
             workspace.inventory().await.trackPaths(&[&database], || {
                 destination.host.writeBytes(&database, b"edited copied file")
                     .map_err(|error| error.to_string())
-            }).unwrap();
+            }).await.unwrap();
             let next = Fixture::new();
             next.manager()
-                .restoreSnapshotSource(Arc::new(BytesSource(destination.export())))
+                .restoreSnapshotSource(Arc::new(BytesSource(destination.export()))).await
                 .unwrap();
             assert_eq!(next.host.readBytes(&database).unwrap(), b"edited copied file");
             assert_eq!(next.host.readBytes(&marker).unwrap(), markerBytes);
             assert!(!next.host.exists(&policy).unwrap());
             let restoredWorkspace = WorkspaceFileSyncStore::new(next.host.clone(), RUNTIME_SYNC_DIR_PATH);
-            assert_eq!(restoredWorkspace.inventory().await.scan().unwrap(), 2);
-            assert_eq!(restoredWorkspace.inventory().await.scan().unwrap(), 0);
+            assert_eq!(restoredWorkspace.inventory().await.scan().await.unwrap(), 2);
+            assert_eq!(restoredWorkspace.inventory().await.scan().await.unwrap(), 0);
         }
     }
 
     /// Exports portable data and preserves destination Host environments during replacement.
-    #[test]
-    fn snapshot_excludes_host_storage_and_preserves_destination_environment() {
+    #[tokio::test]
+    async fn snapshot_excludes_host_storage_and_preserves_destination_environment() {
         let source = Fixture::new();
         let private = [
             "runtime/identity.json",
@@ -427,7 +427,7 @@ mod tests {
         target.host.writeBytes(local, b"target").unwrap();
         for path in private { target.host.writeBytes(path, b"target Host bytes").unwrap(); }
         target.host.writeBytes("runtime/data/stale", b"stale data").unwrap();
-        target.manager().restoreSnapshotSource(Arc::new(BytesSource(bytes))).unwrap();
+        target.manager().restoreSnapshotSource(Arc::new(BytesSource(bytes))).await.unwrap();
         assert!(!target.host.exists("runtime/data/stale").unwrap());
         assert!(!target.host.exists("runtime/terminal/rootfs/image").unwrap());
         assert_eq!(target.host.readBytes(local).unwrap(), b"target");
@@ -436,8 +436,8 @@ mod tests {
     }
 
     /// Rejects a different application key before clearing the selected identity.
-    #[test]
-    fn snapshot_preserves_other_identity_keys() {
+    #[tokio::test]
+    async fn snapshot_preserves_other_identity_keys() {
         let source = Fixture::new();
         let target = Fixture::new();
         let identities = target.root.join("runtime/identities");
@@ -446,15 +446,15 @@ mod tests {
         storage.writeBytes("runtime/data/current", b"keep").unwrap();
         target.secrets.writeSecret(secrets::SECRET_KEYS[0], b"shared").unwrap();
         let manager = RawSnapshotBackupManager::new(storage.clone(), storage.clone(), Some(target.secrets.clone()));
-        let error = manager.restoreSnapshotSource(Arc::new(BytesSource(source.export()))).unwrap_err();
+        let error = manager.restoreSnapshotSource(Arc::new(BytesSource(source.export()))).await.unwrap_err();
         assert!(error.contains("shared by other identities"));
         assert_eq!(storage.readBytes("runtime/data/current").unwrap(), b"keep");
         assert_eq!(target.secrets.readSecret(secrets::SECRET_KEYS[0]).unwrap().unwrap(), b"shared");
     }
 
     /// Restores old snapshots while ignoring source-device environments and launch profiles.
-    #[test]
-    fn snapshot_import_ignores_archived_host_storage() {
+    #[tokio::test]
+    async fn snapshot_import_ignores_archived_host_storage() {
         let node = RuntimeStorageLayout::RUNTIME_LINK_ACCESS_IDENTITY_PATH;
         let profiles = RuntimeStorageLayout::TERMINAL_PROFILES_PATH;
         let identity = RuntimeStorageLayout::RUNTIME_SYNC_LOCAL_DEVICE_ID_PATH;
@@ -484,23 +484,23 @@ mod tests {
         let manifest = target.manager().inspectSnapshotSource(source.clone()).unwrap();
         assert_eq!(manifest.includes, vec!["runtime/data/record"]);
         assert_eq!(manifest.sourceNodeId, None);
-        assert!(target.manager().restoreWithIdentity(source.clone(), true).is_err());
-        target.manager().restoreSnapshotSource(source.clone()).unwrap();
+        assert!(target.manager().restoreWithIdentity(source.clone(), true).await.is_err());
+        target.manager().restoreSnapshotSource(source.clone()).await.unwrap();
         assert_eq!(target.host.readBytes("runtime/data/record").unwrap(), b"portable data");
         for path in private { assert_eq!(target.host.readBytes(path).unwrap(), b"local"); }
         assert!(!target.host.exists("runtime/terminal/rootfs/source").unwrap());
 
         let fresh = Fixture::new();
-        fresh.manager().restoreSnapshotSource(source).unwrap();
+        fresh.manager().restoreSnapshotSource(source).await.unwrap();
         for path in private { assert!(!fresh.host.exists(path).unwrap()); }
-        let origin = SyncOperationStore::new(fresh.host.clone(), RUNTIME_SYNC_DIR_PATH).localDeviceId().unwrap();
+        let origin = SyncOperationStore::new(fresh.host.clone(), RUNTIME_SYNC_DIR_PATH).localDeviceId().await.unwrap();
         assert_ne!(origin, "source identity");
-        assert_eq!(SyncOperationStore::new(fresh.host.clone(), RUNTIME_SYNC_DIR_PATH).localDeviceId().unwrap(), origin);
+        assert_eq!(SyncOperationStore::new(fresh.host.clone(), RUNTIME_SYNC_DIR_PATH).localDeviceId().await.unwrap(), origin);
     }
 
     /// Copies changing files and opaque configuration bytes without synchronizing writers.
-    #[test]
-    fn snapshot_copies_live_files_with_path_exclusions() {
+    #[tokio::test]
+    async fn snapshot_copies_live_files_with_path_exclusions() {
         struct MutatingOutput<'a> {
             output: Cursor<Vec<u8>>,
             mutate: Option<Box<dyn FnOnce() + 'a>>,
@@ -574,7 +574,7 @@ mod tests {
         let destination = Fixture::new();
         destination
             .manager()
-            .restoreSnapshotSource(archive)
+            .restoreSnapshotSource(archive).await
             .unwrap();
         for path in ["runtime/logs", "runtime/sync.rollback", staging, "runtime/sync/transactions.sqlite-shm",
             downloaded, RuntimeStorageLayout::FILE_CACHE_LIMIT.path, RuntimeStorageLayout::OPERIT1_STAGING.path] {
@@ -601,8 +601,8 @@ mod tests {
     }
 
     /// Replaces stale secrets, reads restored encrypted history, and writes another entry.
-    #[test]
-    fn snapshot_fresh_install_restores_key_and_encrypted_history() {
+    #[tokio::test]
+    async fn snapshot_fresh_install_restores_key_and_encrypted_history() {
         let source = Fixture::new();
         let key = key();
         source
@@ -613,7 +613,7 @@ mod tests {
         let path = RuntimeStorageLayout::MODEL_CONFIGS_PREFERENCES_PATH;
         let store = PreferencesDataStore::newEncryptedWithStorage(source.host.clone(), path);
         store
-            .edit(|values| values.set(&stringPreferencesKey("api_key"), "portable-snapshot-token"))
+            .edit(|values| values.set(&stringPreferencesKey("api_key"), "portable-snapshot-token")).await
             .unwrap();
         let ciphertext = source.host.readBytes(path).unwrap();
         source
@@ -622,7 +622,7 @@ mod tests {
             .unwrap();
         source.host.writeBytes("runtime/data/empty", b"").unwrap();
         let expected = SyncOperationStore::new(source.host.clone(), "runtime/sync")
-            .operationsSince(&SyncClock::empty(), &[], 100)
+            .operationsSince(&SyncClock::empty(), &[], 100).await
             .unwrap();
         assert!(!expected.is_empty());
         let bytes = source.export();
@@ -659,7 +659,7 @@ mod tests {
             assert_eq!(preview.formatVersion, 1);
             destination
                 .manager()
-                .restoreSnapshotSource(archiveSource)
+                .restoreSnapshotSource(archiveSource).await
                 .unwrap();
             assert_eq!(
                 destination
@@ -683,18 +683,18 @@ mod tests {
             let journal = SyncOperationStore::new(destination.host.clone(), "runtime/sync");
             assert_eq!(
                 journal
-                    .operationsSince(&SyncClock::empty(), &[], 100)
+                    .operationsSince(&SyncClock::empty(), &[], 100).await
                     .unwrap(),
                 expected
             );
             let restored =
                 PreferencesDataStore::newEncryptedWithStorage(destination.host.clone(), path);
             restored
-                .edit(|values| values.set(&stringPreferencesKey("provider_new"), "new-provider"))
+                .edit(|values| values.set(&stringPreferencesKey("provider_new"), "new-provider")).await
                 .unwrap();
             assert_eq!(
                 restored
-                    .data()
+                    .data().await
                     .unwrap()
                     .get(&stringPreferencesKey("provider_new"))
                     .unwrap(),
@@ -702,7 +702,7 @@ mod tests {
             );
             assert!(
                 journal
-                    .operationsSince(&SyncClock::empty(), &[], 100)
+                    .operationsSince(&SyncClock::empty(), &[], 100).await
                     .unwrap()
                     .len()
                     > expected.len()
@@ -729,8 +729,8 @@ mod tests {
     }
 
     /// Fails before deleting destination files or replacing secrets when hashes disagree.
-    #[test]
-    fn snapshot_corrupt_payload_preserves_destination() {
+    #[tokio::test]
+    async fn snapshot_corrupt_payload_preserves_destination() {
         let source = Fixture::new();
         source
             .host
@@ -738,13 +738,13 @@ mod tests {
             .unwrap();
         let bytes = change_payload(source.export(), "payload/runtime/data/file", b"tampered");
         let destination = Fixture::new();
-        let error = destination.restoreError(destination.manager(), Arc::new(BytesSource(bytes)));
+        let error = destination.restoreError(destination.manager(), Arc::new(BytesSource(bytes))).await;
         assert!(error.contains("integrity check failed"), "{error}");
     }
 
     /// Rejects destinations without secret storage before replacing any existing files.
-    #[test]
-    fn snapshot_requires_destination_secret_capability() {
+    #[tokio::test]
+    async fn snapshot_requires_destination_secret_capability() {
         let source = Fixture::new();
         source
             .secrets
@@ -753,16 +753,16 @@ mod tests {
         let destination = Fixture::new();
         let manager =
             RawSnapshotBackupManager::new(destination.host.clone(), destination.host.clone(), None);
-        let error = destination.restoreError(manager, Arc::new(BytesSource(source.export())));
+        let error = destination.restoreError(manager, Arc::new(BytesSource(source.export()))).await;
         assert!(error.contains("does not support"), "{error}");
     }
 
     /// Records the exporting CoreNode id so a restore can detect a changed identity.
-    #[test]
-    fn snapshot_records_source_node_identity() {
+    #[tokio::test]
+    async fn snapshot_records_source_node_identity() {
         let source = Fixture::new();
         let nodeId = CoreNodeIdentityStore::new(source.host.clone())
-            .initialize()
+            .initialize().await
             .unwrap()
             .nodeId;
         let manifest = source
@@ -773,32 +773,32 @@ mod tests {
     }
 
     /// Restore a real archive, restart, then read the same routing and VFS owners used by tools.
-    #[test]
-    fn snapshot_rebind_preserves_destination_identity_and_peer_routes() {
+    #[tokio::test]
+    async fn snapshot_rebind_preserves_destination_identity_and_peer_routes() {
         use operit_store::CoreNodeBindingStore::CoreNodeBindingStore;
         use operit_store::repository::WorkspacePreferenceStore::WorkspacePreferenceStore;
         let source = Fixture::new();
-        let origin = CoreNodeIdentityStore::new(source.host.clone()).initialize().unwrap().nodeId;
-        let bindings = CoreNodeBindingStore::new(source.host.clone()).unwrap();
-        bindings.create("local-chat", &origin).unwrap();
-        bindings.create("peer-chat", "core-peer").unwrap();
+        let origin = CoreNodeIdentityStore::new(source.host.clone()).initialize().await.unwrap().nodeId;
+        let bindings = CoreNodeBindingStore::new(source.host.clone()).await.unwrap();
+        bindings.create("local-chat", &origin).await.unwrap();
+        bindings.create("peer-chat", "core-peer").await.unwrap();
         let workspace = operit_model::Workspace::Workspace::fromSingleFolder(
             "Mount".into(), "Mount".into(), operit_vfs::VfsPath::nodePath(&origin, "/virtual/local/project"), 1);
-        WorkspacePreferenceStore::withStorage(source.host.clone()).upsert(workspace.clone()).unwrap();
+        WorkspacePreferenceStore::withStorage(source.host.clone()).upsert(workspace.clone()).await.unwrap();
         drop(bindings);
         let target = Fixture::new();
-        let local = CoreNodeIdentityStore::new(target.host.clone()).initialize().unwrap().nodeId;
-        target.manager().restoreWithIdentity(Arc::new(BytesSource(source.export())), true).unwrap();
-        NodeIdentityReplacement::completeSnapshotRebind(target.host.clone()).unwrap();
-        let routes = CoreNodeBindingStore::new(target.host.clone()).unwrap();
+        let local = CoreNodeIdentityStore::new(target.host.clone()).initialize().await.unwrap().nodeId;
+        target.manager().restoreWithIdentity(Arc::new(BytesSource(source.export())), true).await.unwrap();
+        NodeIdentityReplacement::completeSnapshotRebind(target.host.clone()).await.unwrap();
+        let routes = CoreNodeBindingStore::new(target.host.clone()).await.unwrap();
         assert_eq!(routes.binding("local-chat").unwrap().nodeId, local);
         assert_eq!(routes.binding("peer-chat").unwrap().nodeId, "core-peer");
-        let mount = WorkspacePreferenceStore::withStorage(target.host.clone()).getById(&workspace.id).unwrap().unwrap();
+        let mount = WorkspacePreferenceStore::withStorage(target.host.clone()).getById(&workspace.id).await.unwrap().unwrap();
         assert_eq!(operit_vfs::VfsPath::localPath(&mount.folders[0].path, Some(&local)), Some("/virtual/local/project"));
     }
 
-    #[test]
-    fn snapshot_rejects_legacy_format_before_restore() {
+    #[tokio::test]
+    async fn snapshot_rejects_legacy_format_before_restore() {
         let destination = Fixture::new();
         let path = RuntimeStorageLayout::MODEL_CONFIGS_PREFERENCES_PATH;
         let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
@@ -817,6 +817,6 @@ mod tests {
             .manager()
             .inspectSnapshotSource(source.clone())
             .is_err());
-        destination.restoreError(destination.manager(), source);
+        destination.restoreError(destination.manager(), source).await;
     }
 }

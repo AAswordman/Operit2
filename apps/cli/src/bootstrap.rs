@@ -188,8 +188,8 @@ fn create_cli_host_manager_for_roots_with_toast_host(
 
 /// Creates the CLI application with the configured runtime and workspace roots.
 #[cfg(test)]
-pub(crate) fn create_cli_application() -> OperitApplication {
-    OperitApplication::newWithContext(create_cli_host_manager().unwrap())
+pub(crate) async fn create_cli_application() -> Result<OperitApplication, String> {
+    Ok(OperitApplication::newWithContext(create_cli_host_manager()?).await)
 }
 
 /// Starts the unified Core application tree for CLI commands.
@@ -620,7 +620,7 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn direct_terminal_tool_chain_executes_visible_terminal() {
-        let application = create_cli_application();
+        let application = create_cli_application().await.unwrap();
         let mut handler = application.toolHandler.clone();
         handler.registerDefaultTools();
 

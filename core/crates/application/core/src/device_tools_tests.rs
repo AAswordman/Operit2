@@ -129,7 +129,7 @@ async fn device_tools_direct_calls_skip_ai_policy_and_preserve_transport_semanti
     // explicitly to keep its sync journal and ambient store reads on its own host.
     operit_store::RuntimeStorageHost::setDefaultRuntimeStorageHost(storage.clone());
     operit_store::RuntimeStorageHost::setDefaultRuntimeSqliteHost(storage.clone());
-    let application = OperitApplication::newWithContext(host);
+    let application = OperitApplication::newWithContext(host).await;
     let mut handler: AIToolHandler = application.toolHandler.clone();
     let executor = || {
         Box::new(FnToolExecutor {
@@ -246,6 +246,7 @@ async fn device_tools_direct_calls_skip_ai_policy_and_preserve_transport_semanti
         },
         false,
     )
+    .await
     .unwrap();
     let node = core.localNodeId();
     let runtime = CoreDeviceToolRuntime::new(Arc::downgrade(&core.nodeRouter), scheduler);

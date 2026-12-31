@@ -1,4 +1,5 @@
 //! Provider request encoding and asynchronous responses over the existing HTTP Host.
+use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
@@ -130,9 +131,9 @@ struct KeyAttempt {
 
 impl KeyAttempt {
     /// Persists a typed outcome without logging credential material.
-    fn report(&self, outcome: ApiKeyOutcome) -> Result<(), AiServiceError> {
+    async fn report(&self, outcome: ApiKeyOutcome) -> Result<(), AiServiceError> {
         self.getter
-            .report(&self.key, self.started_at, outcome)
+            .report(&self.key, self.started_at, outcome).await
             .map_err(AiServiceError::RequestFailed)
     }
 }
@@ -148,7 +149,7 @@ pub(super) async fn execute_with_key_getter(
     let mut attempted = HashSet::new();
     let mut previous = None;
     loop {
-        let key = match getter.acquire() {
+        let key = match getter.acquire().await {
             Ok(key) if attempted.insert(credential_id(&key)) => key,
             Ok(_) | Err(_) if previous.is_some() => return previous.unwrap(),
             Ok(_) => return Err("No untried API keys remain".into()),
@@ -164,17 +165,17 @@ pub(super) async fn execute_with_key_getter(
                     &response.headers,
                     operit_host_api::TimeUtils::currentTimeMillis(),
                 ) {
-                    getter.report(&key, started, outcome)?;
+                    getter.report(&key, started, outcome).await?;
                     previous = Some(Ok(response));
                     continue;
                 }
                 if (200..300).contains(&response.statusCode) {
-                    getter.report(&key, started, ApiKeyOutcome::Success)?;
+                    getter.report(&key, started, ApiKeyOutcome::Success).await?;
                 }
                 return Ok(response);
             }
             Err(error) => {
-                getter.report(&key, started, ApiKeyOutcome::Transport)?;
+                getter.report(&key, started, ApiKeyOutcome::Transport).await?;
                 previous = Some(Err(error.to_string()));
             }
         }
@@ -344,7 +345,7 @@ impl RequestBuilder {
             let mut attempted = HashSet::new();
             let mut previous = None;
             loop {
-                let key = match getter.acquire() {
+                let key = match getter.acquire().await {
                     Ok(key) if attempted.insert(credential_id(&key)) => key,
                     Ok(_) | Err(_) if previous.is_some() => return previous.unwrap(),
                     Ok(_) => {
@@ -368,7 +369,7 @@ impl RequestBuilder {
                             &response.head.headers,
                             operit_host_api::TimeUtils::currentTimeMillis(),
                         ) {
-                            attempt.report(outcome)?;
+                            attempt.report(outcome).await?;
                             previous = Some(Ok(response));
                             continue;
                         }
@@ -378,7 +379,7 @@ impl RequestBuilder {
                         return Ok(response);
                     }
                     Err(error @ AiServiceError::ConnectionFailed(_)) => {
-                        attempt.report(ApiKeyOutcome::Transport)?;
+                        attempt.report(ApiKeyOutcome::Transport).await?;
                         previous = Some(Err(error));
                     }
                     Err(error) => return Err(error),
@@ -473,6 +474,7 @@ pub(super) struct ResponseBody {
     events: tokio::sync::mpsc::UnboundedReceiver<Event>,
     finished: bool,
     key_attempt: Option<KeyAttempt>,
+    terminal: Option<futures_util::future::BoxFuture<'static, Option<Result<Vec<u8>, AiServiceError>>>>,
 }
 
 impl ResponseBody {
@@ -500,7 +502,7 @@ impl ResponseBody {
                 }
             })))
             .map_err(|error| AiServiceError::ConnectionFailed(error.to_string()))?;
-        Ok(Self { host: None, id: String::new(), events, finished: false, key_attempt: None })
+        Ok(Self { host: None, id: String::new(), events, finished: false, key_attempt: None, terminal: None })
     }
 
     /// Binds ordered Host callbacks to one asynchronous response consumer.
@@ -515,6 +517,7 @@ impl ResponseBody {
             events,
             finished: false,
             key_attempt: None,
+            terminal: None,
         };
         host
             .openHttpResponseStream(
@@ -552,36 +555,41 @@ impl Stream for ResponseBody {
 
     /// Preserves Host ordering and rejects a missing or failed terminal callback.
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        if let Some(terminal) = &mut self.terminal {
+            let result = terminal.as_mut().poll(cx);
+            if result.is_ready() {
+                self.terminal = None;
+            }
+            return result;
+        }
         if self.finished {
             return Poll::Ready(None);
         }
-        match self.events.poll_recv(cx) {
-            Poll::Pending => Poll::Pending,
-            Poll::Ready(Some(Event::Bytes(bytes))) => Poll::Ready(Some(Ok(bytes))),
-            Poll::Ready(Some(Event::Closed(Ok(())))) => {
-                self.finished = true;
-                if let Some(attempt) = self.key_attempt.take() {
-                    if let Err(error) = attempt.report(ApiKeyOutcome::Success) {
-                        return Poll::Ready(Some(Err(error)));
-                    }
-                }
-                Poll::Ready(None)
+        let error = match self.events.poll_recv(cx) {
+            Poll::Pending => return Poll::Pending,
+            Poll::Ready(Some(Event::Bytes(bytes))) => return Poll::Ready(Some(Ok(bytes))),
+            Poll::Ready(Some(Event::Closed(Ok(())))) => None,
+            Poll::Ready(Some(Event::Closed(Err(error)))) => Some(error),
+            Poll::Ready(Some(Event::Head(_))) => Some("HTTP Host sent duplicate response headers".to_string()),
+            Poll::Ready(None) => Some("HTTP Host response disconnected without completion".to_string()),
+        };
+        self.finished = true;
+        let result = error.map(|error| Err(AiServiceError::ConnectionFailed(error)));
+        let Some(attempt) = self.key_attempt.take() else {
+            return Poll::Ready(result);
+        };
+        let outcome = if result.is_some() { ApiKeyOutcome::Transport } else { ApiKeyOutcome::Success };
+        let mut terminal = Box::pin(async move {
+            match attempt.report(outcome).await {
+                Ok(()) => result,
+                Err(error) => Some(Err(error)),
             }
-            Poll::Ready(event) => {
-                self.finished = true;
-                if let Some(attempt) = self.key_attempt.take() {
-                    if let Err(error) = attempt.report(ApiKeyOutcome::Transport) {
-                        return Poll::Ready(Some(Err(error)));
-                    }
-                }
-                let error = match event {
-                    Some(Event::Closed(Err(error))) => error,
-                    Some(Event::Head(_)) => "HTTP Host sent duplicate response headers".to_string(),
-                    _ => "HTTP Host response disconnected without completion".to_string(),
-                };
-                Poll::Ready(Some(Err(AiServiceError::ConnectionFailed(error))))
-            }
+        });
+        let polled = terminal.as_mut().poll(cx);
+        if polled.is_pending() {
+            self.terminal = Some(terminal);
         }
+        polled
     }
 }
 

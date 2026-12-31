@@ -7,7 +7,7 @@ use operit_link::CorePushRequest;
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn large_fonts_roundtrip_through_generated_storage_push_and_chunked_calls() {
     let _guard = SHARED_CONCURRENCY_TEST_LOCK.lock().await;
-    let storage = register_test_runtime_roots();
+    let storage = register_test_runtime_roots().await;
     let mut hosts = HostManager::withFileSystemHost(Arc::new(PosixFileSystemHost::new()));
     hosts.runtimeStorageHost = Some(storage.clone());
     hosts.runtimeSqliteHost = Some(storage.clone());
@@ -15,9 +15,9 @@ async fn large_fonts_roundtrip_through_generated_storage_push_and_chunked_calls(
     hosts.hostJavaScriptRuntimeHost = Some(Arc::new(NativeHostJavaScriptRuntimeHost::new()));
     hosts.hostRuntimeTaskSchedulerHost = Some(Arc::new(NativeHostRuntimeTaskSchedulerHost::new()));
     ui_resource_tests::configure_package_hosts(&mut hosts);
-    let proxy = LocalCoreProxy::new(OperitApplication::newWithContext(hosts));
+    let proxy = LocalCoreProxy::new(OperitApplication::newWithContext(hosts).await);
     operit_store::CoreNodeIdentityStore::CoreNodeIdentityStore::new(storage.clone())
-        .writeNodeId("font-proxy-test".into())
+        .writeNodeId("font-proxy-test".into()).await
         .unwrap();
     let target =
         LocalCoreProxy::generatedTargetForSchema("repository.runtimeStorageRepository").unwrap();

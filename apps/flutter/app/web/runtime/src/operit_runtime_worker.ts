@@ -68,7 +68,10 @@ interface WorkerStorageManager {
   getDirectory(): Promise<WorkerDirectoryHandle>;
 }
 
+const storageContentVersion = Symbol("storage content version");
+
 interface WorkerStorageRecord {
+  [storageContentVersion]?: object;
   modifiedAt: number;
   offset: number;
   byteLength: number;
@@ -80,6 +83,7 @@ interface WorkerStorageIndex {
 }
 
 interface WorkerRuntimeStorageBridge {
+  contentVersion(prefix: string, path: string): object | undefined;
   modifiedAt(prefix: string, path: string): number;
   setModifiedAt(prefix: string, path: string, modifiedAt: number): void;
   read(prefix: string, path: string): Uint8Array;
@@ -714,6 +718,10 @@ function requiredArchiveStaging(): RuntimeWorkerArchiveStaging {
 /** Exposes OPFS runtime storage through the shared Rust Web host function names. */
 function runtimeStorageBridge(): WorkerRuntimeStorageBridge {
   return {
+    /** Identifies a published file version without reading its bytes. */
+    contentVersion(prefix: string, path: string): object | undefined {
+      return requiredRuntimeStorage().contentVersion(storageKey(prefix, path));
+    },
     /** Reads the logical file timestamp from the durable OPFS record index. */
     modifiedAt(prefix: string, path: string): number {
       return requiredRuntimeStorage().modifiedAt(storageKey(prefix, path));
@@ -860,6 +868,12 @@ class RuntimeWorkerStorage {
     this.compaction.close();
     this.index.close();
     this.data.close();
+  }
+
+  /** Identifies file contents across metadata updates and storage compaction. */
+  contentVersion(itemKey: string): object | undefined {
+    const record = this.records.get(itemKey);
+    if (record !== undefined) return record[storageContentVersion] ??= {};
   }
 
   /** Reads a file timestamp without loading the file's data extent. */

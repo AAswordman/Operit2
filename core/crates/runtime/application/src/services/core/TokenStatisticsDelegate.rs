@@ -227,6 +227,22 @@ impl TokenStatisticsDelegate {
         }
     }
 
+    /// Restores persisted counters on navigation without advancing the live context revision.
+    pub(crate) fn restoreTokenCountsForNavigation(
+        &mut self,
+        chatId: String,
+        inputTokens: i64,
+        outputTokens: i64,
+        windowSize: i64,
+    ) {
+        self.cumulativeInputTokensByChatKey.insert(chatId.clone(), inputTokens);
+        self.cumulativeOutputTokensByChatKey.insert(chatId.clone(), outputTokens);
+        self.windowFlow(chatId).update(|state| {
+            state.1.get_or_insert((windowSize, None));
+        });
+        self.refreshActiveFromCache();
+    }
+
     #[allow(non_snake_case)]
     pub fn clearContextBreakdown(&self, chatId: Option<String>) {
         let key = Self::chatKey(chatId.as_ref().or(self.activeChatId.as_ref()));

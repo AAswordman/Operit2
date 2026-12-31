@@ -6,7 +6,6 @@ use operit_host_api::{ManagedRuntimeProgram, RuntimePathAction, RuntimeProcessRe
 use operit_model::Workspace::{Workspace, WorkspaceFolder};
 use operit_runtime::core::application::OperitApplication::OperitApplication;
 use operit_runtime::core::chat::ChatRuntimeSlot::ChatRuntimeSlot;
-use operit_runtime::services::ChatServiceCore::ChatServiceCore;
 use operit_runtime::ui::features::chat::webview::workspace::WorkspaceUtils;
 use operit_store::repository::ChatHistoryManager::{
     ChatHistoryManager, ChatHistoryManagerError, ChatHistoryManagerResult,
@@ -22,18 +21,6 @@ use operit_vfs::VisualFileSystem::VisualFileSystem;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-/// Runs a synchronous action against the local main chat runtime core.
-fn with_main_chat_core<R>(
-    application: &OperitApplication,
-    action: impl FnOnce(&mut ChatServiceCore) -> R,
-) -> Result<R, String> {
-    let mut holder = application
-        .chatRuntimeHolder
-        .try_lock()
-        .map_err(|_| "Chat runtime holder is busy".to_string())?;
-    Ok(action(holder.getCore(ChatRuntimeSlot::MAIN)))
-}
-
 /// Runs workspace identity, folder mounting, binding and execution commands.
 pub async fn run_workspace_command(
     application: &mut OperitApplication,
@@ -47,16 +34,16 @@ pub async fn run_workspace_command(
 
     match args[0].as_str() {
         "create" => create_workspace(application, &args[1..], output).await,
-        "show" => show_workspace(application, &args[1..], output),
+        "show" => show_workspace(application, &args[1..], output).await,
         "mount" => mount_workspace(application, &args[1..], output).await,
-        "unmount" => unmount_workspace(application, &args[1..], output),
-        "primary" => set_primary_folder(application, &args[1..], output),
+        "unmount" => unmount_workspace(application, &args[1..], output).await,
+        "primary" => set_primary_folder(application, &args[1..], output).await,
         "delete" => delete_workspace(application, &args[1..], output).await,
-        "bind" => bind_workspace(application, &args[1..], output),
-        "unbind" => unbind_workspace(application, &args[1..], output),
-        "list" if args.len() == 1 => list_workspaces(application, output),
+        "bind" => bind_workspace(application, &args[1..], output).await,
+        "unbind" => unbind_workspace(application, &args[1..], output).await,
+        "list" if args.len() == 1 => list_workspaces(application, output).await,
         "summary" if args.len() == 1 => {
-            let summary = application.workspaceService().workspaceManagementSummary()?;
+            let summary = application.workspaceService().await.workspaceManagementSummary().await?;
             output.push_stdout_line(serde_json::to_string_pretty(&summary).map_err(|error| error.to_string())?);
             output.setJsonStdout(json!(summary));
             Ok(())
@@ -66,15 +53,15 @@ pub async fn run_workspace_command(
                 [flag, names @ ..] if flag == "--yes" && !names.is_empty() => names.to_vec(),
                 _ => return Err("usage: operit2 workspace delete-unbound --yes <workspace-name> [names...]".into()),
             };
-            let deleted = application.workspaceService().deleteUnboundWorkspaces(names.clone()).await?;
+            let deleted = application.workspaceService().await.deleteUnboundWorkspaces(names.clone()).await?;
             output.push_stdout_line(format!("Deleted {deleted} unbound workspaces"));
             output.setJsonStdout(json!({"deleted": deleted, "workspaceNames": names}));
             Ok(())
         }
-        "chats" => list_workspace_chats(application, &args[1..], output),
-        "commands" => list_workspace_commands(application, &args[1..], output),
+        "chats" => list_workspace_chats(application, &args[1..], output).await,
+        "commands" => list_workspace_commands(application, &args[1..], output).await,
         "run" => run_workspace_shortcut(application, &args[1..], output).await,
-        "exec" => execute_workspace_program(application, &args[1..], output),
+        "exec" => execute_workspace_program(application, &args[1..], output).await,
         "resolve-path" => resolve_workspace_path(application, &args[1..], output),
         "open-path" => open_workspace_path(application, &args[1..], output),
         _ => Err(format!("Unknown workspace command or invalid arguments: {}. Run operit2 cli workspace for usage.", args[0])),
@@ -134,7 +121,7 @@ fn resolve_workspace_path(
 }
 
 /// Runs an argument-vector command in a VFS-resolved directory without a shell.
-fn execute_workspace_program(
+async fn execute_workspace_program(
     application: &OperitApplication,
     args: &[String],
     output: &mut CoreCommandOutput,
@@ -152,7 +139,7 @@ fn execute_workspace_program(
         .split_first()
         .filter(|(program, _)| !program.is_empty())
         .ok_or("workspace exec requires a program")?;
-    let workspaceRecord = get_workspace(application, workspace)?;
+    let workspaceRecord = get_workspace(application, workspace).await?;
     let folder = match folderName {
         Some(name) => workspaceRecord
             .folderByName(name)
@@ -230,25 +217,36 @@ async fn create_workspace(
         name: "default".into(),
         path: qualify_folder_path(application, &path)?,
     };
-    let workspace = with_main_chat_core(application, |core| {
-        core.chatHistoryDelegate
-            .chatHistoryManager
-            .createWorkspace(name.clone(), vec![folder])
-            .map_err(|error| error.to_string())
-    })??;
+    let workspace = application
+        .chatRuntimeHolder
+        .lock()
+        .await
+        .getCore(ChatRuntimeSlot::MAIN)
+        .chatHistoryDelegate
+        .chatHistoryManager
+        .createWorkspace(name.clone(), vec![folder])
+        .await
+        .map_err(|error| error.to_string())?;
     print_workspace(&workspace, output);
     Ok(())
 }
 
 /// Loads one persisted workspace by identity rather than interpreting its id as a path.
-fn get_workspace(application: &OperitApplication, workspaceId: &str) -> Result<Workspace, String> {
-    with_main_chat_core(application, |core| {
-        core.chatHistoryDelegate
-            .chatHistoryManager
-            .getWorkspace(workspaceId)
-            .map_err(|error| error.to_string())?
-            .ok_or_else(|| format!("workspace does not exist: {workspaceId}"))
-    })?
+async fn get_workspace(
+    application: &OperitApplication,
+    workspaceId: &str,
+) -> Result<Workspace, String> {
+    application
+        .chatRuntimeHolder
+        .lock()
+        .await
+        .getCore(ChatRuntimeSlot::MAIN)
+        .chatHistoryDelegate
+        .chatHistoryManager
+        .getWorkspace(workspaceId)
+        .await
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| format!("workspace does not exist: {workspaceId}"))
 }
 
 /// Prints a workspace record and its stable id for subsequent CLI operations.
@@ -266,7 +264,7 @@ fn print_workspace(workspace: &Workspace, output: &mut CoreCommandOutput) {
 }
 
 /// Shows one workspace including its ordered mounted folders.
-fn show_workspace(
+async fn show_workspace(
     application: &OperitApplication,
     args: &[String],
     output: &mut CoreCommandOutput,
@@ -274,7 +272,7 @@ fn show_workspace(
     let [workspaceId] = args else {
         return Err("usage: operit2 workspace show <workspace-id>".into());
     };
-    print_workspace(&get_workspace(application, workspaceId)?, output);
+    print_workspace(&get_workspace(application, workspaceId).await?, output);
     Ok(())
 }
 
@@ -337,27 +335,29 @@ async fn validate_folder(application: &OperitApplication, path: &str) -> Result<
 }
 
 /// Applies a manager-owned folder edit and refreshes every chat sharing the workspace.
-fn edit_workspace(
+async fn edit_workspace(
     application: &OperitApplication,
-    edit: impl FnOnce(&ChatHistoryManager) -> ChatHistoryManagerResult<Workspace>,
+    edit: impl std::ops::AsyncFnOnce(&ChatHistoryManager) -> ChatHistoryManagerResult<Workspace>,
 ) -> Result<Workspace, String> {
-    with_main_chat_core(application, |core| {
-        let workspace = edit(&core.chatHistoryDelegate.chatHistoryManager)
-            .map_err(|error| error.to_string())?;
-        let chats = core
-            .chatHistoryDelegate
-            .chatHistoryManager
-            .loadChatHistories()
-            .map_err(|error| error.to_string())?;
-        for chat in chats
-            .iter()
-            .filter(|chat| chat.workspaceId.as_deref() == Some(workspace.id.as_str()))
-        {
-            core.chatHistoryDelegate
-                .notifyChatWorkspaceChanged(&chat.id);
-        }
-        Ok(workspace)
-    })?
+    let history = {
+        let mut holder = application.chatRuntimeHolder.lock().await;
+        holder.getCore(ChatRuntimeSlot::MAIN).chatHistoryDelegate.clone_for_core()
+    };
+    let workspace = edit(&history.chatHistoryManager)
+        .await
+        .map_err(|error| error.to_string())?;
+    let chats = history
+        .chatHistoryManager
+        .loadChatHistories()
+        .await
+        .map_err(|error| error.to_string())?;
+    for chat in chats
+        .iter()
+        .filter(|chat| chat.workspaceId.as_deref() == Some(workspace.id.as_str()))
+    {
+        history.notifyChatWorkspaceChanged(&chat.id).await;
+    }
+    Ok(workspace)
 }
 
 /// Mounts a named directory without changing the identity or chat bindings of the workspace.
@@ -373,14 +373,16 @@ async fn mount_workspace(
     };
     let path = qualify_folder_path(application, &folder_source_path(kind, path)?)?;
     validate_folder(application, &path).await?;
-    let workspace = edit_workspace(application, |manager| {
-        let workspace = manager.addWorkspaceFolder(
-            workspaceId.clone(),
-            WorkspaceFolder {
-                name: name.clone(),
-                path: path.clone(),
-            },
-        )?;
+    let workspace = edit_workspace(application, async |manager| {
+        let workspace = manager
+            .addWorkspaceFolder(
+                workspaceId.clone(),
+                WorkspaceFolder {
+                    name: name.clone(),
+                    path: path.clone(),
+                },
+            )
+            .await?;
         if primary {
             // An already mounted path retains its existing name in the shared mount model.
             let folder = workspace
@@ -392,17 +394,20 @@ async fn mount_workspace(
                         "workspace folder not found: {path}"
                     ))
                 })?;
-            manager.setPrimaryWorkspaceFolder(workspaceId.clone(), folder.name.clone())
+            manager
+                .setPrimaryWorkspaceFolder(workspaceId.clone(), folder.name.clone())
+                .await
         } else {
             Ok(workspace)
         }
-    })?;
+    })
+    .await?;
     print_workspace(&workspace, output);
     Ok(())
 }
 
 /// Unmounts a folder while preserving its files and requiring one remaining working directory.
-fn unmount_workspace(
+async fn unmount_workspace(
     application: &OperitApplication,
     args: &[String],
     output: &mut CoreCommandOutput,
@@ -410,15 +415,18 @@ fn unmount_workspace(
     let [workspaceId, name] = args else {
         return Err("usage: operit2 workspace unmount <workspace-id> <folder-name>".into());
     };
-    let workspace = edit_workspace(application, |manager| {
-        manager.removeWorkspaceFolder(workspaceId.clone(), name.clone())
-    })?;
+    let workspace = edit_workspace(application, async |manager| {
+        manager
+            .removeWorkspaceFolder(workspaceId.clone(), name.clone())
+            .await
+    })
+    .await?;
     print_workspace(&workspace, output);
     Ok(())
 }
 
 /// Selects the primary working directory without remounting folders or rebinding chats.
-fn set_primary_folder(
+async fn set_primary_folder(
     application: &OperitApplication,
     args: &[String],
     output: &mut CoreCommandOutput,
@@ -426,9 +434,12 @@ fn set_primary_folder(
     let [workspaceId, name] = args else {
         return Err("usage: operit2 workspace primary <workspace-id> <folder-name>".into());
     };
-    let workspace = edit_workspace(application, |manager| {
-        manager.setPrimaryWorkspaceFolder(workspaceId.clone(), name.clone())
-    })?;
+    let workspace = edit_workspace(application, async |manager| {
+        manager
+            .setPrimaryWorkspaceFolder(workspaceId.clone(), name.clone())
+            .await
+    })
+    .await?;
     print_workspace(&workspace, output);
     Ok(())
 }
@@ -445,16 +456,20 @@ async fn delete_workspace(
     if flag != "--yes" {
         return Err("usage: operit2 workspace delete --yes <workspace-id>".into());
     }
-    with_main_chat_core(application, |core| {
-        core.deleteWorkspace(workspaceId.clone())
-    })?.await?;
+    let pending = application
+        .chatRuntimeHolder
+        .lock()
+        .await
+        .getCore(ChatRuntimeSlot::MAIN)
+        .deleteWorkspace(workspaceId.clone());
+    pending.await?;
     output.push_stdout_line(format!("Deleted workspace: {workspaceId}"));
     output.setJsonStdout(json!({"workspaceId": workspaceId, "deleted": true}));
     Ok(())
 }
 
 /// Binds one chat to an existing workspace id without creating or mounting folders.
-fn bind_workspace(
+async fn bind_workspace(
     application: &mut OperitApplication,
     args: &[String],
     output: &mut CoreCommandOutput,
@@ -462,9 +477,13 @@ fn bind_workspace(
     let [chatId, workspaceId] = args else {
         return Err("usage: operit2 workspace bind <chat-id> <workspace-id>".into());
     };
-    with_main_chat_core(application, |core| {
-        core.moveChatToWorkspace(chatId.clone(), workspaceId.clone())
-    })??;
+    application
+        .chatRuntimeHolder
+        .lock()
+        .await
+        .getCore(ChatRuntimeSlot::MAIN)
+        .moveChatToWorkspace(chatId.clone(), workspaceId.clone())
+        .await?;
     output.push_stdout_line(format!("Bound workspace for {chatId}"));
     output.push_stdout_line(format!("Workspace: {workspaceId}"));
     output.setJsonStdout(json!({
@@ -476,7 +495,7 @@ fn bind_workspace(
 }
 
 /// Removes the workspace binding from one chat id.
-fn unbind_workspace(
+async fn unbind_workspace(
     application: &mut OperitApplication,
     args: &[String],
     output: &mut CoreCommandOutput,
@@ -484,9 +503,13 @@ fn unbind_workspace(
     let [chatId] = args else {
         return Err("usage: operit2 workspace unbind <chat-id>".into());
     };
-    with_main_chat_core(application, |core| {
-        core.unbindChatFromWorkspace(chatId.clone())
-    })??;
+    application
+        .chatRuntimeHolder
+        .lock()
+        .await
+        .getCore(ChatRuntimeSlot::MAIN)
+        .unbindChatFromWorkspace(chatId.clone())
+        .await?;
     output.push_stdout_line(format!("Unbound workspace for {chatId}"));
     output.setJsonStdout(json!({
         "chatId": chatId,
@@ -496,12 +519,18 @@ fn unbind_workspace(
 }
 
 /// Lists persisted workspaces, including those without any bound chat.
-fn list_workspaces(
+async fn list_workspaces(
     application: &mut OperitApplication,
     output: &mut CoreCommandOutput,
 ) -> Result<(), String> {
-    let workspaces = application.workspaceService().listWorkspaces()?;
-    let chats = with_main_chat_core(application, |core| core.chatHistoriesFlow().value())?;
+    let workspaces = application.workspaceService().await.listWorkspaces().await?;
+    let chats = application
+        .chatRuntimeHolder
+        .lock()
+        .await
+        .getCore(ChatRuntimeSlot::MAIN)
+        .chatHistoriesFlow()
+        .value();
     let chatCounts = workspaces
         .iter()
         .map(|workspace| {
@@ -529,7 +558,7 @@ fn list_workspaces(
 }
 
 /// Lists chats bound to one existing workspace id.
-fn list_workspace_chats(
+async fn list_workspace_chats(
     application: &mut OperitApplication,
     args: &[String],
     output: &mut CoreCommandOutput,
@@ -537,8 +566,14 @@ fn list_workspace_chats(
     let [workspaceId] = args else {
         return Err("usage: operit2 workspace chats <workspace-id>".into());
     };
-    get_workspace(application, workspaceId)?;
-    let chats = with_main_chat_core(application, |core| core.chatHistoriesFlow().value())?
+    get_workspace(application, workspaceId).await?;
+    let chats = application
+        .chatRuntimeHolder
+        .lock()
+        .await
+        .getCore(ChatRuntimeSlot::MAIN)
+        .chatHistoriesFlow()
+        .value()
         .into_iter()
         .filter(|chat| chat.workspaceId.as_deref() == Some(workspaceId.as_str()))
         .collect::<Vec<_>>();
@@ -555,7 +590,7 @@ fn list_workspace_chats(
 }
 
 /// Lists commands configured in the primary folder of an existing workspace.
-fn list_workspace_commands(
+async fn list_workspace_commands(
     application: &mut OperitApplication,
     args: &[String],
     output: &mut CoreCommandOutput,
@@ -563,7 +598,7 @@ fn list_workspace_commands(
     let [workspaceId] = args else {
         return Err("usage: operit2 workspace commands <workspace-id>".into());
     };
-    let workspace = get_workspace(application, workspaceId)?;
+    let workspace = get_workspace(application, workspaceId).await?;
     let host = &application.hostManager;
     let workspacePath = CoreNodeIdentityStore::localVfsPath(&workspace.primaryFolder().path, host.runtimeStorageHost.clone())?;
     list_commands_at_path(host, workspaceId, workspacePath, output)
@@ -578,7 +613,7 @@ async fn run_workspace_shortcut(
     let [workspaceId, commandId] = args else {
         return Err("usage: operit2 workspace run <workspace-id> <command-id>".into());
     };
-    let workspace = get_workspace(application, workspaceId)?;
+    let workspace = get_workspace(application, workspaceId).await?;
     let storage = application.hostManager.runtimeStorageHost.clone();
     let workspacePath = CoreNodeIdentityStore::localVfsPath(&workspace.primaryFolder().path, storage)?;
     use operit_tools::ToolExecutionManager::{

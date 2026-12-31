@@ -47,9 +47,6 @@ internal sealed class HostEventHandoffOutcome {
 
     object Delivered : HostEventHandoffOutcome()
 
-    /** The runtime storage is not configured yet; the firing was skipped without retention. */
-    object WaitingForStorage : HostEventHandoffOutcome()
-
     /** Keeps the delivery error and any separate diagnostic storage error. */
     data class Undelivered(
         val fire: UndeliveredHostEventFire,
@@ -64,14 +61,10 @@ internal object HostEventHandoff {
     fun begin(
         schedule: AndroidHostEventSchedule,
         firedAtMillis: Long,
-        storageReady: () -> Boolean,
         startCore: (AndroidHostEventSchedule, Long) -> Unit,
         retain: (UndeliveredHostEventFire) -> Unit,
     ): HostEventHandoffOutcome {
         try {
-            if (!storageReady()) {
-                return HostEventHandoffOutcome.WaitingForStorage
-            }
             startCore(schedule, firedAtMillis)
         } catch (error: Throwable) {
             return retainFailure(retain, schedule, firedAtMillis, HostEventHandoffStage.START_CORE, error)
@@ -95,11 +88,11 @@ internal object HostEventHandoff {
     }
 
     /** Reports the actual Core acknowledgement separately from task acceptance. */
-    fun completeDelivery(
+    inline fun completeDelivery(
         schedule: AndroidHostEventSchedule,
         firedAtMillis: Long,
         emit: () -> Unit,
-        retain: (UndeliveredHostEventFire) -> Unit,
+        noinline retain: (UndeliveredHostEventFire) -> Unit,
     ): HostEventHandoffOutcome {
         try {
             emit()
@@ -110,7 +103,7 @@ internal object HostEventHandoff {
     }
 
     /** Retains one failure while preserving any independent diagnostic storage error. */
-    private fun retainFailure(
+    internal fun retainFailure(
         retain: (UndeliveredHostEventFire) -> Unit,
         schedule: AndroidHostEventSchedule,
         firedAtMillis: Long,

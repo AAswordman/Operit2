@@ -11,7 +11,7 @@ use operit_store::{
     Transaction,
 };
 use serde_json::{json, Value};
-use std::{path::PathBuf, sync::Arc};
+use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 
 const CURRENT: &str = "runtime/config/preferences/contract.preferences.json";
 const OLD: &str = "runtime/config/preferences/old-contract.preferences.json";
@@ -53,14 +53,15 @@ impl Fixture {
         ))
     }
     /// Applies originals using the same contract as local reads and writes.
-    fn apply(&self, originals: &[SyncOperation]) {
+    async fn apply(&self, originals: &[SyncOperation]) {
         let mut declarations = schema();
         declarations.stores[0].open = self.open;
-        PreferenceMerge::applyOperations(self.host.clone(), &declarations, &[], originals, |_,_|true).unwrap();
+        PreferenceMerge::applyOperations(self.host.clone(), &declarations, &[], originals, |_,_|true).await.unwrap();
     }
-    fn value(&self, key: &str) -> Option<Value> {
+    async fn value(&self, key: &str) -> Option<Value> {
         self.store()
             .data()
+            .await
             .unwrap()
             .get(&stringPreferencesKey(key))
             .cloned()
@@ -159,12 +160,13 @@ fn schema() -> PreferenceMergeSchema {
         }],
     }
 }
-fn apply(host: Arc<dyn RuntimeStorageHost>, originals: &[SyncOperation]) {
-    PreferenceMerge::applyOperations(host, &schema(), &[], originals, |_, _| true).unwrap();
+/// Applies incoming preference operations to the test fixture.
+async fn apply(host: Arc<dyn RuntimeStorageHost>, originals: &[SyncOperation]) {
+    PreferenceMerge::applyOperations(host, &schema(), &[], originals, |_, _| true).await.unwrap();
 }
 
 /// Authored operations are captured once, with controlled business clocks to model delayed devices.
-fn authored(
+async fn authored(
     path: &str,
     format: u32,
     revision: i64,
@@ -174,10 +176,12 @@ fn authored(
     PreferencesDataStore::newWithStorage(source.host.clone(), path)
         .withSchema(format, |_, _| Ok(()))
         .edit(edit)
+        .await
         .unwrap();
     source
         .journal()
         .preferenceHistory()
+        .await
         .unwrap()
         .into_iter()
         .map(|mut operation| {
@@ -188,102 +192,108 @@ fn authored(
         .collect()
 }
 
-#[test]
-fn atomic_partial_overwrites_converge_in_both_arrival_orders() {
+#[tokio::test]
+async fn atomic_partial_overwrites_converge_in_both_arrival_orders() {
     let first = authored(CURRENT, 2, 10, |state| {
         state.set(&stringPreferencesKey("x"), 1);
         state.set(&stringPreferencesKey("y"), 2);
-    });
+    }).await;
     let second = authored(CURRENT, 2, 20, |state| {
         state.set(&stringPreferencesKey("x"), 3)
-    });
+    }).await;
     let a = Fixture::new();
     let b = Fixture::new();
     for (target, early, late) in [(&a, &first, &second), (&b, &second, &first)] {
-        target.apply(early);
-        target.apply(late);
-        target.apply(late);
-        assert_eq!(target.value("x"), Some(json!(3)));
-        assert_eq!(target.value("y"), Some(json!(2)));
+        target.apply(early).await;
+        target.apply(late).await;
+        target.apply(late).await;
+        assert_eq!(target.value("x").await, Some(json!(3)));
+        assert_eq!(target.value("y").await, Some(json!(2)));
     }
     assert_eq!(
-        a.store().syncSnapshot().unwrap().data,
-        b.store().syncSnapshot().unwrap().data
+        a.store().syncSnapshot().await.unwrap().data,
+        b.store().syncSnapshot().await.unwrap().data
     );
 }
 
-fn correct(source: &Fixture, target: &Fixture) {
-    target.store().prepareSync().unwrap();
-    let local = target.store().syncSnapshot().unwrap();
-    let remote = source.store().syncSnapshot().unwrap();
+async fn correct(source: &Fixture, target: &Fixture) {
+    target.store().prepareSync().await.unwrap();
+    let local = target.store().syncSnapshot().await.unwrap();
+    let remote = source.store().syncSnapshot().await.unwrap();
     // These scenarios explicitly install the named source, independently of automatic authority ranking.
     let mut baseline = remote.clone();
     baseline.covered.extend(local.covered.iter().cloned());
     assert!(target
         .store()
         .repairSyncedSnapshot(&local.token().unwrap(), &baseline)
+        .await
         .unwrap());
     assert!(
-        Transaction::compare(&target.store().syncSnapshot().unwrap(), &remote)
+        Transaction::compare(&target.store().syncSnapshot().await.unwrap(), &remote)
             .unwrap()
             .is_none()
     );
 }
 
-#[test]
-fn corrected_x_at_50_preserves_late_y_at_40_and_blocks_only_stale_x() {
+#[tokio::test]
+async fn corrected_x_at_50_preserves_late_y_at_40_and_blocks_only_stale_x() {
     let source = Fixture::new();
     source.apply(&authored(CURRENT, 2, 50, |state| {
         state.set(&stringPreferencesKey("x"), "new")
-    }));
+    }).await).await;
     let target = Fixture::new();
-    correct(&source, &target);
+    correct(&source, &target).await;
     let late = authored(CURRENT, 2, 40, |state| {
         state.set(&stringPreferencesKey("x"), "old");
         state.set(&stringPreferencesKey("y"), "independent");
-    });
-    apply(target.reopen(), &late);
-    let state = current_store(target.reopen(), CURRENT).data().unwrap();
+    }).await;
+    apply(target.reopen(), &late).await;
+    let state = current_store(target.reopen(), CURRENT).data().await.unwrap();
     assert_eq!(state.get(&stringPreferencesKey("x")), Some(&json!("new")));
     assert_eq!(
         state.get(&stringPreferencesKey("y")),
         Some(&json!("independent"))
     );
-    apply(source.host.clone(), &late);
+    apply(source.host.clone(), &late).await;
     assert_eq!(
         current_store(target.reopen(), CURRENT)
             .syncSnapshot()
+            .await
             .unwrap()
             .data,
-        source.store().syncSnapshot().unwrap().data
+        source.store().syncSnapshot().await.unwrap().data
     );
 }
 
-#[test]
-fn correction_preserves_tombstones_while_unrelated_older_writes_apply() {
+#[tokio::test]
+async fn correction_preserves_tombstones_while_unrelated_older_writes_apply() {
     let source = Fixture::new();
     let create = authored(CURRENT, 2, 10, |state| {
         state.set(&stringPreferencesKey("x"), "deleted")
-    });
-    source.apply(&create);
+    }).await;
+    source.apply(&create).await;
     let delete_source = Fixture::new();
     let writer = delete_source.store();
     writer
         .edit(|state| state.set(&stringPreferencesKey("x"), "deleted"))
+        .await
         .unwrap();
     let prior = delete_source
         .journal()
         .preferenceHistory()
+        .await
         .unwrap()
         .into_iter()
         .map(|op| op.opId)
         .collect::<std::collections::BTreeSet<_>>();
     writer
         .edit(|state| state.remove(&stringPreferencesKey("x")))
+        .await
         .unwrap();
     let deletion = delete_source
         .journal()
         .preferenceHistory()
+        .await
         .unwrap()
         .into_iter()
         .filter(|op| !prior.contains(&op.opId))
@@ -294,160 +304,166 @@ fn correction_preserves_tombstones_while_unrelated_older_writes_apply() {
         })
         .collect::<Vec<_>>();
     assert!(!deletion.is_empty());
-    source.apply(&deletion);
-    assert_eq!(source.value("x"), None);
+    source.apply(&deletion).await;
+    assert_eq!(source.value("x").await, None);
     let target = Fixture::new();
-    target.apply(&create);
-    correct(&source, &target);
+    target.apply(&create).await;
+    correct(&source, &target).await;
     let late = authored(CURRENT, 2, 40, |state| {
         state.set(&stringPreferencesKey("x"), "stale resurrection");
         state.set(&stringPreferencesKey("y"), true);
-    });
-    apply(target.reopen(), &late);
-    let state = current_store(target.reopen(), CURRENT).data().unwrap();
+    }).await;
+    apply(target.reopen(), &late).await;
+    let state = current_store(target.reopen(), CURRENT).data().await.unwrap();
     assert_eq!(state.get(&stringPreferencesKey("x")), None);
     assert_eq!(state.get(&stringPreferencesKey("y")), Some(&json!(true)));
 }
 
-#[test]
-fn combined_layout_and_format_conversion_keeps_original_identity_and_business_priority() {
+#[tokio::test]
+async fn combined_layout_and_format_conversion_keeps_original_identity_and_business_priority() {
     let target = Fixture::new();
     target.apply(&authored(CURRENT, 2, 30, |state| {
         state.set(&stringPreferencesKey("displayName"), "丙")
-    }));
+    }).await).await;
     let layout = PreferenceLayout::new(target.host.clone(), LAYOUT)
         .withSchema(1, |_, migration| {
             migration.moveFile(OLD, &current_store(migration.storage.clone(), CURRENT))
         });
-    layout.prepare().unwrap();
+    layout.prepare().await.unwrap();
     let delayed = authored(OLD, 1, 20, |state| {
         state.set(&stringPreferencesKey("name"), "乙")
-    });
-    target.apply(&delayed);
-    assert_eq!(target.value("displayName"), Some(json!("丙")));
+    }).await;
+    target.apply(&delayed).await;
+    assert_eq!(target.value("displayName").await, Some(json!("丙")));
     let later = authored(OLD, 1, 40, |state| {
         state.set(&stringPreferencesKey("name"), "丁")
-    });
-    target.apply(&later);
-    assert_eq!(target.value("displayName"), Some(json!("丁")));
-    assert_eq!(target.value("name"), None);
-    let archive = target.journal().preferenceHistory().unwrap();
+    }).await;
+    target.apply(&later).await;
+    assert_eq!(target.value("displayName").await, Some(json!("丁")));
+    assert_eq!(target.value("name").await, None);
+    let archive = target.journal().preferenceHistory().await.unwrap();
     for original in delayed.iter().chain(&later) {
         assert!(archive.contains(original));
     }
     assert!(!target.host.exists(OLD).unwrap());
 }
 
-#[test]
-fn one_owner_converter_handles_encoded_record_split_for_state_and_transactions() {
+#[tokio::test]
+async fn one_owner_converter_handles_encoded_record_split_for_state_and_transactions() {
     let payload = json!({"theme":"dark", "binding":"role-id"}).to_string();
     let incoming = authored(CURRENT, 1, 10, |state| {
         state.set(&stringPreferencesKey("encodedSettings"), payload.clone())
-    });
+    }).await;
     let from_history = Fixture::new();
-    from_history.apply(&incoming);
+    from_history.apply(&incoming).await;
     let from_state = Fixture::new();
     let old = PreferencesDataStore::newWithStorage(from_state.host.clone(), CURRENT)
         .withSchema(1, |_, _| Ok(()));
     old.edit(|state| state.set(&stringPreferencesKey("encodedSettings"), payload))
+        .await
         .unwrap();
-    let before = from_state.journal().preferenceHistory().unwrap();
-    let state = from_state.store().data().unwrap();
-    assert_eq!(from_state.journal().preferenceHistory().unwrap(), before);
+    let before = from_state.journal().preferenceHistory().await.unwrap();
+    let state = from_state.store().data().await.unwrap();
+    assert_eq!(from_state.journal().preferenceHistory().await.unwrap(), before);
     for key in ["theme", "binding", "encodedSettings"] {
         assert_eq!(
-            from_history.value(key),
+            from_history.value(key).await,
             state.get(&stringPreferencesKey(key)).cloned()
         );
     }
-    assert_eq!(from_history.value("theme"), Some(json!("dark")));
-    assert_eq!(from_history.value("binding"), Some(json!("role-id")));
-    assert_eq!(from_history.value("encodedSettings"), None);
+    assert_eq!(from_history.value("theme").await, Some(json!("dark")));
+    assert_eq!(from_history.value("binding").await, Some(json!("role-id")));
+    assert_eq!(from_history.value("encodedSettings").await, None);
     assert_eq!(
-        from_history.journal().preferenceHistory().unwrap(),
+        from_history.journal().preferenceHistory().await.unwrap(),
         incoming
     );
 }
 
-#[test]
-fn migrating_a_mixed_set_and_increment_retains_each_edit_semantics() {
+#[tokio::test]
+async fn migrating_a_mixed_set_and_increment_retains_each_edit_semantics() {
     let target = Fixture::new();
     target.apply(&authored(CURRENT, 2, 10, |state| {
         state.set(&stringPreferencesKey("quota"), 100)
-    }));
+    }).await).await;
     let mixed = authored(CURRENT, 1, 20, |state| {
         state
             .incrementInteger(&stringPreferencesKey("counter"), 2)
             .unwrap();
         state.set(&stringPreferencesKey("quota"), 10);
-    });
-    target.apply(&mixed);
-    target.apply(&mixed);
-    assert_eq!(target.value("quota"), Some(json!(10)));
-    assert_eq!(target.value("counter"), Some(json!(2)));
+    }).await;
+    target.apply(&mixed).await;
+    target.apply(&mixed).await;
+    assert_eq!(target.value("quota").await, Some(json!(10)));
+    assert_eq!(target.value("counter").await, Some(json!(2)));
 }
 
 /// A correction retains additive effects, so an older assignment cannot erase a later increment.
-#[test]
-fn correction_and_replay_agree_when_an_assignment_precedes_a_covered_increment() {
+#[tokio::test]
+async fn correction_and_replay_agree_when_an_assignment_precedes_a_covered_increment() {
     let source = Fixture::new();
     source.apply(&authored(CURRENT, 2, 10, |state| {
         state.set(&stringPreferencesKey("counter"), 10)
-    }));
+    }).await).await;
     source.apply(&authored(CURRENT, 2, 50, |state| {
         state
             .incrementInteger(&stringPreferencesKey("counter"), 3)
             .unwrap();
-    }));
+    }).await).await;
     let target = Fixture::new();
-    correct(&source, &target);
+    correct(&source, &target).await;
     let late = authored(CURRENT, 2, 40, |state| {
         state.set(&stringPreferencesKey("counter"), 20)
-    });
-    source.apply(&late);
-    apply(target.reopen(), &late);
-    assert_eq!(source.value("counter"), Some(json!(23)));
+    }).await;
+    source.apply(&late).await;
+    apply(target.reopen(), &late).await;
+    assert_eq!(source.value("counter").await, Some(json!(23)));
     let restarted = current_store(target.reopen(), CURRENT);
     assert_eq!(
         restarted
             .data()
+            .await
             .unwrap()
             .get(&stringPreferencesKey("counter")),
         Some(&json!(23))
     );
     assert_eq!(
-        restarted.syncSnapshot().unwrap().data,
-        source.store().syncSnapshot().unwrap().data
+        restarted.syncSnapshot().await.unwrap().data,
+        source.store().syncSnapshot().await.unwrap().data
     );
 }
 
-#[test]
-fn production_registry_verifies_replacement_and_rejects_a_stale_capture() {
+#[tokio::test]
+async fn production_registry_verifies_replacement_and_rejects_a_stale_capture() {
     let source = Fixture::new();
     source.apply(&authored(CURRENT, 2, 50, |state| {
         state.set(&stringPreferencesKey("x"), "authority")
-    }));
+    }).await).await;
     let target = Fixture::new();
     target.apply(&authored(CURRENT, 2, 10, |state| {
         state.set(&stringPreferencesKey("x"), "old")
-    }));
+    }).await).await;
     let schema = schema();
     let mut registry =
-        PreferenceMerge::registry(target.host.clone(), &schema, &[], |_, _| true).unwrap();
-    let authoritative = source.store().syncSnapshot().unwrap();
-    let capture = registry.snapshot(&authoritative.data.owner).unwrap();
-    registry.owners.get_mut(CURRENT).unwrap().repair = Some(Box::new(|_, _, _, _| Ok(true)));
+        PreferenceMerge::registry(target.host.clone(), &schema, &[], |_, _| true).await.unwrap();
+    let authoritative = source.store().syncSnapshot().await.unwrap();
+    let capture = registry.snapshot(&authoritative.data.owner).await.unwrap();
+    registry.owners.get_mut(CURRENT).unwrap().repair = Some(Box::new(
+        async |_: &str, _: &Transaction::Snapshot, _: Option<&str>, _: Option<&Value>| Ok(true),
+    ));
     assert!(registry
         .repair(
             &capture.data.owner,
             &capture.token().unwrap(),
             &authoritative
         )
+        .await
         .unwrap_err()
         .contains("verification failed"));
     target
         .store()
         .edit(|state| state.set(&stringPreferencesKey("x"), "new local write"))
+        .await
         .unwrap();
     assert!(!registry
         .repair(
@@ -455,16 +471,17 @@ fn production_registry_verifies_replacement_and_rejects_a_stale_capture() {
             &capture.token().unwrap(),
             &authoritative
         )
+        .await
         .unwrap());
-    assert_eq!(target.value("x"), Some(json!("new local write")));
+    assert_eq!(target.value("x").await, Some(json!("new local write")));
 }
 
-#[test]
-fn migrated_checkpoint_retains_priority_before_correction_and_delayed_history() {
+#[tokio::test]
+async fn migrated_checkpoint_retains_priority_before_correction_and_delayed_history() {
     let source = Fixture::new();
     let originals = authored(CURRENT, 1, 50, |p| {
         p.set(&stringPreferencesKey("name"), "new")
-    });
+    }).await;
     let old_schema = PreferenceMergeSchema {
         stores: vec![PreferenceMergeStore::values(
             CURRENT,
@@ -477,16 +494,18 @@ fn migrated_checkpoint_retains_priority_before_correction_and_delayed_history() 
     PreferenceMerge::applyOperations(source.host.clone(), &old_schema, &[], &originals, |_, _| {
         true
     })
+    .await
     .unwrap();
     // Force the old data to be a baseline: the next migration cannot repair its
     // scope versions by replaying this original again.
     let old = PreferencesDataStore::newWithStorage(source.host.clone(), CURRENT)
         .withSchema(1, |_, _| Ok(()));
-    let capture = old.syncSnapshot().unwrap();
+    let capture = old.syncSnapshot().await.unwrap();
     assert!(old
         .repairSyncedSnapshot(&capture.token().unwrap(), &capture)
+        .await
         .unwrap());
-    let upgraded = source.store().syncSnapshot().unwrap();
+    let upgraded = source.store().syncSnapshot().await.unwrap();
     let scope = serde_json::to_string(&("displayName", Vec::<Transaction::Path>::new())).unwrap();
     assert_eq!(
         upgraded.data.versions.get(&scope).map(|r| r.createdAt),
@@ -494,29 +513,29 @@ fn migrated_checkpoint_retains_priority_before_correction_and_delayed_history() 
         "state migration must carry the scope revision to its destination"
     );
     let target = Fixture::new();
-    correct(&source, &target);
+    correct(&source, &target).await;
     let delayed = authored(CURRENT, 1, 40, |p| {
         p.set(&stringPreferencesKey("name"), "stale")
-    });
+    }).await;
     for f in [&source, &target] {
-        apply(f.reopen(), &delayed);
-        assert_eq!(f.value("displayName"), Some(json!("new")));
+        apply(f.reopen(), &delayed).await;
+        assert_eq!(f.value("displayName").await, Some(json!("new")));
     }
     assert_eq!(
-        source.store().syncSnapshot().unwrap().data,
-        target.store().syncSnapshot().unwrap().data
+        source.store().syncSnapshot().await.unwrap().data,
+        target.store().syncSnapshot().await.unwrap().data
     );
 }
 
-#[test]
-fn migrated_collection_checkpoint_blocks_absent_old_ids_after_correction() {
+#[tokio::test]
+async fn migrated_collection_checkpoint_blocks_absent_old_ids_after_correction() {
     let source = Fixture::new();
     let original = authored(CURRENT, 1, 50, |p| {
         p.set(
             &stringPreferencesKey("cards"),
             json!([{"id":"a","count":20}]),
         )
-    });
+    }).await;
     let old_schema = PreferenceMergeSchema {
         stores: vec![PreferenceMergeStore::values(
             CURRENT,
@@ -529,40 +548,42 @@ fn migrated_collection_checkpoint_blocks_absent_old_ids_after_correction() {
     PreferenceMerge::applyOperations(source.host.clone(), &old_schema, &[], &original, |_, _| {
         true
     })
+    .await
     .unwrap();
     let old = PreferencesDataStore::newWithStorage(source.host.clone(), CURRENT)
         .withSchema(1, |_, _| Ok(()));
-    let snapshot = old.syncSnapshot().unwrap();
+    let snapshot = old.syncSnapshot().await.unwrap();
     assert!(old
         .repairSyncedSnapshot(&snapshot.token().unwrap(), &snapshot)
+        .await
         .unwrap());
     let target = Fixture::new();
-    correct(&source, &target);
+    correct(&source, &target).await;
     let delayed = authored(CURRENT, 1, 40, |p| {
         p.set(
             &stringPreferencesKey("cards"),
             json!([{"id":"a","count":0},{"id":"unseen","count":1}]),
         )
-    });
+    }).await;
     for f in [&source, &target] {
-        apply(f.reopen(), &delayed);
-        assert_eq!(f.value("card_a"), Some(json!({"id":"a","count":20})));
-        assert_eq!(f.value("card_unseen"), None);
-        assert_eq!(f.value("cards"), None);
+        apply(f.reopen(), &delayed).await;
+        assert_eq!(f.value("card_a").await, Some(json!({"id":"a","count":20})));
+        assert_eq!(f.value("card_unseen").await, None);
+        assert_eq!(f.value("cards").await, None);
     }
     assert_eq!(
-        source.store().syncSnapshot().unwrap().data,
-        target.store().syncSnapshot().unwrap().data
+        source.store().syncSnapshot().await.unwrap().data,
+        target.store().syncSnapshot().await.unwrap().data
     );
 }
 
-#[test]
-fn layout_and_format_move_preserve_the_complete_checkpoint_without_reimporting_it() {
+#[tokio::test]
+async fn layout_and_format_move_preserve_the_complete_checkpoint_without_reimporting_it() {
     let fixture = Fixture::new();
     let originals = authored(OLD, 1, 50, |p| {
         p.set(&stringPreferencesKey("name"), "new");
         p.set(&stringPreferencesKey("counter"), 10);
-    });
+    }).await;
     let old_schema = PreferenceMergeSchema {
         stores: vec![PreferenceMergeStore::values(OLD, false, |host, path| {
             PreferencesDataStore::newWithStorage(host, path).withSchema(1, |_, _| Ok(()))
@@ -575,29 +596,32 @@ fn layout_and_format_move_preserve_the_complete_checkpoint_without_reimporting_i
         &originals,
         |_, _| true,
     )
+    .await
     .unwrap();
     let old = PreferencesDataStore::newWithStorage(fixture.host.clone(), OLD)
         .withSchema(1, |_, _| Ok(()));
     old.try_edit_result(|p| p.incrementInteger(&stringPreferencesKey("counter"), 3))
+        .await
         .unwrap();
-    let snapshot = old.syncSnapshot().unwrap();
-    let history = fixture.journal().preferenceHistory().unwrap();
+    let snapshot = old.syncSnapshot().await.unwrap();
+    let history = fixture.journal().preferenceHistory().await.unwrap();
     PreferenceLayout::new(fixture.host.clone(), LAYOUT)
         .withSchema(1, |_, layout| {
             layout.moveFile(OLD, &current_store(layout.storage.clone(), CURRENT))
         })
         .prepare()
+        .await
         .unwrap();
-    let moved = fixture.store().syncSnapshot().unwrap();
+    let moved = fixture.store().syncSnapshot().await.unwrap();
     assert_eq!(moved.data.revision, snapshot.data.revision);
     assert!(snapshot.covered.is_subset(&moved.covered));
     assert_eq!(moved.data.additions, snapshot.data.additions);
     assert_eq!(moved.data.values["counter"], 13);
     assert_eq!(moved.data.values["displayName"], "new");
-    assert_history_represented(&history, &fixture.journal().preferenceHistory().unwrap());
-    fixture.apply(&history);
+    assert_history_represented(&history, &fixture.journal().preferenceHistory().await.unwrap());
+    fixture.apply(&history).await;
     assert_eq!(
-        fixture.value("counter"),
+        fixture.value("counter").await,
         Some(json!(13)),
         "covered increments must not be replayed twice"
     );
@@ -615,24 +639,24 @@ fn invalid_migration_store(host: Arc<dyn RuntimeStorageHost>, path: &str) -> Pre
 }
 
 /// Rejects an invalid converter with retained source state while unrelated owners continue.
-#[test]
-fn invalid_migration_skips_owner_until_initialization_and_other_owners_continue() {
+#[tokio::test]
+async fn invalid_migration_skips_owner_until_initialization_and_other_owners_continue() {
     let target = Fixture::new();
     let mut legacy = schema();
     legacy.stores[0].open = |host, path| PreferencesDataStore::newWithStorage(host, path).withSchema(1, |_,_|Ok(()));
     PreferenceMerge::applyOperations(target.host.clone(), &legacy, &[], &authored(CURRENT, 1, 10, |state| {
         state.set(&stringPreferencesKey("x"), "committed")
-    }), |_,_|true).unwrap();
-    let before = target.store().syncSnapshot().unwrap();
+    }).await, |_,_|true).await.unwrap();
+    let before = target.store().syncSnapshot().await.unwrap();
     let bytes = target.host.readBytes(CURRENT).unwrap();
     let invalid = authored(CURRENT, 1, 20, |state| {
         state.set(&stringPreferencesKey("x"), "rejected");
         state.set(&stringPreferencesKey("y"), "atomic sibling");
-    });
+    }).await;
     let independent = "runtime/config/preferences/independent.preferences.json";
     let ready = authored(independent, 2, 30, |state| {
         state.set(&stringPreferencesKey("ready"), true)
-    });
+    }).await;
     let mut declarations = schema();
     declarations.stores[0].open = invalid_migration_store;
     let mut other = declarations.stores[0].clone();
@@ -646,102 +670,108 @@ fn invalid_migration_skips_owner_until_initialization_and_other_owners_continue(
         &[],
         &originals,
         |_, _| true,
-    );
+    ).await;
     assert!(outcomes.iter().any(|outcome| outcome
         .result
         .as_ref()
         .is_err_and(|error| error.contains("violates"))));
     assert_eq!(target.host.readBytes(CURRENT).unwrap(), bytes);
-    assert_eq!(target.store().syncSnapshot().unwrap(), before);
-    assert!(target.journal().pendingOperations().unwrap().is_empty());
-    assert_eq!(target.journal().skippedOperations().unwrap(), invalid);
+    assert_eq!(target.store().syncSnapshot().await.unwrap(), before);
+    assert!(target.journal().pendingOperations().await.unwrap().is_empty());
+    assert_eq!(target.journal().skippedOperations().await.unwrap(), invalid);
     assert_eq!(
         current_store(target.host.clone(), independent)
             .data()
+            .await
             .unwrap()
             .get(&stringPreferencesKey("ready")),
         Some(&json!(true))
     );
     // A later page for this owner is skipped too, without running the failing migration again.
-    let later = authored(CURRENT, 2, 40, |state| state.set(&stringPreferencesKey("z"), "later"));
-    PreferenceMerge::applyIndependentOperations(target.host.clone(), &declarations, &[], &later, |_,_|true);
-    assert!(target.journal().pendingOperations().unwrap().is_empty());
-    let skipped = target.journal().skippedOperations().unwrap();
+    let later = authored(CURRENT, 2, 40, |state| state.set(&stringPreferencesKey("z"), "later")).await;
+    PreferenceMerge::applyIndependentOperations(target.host.clone(), &declarations, &[], &later, |_,_|true).await;
+    assert!(target.journal().pendingOperations().await.unwrap().is_empty());
+    let skipped = target.journal().skippedOperations().await.unwrap();
     assert_eq!(skipped.len(), invalid.len() + later.len());
-    let exported = target.journal().operationsSince(&operit_store::SyncOperationStore::SyncReceipt::default(), &[], usize::MAX).unwrap();
+    let exported = target.journal().operationsSince(&operit_store::SyncOperationStore::SyncReceipt::default(), &[], usize::MAX).await.unwrap();
     assert!(skipped.iter().all(|operation|exported.contains(operation)), "skip still relays original identity and order");
-    let registry = PreferenceMerge::registry(target.host.clone(), &declarations, &[], |_,_|true).unwrap();
-    let capture = registry.snapshot(&before.data.owner).unwrap();
+    let registry = PreferenceMerge::registry(target.host.clone(), &declarations, &[], |_,_|true).await.unwrap();
+    let capture = registry.snapshot(&before.data.owner).await.unwrap();
     let mut authoritative = before.clone();
     authoritative.covered.extend(skipped.iter().map(|operation|operation.opId.clone()));
-    assert!(registry.repair(&capture.data.owner, &capture.token().unwrap(), &authoritative).unwrap());
-    assert!(target.journal().skippedOperations().unwrap().is_empty());
-    assert_eq!(target.value("x"), Some(json!("committed")));
-    assert_eq!(target.value("y"), None);
-    assert_eq!(target.value("z"), None);
-    let history = target.journal().preferenceHistory().unwrap();
+    assert!(registry.repair(&capture.data.owner, &capture.token().unwrap(), &authoritative).await.unwrap());
+    assert!(target.journal().skippedOperations().await.unwrap().is_empty());
+    assert_eq!(target.value("x").await, Some(json!("committed")));
+    assert_eq!(target.value("y").await, None);
+    assert_eq!(target.value("z").await, None);
+    let history = target.journal().preferenceHistory().await.unwrap();
     assert!(!history.iter().any(|operation|skipped.contains(operation)));
     assert_history_represented(&skipped, &history);
 }
 
-#[test]
-fn missing_preference_route_is_skipped_without_rewriting_the_original() {
+#[tokio::test]
+async fn missing_preference_route_is_skipped_without_rewriting_the_original() {
     for path in [None, Some(Value::Null), Some(json!(42)), Some(json!(""))] {
         let target = Fixture::new();
-        target.apply(&authored(CURRENT, 2, 10, |state| state.set(&stringPreferencesKey("x"), "committed")));
-        let mut invalid = authored(CURRENT, 2, 20, |state| state.set(&stringPreferencesKey("x"), "rejected"));
+        target.apply(&authored(CURRENT, 2, 10, |state| state.set(&stringPreferencesKey("x"), "committed")).await).await;
+        let mut invalid = authored(CURRENT, 2, 20, |state| state.set(&stringPreferencesKey("x"), "rejected")).await;
         match path {
             Some(value) => { invalid[0].payload["storagePath"] = value; }
             None => { invalid[0].payload.as_object_mut().unwrap().remove("storagePath"); }
         }
-        target.journal().receiveOperations(&invalid).unwrap();
+        target.journal().receiveOperations(&invalid).await.unwrap();
         let declarations = schema();
-        let registry = PreferenceMerge::registry(target.host.clone(), &declarations, &invalid, |_,_|true).unwrap();
-        assert_eq!(registry.apply_pending().unwrap().skipped, invalid.len());
-        assert!(registry.pending_owners().unwrap().is_empty());
-        assert_eq!(target.journal().skippedOperations().unwrap(), invalid);
-        assert_eq!(registry.skipped().unwrap()[CURRENT], invalid);
-        let before = target.store().syncSnapshot().unwrap();
+        let registry = PreferenceMerge::registry(target.host.clone(), &declarations, &invalid, |_,_|true).await.unwrap();
+        assert_eq!(registry.apply_pending().await.unwrap().skipped, invalid.len());
+        assert!(registry.pending_owners().await.unwrap().is_empty());
+        assert_eq!(target.journal().skippedOperations().await.unwrap(), invalid);
+        assert_eq!(registry.skipped().await.unwrap()[CURRENT], invalid);
+        let before = target.store().syncSnapshot().await.unwrap();
         let mut corrected = before.clone();
         corrected.covered.extend(invalid.iter().map(|op| op.opId.clone()));
-        assert!(registry.repair(&before.data.owner, &before.token().unwrap(), &corrected).unwrap());
-        assert!(target.journal().skippedOperations().unwrap().is_empty());
-        assert_eq!(target.value("x"), Some(json!("committed")));
-        let manifests = registry.manifests().unwrap();
+        assert!(registry.repair(&before.data.owner, &before.token().unwrap(), &corrected).await.unwrap());
+        assert!(target.journal().skippedOperations().await.unwrap().is_empty());
+        assert_eq!(target.value("x").await, Some(json!("committed")));
+        let manifests = registry.manifests().await.unwrap();
         assert!(manifests.1.is_empty() && manifests.2.is_empty());
         invalid[0].opId = format!("{}:999", invalid[0].originDeviceId);
         invalid[0].sequence = 999;
         invalid[0].entityId = "unrecognizable legacy identity".into();
         invalid[0].payload.as_object_mut().unwrap().remove("storagePath");
-        target.journal().receiveOperations(&invalid).unwrap();
-        let registry = PreferenceMerge::registry(target.host.clone(), &declarations, &invalid, |_,_|true).unwrap();
-        assert!(registry.pending_owners().unwrap().is_empty());
-        assert!(registry.skipped().unwrap().is_empty());
-        assert_eq!(registry.manifests().unwrap(), manifests);
-        assert_eq!(target.journal().skippedOperations().unwrap(), invalid);
-        assert_eq!(target.value("x"), Some(json!("committed")));
+        target.journal().receiveOperations(&invalid).await.unwrap();
+        let registry = PreferenceMerge::registry(target.host.clone(), &declarations, &invalid, |_,_|true).await.unwrap();
+        assert!(registry.pending_owners().await.unwrap().is_empty());
+        assert!(registry.skipped().await.unwrap().is_empty());
+        assert_eq!(registry.manifests().await.unwrap(), manifests);
+        assert_eq!(target.journal().skippedOperations().await.unwrap(), invalid);
+        assert_eq!(target.value("x").await, Some(json!("committed")));
     }
 }
 
 /// A peer behind the retained window gets a baseline, keeps its own contribution, and rejoins once.
-#[test]
-fn transaction_retention_checkpoint_preserves_live_suffix_and_offline_edits() {
+#[tokio::test]
+async fn transaction_retention_checkpoint_preserves_live_suffix_and_offline_edits() {
     let source = Fixture::new();
     let peer = Fixture::new();
     let key = stringPreferencesKey("counter");
-    let first = authored(CURRENT, 2, 10, |p| p.incrementInteger(&key, 3).unwrap());
-    let second = authored(CURRENT, 2, 20, |p| p.incrementInteger(&key, 5).unwrap());
-    let live = authored(CURRENT, 2, 30, |p| p.incrementInteger(&key, 7).unwrap());
-    let offline = authored(CURRENT, 2, 15, |p| p.incrementInteger(&key, 11).unwrap());
-    for ops in [&first, &second, &live] { source.apply(ops); }
-    peer.apply(&first);
-    peer.apply(&offline);
-    let seal = |cutoff| PreferenceMerge::seal_expired_transactions(source.host.clone(), &schema(), cutoff, &Default::default()).unwrap();
-    let before = source.journal().receipt().unwrap();
-    let export = |clock: &SyncReceipt| source.journal().operationsSince(clock, &[], usize::MAX).unwrap();
-    assert_eq!(seal(9), 0);
-    let before_data = source.store().syncSnapshot().unwrap().data;
-    assert_eq!(seal(20), 1);
+    let first = authored(CURRENT, 2, 10, |p| p.incrementInteger(&key, 3).unwrap()).await;
+    let second = authored(CURRENT, 2, 20, |p| p.incrementInteger(&key, 5).unwrap()).await;
+    let live = authored(CURRENT, 2, 30, |p| p.incrementInteger(&key, 7).unwrap()).await;
+    let offline = authored(CURRENT, 2, 15, |p| p.incrementInteger(&key, 11).unwrap()).await;
+    for ops in [&first, &second, &live] { source.apply(ops).await; }
+    peer.apply(&first).await;
+    peer.apply(&offline).await;
+    let seal = |cutoff| {
+        let host = source.host.clone();
+        async move {
+            PreferenceMerge::seal_expired_transactions(host, &schema(), cutoff, &Default::default()).await.unwrap()
+        }
+    };
+    let before = source.journal().receipt().await.unwrap();
+    let export = async |clock: &SyncReceipt| source.journal().operationsSince(clock, &[], usize::MAX).await.unwrap();
+    assert_eq!(seal(9).await, 0);
+    let before_data = source.store().syncSnapshot().await.unwrap().data;
+    assert_eq!(seal(20).await, 1);
     let counts = |fixture: &Fixture| {
         let db = rusqlite::Connection::open_with_flags(fixture.root.join("runtime/sync/transactions.sqlite"),
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
@@ -750,169 +780,175 @@ fn transaction_retention_checkpoint_preserves_live_suffix_and_offline_edits() {
             [CURRENT], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))).unwrap()
     };
     assert_eq!(counts(&source), (1, 2));
-    assert_eq!(current_store(source.reopen(), CURRENT).syncSnapshot().unwrap().data, before_data);
-    assert_eq!(seal(20), 0);
-    assert_eq!(source.value("counter"), Some(json!(15)));
-    assert!(export(&before).is_empty(), "a covered peer needs no replacement");
-    let page = export(&peer.journal().receipt().unwrap());
+    assert_eq!(current_store(source.reopen(), CURRENT).syncSnapshot().await.unwrap().data, before_data);
+    assert_eq!(seal(20).await, 0);
+    assert_eq!(source.value("counter").await, Some(json!(15)));
+    assert!(export(&before).await.is_empty(), "a covered peer needs no replacement");
+    let page = export(&peer.journal().receipt().await.unwrap()).await;
     assert_eq!(page.len(), 2);
     assert!(page.contains(&live[0]));
     let base = page.iter().find_map(|op| Transaction::compaction::Initialization::decode(op).unwrap()).unwrap();
     assert_eq!(base.data.values["counter"], json!(8));
     assert!(!base.covered.contains(&live[0].opId));
-    peer.apply(&page);
-    peer.apply(&page);
-    source.apply(&offline);
-    assert_eq!(peer.value("counter"), Some(json!(26)));
-    assert_eq!(peer.value("counter"), source.value("counter"));
-    assert!(export(&peer.journal().receipt().unwrap()).is_empty());
+    peer.apply(&page).await;
+    peer.apply(&page).await;
+    source.apply(&offline).await;
+    assert_eq!(peer.value("counter").await, Some(json!(26)));
+    assert_eq!(peer.value("counter").await, source.value("counter").await);
+    assert!(export(&peer.journal().receipt().await.unwrap()).await.is_empty());
     assert_eq!(counts(&peer), (2, 2));
     // A reset arriving between the two sealed contributions must retain only the later one.
-    let reset = authored(CURRENT, 2, 17, |p| p.set(&key, 0));
+    let reset = authored(CURRENT, 2, 17, |p| p.set(&key, 0)).await;
     for node in [&source, &peer] {
-        node.apply(&reset);
-        assert_eq!(node.value("counter"), Some(json!(12)));
+        node.apply(&reset).await;
+        assert_eq!(node.value("counter").await, Some(json!(12)));
         assert_eq!(counts(node), (1, 1));
     }
-    assert_eq!(seal(30), 1);
+    assert_eq!(seal(30).await, 1);
     assert_eq!(counts(&source), (0, 2));
-    assert_eq!(source.store().syncSnapshot().unwrap().data, peer.store().syncSnapshot().unwrap().data);
+    assert_eq!(source.store().syncSnapshot().await.unwrap().data, peer.store().syncSnapshot().await.unwrap().data);
 }
 
-#[test]
-fn resetting_transactions_preserves_current_data_and_exports_only_initialization() {
+#[tokio::test]
+async fn resetting_transactions_preserves_current_data_and_exports_only_initialization() {
     let target = Fixture::new();
-    let committed = authored(CURRENT, 2, 10, |state|state.set(&stringPreferencesKey("x"), "current"));
-    target.apply(&committed);
-    let pending = authored(CURRENT, 2, 20, |state|state.set(&stringPreferencesKey("x"), "unapplied"));
+    let committed = authored(CURRENT, 2, 10, |state|state.set(&stringPreferencesKey("x"), "current")).await;
+    target.apply(&committed).await;
+    let pending = authored(CURRENT, 2, 20, |state|state.set(&stringPreferencesKey("x"), "unapplied")).await;
     let mut orphan = pending[0].clone();
     orphan.opId = format!("{}:999", orphan.originDeviceId);
     orphan.sequence = 999;
     orphan.entityId = "unlocatable".into();
     orphan.payload.as_object_mut().unwrap().remove("storagePath");
     let incoming = pending.iter().cloned().chain([orphan]).collect::<Vec<_>>();
-    target.journal().receiveOperations(&incoming).unwrap();
-    let before = target.store().syncSnapshot().unwrap().data;
+    target.journal().receiveOperations(&incoming).await.unwrap();
+    let before = target.store().syncSnapshot().await.unwrap().data;
     let bytes = target.host.readBytes(CURRENT).unwrap();
     let declarations = schema();
-    let registry = PreferenceMerge::registry(target.host.clone(), &declarations, &incoming, |_,_|true).unwrap();
-    assert_eq!(registry.reset_transactions().unwrap(), 1);
+    let registry = PreferenceMerge::registry(target.host.clone(), &declarations, &incoming, |_,_|true).await.unwrap();
+    assert_eq!(registry.reset_transactions().await.unwrap(), 1);
     assert_eq!(target.host.readBytes(CURRENT).unwrap(), bytes);
-    assert_eq!(target.store().syncSnapshot().unwrap().data, before);
-    assert!(target.journal().pendingOperations().unwrap().is_empty());
-    assert!(target.journal().skippedOperations().unwrap().is_empty());
-    let export = target.journal().operationsSince(&SyncReceipt::default(), &[], usize::MAX).unwrap();
+    assert_eq!(target.store().syncSnapshot().await.unwrap().data, before);
+    assert!(target.journal().pendingOperations().await.unwrap().is_empty());
+    assert!(target.journal().skippedOperations().await.unwrap().is_empty());
+    let export = target.journal().operationsSince(&SyncReceipt::default(), &[], usize::MAX).await.unwrap();
     assert_eq!(export.len(), 1);
     let initialization = Transaction::compaction::Initialization::decode(&export[0]).unwrap().unwrap();
     assert_eq!(initialization.data, before);
     assert!(pending.iter().all(|op|initialization.covered.contains(&op.opId)));
-    target.journal().receiveOperations(&incoming).unwrap();
-    assert!(target.journal().pendingOperations().unwrap().is_empty(), "old originals remain sealed");
+    target.journal().receiveOperations(&incoming).await.unwrap();
+    assert!(target.journal().pendingOperations().await.unwrap().is_empty(), "old originals remain sealed");
     let peer = Fixture::new();
-    peer.apply(&export);
-    assert_eq!(peer.value("x"), Some(json!("current")));
-    assert_eq!(registry.reset_transactions().unwrap(), 1);
-    assert_eq!(target.journal().operationsSince(&SyncReceipt::default(), &[], usize::MAX).unwrap().len(), 1);
+    peer.apply(&export).await;
+    assert_eq!(peer.value("x").await, Some(json!("current")));
+    assert_eq!(registry.reset_transactions().await.unwrap(), 1);
+    assert_eq!(target.journal().operationsSince(&SyncReceipt::default(), &[], usize::MAX).await.unwrap().len(), 1);
 }
 
 /// Keeps all owner histories intact when a snapshot cannot be captured.
-#[test]
-fn reset_read_failure_keeps_existing_history() {
+#[tokio::test]
+async fn reset_read_failure_keeps_existing_history() {
     let target = Fixture::new();
-    target.apply(&authored(CURRENT, 2, 10, |state|state.set(&stringPreferencesKey("x"), "current")));
+    target.apply(&authored(CURRENT, 2, 10, |state|state.set(&stringPreferencesKey("x"), "current")).await).await;
     let declarations = schema();
-    let mut registry = PreferenceMerge::registry(target.host.clone(), &declarations, &[], |_,_|true).unwrap();
-    let before = target.journal().operationsSince(&SyncReceipt::default(), &[], usize::MAX).unwrap();
-    registry.owners.get_mut(CURRENT).unwrap().snapshot = Some(Box::new(||Err("injected read failure".into())));
-    assert!(registry.reset_transactions().is_err());
-    assert_eq!(target.journal().operationsSince(&SyncReceipt::default(), &[], usize::MAX).unwrap(), before);
-    assert_eq!(target.value("x"), Some(json!("current")));
+    let mut registry = PreferenceMerge::registry(target.host.clone(), &declarations, &[], |_,_|true).await.unwrap();
+    let before = target.journal().operationsSince(&SyncReceipt::default(), &[], usize::MAX).await.unwrap();
+    registry.owners.get_mut(CURRENT).unwrap().snapshot = Some(Box::new(async || Err("injected read failure".into())));
+    assert!(registry.reset_transactions().await.is_err());
+    assert_eq!(target.journal().operationsSince(&SyncReceipt::default(), &[], usize::MAX).await.unwrap(), before);
+    assert_eq!(target.value("x").await, Some(json!("current")));
 }
 
 /// Reads later owners' definitions before replacing even the first owner's history.
-#[test]
-fn reset_definition_read_failure_keeps_all_owner_histories() {
+#[tokio::test]
+async fn reset_definition_read_failure_keeps_all_owner_histories() {
     let target = Fixture::new();
-    target.apply(&authored(CURRENT, 2, 10, |state|state.set(&stringPreferencesKey("x"), "current")));
+    target.apply(&authored(CURRENT, 2, 10, |state|state.set(&stringPreferencesKey("x"), "current")).await).await;
     let second = current_store(target.host.clone(), OLD);
-    second.edit(|state|state.set(&stringPreferencesKey("x"), "second")).unwrap();
+    second.edit(|state|state.set(&stringPreferencesKey("x"), "second")).await.unwrap();
     let mut declarations = schema();
     declarations.stores.push(PreferenceMergeStore::values(OLD, false, current_store));
-    let mut registry = PreferenceMerge::registry(target.host.clone(), &declarations, &[], |_,_|true).unwrap();
-    let before = target.journal().operationsSince(&SyncReceipt::default(), &[], usize::MAX).unwrap();
-    let first_snapshot = target.store().syncSnapshot().unwrap();
-    let second_snapshot = second.syncSnapshot().unwrap();
-    registry.owners.get_mut(OLD).unwrap().definition = Some(Box::new(||Err("injected definition read failure".into())));
-    assert_eq!(registry.reset_transactions().unwrap_err(), "injected definition read failure");
-    assert_eq!(target.journal().operationsSince(&SyncReceipt::default(), &[], usize::MAX).unwrap(), before);
-    assert_eq!(target.store().syncSnapshot().unwrap(), first_snapshot);
-    assert_eq!(second.syncSnapshot().unwrap(), second_snapshot);
+    let mut registry = PreferenceMerge::registry(target.host.clone(), &declarations, &[], |_,_|true).await.unwrap();
+    let before = target.journal().operationsSince(&SyncReceipt::default(), &[], usize::MAX).await.unwrap();
+    let first_snapshot = target.store().syncSnapshot().await.unwrap();
+    let second_snapshot = second.syncSnapshot().await.unwrap();
+    registry.owners.get_mut(OLD).unwrap().definition = Some(Box::new(async || Err("injected definition read failure".into())));
+    assert_eq!(registry.reset_transactions().await.unwrap_err(), "injected definition read failure");
+    assert_eq!(target.journal().operationsSince(&SyncReceipt::default(), &[], usize::MAX).await.unwrap(), before);
+    assert_eq!(target.store().syncSnapshot().await.unwrap(), first_snapshot);
+    assert_eq!(second.syncSnapshot().await.unwrap(), second_snapshot);
 }
 
-#[test]
-fn apply_failure_disposition_is_explicit_and_independent_of_diagnostics() {
+#[tokio::test]
+async fn apply_failure_disposition_is_explicit_and_independent_of_diagnostics() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     let target = Fixture::new();
     let declarations = schema();
-    let operations = authored(CURRENT, 2, 10, |state|state.set(&stringPreferencesKey("x"), 1));
-    let mut registry = PreferenceMerge::registry(target.host.clone(), &declarations, &[], |_,_|true).unwrap();
+    let operations = authored(CURRENT, 2, 10, |state|state.set(&stringPreferencesKey("x"), 1)).await;
+    let mut registry = PreferenceMerge::registry(target.host.clone(), &declarations, &[], |_,_|true).await.unwrap();
     let attempts = Arc::new(AtomicUsize::new(0));
     let calls = attempts.clone();
-    registry.owners.get_mut(CURRENT).unwrap().apply = Box::new(move |_,_| {
+    registry.owners.get_mut(CURRENT).unwrap().apply = Box::new(async move |_: &[SyncOperation], _: &BTreeMap<String, String>| {
         calls.fetch_add(1, Ordering::SeqCst);
         Err(Transaction::kernel::ApplyError::Retry("database is locked; invalid format".into()))
     });
     for expected in 1..=2 {
-        let report = if expected == 1 { registry.receive(&operations) } else { registry.apply_pending() }.unwrap();
+        let report = if expected == 1 {
+            registry.receive(&operations).await
+        } else {
+            registry.apply_pending().await
+        }.unwrap();
         assert!(!report.errors.is_empty());
         assert_eq!(attempts.load(Ordering::SeqCst), expected);
-        assert_eq!(target.journal().pendingOperations().unwrap(), operations);
-        assert!(target.journal().skippedOperations().unwrap().is_empty());
+        assert_eq!(target.journal().pendingOperations().await.unwrap(), operations);
+        assert!(target.journal().skippedOperations().await.unwrap().is_empty());
     }
-    let (manifests,pending,errors) = registry.manifests().unwrap();
+    let (manifests,pending,errors) = registry.manifests().await.unwrap();
     assert!(errors.is_empty());
     assert!(pending.contains(CURRENT));
     assert!(manifests.iter().any(|m|m.owner.path==CURRENT), "pending replay must not hide materialized contents from correction");
-    let before = target.store().syncSnapshot().unwrap();
-    let mut corrected = registry.snapshot(&before.data.owner).unwrap();
-    assert!(registry.repair(&before.data.owner, &before.token().unwrap(), &corrected).is_err(), "pending originals require explicit coverage");
+    let before = target.store().syncSnapshot().await.unwrap();
+    let mut corrected = registry.snapshot(&before.data.owner).await.unwrap();
+    assert!(registry.repair(&before.data.owner, &before.token().unwrap(), &corrected).await.is_err(), "pending originals require explicit coverage");
     corrected.covered.extend(operations.iter().map(|op|op.opId.clone()));
-    assert!(registry.repair(&before.data.owner, &before.token().unwrap(), &corrected).unwrap());
-    assert!(target.journal().pendingOperations().unwrap().is_empty());
-    assert!(registry.receive(&operations).unwrap().pending.is_empty(), "covered originals must never re-enter pending");
+    assert!(registry.repair(&before.data.owner, &before.token().unwrap(), &corrected).await.unwrap());
+    assert!(target.journal().pendingOperations().await.unwrap().is_empty());
+    assert!(registry.receive(&operations).await.unwrap().pending.is_empty(), "covered originals must never re-enter pending");
     assert_eq!(attempts.load(Ordering::SeqCst), 2);
 }
 
-#[test]
-fn capability_failure_retires_originals_until_correction() {
+#[tokio::test]
+async fn capability_failure_retires_originals_until_correction() {
     let target = Fixture::new();
     let declarations = schema();
-    let operations = authored(CURRENT, 2, 10, |state|state.set(&stringPreferencesKey("x"), 1));
-    let mut registry = PreferenceMerge::registry(target.host.clone(), &declarations, &[], |_,_|true).unwrap();
-    registry.journal.receiveOperations(&operations).unwrap();
-    registry.owners.get_mut(CURRENT).unwrap().apply = Box::new(|_,_| Err(Transaction::kernel::ApplyError::Capability("database is locked; invalid format".into())));
-    assert_eq!(registry.apply_pending().unwrap().skipped, operations.len());
-    assert!(target.journal().pendingOperations().unwrap().is_empty());
-    assert_eq!(target.journal().skippedOperations().unwrap(), operations);
+    let operations = authored(CURRENT, 2, 10, |state|state.set(&stringPreferencesKey("x"), 1)).await;
+    let mut registry = PreferenceMerge::registry(target.host.clone(), &declarations, &[], |_,_|true).await.unwrap();
+    registry.journal.receiveOperations(&operations).await.unwrap();
+    registry.owners.get_mut(CURRENT).unwrap().apply = Box::new(async |_: &[SyncOperation], _: &BTreeMap<String, String>| {
+        Err(Transaction::kernel::ApplyError::Capability("database is locked; invalid format".into()))
+    });
+    assert_eq!(registry.apply_pending().await.unwrap().skipped, operations.len());
+    assert!(target.journal().pendingOperations().await.unwrap().is_empty());
+    assert_eq!(target.journal().skippedOperations().await.unwrap(), operations);
 }
 
-#[test]
-fn unregistered_preference_is_ignored_without_opening_or_syncing_its_file() {
+#[tokio::test]
+async fn unregistered_preference_is_ignored_without_opening_or_syncing_its_file() {
     let source = Fixture::new();
     let target = Fixture::new();
     let path = "runtime/config/preferences/unknown.preferences.json";
     PreferencesDataStore::newWithStorage(source.host.clone(),path)
-        .edit(|state|state.set(&stringPreferencesKey("x"), "authority")).unwrap();
+        .edit(|state|state.set(&stringPreferencesKey("x"), "authority")).await.unwrap();
     let operations = source.journal().operationsSince(
-        &operit_store::SyncOperationStore::SyncReceipt::default(), &[], usize::MAX).unwrap();
+        &operit_store::SyncOperationStore::SyncReceipt::default(), &[], usize::MAX).await.unwrap();
     target.host.writeBytesAtomically(path,b"user file; not preference JSON").unwrap();
     let declarations = PreferenceMergeSchema::default();
-    let registry = PreferenceMerge::registry(target.host.clone(), &declarations, &[], |_,_|true).unwrap();
-    let report = registry.receive(&operations).unwrap();
+    let registry = PreferenceMerge::registry(target.host.clone(), &declarations, &[], |_,_|true).await.unwrap();
+    let report = registry.receive(&operations).await.unwrap();
     assert!(report.errors.is_empty() && report.pending.is_empty());
-    assert!(target.journal().skippedOperations().unwrap().is_empty());
-    assert!(registry.manifests().unwrap().0.is_empty());
-    assert!(target.journal().operationsSince(&operit_store::SyncOperationStore::SyncReceipt::default(), &[], usize::MAX).unwrap().is_empty());
+    assert!(target.journal().skippedOperations().await.unwrap().is_empty());
+    assert!(registry.manifests().await.unwrap().0.is_empty());
+    assert!(target.journal().operationsSince(&operit_store::SyncOperationStore::SyncReceipt::default(), &[], usize::MAX).await.unwrap().is_empty());
     assert_eq!(target.host.readBytes(path).unwrap(),b"user file; not preference JSON");
 }
 
@@ -925,7 +961,7 @@ fn layout_schema() -> PreferenceMergeSchema {
 }
 
 /// Replays pre-layout transactions without retiring the other still-declared owner.
-fn apply_before_layout(target: &Fixture, operations: &[SyncOperation]) {
+async fn apply_before_layout(target: &Fixture, operations: &[SyncOperation]) {
     PreferenceMerge::applyOperations(
         target.host.clone(),
         &layout_schema(),
@@ -933,55 +969,59 @@ fn apply_before_layout(target: &Fixture, operations: &[SyncOperation]) {
         operations,
         |_, _| true,
     )
+    .await
     .unwrap();
 }
 
-fn move_old(target: &Fixture) {
+async fn move_old(target: &Fixture) {
     PreferenceLayout::new(target.host.clone(), LAYOUT)
         .withSchema(1, |_, migration| {
             migration.moveFile(OLD, &current_store(migration.storage.clone(), CURRENT))
         })
         .prepare()
+        .await
         .unwrap();
 }
 
-#[test]
-fn layout_with_existing_destination_commutes_with_old_path_transactions() {
+#[tokio::test]
+async fn layout_with_existing_destination_commutes_with_old_path_transactions() {
     let old = authored(OLD, 1, 10, |state| {
         state.set(&stringPreferencesKey("name"), "old");
         state.set(&stringPreferencesKey("sourceOnly"), true);
-    });
+    }).await;
     let destination = authored(CURRENT, 2, 20, |state| {
         state.set(&stringPreferencesKey("displayName"), "destination");
         state.set(&stringPreferencesKey("destinationOnly"), true);
-    });
+    }).await;
     let transaction = authored(OLD, 1, 30, |state| {
         state.set(&stringPreferencesKey("name"), "later");
         state.set(&stringPreferencesKey("atomicSibling"), true);
-    });
+    }).await;
     let left = Fixture::new();
     let right = Fixture::new();
     for target in [&left, &right] {
-        apply_before_layout(target, &old);
-        apply_before_layout(target, &destination);
+        apply_before_layout(target, &old).await;
+        apply_before_layout(target, &destination).await;
         let old = PreferencesDataStore::newWithStorage(target.host.clone(), OLD)
             .withSchema(1, |_, _| Ok(()));
-        let checkpoint = old.syncSnapshot().unwrap();
+        let checkpoint = old.syncSnapshot().await.unwrap();
         old.repairSyncedSnapshot(&checkpoint.token().unwrap(), &checkpoint)
+            .await
             .unwrap();
-        let checkpoint = target.store().syncSnapshot().unwrap();
+        let checkpoint = target.store().syncSnapshot().await.unwrap();
         target
             .store()
             .repairSyncedSnapshot(&checkpoint.token().unwrap(), &checkpoint)
+            .await
             .unwrap();
     }
     // m_L(Apply(A,T)) = Apply(m_L(A),m_L(T)), with both physical owners in A.
-    apply_before_layout(&left, &transaction);
-    move_old(&left);
-    move_old(&right);
-    right.apply(&transaction);
-    let a = left.store().syncSnapshot().unwrap();
-    let b = right.store().syncSnapshot().unwrap();
+    apply_before_layout(&left, &transaction).await;
+    move_old(&left).await;
+    move_old(&right).await;
+    right.apply(&transaction).await;
+    let a = left.store().syncSnapshot().await.unwrap();
+    let b = right.store().syncSnapshot().await.unwrap();
     assert_eq!(
         a.data, b.data,
         "layout migration must commute when its destination already exists"
@@ -1007,6 +1047,7 @@ fn layout_with_existing_destination_commutes_with_old_path_transactions() {
     // Retrying an interrupted move must retain edits made after its first commit.
     left.store()
         .edit(|state| state.set(&stringPreferencesKey("afterMove"), true))
+        .await
         .unwrap();
     PreferenceLayout::new(
         left.host.clone(),
@@ -1016,37 +1057,39 @@ fn layout_with_existing_destination_commutes_with_old_path_transactions() {
         migration.moveFile(OLD, &current_store(migration.storage.clone(), CURRENT))
     })
     .prepare()
+    .await
     .unwrap();
-    assert_eq!(left.value("afterMove"), Some(json!(true)));
+    assert_eq!(left.value("afterMove").await, Some(json!(true)));
     assert!(left
         .store()
         .syncSnapshot()
+        .await
         .unwrap()
         .covered
         .is_superset(&before.covered));
 }
 
-#[test]
-fn interrupted_occupied_layout_deduplicates_shared_increments_and_retains_newer_edits() {
+#[tokio::test]
+async fn interrupted_occupied_layout_deduplicates_shared_increments_and_retains_newer_edits() {
     use std::sync::atomic::{AtomicBool, Ordering};
     let target = Fixture::new();
     apply_before_layout(
         &target,
         &authored(OLD, 1, 10, |state| {
             state.set(&stringPreferencesKey("counter"), 10)
-        }),
-    );
+        }).await,
+    ).await;
     apply_before_layout(
         &target,
         &authored(OLD, 1, 50, |state| {
             state
                 .incrementInteger(&stringPreferencesKey("counter"), 3)
                 .unwrap();
-        }),
-    );
+        }).await,
+    ).await;
     let source =
         PreferencesDataStore::newWithStorage(target.host.clone(), OLD).withSchema(1, |_, _| Ok(()));
-    let mut shared = source.syncSnapshot().unwrap();
+    let mut shared = source.syncSnapshot().await.unwrap();
     Transaction::Migrations {
         owners: std::collections::BTreeMap::from([(
             CURRENT.into(),
@@ -1062,33 +1105,38 @@ fn interrupted_occupied_layout_deduplicates_shared_increments_and_retains_newer_
     }
     .migrate_data(&mut shared.data)
     .unwrap();
-    target.store().prepareSync().unwrap();
-    let capture = target.store().syncSnapshot().unwrap();
+    target.store().prepareSync().await.unwrap();
+    let capture = target.store().syncSnapshot().await.unwrap();
     target
         .store()
         .repairSyncedSnapshot(&capture.token().unwrap(), &shared)
+        .await
         .unwrap();
     apply_before_layout(&target, &authored(CURRENT, 2, 70, |state| {
         state
             .incrementInteger(&stringPreferencesKey("counter"), 2)
             .unwrap();
-    }));
-    assert_eq!(target.value("counter"), Some(json!(15)));
+    }).await).await;
+    assert_eq!(target.value("counter").await, Some(json!(15)));
     let fail = Arc::new(AtomicBool::new(true));
     let interrupted = fail.clone();
     let layout =
         PreferenceLayout::new(target.host.clone(), LAYOUT).withSchema(1, move |_, migration| {
             migration.moveFile(OLD, &current_store(migration.storage.clone(), CURRENT))?;
-            if interrupted.load(Ordering::SeqCst) {
-                return Err(PreferencesDataStoreError::Message(
-                    "interrupted after destination commit".into(),
-                ));
-            }
+            let interrupted = interrupted.clone();
+            migration.run(Box::pin(async move {
+                if interrupted.load(Ordering::SeqCst) {
+                    return Err(PreferencesDataStoreError::Message(
+                        "interrupted after destination commit".into(),
+                    ));
+                }
+                Ok(())
+            }));
             Ok(())
         });
-    let history = target.journal().preferenceHistory().unwrap();
-    assert!(layout.prepare().is_err());
-    assert_eq!(target.value("counter"), Some(json!(15)));
+    let history = target.journal().preferenceHistory().await.unwrap();
+    assert!(layout.prepare().await.is_err());
+    assert_eq!(target.value("counter").await, Some(json!(15)));
     assert!(!target.host.exists(LAYOUT).unwrap());
     assert!(!operit_store::PreferenceLayout::routes(target.host.clone())
         .unwrap()
@@ -1096,21 +1144,22 @@ fn interrupted_occupied_layout_deduplicates_shared_increments_and_retains_newer_
     target
         .store()
         .edit(|state| state.set(&stringPreferencesKey("afterFailure"), true))
+        .await
         .unwrap();
-    let checkpoint = target.store().syncSnapshot().unwrap();
-    let retry_history = target.journal().preferenceHistory().unwrap();
+    let checkpoint = target.store().syncSnapshot().await.unwrap();
+    let retry_history = target.journal().preferenceHistory().await.unwrap();
     fail.store(false, Ordering::SeqCst);
-    layout.prepare().unwrap();
-    layout.prepare().unwrap();
-    assert_eq!(target.value("counter"), Some(json!(15)));
-    assert_eq!(target.value("afterFailure"), Some(json!(true)));
-    assert_eq!(target.store().syncSnapshot().unwrap().data, checkpoint.data);
+    layout.prepare().await.unwrap();
+    layout.prepare().await.unwrap();
+    assert_eq!(target.value("counter").await, Some(json!(15)));
+    assert_eq!(target.value("afterFailure").await, Some(json!(true)));
+    assert_eq!(target.store().syncSnapshot().await.unwrap().data, checkpoint.data);
     assert!(checkpoint
         .covered
-        .is_subset(&target.store().syncSnapshot().unwrap().covered));
+        .is_subset(&target.store().syncSnapshot().await.unwrap().covered));
     assert_history_represented(
         &retry_history,
-        &target.journal().preferenceHistory().unwrap(),
+        &target.journal().preferenceHistory().await.unwrap(),
     );
     assert_history_represented(&history, &retry_history);
     assert!(retry_history
@@ -1118,28 +1167,31 @@ fn interrupted_occupied_layout_deduplicates_shared_increments_and_retains_newer_
         .any(|op| op.payload["key"] == "afterFailure"));
 }
 
-#[test]
-fn occupied_layout_and_routed_object_fields_agree_after_destination_deletion() {
+#[tokio::test]
+async fn occupied_layout_and_routed_object_fields_agree_after_destination_deletion() {
     let source = authored(OLD, 1, 10, |state| {
         state.set(
             &stringPreferencesKey("profile"),
             json!({"name":"old","obsolete":true}),
         );
-    });
+    }).await;
     let deleting = Fixture::new();
     deleting
         .store()
         .edit(|state| {
             state.set(&stringPreferencesKey("profile"), json!({}));
         })
+        .await
         .unwrap();
     deleting
         .store()
         .edit(|state| state.remove(&stringPreferencesKey("profile")))
+        .await
         .unwrap();
     let mut deletion = deleting
         .journal()
         .preferenceHistory()
+        .await
         .unwrap()
         .pop()
         .unwrap();
@@ -1152,19 +1204,19 @@ fn occupied_layout_and_routed_object_fields_agree_after_destination_deletion() {
             state
                 .setObjectField(&stringPreferencesKey("profile"), "name", json!("new"))
                 .unwrap();
-        });
+        }).await;
         let left = Fixture::new();
         let right = Fixture::new();
         for target in [&left, &right] {
-            apply_before_layout(target, &source);
-            apply_before_layout(target, &deletion);
+            apply_before_layout(target, &source).await;
+            apply_before_layout(target, &deletion).await;
         }
-        apply_before_layout(&left, &field);
-        move_old(&left);
-        move_old(&right);
-        right.apply(&field);
-        let a = left.store().syncSnapshot().unwrap();
-        let b = right.store().syncSnapshot().unwrap();
+        apply_before_layout(&left, &field).await;
+        move_old(&left).await;
+        move_old(&right).await;
+        right.apply(&field).await;
+        let a = left.store().syncSnapshot().await.unwrap();
+        let b = right.store().syncSnapshot().await.unwrap();
         assert_eq!(a.data, b.data);
         let business_ids = |snapshot: &Transaction::Snapshot| {
             snapshot
@@ -1180,7 +1232,7 @@ fn occupied_layout_and_routed_object_fields_agree_after_destination_deletion() {
             "both histories cover the same business edits"
         );
         assert_eq!(
-            left.value("profile"),
+            left.value("profile").await,
             if revision > 20 {
                 Some(json!({"name":"new"}))
             } else {
@@ -1190,8 +1242,8 @@ fn occupied_layout_and_routed_object_fields_agree_after_destination_deletion() {
     }
 }
 
-#[test]
-fn dynamic_space_owners_recover_pending_history_without_schema_registration() {
+#[tokio::test]
+async fn dynamic_space_owners_recover_pending_history_without_schema_registration() {
     use operit_store::SyncOperationStore::SyncOperationSemantics;
     use operit_util::RuntimeStorageLayout::*;
     let fixture = Fixture::new();
@@ -1221,16 +1273,16 @@ fn dynamic_space_owners_recover_pending_history_without_schema_registration() {
         }
     })
     .collect::<Vec<_>>();
-    fixture.journal().receiveOperations(&originals).unwrap();
+    fixture.journal().receiveOperations(&originals).await.unwrap();
     for _ in 0..2 {
         let schema = PreferenceMergeSchema::default();
         let registry =
-            PreferenceMerge::registry(fixture.reopen(), &schema, [], |_, _| true).unwrap();
+            PreferenceMerge::registry(fixture.reopen(), &schema, [], |_, _| true).await.unwrap();
         // A retry with no incoming batch must discover owners from the durable journal.
-        let report = registry.receive(&[]).unwrap();
+        let report = registry.receive(&[]).await.unwrap();
         assert!(report.errors.is_empty(), "{:?}", report.errors);
         assert!(report.pending.is_empty());
-        let (snapshots, pending, errors) = registry.snapshots().unwrap();
+        let (snapshots, pending, errors) = registry.snapshots().await.unwrap();
         assert!(pending.is_empty());
         assert!(errors.is_empty(), "{errors:?}");
         assert_eq!(snapshots.len(), originals.len());
@@ -1247,7 +1299,7 @@ fn dynamic_space_owners_recover_pending_history_without_schema_registration() {
             assert!(snapshot.covered.contains(&operation.opId));
         }
     }
-    assert_eq!(fixture.journal().preferenceHistory().unwrap(), originals);
+    assert_eq!(fixture.journal().preferenceHistory().await.unwrap(), originals);
 }
 
 #[test]
@@ -1265,26 +1317,26 @@ fn dynamic_space_owners_only_accept_declared_record_paths() {
     }
 }
 
-#[test]
-fn file_correction_seals_both_histories_and_future_edits_start_from_the_copied_file() {
+#[tokio::test]
+async fn file_correction_seals_both_histories_and_future_edits_start_from_the_copied_file() {
     let source = Fixture::new();
     let target = Fixture::new();
     let old = authored(CURRENT, 2, 40, |values| {
         values.set(&stringPreferencesKey("discarded"), "old history")
-    });
+    }).await;
     let new = authored(CURRENT, 2, 50, |values| {
         values.set(&stringPreferencesKey("x"), "original")
-    });
-    target.apply(&old);
-    source.apply(&new);
+    }).await;
+    target.apply(&old).await;
+    source.apply(&new).await;
     // The materialized file is authoritative even when it cannot be reconstructed from history.
     let bytes =
         b"{\n  \"x\": \"repaired file\",\n  \"__operit_preferences_schema_version\": 2\n}\n";
     source.host.writeBytesAtomically(CURRENT, bytes).unwrap();
-    let a = source.store().syncSnapshot().unwrap();
-    let b = target.store().syncSnapshot().unwrap();
+    let a = source.store().syncSnapshot().await.unwrap();
+    let b = target.store().syncSnapshot().await.unwrap();
     let file =
-        Transaction::preference::file_snapshot(&source.store(), &a.token().unwrap()).unwrap();
+        Transaction::preference::file_snapshot(&source.store(), &a.token().unwrap()).await.unwrap();
     let mut baseline = a.clone();
     baseline.covered.extend(b.covered.iter().cloned());
     for (fixture, expected) in [(&target, b.token().unwrap()), (&source, a.token().unwrap())] {
@@ -1294,35 +1346,39 @@ fn file_correction_seals_both_histories_and_future_edits_start_from_the_copied_f
             &baseline,
             Some(&file)
         )
+        .await
         .unwrap());
         assert_eq!(fixture.host.readBytes(CURRENT).unwrap(), bytes);
         let reopened = current_store(fixture.reopen(), CURRENT);
         assert!(baseline
             .covered
-            .is_subset(&reopened.syncSnapshot().unwrap().covered));
-        apply(fixture.reopen(), &old);
-        apply(fixture.reopen(), &new);
+            .is_subset(&reopened.syncSnapshot().await.unwrap().covered));
+        apply(fixture.reopen(), &old).await;
+        apply(fixture.reopen(), &new).await;
         assert_eq!(
-            reopened.data().unwrap().get(&stringPreferencesKey("x")),
+            reopened.data().await.unwrap().get(&stringPreferencesKey("x")),
             Some(&json!("repaired file"))
         );
         assert!(reopened
             .data()
+            .await
             .unwrap()
             .get(&stringPreferencesKey("discarded"))
             .is_none());
     }
     let next = authored(CURRENT, 2, 60, |values| {
         values.set(&stringPreferencesKey("y"), "future edit")
-    });
+    }).await;
     for fixture in [&source, &target] {
-        apply(fixture.reopen(), &next);
+        apply(fixture.reopen(), &next).await;
     }
     let a = current_store(source.reopen(), CURRENT)
         .syncSnapshot()
+        .await
         .unwrap();
     let b = current_store(target.reopen(), CURRENT)
         .syncSnapshot()
+        .await
         .unwrap();
     assert_eq!(a.data, b.data);
     assert_eq!(a.data.values["x"], json!("repaired file"));
@@ -1330,43 +1386,44 @@ fn file_correction_seals_both_histories_and_future_edits_start_from_the_copied_f
     assert!(!a.data.values.contains_key("discarded"));
 }
 
-#[test]
-fn equal_files_with_a_half_committed_baseline_do_not_require_another_full_transfer() {
+#[tokio::test]
+async fn equal_files_with_a_half_committed_baseline_do_not_require_another_full_transfer() {
     let source = Fixture::new();
     let target = Fixture::new();
     let source_history = authored(CURRENT, 2, 50, |values| {
         values.set(&stringPreferencesKey("x"), "source")
-    });
+    }).await;
     let target_history = authored(CURRENT, 2, 40, |values| {
         values.set(&stringPreferencesKey("old"), "superseded")
-    });
-    source.apply(&source_history);
-    target.apply(&target_history);
-    let a = source.store().syncSnapshot().unwrap();
-    let b = target.store().syncSnapshot().unwrap();
+    }).await;
+    source.apply(&source_history).await;
+    target.apply(&target_history).await;
+    let a = source.store().syncSnapshot().await.unwrap();
+    let b = target.store().syncSnapshot().await.unwrap();
     let mut baseline = a.clone();
     baseline.covered.extend(b.covered.iter().cloned());
     assert!(target
         .store()
         .repairSyncedSnapshot(&b.token().unwrap(), &baseline)
+        .await
         .unwrap());
     // Simulate disconnection before the source installs its new baseline.
-    let manifests = |fixture: &Fixture| {
+    let manifests = async |fixture: &Fixture| {
         let schema = schema();
         let registry =
-            PreferenceMerge::registry(fixture.reopen(), &schema, [], |_, _| true).unwrap();
-        let manifests = registry.manifests().unwrap().0;
+            PreferenceMerge::registry(fixture.reopen(), &schema, [], |_, _| true).await.unwrap();
+        let manifests = registry.manifests().await.unwrap().0;
         manifests
             .into_iter()
             .find(|m| m.owner.path == CURRENT)
             .unwrap()
     };
-    let local = manifests(&source);
-    let remote = manifests(&target);
+    let local = manifests(&source).await;
+    let remote = manifests(&target).await;
     assert_eq!(local.digest, remote.digest);
     assert_ne!(
-        source.store().syncSnapshot().unwrap().covered,
-        target.store().syncSnapshot().unwrap().covered
+        source.store().syncSnapshot().await.unwrap().covered,
+        target.store().syncSnapshot().await.unwrap().covered
     );
     assert_eq!(
         Transaction::compare_manifests(&local, &remote).unwrap(),
@@ -1376,31 +1433,32 @@ fn equal_files_with_a_half_committed_baseline_do_not_require_another_full_transf
     let reopened = current_store(source.reopen(), CURRENT);
     assert!(reopened
         .repairSyncedSnapshot(&a.token().unwrap(), &baseline)
+        .await
         .unwrap());
     assert_eq!(
-        Transaction::compare_manifests(&manifests(&source), &manifests(&target)).unwrap(),
+        Transaction::compare_manifests(&manifests(&source).await, &manifests(&target).await).unwrap(),
         Transaction::Source::Equal
     );
-    source.apply(&target_history);
-    target.apply(&source_history);
+    source.apply(&target_history).await;
+    target.apply(&source_history).await;
     assert_eq!(
-        source.store().syncSnapshot().unwrap().data,
-        target.store().syncSnapshot().unwrap().data
+        source.store().syncSnapshot().await.unwrap().data,
+        target.store().syncSnapshot().await.unwrap().data
     );
 }
 
-#[test]
-fn independent_preference_histories_with_equal_file_values_need_no_correction() {
+#[tokio::test]
+async fn independent_preference_histories_with_equal_file_values_need_no_correction() {
     let a = Fixture::new();
     let b = Fixture::new();
     a.apply(&authored(CURRENT, 2, 20, |values| {
         values.set(&stringPreferencesKey("x"), "same")
-    }));
+    }).await).await;
     b.apply(&authored(CURRENT, 2, 40, |values| {
         values.set(&stringPreferencesKey("x"), "same")
-    }));
-    let a_snapshot = a.store().syncSnapshot().unwrap();
-    let b_snapshot = b.store().syncSnapshot().unwrap();
+    }).await).await;
+    let a_snapshot = a.store().syncSnapshot().await.unwrap();
+    let b_snapshot = b.store().syncSnapshot().await.unwrap();
     assert_eq!(a_snapshot.data.values, b_snapshot.data.values);
     assert_ne!(a_snapshot.data.revision, b_snapshot.data.revision);
     assert_ne!(a_snapshot.covered, b_snapshot.covered);
@@ -1410,49 +1468,51 @@ fn independent_preference_histories_with_equal_file_values_need_no_correction() 
     // Only an actual difference in the persisted values makes this a correction target.
     b.store()
         .edit(|values| values.set(&stringPreferencesKey("x"), "different"))
+        .await
         .unwrap();
     assert!(
-        Transaction::compare(&a_snapshot, &b.store().syncSnapshot().unwrap())
+        Transaction::compare(&a_snapshot, &b.store().syncSnapshot().await.unwrap())
             .unwrap()
             .is_some()
     );
 }
 
 /// Retires covered assignments only for an owner whose replay is independent of history.
-#[test]
-fn compaction_retires_only_fully_covered_atomic_preferences_and_keeps_receipts() {
+#[tokio::test]
+async fn compaction_retires_only_fully_covered_atomic_preferences_and_keeps_receipts() {
     let first = authored(CURRENT, 0, 10, |p| {
         p.set(&stringPreferencesKey("x"), "A");
         p.set(&stringPreferencesKey("y"), 1);
-    });
-    let second = authored(CURRENT, 0, 20, |p| p.set(&stringPreferencesKey("x"), "AB"));
-    let third = authored(CURRENT, 0, 30, |p| p.set(&stringPreferencesKey("y"), 2));
+    }).await;
+    let second = authored(CURRENT, 0, 20, |p| p.set(&stringPreferencesKey("x"), "AB")).await;
+    let third = authored(CURRENT, 0, 30, |p| p.set(&stringPreferencesKey("y"), 2)).await;
     let compacted = Fixture::with_store(plain_store);
-    compacted.apply(&first);
-    compacted.apply(&second);
+    compacted.apply(&first).await;
+    compacted.apply(&second).await;
     assert_eq!(
-        compacted.journal().preferenceHistory().unwrap().len(),
+        compacted.journal().preferenceHistory().await.unwrap().len(),
         2,
         "the first transaction still owns y"
     );
-    compacted.apply(&third);
-    let history = compacted.journal().preferenceHistory().unwrap();
+    compacted.apply(&third).await;
+    let history = compacted.journal().preferenceHistory().await.unwrap();
     assert_eq!(history.len(), 2);
     assert!(!history.iter().any(|op| op.opId == first[0].opId));
     assert!(compacted
         .journal()
         .receipt()
+        .await
         .unwrap()
         .containsSequence(&first[0].originDeviceId, first[0].sequence));
-    compacted.apply(&first);
+    compacted.apply(&first).await;
     assert_eq!(
-        compacted.journal().preferenceHistory().unwrap(),
+        compacted.journal().preferenceHistory().await.unwrap(),
         history,
         "redelivery cannot restore a retired payload"
     );
     let mut forged = first[0].clone();
     forged.createdAt += 1;
-    assert!(compacted.journal().receiveOperations(&[forged]).is_err());
+    assert!(compacted.journal().receiveOperations(&[forged]).await.is_err());
     let original = first
         .into_iter()
         .chain(second)
@@ -1461,38 +1521,40 @@ fn compaction_retires_only_fully_covered_atomic_preferences_and_keeps_receipts()
     for revision in [5, 15, 25, 35] {
         let external = authored(CURRENT, 0, revision, |p| {
             p.set(&stringPreferencesKey("x"), "external")
-        });
+        }).await;
         let a = Fixture::with_store(plain_store);
         let b = Fixture::with_store(plain_store);
-        a.apply(&original);
-        a.apply(&external);
-        b.apply(&history);
-        b.apply(&external);
+        a.apply(&original).await;
+        a.apply(&external).await;
+        b.apply(&history).await;
+        b.apply(&external).await;
         assert_eq!(
-            a.store().syncSnapshot().unwrap().data,
-            b.store().syncSnapshot().unwrap().data
+            a.store().syncSnapshot().await.unwrap().data,
+            b.store().syncSnapshot().await.unwrap().data
         );
     }
 }
 
 /// Compacts a plain owner's local writes and replays corrections to empty and offline peers.
-#[test]
-fn local_preference_writes_stay_compact_and_initialization_reaches_empty_and_offline_peers() {
+#[tokio::test]
+async fn local_preference_writes_stay_compact_and_initialization_reaches_empty_and_offline_peers() {
     let source = Fixture::with_store(plain_store);
-    source.apply(&[]); // Register the owner's plain assignment policy before writing.
+    source.apply(&[]).await; // Register the owner's plain assignment policy before writing.
     for index in 0..50 {
         source
             .store()
             .edit(|p| p.set(&stringPreferencesKey("x"), index))
+            .await
             .unwrap();
     }
-    assert_eq!(source.journal().preferenceHistory().unwrap().len(), 1);
-    let before = source.store().syncSnapshot().unwrap();
+    assert_eq!(source.journal().preferenceHistory().await.unwrap().len(), 1);
+    let before = source.store().syncSnapshot().await.unwrap();
     let offline = Fixture::with_store(plain_store);
-    offline.apply(&source.journal().preferenceHistory().unwrap());
+    offline.apply(&source.journal().preferenceHistory().await.unwrap()).await;
     offline
         .store()
         .edit(|p| p.set(&stringPreferencesKey("offline"), true))
+        .await
         .unwrap();
     // Simulate a damaged file and an explicitly selected authoritative replacement.
     let mut authority = before.clone();
@@ -1500,8 +1562,9 @@ fn local_preference_writes_stay_compact_and_initialization_reaches_empty_and_off
     assert!(source
         .store()
         .repairSyncedSnapshot(&before.token().unwrap(), &authority)
+        .await
         .unwrap());
-    let initialized = source.journal().preferenceHistory().unwrap();
+    let initialized = source.journal().preferenceHistory().await.unwrap();
     assert_eq!(initialized.len(), 1);
     assert!(
         Transaction::compaction::Initialization::decode(&initialized[0])
@@ -1509,54 +1572,55 @@ fn local_preference_writes_stay_compact_and_initialization_reaches_empty_and_off
             .is_some()
     );
     let empty = Fixture::with_store(plain_store);
-    empty.apply(&initialized);
-    assert_eq!(empty.store().syncSnapshot().unwrap().data, authority.data);
-    offline.apply(&initialized);
-    assert_eq!(offline.value("x"), Some(json!("repaired")));
-    assert_eq!(offline.value("offline"), Some(json!(true)));
-    source.apply(&offline.journal().preferenceHistory().unwrap());
+    empty.apply(&initialized).await;
+    assert_eq!(empty.store().syncSnapshot().await.unwrap().data, authority.data);
+    offline.apply(&initialized).await;
+    assert_eq!(offline.value("x").await, Some(json!("repaired")));
+    assert_eq!(offline.value("offline").await, Some(json!(true)));
+    source.apply(&offline.journal().preferenceHistory().await.unwrap()).await;
     assert_eq!(
-        source.store().syncSnapshot().unwrap().data,
-        offline.store().syncSnapshot().unwrap().data
+        source.store().syncSnapshot().await.unwrap().data,
+        offline.store().syncSnapshot().await.unwrap().data
     );
-    let receipt = source.journal().receipt().unwrap();
+    let receipt = source.journal().receipt().await.unwrap();
     assert!(source
         .journal()
         .operationsSince(&receipt, &[], 100)
+        .await
         .unwrap()
         .is_empty());
 }
 
 /// Compacts plain owners while retaining the source history required by opaque migrations.
-#[test]
-fn compaction_policy_preserves_history_for_opaque_migrations() {
+#[tokio::test]
+async fn compaction_policy_preserves_history_for_opaque_migrations() {
     for (fixture, retained, after_edit) in [(Fixture::with_store(plain_store), 1, 1), (Fixture::new(), 30, 31)] {
         for index in 0..30 {
-            fixture.store().edit(|p| p.set(&stringPreferencesKey("x"), index)).unwrap();
+            fixture.store().edit(|p| p.set(&stringPreferencesKey("x"), index)).await.unwrap();
         }
-        let original = fixture.store().syncSnapshot().unwrap().data;
-        let history = fixture.journal().preferenceHistory().unwrap();
+        let original = fixture.store().syncSnapshot().await.unwrap().data;
+        let history = fixture.journal().preferenceHistory().await.unwrap();
         assert_eq!(history.len(), 30);
         for _ in 0..2 {
-            fixture.apply(&[]);
-            assert_eq!(fixture.journal().preferenceHistory().unwrap().len(), retained);
-            assert_eq!(fixture.store().syncSnapshot().unwrap().data, original);
+            fixture.apply(&[]).await;
+            assert_eq!(fixture.journal().preferenceHistory().await.unwrap().len(), retained);
+            assert_eq!(fixture.store().syncSnapshot().await.unwrap().data, original);
         }
-        let receipt = fixture.journal().receipt().unwrap();
+        let receipt = fixture.journal().receipt().await.unwrap();
         assert!(history.iter().all(|op|receipt.containsSequence(&op.originDeviceId, op.sequence)));
-        fixture.store().edit(|p|p.set(&stringPreferencesKey("x"), 30)).unwrap();
-        assert_eq!(fixture.journal().preferenceHistory().unwrap().len(), after_edit);
+        fixture.store().edit(|p|p.set(&stringPreferencesKey("x"), 30)).await.unwrap();
+        assert_eq!(fixture.journal().preferenceHistory().await.unwrap().len(), after_edit);
     }
 }
 
-#[test]
-fn unfinished_legacy_import_conflict_is_sealed_without_relaxing_identity_checks() {
+#[tokio::test]
+async fn unfinished_legacy_import_conflict_is_sealed_without_relaxing_identity_checks() {
     let source = Fixture::new();
     source.host.writeBytesAtomically(CURRENT, br#"{"x":"original"}"#).unwrap();
-    let snapshot = PreferencesDataStore::newWithStorage(source.host.clone(), CURRENT).syncSnapshot().unwrap();
-    let original = source.journal().preferenceHistory().unwrap().remove(0);
+    let snapshot = PreferencesDataStore::newWithStorage(source.host.clone(), CURRENT).syncSnapshot().await.unwrap();
+    let original = source.journal().preferenceHistory().await.unwrap().remove(0);
     let target = Fixture::new();
-    target.journal().appendOperations(std::slice::from_ref(&original)).unwrap();
+    target.journal().appendOperations(std::slice::from_ref(&original)).await.unwrap();
     let mut conflicting = original.clone();
     conflicting.payload["value"] = json!("recovered");
     let intent = json!({"x":"recovered", "__operit_preferences_schema_version":snapshot.data.owner.format,
@@ -1564,21 +1628,21 @@ fn unfinished_legacy_import_conflict_is_sealed_without_relaxing_identity_checks(
             "completed":[], "covered":snapshot.covered, "aliases":{}, "deleted":[],
             "revision":snapshot.data.revision, "versions":snapshot.data.versions, "generation":0}});
     target.host.writeBytesAtomically(CURRENT, &serde_json::to_vec(&intent).unwrap()).unwrap();
-    let restored = PreferencesDataStore::newWithStorage(target.host.clone(), CURRENT).syncSnapshot().unwrap();
+    let restored = PreferencesDataStore::newWithStorage(target.host.clone(), CURRENT).syncSnapshot().await.unwrap();
     assert_eq!(restored.data.values["x"], json!("recovered"));
     assert!(restored.covered.contains(&original.opId));
-    let history = target.journal().preferenceHistory().unwrap();
+    let history = target.journal().preferenceHistory().await.unwrap();
     assert_eq!(history.len(), 1);
     assert!(Transaction::compaction::Initialization::decode(&history[0]).unwrap().is_some());
-    assert!(target.journal().appendOperations(&[conflicting]).is_err());
+    assert!(target.journal().appendOperations(&[conflicting]).await.is_err());
 }
 
 /// Local commits use the same hierarchical whole-transaction proof as remote
 /// replay, and compacted originals remain acknowledged on repeated delivery.
-#[test]
-fn local_nested_updates_and_increments_retire_only_after_all_atomic_effects_are_covered() {
+#[tokio::test]
+async fn local_nested_updates_and_increments_retire_only_after_all_atomic_effects_are_covered() {
     let source = Fixture::with_store(plain_store);
-    source.apply(&[]);
+    source.apply(&[]).await;
     source
         .store()
         .edit(|p| {
@@ -1588,6 +1652,7 @@ fn local_nested_updates_and_increments_retire_only_after_all_atomic_effects_are_
             );
             p.set(&stringPreferencesKey("counter"), 0);
         })
+        .await
         .unwrap();
     for n in 1..=24 {
         source
@@ -1596,9 +1661,10 @@ fn local_nested_updates_and_increments_retire_only_after_all_atomic_effects_are_
                 p.setObjectField(&stringPreferencesKey("settings"), "theme", json!(n))?;
                 p.incrementInteger(&stringPreferencesKey("counter"), 1)
             })
+            .await
             .unwrap();
     }
-    let originals = source.journal().preferenceHistory().unwrap();
+    let originals = source.journal().preferenceHistory().await.unwrap();
     assert_eq!(
         originals.len(),
         25,
@@ -1610,25 +1676,26 @@ fn local_nested_updates_and_increments_retire_only_after_all_atomic_effects_are_
             p.set(&stringPreferencesKey("settings"), json!({"theme":"final"}));
             p.set(&stringPreferencesKey("counter"), 100);
         })
+        .await
         .unwrap();
-    let compacted = source.journal().preferenceHistory().unwrap();
+    let compacted = source.journal().preferenceHistory().await.unwrap();
     assert_eq!(
         compacted.len(),
         1,
         "the final parent assignments cover every previous effect"
     );
     let empty = Fixture::with_store(plain_store);
-    empty.apply(&compacted);
-    assert_eq!(empty.value("settings"), Some(json!({"theme":"final"})));
-    assert_eq!(empty.value("counter"), Some(json!(100)));
-    source.apply(&originals);
-    empty.apply(&originals);
+    empty.apply(&compacted).await;
+    assert_eq!(empty.value("settings").await, Some(json!({"theme":"final"})));
+    assert_eq!(empty.value("counter").await, Some(json!(100)));
+    source.apply(&originals).await;
+    empty.apply(&originals).await;
     assert_eq!(
-        source.store().syncSnapshot().unwrap().data,
-        empty.store().syncSnapshot().unwrap().data
+        source.store().syncSnapshot().await.unwrap().data,
+        empty.store().syncSnapshot().await.unwrap().data
     );
-    assert_eq!(source.journal().preferenceHistory().unwrap(), compacted);
-    let receipt = source.journal().receipt().unwrap();
+    assert_eq!(source.journal().preferenceHistory().await.unwrap(), compacted);
+    let receipt = source.journal().receipt().await.unwrap();
     for original in originals {
         assert!(receipt.containsSequence(&original.originDeviceId, original.sequence));
     }

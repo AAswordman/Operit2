@@ -335,7 +335,7 @@ async fn install_relative_package_uses_the_chat_output_directory() {
         root.join("workspaces"),
     ));
     let directory = operit_store::ChatOutputStore::ChatOutputStore::new(storage)
-        .bind("chat-a", 1_700_000_000_000, None)
+        .bind("chat-a", 1_700_000_000_000, None).await
         .unwrap();
     let path = format!("{directory}/package.apk");
     vfs.writeFileBytes(&path, b"package").unwrap();

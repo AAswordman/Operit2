@@ -2,7 +2,6 @@ use crate::PreferencesDataStore::{
     stringPreferencesKey, Flow, PreferencesDataStore, PreferencesDataStoreError,
     PreferencesKey,
 };
-use crate::RuntimeStorePaths::RuntimeStorePaths;
 use operit_model::Workspace::{Workspace, WorkspaceFolder};
 use uuid::Uuid;
 
@@ -41,38 +40,41 @@ impl WorkspacePreferenceStore {
 
     /// Observes workspace records directly so a separately merged index cannot hide them.
     pub fn allWorkspacesFlow(&self) -> Flow<Vec<Workspace>> {
-        self.dataStore.dataFlow().mapResult(|preferences| {
-            let mut workspaces = preferences
-                .iterEntries()
-                .filter_map(|(key, json)| {
-                    let id = key.strip_prefix("workspace_")?.strip_suffix("_data")?;
-                    Some(Self::decodeWorkspace(id, json))
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-            workspaces.sort_by(|left, right| {
-                left.name
-                    .to_lowercase()
-                    .cmp(&right.name.to_lowercase())
-                    .then_with(|| left.id.cmp(&right.id))
-            });
-            Ok(workspaces)
-        })
+        self.dataStore.dataFlow().mapResult(|preferences| Self::decodeWorkspaces(&preferences))
     }
 
-    /// Loads every stored workspace.
-    pub fn getAll(&self) -> Result<Vec<Workspace>, PreferencesDataStoreError> {
-        self.allWorkspacesFlow().first()
+    /// Loads every stored workspace after completing any pending preference migration.
+    pub async fn getAll(&self) -> Result<Vec<Workspace>, PreferencesDataStoreError> {
+        Self::decodeWorkspaces(&self.dataStore.data().await?)
+    }
+
+    /// Decodes and orders workspace records from one consistent preference snapshot.
+    fn decodeWorkspaces(preferences: &crate::PreferencesDataStore::Preferences) -> Result<Vec<Workspace>, PreferencesDataStoreError> {
+        let mut workspaces = preferences
+            .iterEntries()
+            .filter_map(|(key, json)| {
+                let id = key.strip_prefix("workspace_")?.strip_suffix("_data")?;
+                Some(Self::decodeWorkspace(id, json))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        workspaces.sort_by(|left, right| {
+            left.name
+                .to_lowercase()
+                .cmp(&right.name.to_lowercase())
+                .then_with(|| left.id.cmp(&right.id))
+        });
+        Ok(workspaces)
     }
 
     /// Loads and validates the exact record addressed by the workspace id.
-    pub fn getById(
+    pub async fn getById(
         &self,
         workspaceId: &str,
     ) -> Result<Option<Workspace>, PreferencesDataStoreError> {
         if workspaceId.trim().is_empty() {
             return Ok(None);
         }
-        let preferences = self.dataStore.dataFlow().first()?;
+        let preferences = self.dataStore.data().await?;
         preferences
             .get(&Self::workspaceDataKey(workspaceId))
             .map(|json| Self::decodeWorkspace(workspaceId, json))
@@ -80,7 +82,7 @@ impl WorkspacePreferenceStore {
     }
 
     /// Creates a named workspace with the supplied folders.
-    pub fn create(
+    pub async fn create(
         &self,
         name: String,
         folders: Vec<WorkspaceFolder>,
@@ -93,11 +95,11 @@ impl WorkspacePreferenceStore {
             createdAt: timestamp,
             updatedAt: timestamp,
         };
-        self.upsert(workspace)
+        self.upsert(workspace).await
     }
 
     /// Writes one workspace record without a shared list that concurrent edits can overwrite.
-    pub fn upsert(&self, mut workspace: Workspace) -> Result<Workspace, PreferencesDataStoreError> {
+    pub async fn upsert(&self, mut workspace: Workspace) -> Result<Workspace, PreferencesDataStoreError> {
         for folder in &mut workspace.folders {
             folder.path = operit_vfs::VfsPath::workspaceBindingAddress(&folder.path)
                 .map_err(PreferencesDataStoreError::Message)?;
@@ -112,15 +114,15 @@ impl WorkspacePreferenceStore {
                     .map_err(|error| PreferencesDataStoreError::Message(error.to_string()))?,
             );
             Ok::<(), PreferencesDataStoreError>(())
-        })?;
+        }).await?;
         Ok(workspace)
     }
 
     /// Rewrite only device-qualified mounts. Managed workspace roots already use local addresses.
-    pub fn rebindFolderOwner(&self, previousNodeId: &str, localNodeId: &str) -> Result<usize, PreferencesDataStoreError> {
+    pub async fn rebindFolderOwner(&self, previousNodeId: &str, localNodeId: &str) -> Result<usize, PreferencesDataStoreError> {
         if previousNodeId == localNodeId { return Ok(0); }
         let mut changed = Vec::new();
-        for mut workspace in self.getAll()? {
+        for mut workspace in self.getAll().await? {
             let mut touched = false;
             for folder in &mut workspace.folders {
                 let Some((owner, path)) = operit_vfs::VfsPath::splitNodePath(&folder.path) else { continue };
@@ -137,19 +139,19 @@ impl WorkspacePreferenceStore {
         if count > 0 {
             self.dataStore.edit(|preferences| {
                 for (key, value) in changed { preferences.set(&key, value); }
-            })?;
+            }).await?;
         }
         Ok(count)
     }
 
     /// Deletes the independently synchronized record for one workspace.
-    pub fn delete(&self, workspaceId: &str) -> Result<(), PreferencesDataStoreError> {
+    pub async fn delete(&self, workspaceId: &str) -> Result<(), PreferencesDataStoreError> {
         if workspaceId.trim().is_empty() {
             return Ok(());
         }
         self.dataStore.edit(|preferences| {
             preferences.remove(&Self::workspaceDataKey(workspaceId));
-        })
+        }).await
     }
 
     /// Rejects invalid records and mismatches between their keys and embedded identities.

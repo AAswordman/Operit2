@@ -8,7 +8,7 @@ use serde_json::json;
 use std::sync::Arc;
 
 /// Opens the actual storage schema over an isolated host.
-fn database(
+async fn database(
     name: &str,
 ) -> (
     std::path::PathBuf,
@@ -23,17 +23,17 @@ fn database(
         root.join("workspaces"),
     ));
     let db =
-        AppDatabase::getDatabaseWithStorage(host.clone(), RuntimeStorePaths::default()).unwrap();
+        AppDatabase::getDatabaseWithStorage(host.clone(), RuntimeStorePaths::default()).await.unwrap();
     (root, host, db)
 }
 
 /// Typed arguments, metadata and incomplete calls survive DAO writes and cross-chat copying exactly.
-#[test]
-fn typed_parts_round_trip_without_text_reclassification() {
-    let (_root, _host, db) = database("roundtrip");
+#[tokio::test]
+async fn typed_parts_round_trip_without_text_reclassification() {
+    let (_root, _host, db) = database("roundtrip").await;
     for id in ["source", "target"] {
         db.chatDao()
-            .insertChat(ChatEntity::new(id.into(), id.into(), 1))
+            .insertChat(ChatEntity::new(id.into(), id.into(), 1)).await
             .unwrap();
     }
     let mut call = MessagePart::nativeToolCall(
@@ -47,20 +47,20 @@ fn typed_parts_round_trip_without_text_reclassification() {
     call.incomplete = true;
     let entity = MessagePartEntity::fromMessagePart("source".into(), 10, 0, call.clone());
     db.messagePartDao()
-        .replaceParts("source", 10, 0, vec![entity.clone()])
+        .replaceParts("source", 10, 0, vec![entity.clone()]).await
         .unwrap();
     assert_eq!(
         db.messagePartDao()
-            .getPartsForMessage("source", 10, 0)
+            .getPartsForMessage("source", 10, 0).await
             .unwrap(),
         vec![entity]
     );
     db.messagePartDao()
-        .copyPartsToChat("source", "target", None)
+        .copyPartsToChat("source", "target", None).await
         .unwrap();
     assert_eq!(
         db.messagePartDao()
-            .getPartsForMessage("target", 10, 0)
+            .getPartsForMessage("target", 10, 0).await
             .unwrap()[0]
             .toMessagePart(),
         call
@@ -69,16 +69,16 @@ fn typed_parts_round_trip_without_text_reclassification() {
     for (end, _) in source.char_indices() {
         let part = MessagePart { incomplete: true, ..MessagePart::new("partial".into(), 0, operit_model::MessagePart::MessagePartKind::ToolCall, source[..end].into()) };
         let entity = MessagePartEntity::fromMessagePart("source".into(), 20, 0, part);
-        db.messagePartDao().replaceParts("source", 20, 0, vec![entity.clone()]).unwrap();
-        assert_eq!(db.messagePartDao().getPartsForMessage("source", 20, 0).unwrap(), vec![entity]);
+        db.messagePartDao().replaceParts("source", 20, 0, vec![entity.clone()]).await.unwrap();
+        assert_eq!(db.messagePartDao().getPartsForMessage("source", 20, 0).await.unwrap(), vec![entity]);
     }
 
 }
 
 /// Recreates the actual version-27 schema for adversarial physical migration fixtures.
-fn historical_database(name: &str) -> (std::path::PathBuf, Arc<NativeRuntimeStorageHost>, rusqlite::Connection) {
+async fn historical_database(name: &str) -> (std::path::PathBuf, Arc<NativeRuntimeStorageHost>, rusqlite::Connection) {
     // Recreate the historical database file through its native SQLite connection.
-    let (root, host, db) = database(name);
+    let (root, host, db) = database(name).await;
     let path = db.store().path().to_path_buf();
     drop(db);
     AppDatabase::closeDatabase();
@@ -115,10 +115,10 @@ fn historical_database(name: &str) -> (std::path::PathBuf, Arc<NativeRuntimeStor
 }
 
 /// A genuine old database is migrated once, with deterministic IDs shared by live and immutable sync rows.
-#[test]
-fn historical_parts_migrate_tool_arguments_results_and_provider_metadata_once() {
+#[tokio::test]
+async fn historical_parts_migrate_tool_arguments_results_and_provider_metadata_once() {
     use base64::Engine;
-    let (_root, host, old) = historical_database("migration");
+    let (_root, host, old) = historical_database("migration").await;
     let metadata = base64::engine::general_purpose::STANDARD
         .encode(json!({"reasoning_id":"r1", "encrypted_content":"opaque"}).to_string());
     old.execute("DELETE FROM message_parts WHERE chatId='v27-chat' AND messageTimestamp=42 AND variantIndex=0", []).unwrap();
@@ -147,10 +147,10 @@ fn historical_parts_migrate_tool_arguments_results_and_provider_metadata_once() 
     ).unwrap();
     drop(old);
     let migrated =
-        AppDatabase::getDatabaseWithStorage(host.clone(), RuntimeStorePaths::default()).unwrap();
+        AppDatabase::getDatabaseWithStorage(host.clone(), RuntimeStorePaths::default()).await.unwrap();
     let rows = migrated
         .messagePartDao()
-        .getPartsForMessage("v27-chat", 42, 0)
+        .getPartsForMessage("v27-chat", 42, 0).await
         .unwrap();
     assert_eq!(rows[0].arguments.as_ref().unwrap().to_provider()["params"]["n"], 2);
     assert_eq!(
@@ -162,7 +162,7 @@ fn historical_parts_migrate_tool_arguments_results_and_provider_metadata_once() 
     assert_eq!(rows[2].content, "kept");
     assert!(!rows[2].providerData.responsesReasoning.is_empty());
     use operit_store::sqliteParams;
-    let outbox = migrated.store().queryRows("SELECT toolCallId, argumentsJson FROM sync_sql_message_part_rows WHERE opId='v27:1' AND chatId='v27-chat' AND messageTimestamp=42 AND variantIndex=0 AND partId='part-0'", sqliteParams![]).unwrap();
+    let outbox = migrated.store().queryRows("SELECT toolCallId, argumentsJson FROM sync_sql_message_part_rows WHERE opId='v27:1' AND chatId='v27-chat' AND messageTimestamp=42 AND variantIndex=0 AND partId='part-0'", sqliteParams![]).await.unwrap();
     assert_eq!(
         outbox[0].get::<_, Option<String>>("toolCallId").unwrap(),
         rows[0].toolCallId
@@ -177,7 +177,7 @@ fn historical_parts_migrate_tool_arguments_results_and_provider_metadata_once() 
     let interrupted = migrated.store().queryRows(
         "SELECT argumentsJson, incomplete, content FROM sync_sql_message_part_rows WHERE opId='v27:1' AND partId='interrupted'",
         sqliteParams![],
-    ).unwrap();
+    ).await.unwrap();
     assert_eq!(interrupted[0].get::<_, i32>("incomplete").unwrap(), 1);
     let arguments: operit_model::MessagePartData::ToolCallArguments = serde_json::from_str(
         &interrupted[0].get::<_, String>("argumentsJson").unwrap(),
@@ -187,33 +187,33 @@ fn historical_parts_migrate_tool_arguments_results_and_provider_metadata_once() 
     let before = rows.clone();
     drop(migrated);
     AppDatabase::closeDatabase();
-    let reopened = AppDatabase::getDatabaseWithStorage(host, RuntimeStorePaths::default()).unwrap();
+    let reopened = AppDatabase::getDatabaseWithStorage(host, RuntimeStorePaths::default()).await.unwrap();
     assert_eq!(
         reopened
             .messagePartDao()
-            .getPartsForMessage("v27-chat", 42, 0)
+            .getPartsForMessage("v27-chat", 42, 0).await
             .unwrap(),
         before
     );
 }
 
 /// Opens an explicitly supplied historical database copy through the production migration pipeline.
-#[test]
+#[tokio::test]
 #[ignore = "requires OPERIT_MIGRATION_FIXTURE_ROOT pointing to an isolated database copy"]
-fn supplied_historical_database_migrates() {
+async fn supplied_historical_database_migrates() {
     let root = std::path::PathBuf::from(std::env::var_os("OPERIT_MIGRATION_FIXTURE_ROOT").expect("isolated fixture root"));
     let host = Arc::new(NativeRuntimeStorageHost::new(root.join("runtime"), root.join("workspaces")));
-    let database = AppDatabase::getDatabaseWithStorage(host.clone(), RuntimeStorePaths::default()).unwrap();
-    operit_store::CoreNodeIdentityStore::CoreNodeIdentityStore::new(host.clone()).initialize().unwrap();
-    let sync = operit_store::sync::SqlChatSyncStore::SqlChatSyncStore::newWithStorage(host, RuntimeStorePaths::default(), &database).unwrap();
-    assert!(!sync.syncManifest().unwrap().damaged);
-    assert!(sync.syncSnapshot().unwrap().damage.is_none());
+    let database = AppDatabase::getDatabaseWithStorage(host.clone(), RuntimeStorePaths::default()).await.unwrap();
+    operit_store::CoreNodeIdentityStore::CoreNodeIdentityStore::new(host.clone()).initialize().await.unwrap();
+    let sync = operit_store::sync::SqlChatSyncStore::SqlChatSyncStore::newWithStorage(host, RuntimeStorePaths::default(), &database).await.unwrap();
+    assert!(!sync.syncManifest().await.unwrap().damaged);
+    assert!(sync.syncSnapshot().await.unwrap().damage.is_none());
 }
 
 /// Old parser bugs, malformed model output and every argument prefix remain readable after upgrade.
-#[test]
-fn malformed_historical_records_are_preserved_without_executable_semantics() {
-    let (_root, host, old) = historical_database("malformed");
+#[tokio::test]
+async fn malformed_historical_records_are_preserved_without_executable_semantics() {
+    let (_root, host, old) = historical_database("malformed").await;
     old.execute("DELETE FROM message_parts WHERE chatId='v27-chat' AND messageTimestamp=42 AND variantIndex=0", []).unwrap();
     let raw = "{\"text\":\"中文🌙</tool>\",\"enabled\":true}";
     let mut cases = Vec::new();
@@ -240,8 +240,8 @@ fn malformed_historical_records_are_preserved_without_executable_semantics() {
     old.execute("DELETE FROM sync_sql_message_part_rows WHERE opId='v27:1'", []).unwrap();
     old.execute("INSERT INTO sync_sql_message_part_rows SELECT 'v27:1', * FROM message_parts", []).unwrap();
     drop(old);
-    let migrated = AppDatabase::getDatabaseWithStorage(host.clone(), RuntimeStorePaths::default()).unwrap();
-    let parts = migrated.messagePartDao().getPartsForMessage("v27-chat", 42, 0).unwrap();
+    let migrated = AppDatabase::getDatabaseWithStorage(host.clone(), RuntimeStorePaths::default()).await.unwrap();
+    let parts = migrated.messagePartDao().getPartsForMessage("v27-chat", 42, 0).await.unwrap();
     assert_eq!(parts.len(), cases.len());
     for (part, (kind, content, _, attributes)) in parts.iter().zip(&cases) {
         let invalidAttributes = serde_json::from_str::<std::collections::BTreeMap<String, String>>(attributes).is_err();
@@ -258,6 +258,6 @@ fn malformed_historical_records_are_preserved_without_executable_semantics() {
     }
     drop(migrated);
     AppDatabase::closeDatabase();
-    let reopened = AppDatabase::getDatabaseWithStorage(host, RuntimeStorePaths::default()).unwrap();
-    assert_eq!(reopened.messagePartDao().getPartsForMessage("v27-chat", 42, 0).unwrap(), parts);
+    let reopened = AppDatabase::getDatabaseWithStorage(host, RuntimeStorePaths::default()).await.unwrap();
+    assert_eq!(reopened.messagePartDao().getPartsForMessage("v27-chat", 42, 0).await.unwrap(), parts);
 }

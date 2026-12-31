@@ -47,7 +47,7 @@ pub(crate) fn verifyBlob(reference: &RuntimeFileSyncReference, content: &[u8]) -
 pub(crate) fn transaction_reference(operation:&SyncOperation)->Result<Option<RuntimeFileSyncReference>,String> {
     operation.payload.get("transactionBlob").map(|value| {
         if operation.payload.as_object().is_none_or(|payload|payload.len()!=1) { return Err("Invalid transaction blob envelope".into()); }
-        let reference:RuntimeFileSyncReference=serde_json::from_value(value.clone()).map_err(|e|e.to_string())?;
+        let reference:RuntimeFileSyncReference=RuntimeFileSyncReference::deserialize(value).map_err(|e|e.to_string())?;
         validateBlobReference(&reference)?;
         Ok(reference)
     }).transpose()
@@ -72,6 +72,46 @@ struct SessionWriter<'a> {
     hash: Sha256,
     bytes: u64,
 }
+impl<'a> SessionWriter<'a> {
+    /// Owns private bytes until the verified content can be published in a single commit.
+    fn open(host: &'a dyn RuntimeStorageHost, path: &'a str) -> Result<Self, String> {
+        let session = host.openWriteSession(path).map_err(|error| error.to_string())?
+            .ok_or("Storage host cannot stream synchronization blobs")?;
+        Ok(Self { host, path, session: Some(session), hash: Sha256::new(), bytes: 0 })
+    }
+
+    /// A failed check leaves the unpublished session to be discarded on drop.
+    fn publish(mut self, reference: &RuntimeFileSyncReference, flush: BlobFlush) -> Result<bool, String> {
+        if self.bytes != reference.size as u64 || format!("{:x}", self.hash.clone().finalize()) != reference.contentHash {
+            return Ok(false);
+        }
+        let session = self.session.take().expect("open blob writer");
+        match flush {
+            BlobFlush::All => session.commit(),
+            BlobFlush::File => session.commitFile(),
+        }.map_err(|error| error.to_string())?;
+        Ok(true)
+    }
+}
+
+#[cfg(feature = "full")]
+/// Copies a leased source in bounded chunks and rejects growth past the advertised length.
+pub(crate) fn pin_file(host: &dyn RuntimeStorageHost, path: &str, source: &str,
+    reference: &RuntimeFileSyncReference, flush: BlobFlush) -> Result<(), String> {
+    if host.exists(path).map_err(|error| error.to_string())? { return Ok(()); }
+    let mut writer = SessionWriter::open(host, path)?;
+    let end = reference.size as u64 + 1;
+    while writer.bytes < end {
+        let take = (end - writer.bytes).min(crate::RuntimeFileSyncStore::SYNC_BLOB_CHUNK_BYTES as u64) as usize;
+        let bytes = host.readBytesRange(source, writer.bytes, take).map_err(|error| error.to_string())?;
+        if bytes.len() > take { return Err("Host returned more blob bytes than requested".into()); }
+        if bytes.is_empty() { break; }
+        writer.write_all(&bytes).map_err(|error| error.to_string())?;
+    }
+    if !writer.publish(reference, flush)? { return Err("Synchronization blob changed during serialization".into()); }
+    Ok(())
+}
+
 impl Write for SessionWriter<'_> {
     /// Small inline snapshots never open a file.
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
@@ -135,17 +175,10 @@ pub(crate) fn write_stream(host:&dyn RuntimeStorageHost,path:&str,reference:&Run
 /// Return false only for mismatched bytes. Storage failures leave resumable data intact.
 pub(crate) fn write_stream_with_flush(host:&dyn RuntimeStorageHost,path:&str,reference:&RuntimeFileSyncReference,
     flush: BlobFlush, write:impl FnOnce(&mut dyn Write)->Result<(),String>)->Result<bool,String> {
-    let session=host.openWriteSession(path).map_err(|e|e.to_string())?.ok_or("Storage host cannot stream synchronization blobs")?;
-    let mut writer = BufWriter::with_capacity(BUFFER_BYTES, SessionWriter { host, path, session: Some(session), hash: Sha256::new(), bytes: 0 });
+    let mut writer = BufWriter::with_capacity(BUFFER_BYTES, SessionWriter::open(host, path)?);
     write(&mut writer)?;
-    writer.flush().map_err(|e|e.to_string())?;
-    let mut writer = writer.into_inner().map_err(|e|e.to_string())?;
-    if writer.bytes != reference.size as u64 || format!("{:x}", writer.hash.clone().finalize()) != reference.contentHash {
-        return Ok(false);
-    }
-    let session = writer.session.take().expect("open blob writer");
-    (match flush { BlobFlush::All => session.commit(), BlobFlush::File => session.commitFile() }).map_err(|e|e.to_string())?;
-    Ok(true)
+    writer.flush().map_err(|error| error.to_string())?;
+    writer.into_inner().map_err(|error| error.to_string())?.publish(reference, flush)
 }
 
 pub(crate) struct VerifiedReader<'a> {

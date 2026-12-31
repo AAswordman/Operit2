@@ -58,7 +58,7 @@ impl ThemeConfigManager {
     }
 
     /// Only released references are candidates during edits. Other imports may still be in progress.
-    fn editTheme<T>(
+    async fn editTheme<T>(
         &self,
         edit: impl FnOnce(&mut Preferences) -> Result<T, PreferencesDataStoreError>,
     ) -> Result<T, PreferencesDataStoreError> {
@@ -71,19 +71,19 @@ impl ThemeConfigManager {
                 }
             }
             Ok::<_, PreferencesDataStoreError>((result, before))
-        })?;
+        }).await?;
         if !released.is_empty() {
-            self.collectAssets(Some(released));
+            self.collectAssets(Some(released)).await;
         }
         Ok(result)
     }
 
     /// Recheck committed references under the preference transaction before publishing deletions.
     /// Startup also covers abandoned imports and old sync records without a local file.
-    pub(super) fn collectAssets(&self, released: Option<BTreeSet<String>>) {
+    pub(super) async fn collectAssets(&self, released: Option<BTreeSet<String>>) {
         let files = RuntimeFileSyncStore::new(self.storage.clone(), RUNTIME_SYNC_DIR_PATH);
-        let cleanup = self.dataStore.try_edit_result(|preferences| {
-            if operit_store::Transaction::preference::has_pending_changes(&self.dataStore)? {
+        let cleanup = self.dataStore.inspectCommitted(async |preferences| {
+            if operit_store::Transaction::preference::has_pending_changes(&self.dataStore).await? {
                 return Ok(());
             }
             readState(preferences)?;
@@ -91,7 +91,7 @@ impl ThemeConfigManager {
                 Some(paths) => paths,
                 None => {
                     let dir = RUNTIME_THEME_ASSETS_DIR_PATH;
-                    let mut paths = files.liveFilePaths(dir).map_err(PreferencesDataStoreError::Message)?;
+                    let mut paths = files.liveFilePaths(dir).await.map_err(PreferencesDataStoreError::Message)?;
                     if self.storage.exists(dir)? {
                         paths.extend(self.storage.list(dir)?.into_iter()
                             .filter(|entry| !entry.isDirectory).map(|entry| entry.path));
@@ -103,28 +103,28 @@ impl ThemeConfigManager {
                 candidates.remove(&path);
             }
             for path in candidates.iter().filter(|path| isThemeAsset(path)) {
-                files.deleteOrdinary(path).map_err(PreferencesDataStoreError::Message)?;
+                files.deleteOrdinary(path).await.map_err(PreferencesDataStoreError::Message)?;
             }
             Ok::<_, PreferencesDataStoreError>(())
-        });
+        }).await;
         if let Err(error) = cleanup {
             operit_util::AppLogger::AppLogger::w("ThemeConfigManager", &format!("Theme asset cleanup failed: {error}"));
         }
     }
 
     /// Lists every complete validated named theme without creating initial catalog entries.
-    pub fn list(&self) -> Result<Vec<ThemeConfig>, PreferencesDataStoreError> {
-        Ok(readState(&self.dataStore.data()?)?.configs)
+    pub async fn list(&self) -> Result<Vec<ThemeConfig>, PreferencesDataStoreError> {
+        Ok(readState(&self.dataStore.data().await?)?.configs)
     }
 
     /// Reads one existing named theme and rejects unknown or deleted identifiers.
-    pub fn get(&self, id: String) -> Result<ThemeConfig, PreferencesDataStoreError> {
-        let state = readState(&self.dataStore.data()?)?;
+    pub async fn get(&self, id: String) -> Result<ThemeConfig, PreferencesDataStoreError> {
+        let state = readState(&self.dataStore.data().await?)?;
         Ok(findConfig(&state, &id)?.clone())
     }
 
     /// Creates a complete named theme without changing the current application appearance.
-    pub fn create(
+    pub async fn create(
         &self,
         name: String,
         snapshot: BTreeMap<String, Value>,
@@ -153,11 +153,11 @@ impl ThemeConfigManager {
             state.configs.push(config.clone());
             writeState(preferences, &state)?;
             Ok(config)
-        })
+        }).await
     }
 
     /// Imports usable legacy themes, preserves edited targets and removes unreferenced migration artifacts.
-    pub(crate) fn importLegacyConfigurations(
+    pub(crate) async fn importLegacyConfigurations(
         &self,
         configs: &[ThemeConfig],
         active_id: Option<&str>,
@@ -200,11 +200,11 @@ impl ThemeConfigManager {
                 }
             }
             Ok(imported)
-        })
+        }).await
     }
 
     /// Updates a named theme and its active ordinary appearance in one preference commit.
-    pub fn update(
+    pub async fn update(
         &self,
         id: String,
         name: String,
@@ -228,11 +228,11 @@ impl ThemeConfigManager {
             state.configs[index] = config.clone();
             writeState(preferences, &state)?;
             Ok(config)
-        })
+        }).await
     }
 
     /// Renames a saved theme in one transaction while preserving its latest appearance and selection.
-    pub fn rename(
+    pub async fn rename(
         &self,
         id: String,
         name: String,
@@ -248,11 +248,11 @@ impl ThemeConfigManager {
             state.configs[index] = config.clone();
             writeState(preferences, &state)?;
             Ok(config)
-        })
+        }).await
     }
 
     /// Deletes an inactive named theme and rejects deletion of the active selection.
-    pub fn delete(&self, id: String) -> Result<(), PreferencesDataStoreError> {
+    pub async fn delete(&self, id: String) -> Result<(), PreferencesDataStoreError> {
         self.editTheme(|preferences| {
             let mut state = readState(preferences)?;
             let index = findConfigIndex(&state, &id)?;
@@ -263,11 +263,11 @@ impl ThemeConfigManager {
             }
             state.configs.remove(index);
             writeState(preferences, &state)
-        })
+        }).await
     }
 
     /// Applies a complete named theme and its selection in one ordinary preference commit.
-    pub fn apply(&self, id: String) -> Result<ThemeConfig, PreferencesDataStoreError> {
+    pub async fn apply(&self, id: String) -> Result<ThemeConfig, PreferencesDataStoreError> {
         self.editTheme(|preferences| {
             let mut state = readState(preferences)?;
             let config = findConfig(&state, &id)?.clone();
@@ -275,12 +275,12 @@ impl ThemeConfigManager {
             state.activeThemeConfigId = Some(config.id.clone());
             writeState(preferences, &state)?;
             Ok(config)
-        })
+        }).await
     }
 
     /// Reads the active named theme, or null for explicitly ordinary custom appearance.
-    pub fn getActive(&self) -> Result<Option<ThemeConfig>, PreferencesDataStoreError> {
-        let state = readState(&self.dataStore.data()?)?;
+    pub async fn getActive(&self) -> Result<Option<ThemeConfig>, PreferencesDataStoreError> {
+        let state = readState(&self.dataStore.data().await?)?;
         match &state.activeThemeConfigId {
             Some(id) => Ok(Some(findConfig(&state, id)?.clone())),
             None => Ok(None),
@@ -295,16 +295,16 @@ impl ThemeConfigManager {
     }
 
     /// Saves complete ordinary appearance and synchronizes an active named theme in the same commit.
-    pub fn saveAppearance(
+    pub async fn saveAppearance(
         &self,
         snapshot: BTreeMap<String, Value>,
     ) -> Result<Option<ThemeConfig>, PreferencesDataStoreError> {
         validateThemePreferenceSnapshot(&snapshot)?;
-        self.editTheme(|preferences| commitAppearance(preferences, &snapshot))
+        self.editTheme(|preferences| commitAppearance(preferences, &snapshot)).await
     }
 
     /// Atomically edits ordinary appearance and its active named configuration without losing independent changes.
-    pub fn patchAppearance(
+    pub async fn patchAppearance(
         &self,
         initialSnapshot: BTreeMap<String, Value>,
         values: BTreeMap<String, Value>,
@@ -335,11 +335,11 @@ impl ThemeConfigManager {
             }
             let snapshot = readThemePreferenceSnapshot(&changed, &initialSnapshot)?;
             commitAppearance(preferences, &snapshot)
-        })
+        }).await
     }
 
     /// Explicitly selects ordinary custom appearance without choosing or creating a named theme.
-    pub fn useCustomAppearance(
+    pub async fn useCustomAppearance(
         &self,
         snapshot: BTreeMap<String, Value>,
     ) -> Result<(), PreferencesDataStoreError> {
@@ -349,7 +349,7 @@ impl ThemeConfigManager {
             writeThemePreferenceSnapshot(preferences, &snapshot)?;
             state.activeThemeConfigId = None;
             writeState(preferences, &state)
-        })
+        }).await
     }
 }
 

@@ -39,24 +39,22 @@ impl CoreNodeToolRuntime for LocalNodeRoute {
 }
 
 /// Exercises persisted workspace identity, mounts and chat bindings through the public CLI router.
-#[test]
-fn workspace_commands_keep_identity_separate_from_mounted_directories() {
+#[tokio::test]
+async fn workspace_commands_keep_identity_separate_from_mounted_directories() {
+    let (done, finished) = tokio::sync::oneshot::channel();
     std::thread::Builder::new()
         .name("cli-workspace-regression".into())
         .stack_size(32 * 1024 * 1024)
-        .spawn(|| {
-            tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .unwrap()
-                .block_on(Box::pin(exercise_workspaces()));
+        .spawn(move || {
+            exercise_workspaces();
+            let _ = done.send(());
         })
-        .unwrap()
-        .join()
         .unwrap();
+    finished.await.expect("CLI test thread failed");
 }
 
 /// Uses real stores and folders to cover creation before binding, shared mutations and file preservation.
+#[tokio::main(flavor = "current_thread")]
 async fn exercise_workspaces() {
     let root = std::env::temp_dir().join(format!("operit-cli-workspaces-{}", uuid_for_fixture()));
     let project = root.join("app");
@@ -84,7 +82,7 @@ async fn exercise_workspaces() {
     operit_store::RuntimeStorageHost::setDefaultRuntimeSqliteHost(
         hosts.runtimeSqliteHost.clone().unwrap(),
     );
-    let mut app = OperitApplication::newWithContext(hosts);
+    let mut app = Box::pin(OperitApplication::newWithContext(hosts)).await;
     let node_id = operit_store::CoreNodeIdentityStore::CoreNodeIdentityStore::new(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost())
         .identity()
         .unwrap()
@@ -93,8 +91,11 @@ async fn exercise_workspaces() {
         .runtimeSupport()
         .bindCoreNodeToolRuntime(Arc::new(LocalNodeRoute(node_id)))
         .unwrap();
-    operit_runtime::data::preferences::UserPreferencesManager::UserPreferencesManager::withStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost())
+    operit_runtime::data::preferences::UserPreferencesManager::UserPreferencesManager::withStorage(
+        operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(),
+    )
     .saveAppLanguage("en".into())
+    .await
     .unwrap();
     RuntimePackageManager::reloadRegistry(app.packageManager())
         .await

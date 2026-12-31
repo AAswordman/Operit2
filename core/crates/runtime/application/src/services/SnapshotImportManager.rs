@@ -86,20 +86,20 @@ impl SnapshotImportManager {
 
     /// Streams one conversation and all its revisions into an independent JSON file.
     pub async fn exportChatJson(&self, chatId: String) -> Result<StagedArchiveFile, String> {
-        self.exportJson(move |manager, writer| {
-            ChatJson::exportChat(&manager.chatStore()?, chatId, writer)
-        })
+        self.exportJson(move |manager, writer| Box::pin(async move {
+            ChatJson::exportChat(&manager.chatStore().await?, chatId, writer).await
+        }))
         .await
     }
 
     /// Lists only models whose provider settings can be transferred independently.
     pub async fn listJsonModels(&self) -> Result<Vec<JsonModelOption>, String> {
         self.jsonTask(
-            |manager| {
+            |manager| Box::pin(async move {
                 let store = ModelConfigManager::withStorage(manager.storageHost.clone());
                 let mut options = Vec::new();
                 for id in store.getProviderIds().map_err(|e| e.to_string())? {
-                    let provider = store.getProviderProfile(&id).map_err(|e| e.to_string())?;
+                    let provider = store.getProviderProfile(&id).await.map_err(|e| e.to_string())?;
                     if !ModelJson::canExportProvider(&provider) {
                         continue;
                     }
@@ -114,7 +114,7 @@ impl SnapshotImportManager {
                     }
                 }
                 Ok(options)
-            },
+            }),
             |_, _| {},
         )
         .await
@@ -126,26 +126,27 @@ impl SnapshotImportManager {
         providerId: String,
         modelId: String,
     ) -> Result<StagedArchiveFile, String> {
-        self.exportJson(move |manager, writer| {
+        self.exportJson(move |manager, writer| Box::pin(async move {
             let models = ModelConfigManager::withStorage(manager.storageHost.clone());
             ModelJson::exportModel(
                 &models,
                 &providerId,
                 &modelId,
                 ChatJson::LimitedWriter::new(writer, MODEL_BYTES),
-            )
-        })
+            ).await
+        }))
         .await
     }
 
     /// Writes a homogeneous array of portable conversations in selection order.
     pub async fn exportChatsJson(&self, chatIds: Vec<String>) -> Result<StagedArchiveFile, String> {
-        self.exportJson(move |manager, writer| {
-            let store = manager.chatStore()?;
-            JsonBatch::write(writer, chatIds, |out, id| {
-                ChatJson::exportChat(&store, id, out)
+        self.exportJson(move |manager, writer| Box::pin(async move {
+            let mut store = manager.chatStore().await?;
+            JsonBatch::write(writer, chatIds, &mut store, |out, store, id| {
+                Box::pin(ChatJson::exportChat(store, id, out))
             })
-        })
+            .await
+        }))
         .await
     }
 
@@ -154,31 +155,35 @@ impl SnapshotImportManager {
         &self,
         models: Vec<JsonModelSelection>,
     ) -> Result<StagedArchiveFile, String> {
-        self.exportJson(move |manager, writer| {
+        self.exportJson(move |manager, writer| Box::pin(async move {
             let store = ModelConfigManager::withStorage(manager.storageHost.clone());
-            let mut provider: Option<operit_model::ModelConfigData::ProviderProfile> = None;
-            JsonBatch::write(writer, models, |out, item| {
-                if provider.as_ref().map(|p| &p.id) != Some(&item.providerId) {
-                    provider = Some(
-                        store
-                            .getProviderProfile(&item.providerId)
-                            .map_err(|e| e.to_string())?,
-                    );
-                }
-                ModelJson::writeModel(
-                    provider.as_ref().expect("provider loaded above"),
-                    &item.modelId,
-                    ChatJson::LimitedWriter::new(out, MODEL_BYTES),
-                )
+            let mut context = (store, None::<operit_model::ModelConfigData::ProviderProfile>);
+            JsonBatch::write(writer, models, &mut context, |out, (store, provider), item| {
+                Box::pin(async move {
+                    if provider.as_ref().map(|p| &p.id) != Some(&item.providerId) {
+                        *provider = Some(
+                            store
+                                .getProviderProfile(&item.providerId)
+                                .await
+                                .map_err(|e| e.to_string())?,
+                        );
+                    }
+                    ModelJson::writeModel(
+                        provider.as_ref().expect("provider loaded above"),
+                        &item.modelId,
+                        ChatJson::LimitedWriter::new(out, MODEL_BYTES),
+                    )
+                })
             })
-        })
+            .await
+        }))
         .await
     }
 
     /// Validates the complete sealed file before presenting its import confirmation.
     pub async fn inspectJson(&self, archive: StagedArchive) -> Result<JsonTransferPreview, String> {
         self.jsonTask(
-            move |manager| JsonBatch::inspect(&mut manager.jsonReader(&archive)?),
+            move |manager| Box::pin(async move { JsonBatch::inspect(&mut manager.jsonReader(&archive)?) }),
             |_, _| {},
         )
         .await
@@ -204,32 +209,32 @@ impl SnapshotImportManager {
         let preview = JsonBatch::inspect(&mut reader)?;
         match preview.kind.as_str() {
             "chat" | "chats" => {
-                let store = self.chatStore()?;
-                JsonBatch::import(&mut reader, |entry, input| {
+                let store = self.chatStore().await?;
+                JsonBatch::import(&mut reader, async |entry, input| {
                     let ChatJson::Document::Chat { title, .. } = entry else {
                         return Err("Expected a conversation".into());
                     };
-                    store.importChatMessages(title, |emit| ChatJson::readChat(input, emit))
-                })
+                    store.importChatMessages(title, |emit| ChatJson::readChat(input, emit)).await
+                }).await
             }
             "model" | "models" => {
                 let store = ModelConfigManager::withStorage(self.storageHost.clone());
                 let mut transaction = super::ToolPkgProviderAuthService::ToolPkgProviderAuthService::beginProfileEdit(&self.storageHost).await;
-                JsonBatch::import(&mut reader, |_, input| {
-                    ModelJson::importModel(&store, &mut transaction, input)
-                })
+                JsonBatch::import(&mut reader, async |_, input| {
+                    ModelJson::importModel(&store, &mut transaction, input).await
+                }).await
             }
             _ => Err("Unsupported JSON archive".into()),
         }
     }
 
     /// Opens the current runtime owner's shared chat store.
-    fn chatStore(&self) -> Result<ChatHistoryManager, String> {
+    async fn chatStore(&self) -> Result<ChatHistoryManager, String> {
         ChatHistoryManager::getInstanceWithStorage(
             self.storageHost.clone(),
             self.sqliteHost.clone(),
             RuntimeStorePaths::default(),
-        )
+        ).await
         .map_err(|error| error.to_string())
     }
 
@@ -248,44 +253,53 @@ impl SnapshotImportManager {
     /// Releases newly staged output when its caller disconnects during generation.
     async fn exportJson(
         &self,
-        generate: impl FnOnce(&Self, &mut BufWriter<ArchiveExportWriter>) -> Result<(), String>
+        generate: impl for<'a> FnOnce(
+                &'a Self,
+                &'a mut BufWriter<ArchiveExportWriter>,
+            ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>>
             + Send
             + 'static,
     ) -> Result<StagedArchiveFile, String> {
-        self.jsonTask(
-            move |manager| {
-                manager
-                    .archiveTransferManager
-                    .exportArchive(|writer| generate(manager, writer))
-            },
-            |manager, file| {
-                if let Err(error) = manager
-                    .archiveTransferManager
-                    .discardArchiveUpload(file.archive.archiveId)
-                {
-                    operit_host_api::logHostError("JsonExport", &error);
-                }
-            },
-        )
-        .await
+        let manager = self.clone();
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        defaultHostRuntimeTaskSchedulerHost()
+            .scheduleHostRuntimeBlockingAsyncTask(
+                "json-transfer",
+                Box::new(move || Box::pin(async move {
+                    let result = manager.archiveTransferManager
+                        .exportArchive(async |writer| generate(&manager, writer).await)
+                        .await;
+                    if let Err(Ok(file)) = sender.send(result) {
+                        if let Err(error) = manager.archiveTransferManager
+                            .discardArchiveUpload(file.archive.archiveId)
+                        {
+                            operit_host_api::logHostError("JsonExport", &error);
+                        }
+                    }
+                })),
+            )
+            .map_err(|error| error.to_string())?;
+        receiver.await.map_err(|error| error.to_string())?
     }
 
-    /// Runs synchronous file and database work on the host's dedicated scheduler.
+    /// Runs JSON transfer work on the host's storage scheduler.
     async fn jsonTask<T: Send + 'static>(
         &self,
-        run: impl FnOnce(&Self) -> Result<T, String> + Send + 'static,
+        run: impl FnOnce(Self) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<T, String>> + Send>>
+            + Send
+            + 'static,
         undelivered: impl FnOnce(&Self, T) + Send + 'static,
     ) -> Result<T, String> {
         let manager = self.clone();
         let (sender, receiver) = tokio::sync::oneshot::channel();
         defaultHostRuntimeTaskSchedulerHost()
-            .scheduleHostRuntimeTask(
+            .scheduleHostRuntimeBlockingAsyncTask(
                 "json-transfer",
-                Box::new(move || {
-                    if let Err(Ok(value)) = sender.send(run(&manager)) {
+                Box::new(move || Box::pin(async move {
+                    if let Err(Ok(value)) = sender.send(run(manager.clone()).await) {
                         undelivered(&manager, value);
                     }
-                }),
+                })),
             )
             .map_err(|error| error.to_string())?;
         receiver.await.map_err(|error| error.to_string())?
@@ -306,7 +320,7 @@ impl SnapshotImportManager {
                 "raw-snapshot-export",
                 Box::new(move || {
                     Box::pin(async move {
-                        let result = transfer.exportArchive(|writer| backup.exportSnapshot(writer));
+                        let result = transfer.exportArchive(async |writer| backup.exportSnapshot(writer)).await;
                         if let Err(undelivered) = sender.send(result) {
                             if let Ok(file) = undelivered {
                                 if let Err(error) =
@@ -341,7 +355,7 @@ impl SnapshotImportManager {
 
     /// Restores one sealed raw snapshot after closing the active database handle.
     #[allow(non_snake_case)]
-    pub fn restoreRawSnapshot(&self, archive: StagedArchive) -> Result<(), String> {
+    pub async fn restoreRawSnapshot(&self, archive: StagedArchive) -> Result<(), String> {
         let source = self.archiveTransferManager.openStagedArchive(&archive)?;
         AppDatabase::closeDatabase();
         RawSnapshotBackupManager::new(
@@ -349,30 +363,30 @@ impl SnapshotImportManager {
             self.storageWriteHost.clone(),
             self.secretStore.clone(),
         )
-        .restoreSnapshotSource(source)
+        .restoreSnapshotSource(source).await
     }
 
     /// Derives the old owner from the sealed archive, never from a caller-supplied node id.
     #[allow(non_snake_case)]
-    pub fn restoreAndRebindRawSnapshot(&self, archive: StagedArchive) -> Result<(), String> {
+    pub async fn restoreAndRebindRawSnapshot(&self, archive: StagedArchive) -> Result<(), String> {
         let source = self.archiveTransferManager.openStagedArchive(&archive)?;
         AppDatabase::closeDatabase();
         RawSnapshotBackupManager::new(
             self.storageHost.clone(), self.storageWriteHost.clone(), self.secretStore.clone(),
-        ).restoreWithIdentity(source, true)
+        ).restoreWithIdentity(source, true).await
     }
 
     /// List unresolved owners after restoring an archive without exporter metadata.
-    pub fn detachedSnapshotOwners(&self) -> Result<Vec<String>, String> {
-        NodeIdentityReplacement::detachedOwners(self.storageHost.clone())
+    pub async fn detachedSnapshotOwners(&self) -> Result<Vec<String>, String> {
+        NodeIdentityReplacement::detachedOwners(self.storageHost.clone()).await
     }
 
     /// Recheck the user's choice against current ownership before scheduling the restart.
-    pub fn repairSnapshotOwner(&self, sourceNodeId: String) -> Result<(), String> {
-        if !self.detachedSnapshotOwners()?.contains(&sourceNodeId) {
+    pub async fn repairSnapshotOwner(&self, sourceNodeId: String) -> Result<(), String> {
+        if !self.detachedSnapshotOwners().await?.contains(&sourceNodeId) {
             return Err("The selected owner is not a detached snapshot device".into());
         }
-        NodeIdentityReplacement::prepareSnapshotRebind(self.storageHost.clone(), sourceNodeId)
+        NodeIdentityReplacement::prepareSnapshotRebind(self.storageHost.clone(), sourceNodeId).await
     }
 
     /// Previews an Operit1 model-configuration snapshot from a sealed archive.

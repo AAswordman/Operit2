@@ -35,6 +35,13 @@ pub(crate) use crate::NodeSpaceService::{
 };
 use crate::NodeSpaceService::space_join;
 
+/// A local workspace operation, independent of the peer currently selected in the menu.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceSyncActivity {
+    pub path: String,
+    pub applying: bool,
+}
+
 /// One delivery attempt per removal notice; the removal never blocks on it.
 const REMOVAL_NOTICE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 /// Total budget for the whole notice phase; partial delivery stays best-effort.
@@ -146,8 +153,8 @@ pub struct RuntimeRemoteLinkService {
 
 impl RuntimeRemoteLinkService {
     /// Creates the Space business facade. Connectivity is injected separately.
-    pub fn new(localRuntime: CoreNodeLocalRuntime) -> Result<Self, String> {
-        let nodeRouter = CoreNodeRouter::new(localRuntime.clone())?;
+    pub async fn new(localRuntime: CoreNodeLocalRuntime) -> Result<Self, String> {
+        let nodeRouter = CoreNodeRouter::new(localRuntime.clone()).await?;
         Ok(Self::newWithRouter(localRuntime, nodeRouter))
     }
 
@@ -193,7 +200,7 @@ impl RuntimeRemoteLinkService {
                 .map(|profile| profile.displayName).unwrap_or_default(),
             addresses,
         };
-        let (invitationId, secret) = peers.pairingInvitation(&self.spaceStore.initialize().map_err(CoreLinkError::internal)?.spaceId)?;
+        let (invitationId, secret) = peers.pairingInvitation(&self.spaceStore.initialize().await.map_err(CoreLinkError::internal)?.spaceId).await?;
         crate::PeerConnectionCode::encode(&crate::PeerConnectionCode::ConnectionInvitation { info, invitationId, secret })
     }
 
@@ -207,7 +214,7 @@ impl RuntimeRemoteLinkService {
 
     /// Creates a cross-network offer, or answers an accepted offer from another device.
     pub async fn preparePeerIceCode(&self, offer: Option<String>) -> Result<String, CoreLinkError> {
-        let space = self.spaceStore.initialize().map_err(CoreLinkError::internal)?;
+        let space = self.spaceStore.initialize().await.map_err(CoreLinkError::internal)?;
         self.nodeServices().map_err(CoreLinkError::internal)?.peers().prepareIceQr(offer, &space.spaceId).await
     }
 
@@ -313,6 +320,7 @@ impl RuntimeRemoteLinkService {
 
     /// Opens only explicitly requested transports after runtime capability validation.
     pub async fn startListening(&self, transports: Vec<operit_peer_link::PeerTransport>) -> Result<(), String> {
+        self.initializeDeviceSpaceControl().await?;
         self.nodeServices()?.peers().startListening(&transports).await.map_err(|error| error.to_string())
     }
     pub async fn stopListening(&self) -> Result<(), String> {
@@ -322,27 +330,38 @@ impl RuntimeRemoteLinkService {
     pub fn localHostConfig(&self) -> Result<Option<crate::PeerStateStore::PeerHostConfig>, String> {
         crate::PeerStateStore::PeerStateStore::new(self.localRuntime.runtimeStorageHost()).hostConfig()
     }
-    pub fn saveLocalHostConfig(&self, config: crate::PeerStateStore::PeerHostConfig) -> Result<(), String> {
-        crate::PeerStateStore::PeerStateStore::new(self.localRuntime.runtimeStorageHost()).saveHostConfig(&config)
+    pub async fn saveLocalHostConfig(&self, config: crate::PeerStateStore::PeerHostConfig) -> Result<(), String> {
+        crate::PeerStateStore::PeerStateStore::new(self.localRuntime.runtimeStorageHost()).saveHostConfig(&config).await
     }
-    /// 复用原身份文件并刷新 Space 资料；通信会话不参与设备资料初始化。
-    pub fn initializeDeviceInfo(&self, supplied: LinkDeviceInfo) -> Result<LinkDeviceInfo, String> {
-        let info = crate::PeerStateStore::PeerStateStore::new(self.localRuntime.runtimeStorageHost())
-            .deviceInfo(supplied, false)?;
-        self.writeDeviceProfile(&info)?;
-        self.networkControlStore.initializeCurrentSpace()?;
+    /// Initializes device presentation and the creator’s Space policy.
+    pub async fn initializeDeviceInfo(&self, supplied: LinkDeviceInfo) -> Result<LinkDeviceInfo, String> {
+        let info = self.initializeDeviceProfile(supplied).await?;
+        self.initializeDeviceSpaceControl().await?;
         Ok(info)
     }
 
-    pub fn updateDeviceInfo(&self, supplied: LinkDeviceInfo) -> Result<LinkDeviceInfo, String> {
+    /// Publishes local device presentation independently of the control writer.
+    pub async fn initializeDeviceProfile(&self, supplied: LinkDeviceInfo) -> Result<LinkDeviceInfo, String> {
         let info = crate::PeerStateStore::PeerStateStore::new(self.localRuntime.runtimeStorageHost())
-            .deviceInfo(supplied, true)?;
-        self.writeDeviceProfile(&info)?;
+            .deviceInfo(supplied, false).await?;
+        self.writeDeviceProfile(&info).await?;
+        Ok(info)
+    }
+
+    /// Installs the creator policy before asynchronous Space work starts.
+    pub async fn initializeDeviceSpaceControl(&self) -> Result<(), String> {
+        self.networkControlStore.initializeCurrentSpace().await.map(|_| ())
+    }
+
+    pub async fn updateDeviceInfo(&self, supplied: LinkDeviceInfo) -> Result<LinkDeviceInfo, String> {
+        let info = crate::PeerStateStore::PeerStateStore::new(self.localRuntime.runtimeStorageHost())
+            .deviceInfo(supplied, true).await?;
+        self.writeDeviceProfile(&info).await?;
         Ok(info)
     }
 
     /// Renames only this device, retaining hardware metadata and pairing identity.
-    pub fn renameCurrentDevice(&self, name: String) -> Result<String, String> {
+    pub async fn renameCurrentDevice(&self, name: String) -> Result<String, String> {
         let profile = self.spaceStore.deviceProfile(&self.nodeRouter.localNodeId())?
             .ok_or("Current device profile is not initialized")?;
         let info = self.updateDeviceInfo(LinkDeviceInfo {
@@ -350,22 +369,22 @@ impl RuntimeRemoteLinkService {
             model: profile.model,
             customName: Some(name.trim().to_owned()),
             pairingIncarnation: profile.pairingIncarnation,
-        })?;
+        }).await?;
         Ok(info.displayName())
     }
 
     /// Publishes the host metadata and effective device name to the Space.
-    fn writeDeviceProfile(&self, info: &LinkDeviceInfo) -> Result<(), String> {
+    async fn writeDeviceProfile(&self, info: &LinkDeviceInfo) -> Result<(), String> {
         self.spaceStore.writeLocalDeviceProfile(info.displayName(), info.platform.clone(),
             info.model.clone(), operit_runtime::CORE_VERSION.to_string(),
-            info.pairingIncarnation.clone())?;
-        self.spaceStore.writeLocalProtocol(crate::PeerProtocol::VERSION)
+            info.pairingIncarnation.clone()).await?;
+        self.spaceStore.writeLocalProtocol(crate::PeerProtocol::VERSION).await
     }
 
     /// Returns the converged Space membership owned by this CoreNode.
     #[allow(non_snake_case)]
     pub fn deviceSpace(&self) -> Result<CoreSpace, String> {
-        self.spaceStore.initialize()
+        self.spaceStore.space()
     }
 
     /// Reads a complete overview, retrying if membership changes during the read.
@@ -390,6 +409,17 @@ impl RuntimeRemoteLinkService {
     /// Observes local synchronization execution separately from topology changes.
     pub fn spaceSyncProgressFlow(&self) -> StateFlow<Vec<crate::SpaceSyncProgress::SpaceSyncProgress>> {
         self.persistenceSyncService().progressFlow()
+    }
+
+    /// Expose the current local file only to clients watching this Core.
+    pub fn workspaceSyncActivityFlow(&self) -> StateFlow<Option<WorkspaceSyncActivity>> {
+        use operit_store::WorkspaceFileSyncStore::WorkspaceFileActivity;
+        self.persistenceSyncService().workspaceFiles().fileActivityFlow().map(|activity| {
+            activity.map(|work| match work {
+                WorkspaceFileActivity::Scanning(path) => WorkspaceSyncActivity { path, applying: false },
+                WorkspaceFileActivity::Applying(path) => WorkspaceSyncActivity { path, applying: true },
+            })
+        })
     }
 
     /// Reads progress between other reachable Space members on demand.
@@ -494,19 +524,19 @@ impl RuntimeRemoteLinkService {
     }
 
     /// Local configuration editors can configure a member without granting storage.
-    pub fn setDevicePreference(&self, nodeId: String, key: String, value: Option<serde_json::Value>) -> Result<(), String> {
+    pub async fn setDevicePreference(&self, nodeId: String, key: String, value: Option<serde_json::Value>) -> Result<(), String> {
         let space = self.spaceStore.space()?;
         if !space.members.contains(&nodeId) || self.networkControlStore.nodeIsDisconnected(&nodeId)? {
             return Err("Device is not an active Space member".into());
         }
         operit_store::DevicePreferencesStore::DevicePreferencesStore::new(self.localRuntime.runtimeStorageHost())
-            .set(&space.spaceId, &nodeId, &self.nodeRouter.localNodeId(), &key, value).map(|_| ())
+            .set(&space.spaceId, &nodeId, &self.nodeRouter.localNodeId(), &key, value).await.map(|_| ())
     }
 
     /// Creates the initial administrator policy for this device's new single-device Space.
     #[allow(non_snake_case)]
-    pub fn bootstrapDeviceSpaceControl(&self) -> Result<NetworkControlState, String> {
-        self.networkControlStore.bootstrapCurrentSpace()
+    pub async fn bootstrapDeviceSpaceControl(&self) -> Result<NetworkControlState, String> {
+        self.networkControlStore.bootstrapCurrentSpace().await
     }
 
     /// Returns current identity definitions, device assignments, and removal state.
@@ -530,51 +560,51 @@ impl RuntimeRemoteLinkService {
 
     /// Defines one custom role from named capabilities.
     #[allow(non_snake_case)]
-    pub fn defineDeviceSpaceRole(&self, role: NetworkControlRole) -> Result<(), String> {
-        self.networkControlStore.defineRole(role).map(|_| ())
+    pub async fn defineDeviceSpaceRole(&self, role: NetworkControlRole) -> Result<(), String> {
+        self.networkControlStore.defineRole(role).await.map(|_| ())
     }
 
     /// Updates one existing custom role from named capabilities.
     #[allow(non_snake_case)]
-    pub fn updateDeviceSpaceRole(&self, role: NetworkControlRole) -> Result<(), String> {
-        self.networkControlStore.updateRole(role).map(|_| ())
+    pub async fn updateDeviceSpaceRole(&self, role: NetworkControlRole) -> Result<(), String> {
+        self.networkControlStore.updateRole(role).await.map(|_| ())
     }
 
     /// Removes one custom role; devices holding it fall back to the default user identity.
     #[allow(non_snake_case)]
-    pub fn removeDeviceSpaceRole(&self, roleId: String) -> Result<(), String> {
-        self.networkControlStore.removeRole(roleId).map(|_| ())
+    pub async fn removeDeviceSpaceRole(&self, roleId: String) -> Result<(), String> {
+        self.networkControlStore.removeRole(roleId).await.map(|_| ())
     }
 
     /// Sets one existing identity as the device's current identity.
     #[allow(non_snake_case)]
-    pub fn setDeviceSpaceIdentity(
+    pub async fn setDeviceSpaceIdentity(
         &self,
         assignment: NetworkControlIdentityAssignment,
     ) -> Result<(), String> {
-        self.networkControlStore.setIdentity(assignment).map(|_| ())
+        self.networkControlStore.setIdentity(assignment).await.map(|_| ())
     }
 
     /// Resets one device's identity to the default user identity. Members
     /// keep an identity at all times, so a reset never strips the basic
     /// capabilities the device's own UI depends on.
     #[allow(non_snake_case)]
-    pub fn clearDeviceSpaceIdentity(&self, nodeId: String) -> Result<(), String> {
-        self.networkControlStore.clearIdentity(nodeId).map(|_| ())
+    pub async fn clearDeviceSpaceIdentity(&self, nodeId: String) -> Result<(), String> {
+        self.networkControlStore.clearIdentity(nodeId).await.map(|_| ())
     }
 
     /// Updates one named Space policy setting under the current administrator policy.
     #[allow(non_snake_case)]
-    pub fn updateDeviceSpacePolicy(&self, policyId: String, value: String) -> Result<(), String> {
+    pub async fn updateDeviceSpacePolicy(&self, policyId: String, value: String) -> Result<(), String> {
         self.networkControlStore
-            .updatePolicy(policyId, value)
+            .updatePolicy(policyId, value).await
             .map(|_| ())
     }
 
     /// Restores an existing Space member to ordinary membership before it reconnects or rejoins.
     #[allow(non_snake_case)]
-    pub fn admitDeviceSpaceMember(&self, deviceId: String) -> Result<(), String> {
-        self.networkControlStore.admitMember(deviceId).map(|_| ())
+    pub async fn admitDeviceSpaceMember(&self, deviceId: String) -> Result<(), String> {
+        self.networkControlStore.admitMember(deviceId).await.map(|_| ())
     }
 
     /// Forgets a device completely: the Space policy drops every record for it,
@@ -592,7 +622,7 @@ impl RuntimeRemoteLinkService {
         // device can cut devices that were only reachable through it, and the
         // notice needs the first hop that still reaches them.
         let notices = self.captureRemovalNotices()?;
-        self.networkControlStore.removeMember(deviceId.clone())?;
+        self.networkControlStore.removeMember(deviceId.clone()).await?;
         if crate::host_time::timeout(
             REMOVAL_NOTICES_BUDGET,
             self.deliverRemovalNotices(&deviceId, notices),
@@ -605,8 +635,8 @@ impl RuntimeRemoteLinkService {
                 &format!("Removal notice phase exhausted its budget removed={deviceId}"),
             );
         }
-        self.spaceStore.removeRemoteMember(deviceId.clone())?;
-        space_join::purgeDevice(self, &deviceId)?;
+        self.spaceStore.removeRemoteMember(deviceId.clone()).await?;
+        space_join::purgeDevice(self, &deviceId).await?;
         self.nodeServices()?.peers().removePairedPeer(&deviceId).await
             .map_err(|error| error.to_string())
     }
@@ -707,13 +737,13 @@ impl RuntimeRemoteLinkService {
     /// deferred delete cannot tell those pairings from ones created later by
     /// pairing again for re-admission.
     pub(crate) async fn retireRemovedDevice(&self) -> Result<bool, String> {
-        Ok(space_join::retireRemovedLocalDevice(self, None)?.is_some())
+        Ok(space_join::retireRemovedLocalDevice(self, None).await?.is_some())
     }
 
     /// Prohibits one device from direct connection and route transit immediately.
     #[allow(non_snake_case)]
     pub async fn disconnectDeviceSpaceNode(&self, deviceId: String) -> Result<(), String> {
-        self.networkControlStore.disconnectNode(deviceId.clone())?;
+        self.networkControlStore.disconnectNode(deviceId.clone()).await?;
         self.nodeServices()?.peers().disconnectPeer(&deviceId).await
             .map_err(|error| error.to_string())
     }
@@ -721,7 +751,7 @@ impl RuntimeRemoteLinkService {
     /// Returns the synchronized device metadata and direct-connection graph.
     #[allow(non_snake_case)]
     pub fn deviceSpaceTopology(&self) -> Result<RuntimeDeviceSpaceTopology, String> {
-        let space = self.spaceStore.initialize()?;
+        let space = self.spaceStore.space()?;
         let controlState = match self.networkControlStore.currentState() {
             Ok(state) => Some(state),
             Err(error) => {
@@ -867,11 +897,11 @@ impl RuntimeRemoteLinkService {
 
     /// Publishes the active user identity name as synchronized device metadata.
     #[allow(non_snake_case)]
-    pub fn updateCurrentDeviceUserName(
+    pub async fn updateCurrentDeviceUserName(
         &self,
         userName: String,
     ) -> Result<RuntimeDeviceSpaceDevice, String> {
-        let profile = self.spaceStore.writeLocalDeviceUserName(userName)?;
+        let profile = self.spaceStore.writeLocalDeviceUserName(userName).await?;
         let controlState = self.networkControlStore.currentState()?;
         Ok(runtimeDeviceSpaceDevice(
             &profile,
@@ -883,13 +913,13 @@ impl RuntimeRemoteLinkService {
 
     /// Adopts Space membership received through an explicit authenticated join.
     #[allow(non_snake_case)]
-    pub fn adoptDeviceSpace(&self, space: CoreSpace) -> Result<CoreSpace, String> {
-        self.spaceStore.adopt(space)
+    pub async fn adoptDeviceSpace(&self, space: CoreSpace) -> Result<CoreSpace, String> {
+        self.spaceStore.adopt(space).await
     }
 
     /// Records one directly paired device's current Space projection.
     #[allow(non_snake_case)]
-    pub fn observePairedDeviceSpace(
+    pub async fn observePairedDeviceSpace(
         &self,
         deviceId: String,
         space: CoreSpace,
@@ -897,19 +927,19 @@ impl RuntimeRemoteLinkService {
         if !self.pairedDevicesSnapshot()?.contains_key(&deviceId) {
             return Err(format!("paired device does not exist: {deviceId}"));
         }
-        self.spaceStore.observePairedDeviceSpace(deviceId, space)
+        self.spaceStore.observePairedDeviceSpace(deviceId, space).await
     }
 
     /// Renames the current Space and returns its new synchronized identity.
     #[allow(non_snake_case)]
-    pub fn renameDeviceSpace(&self, spaceName: String) -> Result<CoreSpace, String> {
-        self.spaceStore.rename(spaceName)
+    pub async fn renameDeviceSpace(&self, spaceName: String) -> Result<CoreSpace, String> {
+        self.spaceStore.rename(spaceName).await
     }
 
     /// Leaves the current device space while preserving all direct pairing records.
     #[allow(non_snake_case)]
-    pub fn leaveDeviceSpace(&self) -> Result<CoreSpace, String> {
-        space_join::leave(self)
+    pub async fn leaveDeviceSpace(&self) -> Result<CoreSpace, String> {
+        space_join::leave(self).await
     }
 
     /// 加入直接配对节点的 Space。地址、会话与鉴权由同一个节点通信服务处理。
@@ -927,8 +957,8 @@ impl RuntimeRemoteLinkService {
         space_join::request(self, deviceId).await
     }
 
-    pub fn outgoingDeviceSpaceJoins(&self) -> Result<Vec<SpaceJoinRequest>, String> {
-        space_join::outgoing(self)
+    pub async fn outgoingDeviceSpaceJoins(&self) -> Result<Vec<SpaceJoinRequest>, String> {
+        space_join::outgoing(self).await
     }
 
     pub async fn incomingDeviceSpaceJoins(&self) -> Result<Vec<SpaceJoinRequest>, String> {
@@ -953,19 +983,19 @@ impl RuntimeRemoteLinkService {
     }
 
     /// Applies a complete peer projection, following only an approved cross-Space merge.
-    pub(crate) fn observePeerSpaceSnapshot(&self, peerNodeId: &str, snapshot: PeerSpaceSnapshot) -> Result<CoreSpace, String> {
-        crate::NodeSpaceService::observePeerSpaceSnapshot(self, peerNodeId, snapshot)
+    pub(crate) async fn observePeerSpaceSnapshot(&self, peerNodeId: &str, snapshot: PeerSpaceSnapshot) -> Result<CoreSpace, String> {
+        crate::NodeSpaceService::observePeerSpaceSnapshot(self, peerNodeId, snapshot).await
     }
 
     /// 仅 Router 验证直接入站授权后调用；身份来自已鉴权连接，不从 args 取身份。
-    pub(crate) fn acceptPeerSpaceCall(
+    pub(crate) async fn acceptPeerSpaceCall(
         &self, peerNodeId: &str, request: CoreCallRequest,
     ) -> Result<CoreValue, String> {
-        crate::NodeSpaceService::dispatchPeerSpaceCall(self, peerNodeId, request)
+        crate::NodeSpaceService::dispatchPeerSpaceCall(self, peerNodeId, request).await
     }
 
     pub(crate) async fn acceptSpaceApprovalCall(&self, origin: &str, request: CoreCallRequest) -> Result<CoreValue, String> {
-        space_join::receiveApproval(self, origin, request)
+        space_join::receiveApproval(self, origin, request).await
     }
 
     /// Returns one device-indexed projection from the preserved state files, without exposing sessions.
@@ -1069,7 +1099,7 @@ impl RuntimeRemoteLinkService {
     ///
     /// This only rewrites the Binding. It does not resume an in-progress turn.
     #[allow(non_snake_case)]
-    pub fn claimMissingBindingLocal(&self, chatId: String) -> Result<(), String> {
+    pub async fn claimMissingBindingLocal(&self, chatId: String) -> Result<(), String> {
         if chatId.trim().is_empty() {
             return Err("route claim chat id must not be empty".to_string());
         }
@@ -1077,17 +1107,17 @@ impl RuntimeRemoteLinkService {
             return Err("binding owner is already known".to_string());
         }
         let localNodeId = self.nodeRouter.localNodeId();
-        let bindingStore = CoreNodeBindingStore::new(self.localRuntime.runtimeStorageHost())?;
+        let bindingStore = CoreNodeBindingStore::new(self.localRuntime.runtimeStorageHost()).await?;
         match bindingStore.bindingOptional(&chatId)? {
             Some(binding) if binding.nodeId == localNodeId => {
                 Err("current device profile is still missing for this chat binding".to_string())
             }
             Some(binding) => {
-                bindingStore.compareAndSet(&chatId, &binding.nodeId, &localNodeId)?;
+                bindingStore.compareAndSet(&chatId, &binding.nodeId, &localNodeId).await?;
                 Ok(())
             }
             None => {
-                bindingStore.createLocal(&chatId)?;
+                bindingStore.createLocal(&chatId).await?;
                 Ok(())
             }
         }
@@ -1131,7 +1161,7 @@ impl RuntimeRemoteLinkService {
         if targetNodeId.trim().is_empty() {
             return Err("route change target node id must not be empty".to_string());
         }
-        let space = self.spaceStore.initialize()?;
+        let space = self.spaceStore.initialize().await?;
         if !space.members.iter().any(|member| member == &targetNodeId) {
             return Err(format!(
                 "route change target is not a member of the current device space: {targetNodeId}"
@@ -1151,7 +1181,7 @@ impl RuntimeRemoteLinkService {
                 "route change target is not reachable in the current device space: {targetNodeId}"
             ));
         }
-        let bindingStore = CoreNodeBindingStore::new(self.localRuntime.runtimeStorageHost())?;
+        let bindingStore = CoreNodeBindingStore::new(self.localRuntime.runtimeStorageHost()).await?;
         let currentBinding = bindingStore.binding(&chatId)?;
         let offlineTakeover = resumeContext.is_none()
             && currentBinding.nodeId != localNodeId
@@ -1206,7 +1236,7 @@ impl RuntimeRemoteLinkService {
         }
 
         let metadataReadyAt = currentTimeMillis();
-        let commit = bindingStore.compareAndSet(&chatId, &currentBinding.nodeId, &targetNodeId)?;
+        let commit = bindingStore.compareAndSet(&chatId, &currentBinding.nodeId, &targetNodeId).await?;
         if commit.binding.nodeId != targetNodeId {
             return Err(format!(
                 "route change committed to an unexpected target: {}",
@@ -1415,7 +1445,7 @@ impl RuntimeRemoteLinkService {
     #[allow(non_snake_case)]
     pub async fn disconnectDeviceSpaceConnection(&self, deviceId: String) -> Result<(), String> {
         let localDeviceId = self.nodeRouter.localNodeId();
-        let space = self.spaceStore.initialize()?;
+        let space = self.spaceStore.initialize().await?;
         if !space.members.iter().any(|member| member == &deviceId) {
             return Err(format!(
                 "device is not a member of the current device space: {deviceId}"
@@ -1425,7 +1455,7 @@ impl RuntimeRemoteLinkService {
             return Err("current device cannot disconnect itself".to_string());
         }
         let peers = self.nodeServices()?.peers();
-        peers.blockAutomaticConnection(&deviceId).map_err(|error| error.to_string())?;
+        peers.blockAutomaticConnection(&deviceId).await.map_err(|error| error.to_string())?;
         peers.disconnectPeer(&deviceId).await
             .map_err(|error| error.to_string())
     }
@@ -1436,8 +1466,8 @@ impl RuntimeRemoteLinkService {
             .map_err(|error| error.to_string())
     }
 
-    pub fn startSpaceSync(&self) -> Result<(), String> {
-        self.persistenceSyncService().start()
+    pub async fn startSpaceSync(&self) -> Result<(), String> {
+        self.persistenceSyncService().start().await
     }
     pub fn stopSpaceSync(&self) -> Result<(), String> {
         self.persistenceSyncService().stop()

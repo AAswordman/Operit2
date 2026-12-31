@@ -198,7 +198,7 @@ mod tests {
             self.calls.lock().unwrap().push(format!("remove:{id}"));
             Ok(())
         }
-        fn forgetPairingRecords(&self, nodeIds: &[String]) -> Result<(), CoreLinkError> {
+        async fn forgetPairingRecords(&self, _joinMutation: &tokio::sync::MutexGuard<'_, ()>, nodeIds: &[String]) -> Result<(), CoreLinkError> {
             for id in nodeIds {
                 self.calls.lock().unwrap().push(format!("forget:{id}"));
             }

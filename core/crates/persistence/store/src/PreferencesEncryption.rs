@@ -2,11 +2,13 @@ use base64::engine::general_purpose::{STANDARD_NO_PAD, URL_SAFE_NO_PAD};
 use base64::Engine;
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
+use operit_host_api::RuntimeStorageHost;
 use serde::{Deserialize, Serialize};
-use std::sync::Mutex;
+use std::sync::Arc;
+use tokio::sync::{Mutex, OnceCell, OwnedMutexGuard};
 
 use crate::PreferencesDataStore::PreferencesDataStoreError;
-use crate::RuntimeStorageHost::defaultHostSecretStoreOption;
+use crate::RuntimeStorageHost::{defaultHostSecretStoreOption, storageOperation};
 
 const ENCRYPTION_HOST_SECRET_KEY: &str = "operit.preferences.encryption_key.v1";
 const ENCRYPTION_KEY_FORMAT: &str = "operit.preferences.encryption.key";
@@ -17,21 +19,18 @@ const ENCRYPTION_ALGORITHM: &str = "XChaCha20Poly1305";
 const KEY_LENGTH: usize = 32;
 const NONCE_LENGTH: usize = 24;
 
-// TEMPORARY WASM EXCEPTION (build_platform_api_guard.rs, store_mutex_budget).
-// The build warning remains intentional. Contention can still block execution.
-// The secret provider exposes separate read and write operations. Two first
-// writers could otherwise persist different keys and make the earlier file
-// unreadable. Existing-key reads bypass this section. Host calls inside the
-// publication step can block or reenter, and this process-local lock cannot
-// coordinate independent browser tabs or processes.
-//
-// Migration: provide atomic create-if-absent in the secret provider or await
-// one initialization operation per secret namespace before encrypted writes.
-// Never turn a provider read error into permission to replace a key. Remove
-// this exception after concurrent first writes publish one durable key and
-// all files decrypt after restart, including recovery from a failed write.
-// Different preference files may reach their first encrypted write concurrently.
-static KEY_INITIALIZATION_LOCK: Mutex<()> = Mutex::new(());
+// Separate Host reads and writes need one process-wide publication turn.
+static KEY_INITIALIZATION_LOCK: OnceCell<Arc<Mutex<()>>> = OnceCell::const_new();
+
+/// Acquires a publication lease that can travel with the Host storage task.
+async fn lockKeyInitialization() -> OwnedMutexGuard<()> {
+    KEY_INITIALIZATION_LOCK
+        .get_or_init(|| async { Arc::new(Mutex::new(())) })
+        .await
+        .clone()
+        .lock_owned()
+        .await
+}
 
 #[derive(Clone)]
 /// XChaCha20-Poly1305 encryption helper for encrypted preferences files.
@@ -62,9 +61,14 @@ struct EncryptedPreferencesEnvelope {
 }
 
 impl PreferencesEncryption {
-    /// Loads the existing preferences encryption key or creates and stores a new one.
-    pub fn load_or_create() -> Result<Self, PreferencesDataStoreError> {
-        Self::loadOrCreateWithSecretStore(defaultHostSecretStoreOption().as_deref())
+    /// Loads or creates the preferences key on the caller's Host storage executor.
+    pub async fn load_or_create(host: &dyn RuntimeStorageHost) -> Result<Self, PreferencesDataStoreError> {
+        let lease = lockKeyInitialization().await;
+        storageOperation(host, "preferences.key.initialize", move || {
+            // A cancelled waiter must not release the lease while the Host is publishing the key.
+            let _lease = lease;
+            Self::loadOrCreateWithSecretStore(defaultHostSecretStoreOption().as_deref())
+        }).await?
     }
 
     /// Reads only the existing host secret; reads never create a replacement key.
@@ -72,6 +76,7 @@ impl PreferencesEncryption {
         Self::loadExistingWithSecretStore(defaultHostSecretStoreOption().as_deref())
     }
 
+    /// Loads the existing key from the selected Host provider.
     fn loadExistingWithSecretStore(
         secretStore: Option<&dyn operit_host_api::HostSecretStore>,
     ) -> Result<Self, PreferencesDataStoreError> {
@@ -89,7 +94,7 @@ impl PreferencesEncryption {
         ))
     }
 
-    /// Explicit encrypted writes keep their key in the host secret store on every platform.
+    /// Reads or publishes one durable key while the caller owns the initialization lease.
     fn loadOrCreateWithSecretStore(
         secretStore: Option<&dyn operit_host_api::HostSecretStore>,
     ) -> Result<Self, PreferencesDataStoreError> {
@@ -97,26 +102,11 @@ impl PreferencesEncryption {
         if let Some(content) = Self::readHostKeyBytes(secretStore)? {
             return Self::decodeKeyBytes(&content);
         }
-        // Randomness, serialization and validation use only private data. Never hold
-        // the publication turn while calling the entropy provider or parsing a key.
         let candidate = serde_json::to_vec_pretty(&Self::newStoredKey()?)?;
         let encryption = Self::decodeKeyBytes(&candidate)?;
-        let published = {
-            let _guard = KEY_INITIALIZATION_LOCK.lock().map_err(|_| {
-                PreferencesDataStoreError::Encryption("preferences key initialization lock is poisoned".into())
-            })?;
-            if let Some(content) = Self::readHostKeyBytes(secretStore)? {
-                Some(content)
-            } else {
-                secretStore.writeSecret(ENCRYPTION_HOST_SECRET_KEY, &candidate)
-                    .map_err(|error| PreferencesDataStoreError::Encryption(error.to_string()))?;
-                None
-            }
-        };
-        match published {
-            Some(content) => Self::decodeKeyBytes(&content),
-            None => Ok(encryption),
-        }
+        secretStore.writeSecret(ENCRYPTION_HOST_SECRET_KEY, &candidate)
+            .map_err(|error| PreferencesDataStoreError::Encryption(error.to_string()))?;
+        Ok(encryption)
     }
 
     /// Requires the registered secret provider before accessing encrypted preferences.
@@ -290,6 +280,7 @@ fn decodeStoredKey(value: &str) -> Result<[u8; KEY_LENGTH], PreferencesDataStore
 pub(crate) mod tests {
     pub(crate) const ENCRYPTION_HOST_SECRET_KEY_FOR_TEST: &str = super::ENCRYPTION_HOST_SECRET_KEY;
 
+    /// Reads a key from an explicit secret store for tests.
     pub(crate) fn loadExistingWithSecretStoreForTest(
         secretStore: Option<&dyn operit_host_api::HostSecretStore>,
     ) -> Result<super::PreferencesEncryption, crate::PreferencesDataStore::PreferencesDataStoreError> {
@@ -297,10 +288,11 @@ pub(crate) mod tests {
     }
 
     /// Loads or creates preferences encryption with an explicit secret store for tests.
-    pub(crate) fn loadOrCreateWithSecretStoreForTest(
+    pub(crate) async fn loadOrCreateWithSecretStoreForTest(
         secretStore: Option<&dyn operit_host_api::HostSecretStore>,
     ) -> Result<super::PreferencesEncryption, crate::PreferencesDataStore::PreferencesDataStoreError>
     {
+        let _lease = super::lockKeyInitialization().await;
         super::PreferencesEncryption::loadOrCreateWithSecretStore(secretStore)
     }
 }

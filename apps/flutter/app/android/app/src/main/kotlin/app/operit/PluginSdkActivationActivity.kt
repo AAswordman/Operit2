@@ -15,9 +15,9 @@ class PluginSdkActivationActivity : Activity() {
         val receiver = intent.getParcelableExtra<ResultReceiver>("result")
         if (receiver == null) { finish(); return }
         val host = AndroidCoreRuntime.get(this)
-        host.runBackground {
+        host.runBackgroundAsync {
             try {
-                val response = JSONObject(OperitRuntimeNative.runtimeBootstrapRead(host.defaultRuntimeRootPath()))
+                val response = JSONObject(host.runHostWork { OperitRuntimeNative.runtimeBootstrapRead(host.defaultRuntimeRootPath()) })
                 check(response.getBoolean("ok")) { response.getString("error") }
                 check(!response.isNull("value")) { "Open Operit and configure local storage before using the Plugin SDK" }
                 val config = JSONObject(response.getString("value"))
@@ -31,9 +31,9 @@ class PluginSdkActivationActivity : Activity() {
                     File(config.getString("runtimeRoot"), "identities/$identity").absolutePath,
                     File(config.getString("workspaceRoot"), "identities/$identity").absolutePath,
                 )
-                host.ensureRuntimeHandle()
+                host.withRuntimeHandle { Unit }
                 receiver.send(0, Bundle())
-            } catch (error: Exception) {
+            } catch (error: Throwable) {
                 receiver.send(1, Bundle().apply { putString("error", error.toString()) })
             } finally {
                 runOnUiThread { finish() }

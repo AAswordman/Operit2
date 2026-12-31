@@ -243,24 +243,28 @@ pub(super) async fn import(runtime: &RuntimeToolSupport, path: String) -> Result
     let manager = runtime.runtimeChatHistoryManager()?;
     let result = manager
         .importChatArchiveWithProgress(archive, |_, _, _| {})
+        .await
         .map_err(|error| error.to_string())?;
-    let mut holder = runtime.chatRuntimeHolder.lock().await;
-    let core = holder.getCore(ChatRuntimeSlot::MAIN);
-    let current_chat_id = core.chatHistoryDelegate.currentChatIdFlow.value();
-    let refreshed_chat = current_chat_id
-        .as_ref()
-        .filter(|id| imported_ids.contains(id));
-    if let Some(id) = refreshed_chat {
-        core.reloadChatMessagesSmart(id.clone());
+    let (current_chat_id, reload) = {
+        let mut holder = runtime.chatRuntimeHolder.lock().await;
+        let core = holder.getCore(ChatRuntimeSlot::MAIN);
+        let current_chat_id = core.chatHistoryDelegate.currentChatIdFlow.value();
+        let reload = current_chat_id
+            .as_ref()
+            .filter(|id| imported_ids.contains(id))
+            .map(|id| core.reloadChatMessagesSmart(id.clone()));
+        (current_chat_id, reload)
+    };
+    let refreshed = reload.is_some();
+    if let Some(reload) = reload {
+        reload.await;
     }
-    let refreshed = refreshed_chat.is_some();
-    drop(holder);
 
     // The archive is already committed. Keep diagnostics separate from the import result.
     let mut summary_timestamps = BTreeMap::new();
     let mut diagnostic_error = None;
     for id in current_chat_id.iter().chain(imported_ids.first()) {
-        match manager.getLatestSummaryTimestamp(id.clone()) {
+        match manager.getLatestSummaryTimestamp(id.clone()).await {
             Ok(timestamp) => {
                 summary_timestamps.insert(id.clone(), timestamp);
             }
@@ -314,9 +318,9 @@ mod tests {
     }
 
     /// Runs one legacy payload through the real import store and checks its selected reply and summary.
-    #[test]
+    #[tokio::test]
     #[ignore = "Uses isolated global storage hosts and must run in its own test process"]
-    fn v1_migrator_persists_variants_and_summaries() {
+    async fn v1_migrator_persists_variants_and_summaries() {
         let root = std::env::temp_dir().join(format!("operit-migrator-{}", uuid::Uuid::new_v4()));
         let host = Arc::new(NativeRuntimeStorageHost::new(
             root.join("runtime"),
@@ -327,7 +331,7 @@ mod tests {
         ));
         operit_store::RuntimeStorageHost::setDefaultRuntimeStorageHost(host.clone());
         operit_store::RuntimeStorageHost::setDefaultRuntimeSqliteHost(host.clone());
-        CoreNodeIdentityStore::new(host).initialize().unwrap();
+        CoreNodeIdentityStore::new(host).initialize().await.unwrap();
         let archive = decode_archive(br#"{
           "archiveType":"operit_chat_archive","formatVersion":2,"exportedAt":1720000000500,
           "chats":[{"id":"sample","title":"Migrated conversation","group":"Imported",
@@ -339,20 +343,28 @@ mod tests {
                "variants":[{"variantIndex":1,"content":"revised answer","modelName":"legacy-model","outputTokens":33}]}
             ]}]
         }"#).unwrap();
-        let manager = ChatHistoryManager::getInstanceWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(), operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost(), operit_store::RuntimeStorePaths::RuntimeStorePaths::default()).unwrap();
+        let manager = ChatHistoryManager::getInstanceWithStorage(
+            operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(),
+            operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost(),
+            operit_store::RuntimeStorePaths::RuntimeStorePaths::default(),
+        )
+        .await
+        .unwrap();
         let initial = manager
             .importChatArchiveWithProgress(archive.clone(), |_, _, _| {})
+            .await
             .unwrap();
         assert_eq!(initial.new, 1);
         let repeated = manager
             .importChatArchiveWithProgress(archive, |_, _, _| {})
+            .await
             .unwrap();
         assert_eq!(repeated.updated, 1);
         assert_eq!(
-            manager.getLatestSummaryTimestamp("sample".into()).unwrap(),
+            manager.getLatestSummaryTimestamp("sample".into()).await.unwrap(),
             Some(1720000000001)
         );
-        let messages = manager.loadRuntimeChatMessages("sample".into()).unwrap();
+        let messages = manager.loadRuntimeChatMessages("sample".into()).await.unwrap();
         assert_eq!(messages.len(), 2);
         assert_eq!(messages[0].displayText(), "summary text");
         assert_eq!(messages[1].displayText(), "revised answer");

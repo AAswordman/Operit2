@@ -23,28 +23,28 @@ pub async fn run_mcp_command(
     let context = application.hostManager.clone();
     let command = args.first();
     match command.map(String::as_str) {
-        Some("dir") => print_mcp_dir(context, output),
-        Some("list") => list_mcp_servers(context, output),
+        Some("dir") => print_mcp_dir(context, output).await,
+        Some("list") => list_mcp_servers(context, output).await,
         Some("show") => show_mcp_server(
             context,
             required_arg(args, 1, "operit2 mcp show <id>")?,
             output,
-        ),
-        Some("import") => import_mcp_config(context, args, output),
-        Some("export") => export_mcp_config(context, output),
-        Some("remove") => remove_mcp_server(context, args, output),
-        Some("enable") => set_mcp_enabled(context, args, true, output),
-        Some("disable") => set_mcp_enabled(context, args, false, output),
+        ).await,
+        Some("import") => import_mcp_config(context, args, output).await,
+        Some("export") => export_mcp_config(context, output).await,
+        Some("remove") => remove_mcp_server(context, args, output).await,
+        Some("enable") => set_mcp_enabled(context, args, true, output).await,
+        Some("disable") => set_mcp_enabled(context, args, false, output).await,
         Some("start") => start_mcp_server(application, args, output).await,
         Some("kill") => kill_mcp_server(application, args, output).await,
-        Some("tools") => print_mcp_tools(context, args, output),
-        Some("config") => print_mcp_config(context, args, output),
-        Some("config-set") => save_mcp_config(context, args, output),
-        Some("local-set") => save_local_mcp_server(context, args, output),
+        Some("tools") => print_mcp_tools(context, args, output).await,
+        Some("config") => print_mcp_config(context, args, output).await,
+        Some("config-set") => save_mcp_config(context, args, output).await,
+        Some("local-set") => save_local_mcp_server(context, args, output).await,
         Some("install-github") => install_mcp_from_github(application, args, output).await,
-        Some("install-zip") => install_mcp_from_zip(application, args, output),
-        Some("meta") => print_mcp_metadata(context, args, output),
-        Some("meta-set") => save_mcp_metadata(context, args, output),
+        Some("install-zip") => install_mcp_from_zip(application, args, output).await,
+        Some("meta") => print_mcp_metadata(context, args, output).await,
+        Some("meta-set") => save_mcp_metadata(context, args, output).await,
         Some("describe") => generate_mcp_description(application, args, output).await,
         Some(_) | None => {
             print_mcp_usage(output);
@@ -53,8 +53,8 @@ pub async fn run_mcp_command(
     }
 }
 
-fn print_mcp_dir(context: HostManager, output: &mut CoreCommandOutput) -> Result<(), String> {
-    let server = mcp_local_server(&context);
+async fn print_mcp_dir(context: HostManager, output: &mut CoreCommandOutput) -> Result<(), String> {
+    let server = mcp_local_server(&context).await;
     let configDir = server.getConfigDirectory();
     let configFile = server.getConfigFilePath();
     output.push_stdout_line(format!("MCP config directory: {configDir}"));
@@ -67,16 +67,16 @@ fn print_mcp_dir(context: HostManager, output: &mut CoreCommandOutput) -> Result
 }
 
 /// Lists configured MCP servers.
-fn list_mcp_servers(context: HostManager, output: &mut CoreCommandOutput) -> Result<(), String> {
-    let server = mcp_local_server(&context);
-    let servers = server.getAllMCPServers();
-    let metadata = server.getAllPluginMetadata();
+async fn list_mcp_servers(context: HostManager, output: &mut CoreCommandOutput) -> Result<(), String> {
+    let server = mcp_local_server(&context).await;
+    let servers = server.getAllMCPServers().await;
+    let metadata = server.getAllPluginMetadata().await;
     let status = server.getAllServerStatus();
     let mut items = Vec::new();
     output.push_stdout_line(format!("MCP servers: {}", servers.len()));
     for (serverId, serverConfig) in servers {
         let runtime = MCPBridge::getInstance(&context).getServiceInfo(&serverId).unwrap_or_default();
-        let enabled = server.isServerEnabled(&serverId);
+        let enabled = server.isServerEnabled(&serverId).await;
         let name = metadata.get(&serverId).map(|item| item.name.clone());
         let toolCount = status
             .get(&serverId)
@@ -112,19 +112,19 @@ fn list_mcp_servers(context: HostManager, output: &mut CoreCommandOutput) -> Res
 }
 
 /// Shows one configured MCP server.
-fn show_mcp_server(
+async fn show_mcp_server(
     context: HostManager,
     id: &str,
     output: &mut CoreCommandOutput,
 ) -> Result<(), String> {
-    let server = mcp_local_server(&context);
+    let server = mcp_local_server(&context).await;
     let serverConfig = server
-        .getMCPServer(id)
+        .getMCPServer(id).await
         .ok_or_else(|| format!("MCP server not found: {id}"))?;
-    let enabled = server.isServerEnabled(id);
+    let enabled = server.isServerEnabled(id).await;
     let headerKeys = serverConfig.headers.keys().cloned().collect::<Vec<_>>();
     let envKeys = serverConfig.env.keys().cloned().collect::<Vec<_>>();
-    let metadata = server.getPluginMetadata(id);
+    let metadata = server.getPluginMetadata(id).await;
     let status = server.getServerStatus(id);
     let runtime = MCPBridge::getInstance(&context).getServiceInfo(id).unwrap_or_default();
     output.push_stdout_line(format!("MCP server: {id}"));
@@ -166,22 +166,22 @@ fn show_mcp_server(
 }
 
 /// Imports MCP server configuration from JSON input.
-fn import_mcp_config(
+async fn import_mcp_config(
     context: HostManager,
     args: &[String],
     output: &mut CoreCommandOutput,
 ) -> Result<(), String> {
     let configArg = required_arg(args, 1, "operit2 mcp import <json-or-@file>")?;
     let configJson = read_content_arg(&context, configArg)?;
-    let count = mcp_local_server(&context).mergeConfigFromJson(&configJson)?;
+    let count = mcp_local_server(&context).await.mergeConfigFromJson(&configJson).await?;
     output.push_stdout_line(format!("MCP servers imported: {count}"));
     output.setJsonStdout(serde_json::json!({"imported": count}));
     Ok(())
 }
 
 /// Exports MCP server configuration as JSON.
-fn export_mcp_config(context: HostManager, output: &mut CoreCommandOutput) -> Result<(), String> {
-    let configJson = mcp_local_server(&context).exportConfigAsJson();
+async fn export_mcp_config(context: HostManager, output: &mut CoreCommandOutput) -> Result<(), String> {
+    let configJson = mcp_local_server(&context).await.exportConfigAsJson().await;
     let configValue =
         serde_json::from_str::<Value>(&configJson).map_err(|error| error.to_string())?;
     output.push_stdout_line(configJson);
@@ -190,20 +190,20 @@ fn export_mcp_config(context: HostManager, output: &mut CoreCommandOutput) -> Re
 }
 
 /// Removes one MCP server.
-fn remove_mcp_server(
+async fn remove_mcp_server(
     context: HostManager,
     args: &[String],
     output: &mut CoreCommandOutput,
 ) -> Result<(), String> {
     let id = required_arg(args, 1, "operit2 mcp remove <id>")?;
-    mcp_local_server(&context).removeMCPServer(id)?;
+    mcp_local_server(&context).await.removeMCPServer(id).await?;
     output.push_stdout_line(format!("MCP server removed: {id}"));
     output.setJsonStdout(serde_json::json!({"id": id, "removed": true}));
     Ok(())
 }
 
 /// Sets the enabled state for one MCP server.
-fn set_mcp_enabled(
+async fn set_mcp_enabled(
     context: HostManager,
     args: &[String],
     enabled: bool,
@@ -215,7 +215,7 @@ fn set_mcp_enabled(
         "operit2 mcp disable <id>"
     };
     let id = required_arg(args, 1, usage)?;
-    mcp_local_server(&context).setServerEnabled(id, enabled)?;
+    mcp_local_server(&context).await.setServerEnabled(id, enabled).await?;
     output.push_stdout_line(format!("MCP server {}: {id}", enabled_status(enabled)));
     output.setJsonStdout(serde_json::json!({"id": id, "enabled": enabled}));
     Ok(())
@@ -229,13 +229,14 @@ async fn start_mcp_server(
 ) -> Result<(), String> {
     let context = application.hostManager.clone();
     let id = required_arg(args, 1, "operit2 mcp start <id>")?;
-    require_mcp_server(&context, id)?;
+    require_mcp_server(&context, id).await?;
     let storage = context
         .runtimeStorageHost
         .clone()
         .ok_or("MCP commands require runtime storage")?;
     let timeoutSeconds = ApiPreferences::withStorage(storage)
         .getMcpStartupTimeoutSeconds()
+        .await
         .map_err(|error| error.to_string())?;
     let timeoutMs = timeoutSeconds.max(1) as u64 * 1000;
     let starter = MCPStarter::new(context.clone());
@@ -281,7 +282,7 @@ async fn kill_mcp_server(
 ) -> Result<(), String> {
     let context = application.hostManager.clone();
     let id = required_arg(args, 1, "operit2 mcp kill <id>")?;
-    require_mcp_server(&context, id)?;
+    require_mcp_server(&context, id).await?;
 
     let bridgeResult = MCPBridge::getInstance(&context).unregisterMcpService(id);
     require_bridge_success(&bridgeResult)?;
@@ -290,7 +291,7 @@ async fn kill_mcp_server(
     let mut toolHandler = application.toolHandler.clone();
     let removedTools = toolHandler.unregisterMcpServerTools(id);
     let removedPackage = toolHandler.unregisterMcpServerPackage(id).await;
-    mcp_local_server(&context).recordStop(id.into())?;
+    mcp_local_server(&context).await.recordStop(id.into())?;
     output.push_stdout_line(format!("MCP server stopped: {id}"));
     output.push_stdout_line(format!("Unregistered tools: {removedTools}"));
     output.push_stdout_line(format!("Unregistered package: {removedPackage}"));
@@ -304,13 +305,13 @@ async fn kill_mcp_server(
 }
 
 /// Prints cached tools for one MCP server.
-fn print_mcp_tools(
+async fn print_mcp_tools(
     context: HostManager,
     args: &[String],
     output: &mut CoreCommandOutput,
 ) -> Result<(), String> {
     let id = required_arg(args, 1, "operit2 mcp tools <id>")?;
-    let status = mcp_local_server(&context).getServerStatus(id)
+    let status = mcp_local_server(&context).await.getServerStatus(id)
         .ok_or_else(|| format!("MCP server not found: {id}"))?;
     let tools = status.cachedTools
         .ok_or_else(|| format!("MCP tools not cached: {id}"))?;
@@ -333,14 +334,14 @@ fn print_mcp_tools(
 }
 
 /// Prints saved plugin configuration for one MCP server.
-fn print_mcp_config(
+async fn print_mcp_config(
     context: HostManager,
     args: &[String],
     output: &mut CoreCommandOutput,
 ) -> Result<(), String> {
     let id = required_arg(args, 1, "operit2 mcp config <id>")?;
-    require_mcp_server(&context, id)?;
-    let config = mcp_local_server(&context).getPluginConfig(id);
+    require_mcp_server(&context, id).await?;
+    let config = mcp_local_server(&context).await.getPluginConfig(id).await;
     output.push_stdout_line(config.clone());
     output.setJsonStdout(serde_json::json!({
         "id": id,
@@ -350,7 +351,7 @@ fn print_mcp_config(
 }
 
 /// Saves plugin configuration for one MCP server.
-fn save_mcp_config(
+async fn save_mcp_config(
     context: HostManager,
     args: &[String],
     output: &mut CoreCommandOutput,
@@ -358,7 +359,7 @@ fn save_mcp_config(
     let id = required_arg(args, 1, "operit2 mcp config-set <id> <json-or-@file>")?;
     let configArg = required_arg(args, 2, "operit2 mcp config-set <id> <json-or-@file>")?;
     let configJson = read_content_arg(&context, configArg)?;
-    let saved = mcp_local_server(&context).savePluginConfig(id, &configJson)?;
+    let saved = mcp_local_server(&context).await.savePluginConfig(id, &configJson).await?;
     if !saved {
         return Err(format!("MCP config did not contain server: {id}"));
     }
@@ -368,7 +369,7 @@ fn save_mcp_config(
 }
 
 /// Saves one local MCP server definition.
-fn save_local_mcp_server(
+async fn save_local_mcp_server(
     context: HostManager,
     args: &[String],
     output: &mut CoreCommandOutput,
@@ -381,14 +382,14 @@ fn save_local_mcp_server(
     let envKeys = parsed.env.keys().cloned().collect::<Vec<_>>();
     let disabled = parsed.disabled;
     let autoApprove = parsed.autoApprove.clone();
-    mcp_local_server(&context).addOrUpdateMCPServer(
+    mcp_local_server(&context).await.addOrUpdateMCPServer(
         id.to_string(),
         parsed.command,
         parsed.args,
         parsed.env,
         parsed.disabled,
         parsed.autoApprove,
-    )?;
+    ).await?;
     output.push_stdout_line(format!("Local MCP server saved: {id}"));
     output.push_stdout_line(format!("Command: {command} {}", commandArgs.join(" ")));
     output.setJsonStdout(serde_json::json!({
@@ -415,7 +416,7 @@ async fn install_mcp_from_github(
     let repoUrl = required_arg(args, 2, usage)?.to_string();
     let metadata = metadata_from_install_args(&context, args, usage)?;
     let mcpConfig = optional_content_arg(&context, args.get(7))?;
-    match MCPRepository::getInstance(&context, application.toolHandler.runtimeSupport())
+    match MCPRepository::getInstance(&context, application.toolHandler.runtimeSupport()).await
         .installMCPServerWithObject(
             id.clone(),
             repoUrl.clone(),
@@ -442,7 +443,7 @@ async fn install_mcp_from_github(
 }
 
 /// Installs an MCP server from a zip archive.
-fn install_mcp_from_zip(
+async fn install_mcp_from_zip(
     application: &OperitApplication,
     args: &[String],
     output: &mut CoreCommandOutput,
@@ -453,14 +454,14 @@ fn install_mcp_from_zip(
     let zipPath = required_arg(args, 2, usage)?.to_string();
     let metadata = metadata_from_install_args(&context, args, usage)?;
     let mcpConfig = optional_content_arg(&context, args.get(7))?;
-    match MCPRepository::getInstance(&context, application.toolHandler.runtimeSupport())
+    match MCPRepository::getInstance(&context, application.toolHandler.runtimeSupport()).await
         .installMCPServerFromZip(
             id.clone(),
             zipPath.clone(),
             metadata.clone(),
             mcpConfig,
             |_| {},
-        ) {
+        ).await {
         operit_tools::tools::mcp_runtime::MCPRepository::InstallResult::Success { pluginPath } => {
             output.push_stdout_line(format!("MCP server installed: {id}"));
             output.push_stdout_line(format!("Path: {pluginPath}"));
@@ -480,14 +481,14 @@ fn install_mcp_from_zip(
 }
 
 /// Prints plugin metadata for one MCP server.
-fn print_mcp_metadata(
+async fn print_mcp_metadata(
     context: HostManager,
     args: &[String],
     output: &mut CoreCommandOutput,
 ) -> Result<(), String> {
     let id = required_arg(args, 1, "operit2 mcp meta <id>")?;
-    let metadata = mcp_local_server(&context)
-        .getPluginMetadata(id)
+    let metadata = mcp_local_server(&context).await
+        .getPluginMetadata(id).await
         .ok_or_else(|| format!("MCP metadata not found: {id}"))?;
     output.push_stdout_line(format!("MCP metadata: {id}"));
     output.push_stdout_line(format!("Name: {}", metadata.name));
@@ -499,14 +500,14 @@ fn print_mcp_metadata(
 }
 
 /// Saves plugin metadata for one MCP server.
-fn save_mcp_metadata(
+async fn save_mcp_metadata(
     context: HostManager,
     args: &[String],
     output: &mut CoreCommandOutput,
 ) -> Result<(), String> {
     let usage = "operit2 mcp meta-set <id> <name> <description-or-@file> <author> <version>";
     let id = required_arg(args, 1, usage)?;
-    require_mcp_server(&context, id)?;
+    require_mcp_server(&context, id).await?;
     let name = required_arg(args, 2, usage)?.to_string();
     let description = read_content_arg(&context, required_arg(args, 3, usage)?)?;
     let author = required_arg(args, 4, usage)?.to_string();
@@ -517,7 +518,7 @@ fn save_mcp_metadata(
         author,
         version,
     };
-    mcp_local_server(&context).addOrUpdatePluginMetadata(id, metadata.clone())?;
+    mcp_local_server(&context).await.addOrUpdatePluginMetadata(id, metadata.clone()).await?;
     output.push_stdout_line(format!("MCP metadata saved: {id}"));
     output
         .setJsonStdout(serde_json::json!({"id": id, "metadata": metadata, "metadataSaved": true}));
@@ -532,15 +533,15 @@ async fn generate_mcp_description(
 ) -> Result<(), String> {
     let context = application.hostManager.clone();
     let id = required_arg(args, 1, "operit2 mcp describe <id>")?;
-    let metadata = mcp_local_server(&context)
-        .getPluginMetadata(id)
+    let metadata = mcp_local_server(&context).await
+        .getPluginMetadata(id).await
         .ok_or_else(|| format!("MCP metadata not found: {id}"))?;
     let toolSupport = application.toolHandler.runtimeSupport();
-    let description = MCPRepository::getInstance(&context, toolSupport)
+    let description = MCPRepository::getInstance(&context, toolSupport).await
         .generatePluginDescription(id, &metadata.name)
         .await
         .map_err(|error| error.to_string())?;
-    mcp_local_server(&context).addOrUpdatePluginMetadata(
+    mcp_local_server(&context).await.addOrUpdatePluginMetadata(
         id,
         PluginMetadata {
             name: metadata.name,
@@ -548,7 +549,7 @@ async fn generate_mcp_description(
             author: metadata.author,
             version: metadata.version,
         },
-    )?;
+    ).await?;
     output.push_stdout_line(description.clone());
     output.setJsonStdout(serde_json::json!({
         "id": id,
@@ -636,9 +637,9 @@ fn optional_content_arg(context: &HostManager, value: Option<&String>) -> Result
         .map(|item| item.unwrap_or_default())
 }
 
-fn require_mcp_server(context: &HostManager, id: &str) -> Result<(), String> {
-    mcp_local_server(context)
-        .getMCPServer(id)
+async fn require_mcp_server(context: &HostManager, id: &str) -> Result<(), String> {
+    mcp_local_server(context).await
+        .getMCPServer(id).await
         .map(|_| ())
         .ok_or_else(|| format!("MCP server not found: {id}"))
 }
@@ -757,8 +758,8 @@ fn required_arg<'a>(args: &'a [String], index: usize, usage: &str) -> Result<&'a
 }
 
 /// Creates an MCP local server repository.
-fn mcp_local_server(context: &HostManager) -> MCPLocalServer {
-    MCPLocalServer::getInstance(context)
+async fn mcp_local_server(context: &HostManager) -> MCPLocalServer {
+    MCPLocalServer::getInstance(context).await
 }
 
 /// Prints MCP command usage.

@@ -253,7 +253,7 @@ pub trait JsExecutionHost: Send + Sync {
     ) -> Result<Arc<dyn JsExecutionHost>, String>;
 
     /// Returns the current executable tool catalog with parameter schemas.
-    fn get_tool_catalog(&self) -> Result<serde_json::Value, String>;
+    fn get_tool_catalog(&self) -> JsExecutionFuture<Result<serde_json::Value, String>>;
 
     /// Executes one validated tool call through the embedding application's tool system.
     fn execute_tool_call(
@@ -290,7 +290,7 @@ pub trait JsExecutionHost: Send + Sync {
         &self,
         owner: &JsEnvironmentOwner,
         declared_names: &[String],
-    ) -> Result<(), String>;
+    ) -> JsExecutionFuture<Result<(), String>>;
 
     /// Reads one environment variable exposed to package JavaScript.
     fn read_environment_variable(
@@ -305,7 +305,7 @@ pub trait JsExecutionHost: Send + Sync {
         owner: &JsEnvironmentOwner,
         key: &str,
         value: &str,
-    ) -> Result<(), String>;
+    ) -> JsExecutionFuture<Result<(), String>>;
 
     /// Returns the writable configuration directory for one plugin.
     fn plugin_config_dir(&self, plugin_id: &str) -> Result<String, String>;
@@ -377,7 +377,7 @@ pub trait JsExecutionHost: Send + Sync {
     fn save_compose_file(&self, payload: Value) -> JsExecutionFuture<Result<Value, String>>;
 
     /// Returns whether one package is currently imported.
-    fn is_package_imported(&self, package_name: &str) -> Result<bool, String>;
+    fn is_package_imported(&self, package_name: &str) -> JsExecutionFuture<Result<bool, String>>;
 
     /// Imports one package into the active package set.
     fn import_package(&self, package_name: &str) -> JsExecutionFuture<Result<String, String>>;
@@ -389,7 +389,7 @@ pub trait JsExecutionHost: Send + Sync {
     fn use_package(&self, package_name: &str) -> JsExecutionFuture<Result<String, String>>;
 
     /// Lists all currently imported package names.
-    fn list_imported_packages(&self) -> Result<Vec<String>, String>;
+    fn list_imported_packages(&self) -> JsExecutionFuture<Result<Vec<String>, String>>;
 
     /// Resolves one package-aware JavaScript tool name.
     fn resolve_tool_name(&self, request: JsToolNameResolutionRequest) -> Result<String, String>;
@@ -600,7 +600,7 @@ pub trait JsPackageRuntime: Send + Sync {
         &self,
         package_name: &str,
         function_name: &str,
-    ) -> Result<JsPackageToolSelection, String>;
+    ) -> JsExecutionCompletion<Result<JsPackageToolSelection, String>>;
 
     /// Returns the shared ToolPkg engine for one explicitly owned execution context.
     fn toolpkg_execution_engine(

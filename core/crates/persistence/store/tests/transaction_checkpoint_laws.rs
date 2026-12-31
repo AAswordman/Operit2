@@ -63,18 +63,20 @@ fn migrations(source: &Owner, destination: &Owner) -> Migrations {
         )]),
     }
 }
-fn moved(source: &Data, destination: &Data, migrations: &Migrations) -> Data {
+/// Applies the same schema and layout migration before joining both views.
+async fn moved(source: &Data, destination: &Data, migrations: &Migrations) -> Data {
     let mut converted = source.clone();
     migrations.migrate(&mut converted).unwrap();
     let mut merged = destination.clone();
-    merged.merge(&converted).unwrap();
+    merged.merge(&converted, async || Ok(())).await.unwrap();
     merged
 }
-fn law(source: &Data, destination: &Data, migrations: &Migrations, transaction: &Transaction) {
+/// Compares application before relocation with application after relocation.
+async fn law(source: &Data, destination: &Data, migrations: &Migrations, transaction: &Transaction) {
     let mut applied = source.clone();
     applied.apply(transaction).unwrap();
-    let left = moved(&applied, destination, migrations);
-    let mut right = moved(source, destination, migrations);
+    let left = moved(&applied, destination, migrations).await;
+    let mut right = moved(source, destination, migrations).await;
     let mut converted = transaction.clone();
     migrations.migrate(&mut converted).unwrap();
     right.apply(&converted).unwrap();
@@ -84,8 +86,8 @@ fn law(source: &Data, destination: &Data, migrations: &Migrations, transaction: 
     );
 }
 
-#[test]
-fn occupied_layout_commutes_for_atomic_assignments_deletions_and_increments() {
+#[tokio::test]
+async fn occupied_layout_commutes_for_atomic_assignments_deletions_and_increments() {
     for backend in [Backend::DataStore, Backend::Sql] {
         let source_owner = owner(backend.clone(), "old", 1);
         let destination_owner = owner(backend, "new", 2);
@@ -134,7 +136,7 @@ fn occupied_layout_commutes_for_atomic_assignments_deletions_and_increments() {
                 vec![increment("counter", 7)],
             ))
             .unwrap();
-        let merged = moved(&source, &destination, &migrations);
+        let merged = moved(&source, &destination, &migrations).await;
         assert_eq!(merged.values["counter"], 30);
         assert!(!merged.values.contains_key("gone"));
         for (n, edits) in [
@@ -154,13 +156,13 @@ fn occupied_layout_commutes_for_atomic_assignments_deletions_and_increments() {
                 &destination,
                 &migrations,
                 &tx(&source_owner, "late", n, edits),
-            );
+            ).await;
         }
     }
 }
 
-#[test]
-fn checkpoint_join_is_idempotent_commutative_and_deduplicates_shared_increments() {
+#[tokio::test]
+async fn checkpoint_join_is_idempotent_commutative_and_deduplicates_shared_increments() {
     let owner = owner(Backend::Sql, "new", 2);
     let mut common = Data::empty(owner.clone());
     common
@@ -207,30 +209,30 @@ fn checkpoint_join_is_idempotent_commutative_and_deduplicates_shared_increments(
     ))
     .unwrap();
     let mut ab = a.clone();
-    ab.merge(&b).unwrap();
+    ab.merge(&b, async || Ok(())).await.unwrap();
     let mut ba = b.clone();
-    ba.merge(&a).unwrap();
+    ba.merge(&a, async || Ok(())).await.unwrap();
     assert_eq!(ab, ba);
     assert_eq!(ab.values["counter"], 13);
     assert_eq!(ab.values["profile"], json!({"a":1,"b":2}));
     let before = ab.clone();
-    ab.merge(&ab.clone()).unwrap();
+    ab.merge(&ab.clone(), async || Ok(())).await.unwrap();
     assert_eq!(ab, before);
     let mut c = common.clone();
     c.apply(&tx(&owner, "c", 50, vec![increment("counter", 4)]))
         .unwrap();
     let mut left = ab.clone();
-    left.merge(&c).unwrap();
+    left.merge(&c, async || Ok(())).await.unwrap();
     let mut bc = b.clone();
-    bc.merge(&c).unwrap();
+    bc.merge(&c, async || Ok(())).await.unwrap();
     let mut right = a.clone();
-    right.merge(&bc).unwrap();
+    right.merge(&bc, async || Ok(())).await.unwrap();
     assert_eq!(left, right);
     assert_eq!(left.values["counter"], 17);
 }
 
-#[test]
-fn collection_absence_survives_joining_an_existing_destination_and_late_history() {
+#[tokio::test]
+async fn collection_absence_survives_joining_an_existing_destination_and_late_history() {
     for backend in [Backend::DataStore, Backend::Sql] {
         let old = owner(backend.clone(), "old", 1);
         let new = owner(backend, "new", 2);
@@ -264,7 +266,7 @@ fn collection_absence_survives_joining_an_existing_destination_and_late_history(
                 vec![set("card_newer", json!({"id":"newer"}))],
             ))
             .unwrap();
-        let merged = moved(&source, &destination, &migrations);
+        let merged = moved(&source, &destination, &migrations).await;
         assert!(!merged.values.contains_key("card_stale"));
         assert!(merged.values.contains_key("card_newer"));
         for n in [30, 70] {
@@ -278,25 +280,25 @@ fn collection_absence_survives_joining_an_existing_destination_and_late_history(
                     n,
                     vec![set("cards", json!([{"id":"unseen","count":1}]))],
                 ),
-            );
+            ).await;
         }
     }
 }
 
-#[test]
-fn conflicting_checkpoint_aliases_fail_without_publishing_partial_state() {
+#[tokio::test]
+async fn conflicting_checkpoint_aliases_fail_without_publishing_partial_state() {
     let owner = owner(Backend::DataStore, "new", 2);
     let mut a = Data::empty(owner.clone());
     a.aliases.insert("new\u{001f}old".into(), "a".into());
     let mut b = Data::empty(owner);
     b.aliases.insert("new\u{001f}old".into(), "b".into());
     let before = a.clone();
-    assert!(a.merge(&b).is_err());
+    assert!(a.merge(&b, async || Ok(())).await.is_err());
     assert_eq!(a, before);
 }
 
-#[test]
-fn occupied_layout_preserves_newer_nested_scopes_across_parent_replacement_and_deletion() {
+#[tokio::test]
+async fn occupied_layout_preserves_newer_nested_scopes_across_parent_replacement_and_deletion() {
     let old = owner(Backend::DataStore, "old", 1);
     let new = owner(Backend::DataStore, "new", 2);
     let migrations = migrations(&old, &new);
@@ -340,12 +342,12 @@ fn occupied_layout_preserves_newer_nested_scopes_across_parent_replacement_and_d
             &destination,
             &migrations,
             &tx(&old, "late", n, vec![edit]),
-        );
+        ).await;
     }
 }
 
-#[test]
-fn occupied_layout_preserves_identity_item_edits_after_parent_and_item_deletion() {
+#[tokio::test]
+async fn occupied_layout_preserves_identity_item_edits_after_parent_and_item_deletion() {
     for backend in [Backend::DataStore, Backend::Sql] {
         let old = owner(backend.clone(), "old", 1);
         let new = owner(backend, "new", 2);
@@ -384,7 +386,7 @@ fn occupied_layout_preserves_identity_item_edits_after_parent_and_item_deletion(
                 &destination,
                 &migrations,
                 &tx(&old, "late", 30, vec![edit]),
-            );
+            ).await;
         }
     }
 }
@@ -452,8 +454,8 @@ fn typed_paths_rebuild_only_surviving_fields_and_invalid_indices_remain_atomic()
     assert_eq!(data, before);
 }
 
-#[test]
-fn occupied_layout_routes_newer_source_children_past_destination_parent_tombstones() {
+#[tokio::test]
+async fn occupied_layout_routes_newer_source_children_past_destination_parent_tombstones() {
     let old = owner(Backend::DataStore, "old", 1);
     let new = owner(Backend::DataStore, "new", 2);
     let migrations = migrations(&old, &new);
@@ -485,12 +487,12 @@ fn occupied_layout_routes_newer_source_children_past_destination_parent_tombston
                     value: json!("new"),
                 }],
             ),
-        );
+        ).await;
     }
 }
 
-#[test]
-fn occupied_layout_matches_the_equation_across_parent_child_and_increment_orderings() {
+#[tokio::test]
+async fn occupied_layout_matches_the_equation_across_parent_child_and_increment_orderings() {
     for backend in [Backend::DataStore, Backend::Sql] {
         let old = owner(backend.clone(), "old", 1);
         let new = owner(backend, "new", 2);
@@ -551,9 +553,31 @@ fn occupied_layout_matches_the_equation_across_parent_child_and_increment_orderi
                         &destination,
                         &migrations,
                         &tx(&old, "late", n, vec![edit]),
-                    );
+                    ).await;
                 }
             }
         }
     }
+}
+
+/// A suspended or cancelled join cannot publish a partially merged counter.
+#[tokio::test]
+async fn checkpoint_join_yields_without_exposing_partial_counters() {
+    let owner = owner(Backend::DataStore, "usage", 1);
+    let mut source = Data::empty(owner.clone());
+    source.apply(&tx(&owner, "phone", 1, vec![set("counter", json!(0))])).unwrap();
+    let edits = (2..=1025).map(|n| tx(&owner, "phone", n, vec![increment("counter", 1)])).collect::<Vec<_>>();
+    source.apply_batch(&edits).unwrap();
+    let mut target = Data::empty(owner);
+    let before = target.clone();
+    {
+        let mut join = Box::pin(target.merge(&source, async || {
+            tokio::task::yield_now().await;
+            Ok(())
+        }));
+        assert!(futures_util::poll!(&mut join).is_pending());
+    }
+    assert_eq!(target, before);
+    target.merge(&source, async || Ok(())).await.unwrap();
+    assert_eq!(target, source);
 }

@@ -109,15 +109,19 @@ impl ArchiveTransferManager {
     }
 
     /// Generates and seals a snapshot using a bounded host-backed ZIP output buffer.
-    pub(crate) fn exportArchive<F>(&self, generate: F) -> Result<StagedArchiveFile, String>
-    where
-        F: FnOnce(&mut BufWriter<ArchiveExportWriter>) -> Result<(), String>,
-    {
+    pub(crate) async fn exportArchive(
+        &self,
+        generate: impl AsyncFnOnce(&mut BufWriter<ArchiveExportWriter>) -> Result<(), String>,
+    ) -> Result<StagedArchiveFile, String> {
         let archiveId = Uuid::new_v4().simple().to_string();
         self.archiveStagingHost
             .createExportArchive(&archiveId)
             .map_err(|error| error.message)?;
-        let result = (|| {
+        let mut pending = PendingArchiveExport {
+            host: self.archiveStagingHost.as_ref(),
+            archiveId: Some(&archiveId),
+        };
+        let result = async {
             let mut writer = BufWriter::with_capacity(
                 ARCHIVE_TRANSFER_MAX_CHUNK_BYTES,
                 ArchiveExportWriter {
@@ -127,7 +131,7 @@ impl ArchiveTransferManager {
                     byteLength: 0,
                 },
             );
-            generate(&mut writer)?;
+            generate(&mut writer).await?;
             writer.flush().map_err(|error| error.to_string())?;
             let byteLength = self
                 .archiveStagingHost
@@ -145,7 +149,9 @@ impl ArchiveTransferManager {
                 },
                 fileReference,
             })
-        })();
+        }
+        .await;
+        pending.archiveId = None;
         if let Err(exportError) = &result {
             self.archiveStagingHost
                 .removeArchive(&archiveId)
@@ -186,6 +192,23 @@ impl ArchiveTransferManager {
             ));
         }
         Ok(actualByteLength)
+    }
+}
+
+/// Removes an unfinished export when asynchronous generation is cancelled.
+struct PendingArchiveExport<'a> {
+    host: &'a dyn ArchiveStagingHost,
+    archiveId: Option<&'a str>,
+}
+
+impl Drop for PendingArchiveExport<'_> {
+    /// Cleans up the staged archive if generation did not return a result.
+    fn drop(&mut self) {
+        if let Some(archiveId) = self.archiveId {
+            if let Err(error) = self.host.removeArchive(archiveId) {
+                operit_host_api::logHostError("ArchiveTransfer", &error.message);
+            }
+        }
     }
 }
 

@@ -31,7 +31,7 @@ async fn pending_widget_submit_releases_holder_and_preserves_registry_failure() 
     hosts.runtimeSqliteHost = Some(storage);
     hosts.hostJavaScriptRuntimeHost = Some(Arc::new(NativeHostJavaScriptRuntimeHost::new()));
     hosts.hostRuntimeTaskSchedulerHost = Some(Arc::new(NativeHostRuntimeTaskSchedulerHost::new()));
-    let application = OperitApplication::newWithContext(hosts.clone());
+    let application = OperitApplication::newWithContext(hosts.clone()).await;
     ToolPkgChatInputHookBridge::register(ToolPkgBridgeRuntime::new(application.aiToolHandler(), hosts));
     let packages = application.packageManager();
     let readiness = packages.load_full().packageRegistryReadiness();
@@ -42,8 +42,8 @@ async fn pending_widget_submit_releases_holder_and_preserves_registry_failure() 
     let chatId = {
         let mut holder = holder.lock().await;
         let manager = &holder.coreForTarget(target).unwrap().chatHistoryDelegate.chatHistoryManager;
-        let draft = manager.newChatDraft("Input reentry".into(), Default::default(), None, None).unwrap();
-        manager.commitChatDraft(draft, None).unwrap().id
+        let draft = manager.newChatDraft("Input reentry".into(), Default::default(), None, None).await.unwrap();
+        manager.commitChatDraft(draft, None).await.unwrap().id
     };
     let request = CoreCallRequest::new("pending-submit", target, "dispatchChatInputSubmitRequested",
         toCoreValue(json!({ "chatIdOverride": chatId, "messageText": "group input",

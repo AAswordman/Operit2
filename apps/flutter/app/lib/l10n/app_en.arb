@@ -3087,18 +3087,45 @@
   "deviceSpaceSyncOtherLinks": "Other devices’ sync",
   "deviceSpaceSyncFailed": "Sync failed",
   "deviceSpaceSyncRawError": "Show original error",
-  "deviceSpaceSyncChecking": "Checking for changes",
-  "deviceSpaceSyncRecords": "Exchanging records",
-  "deviceSpaceSyncRecordProgress": "{completed} / {total} records · {percent}%",
+  "deviceSpaceSyncReceipts": "Comparing sync receipts",
+  "deviceSpaceSyncInventory": "Counting missing records",
+  "deviceSpaceSyncFileList": "Comparing file lists",
+  "deviceSpaceSyncChatHistory": "Checking existing chat history",
+  "deviceSpaceSyncPreparingBaseline": "Preparing chat baseline changes",
+  "deviceSpaceSyncBaselineFiles": "Syncing chat history",
+  "deviceSpaceSyncInstalling": "Merging chat baseline",
+  "deviceSpaceSyncVerifying": "Verifying data across devices",
+  "deviceSpaceSyncPreferences": "Syncing preferences",
+  "deviceSpaceSyncReconnect": "Waiting to reconnect",
+  "deviceSpaceSyncDetails": "Sync details",
+  "deviceSpaceSyncBatch": "Batch · uncompressed",
+  "deviceSpaceSyncPausedFile": "File transfer",
+  "deviceSpaceSyncPausedBaseline": "Chat baseline transfer",
+  "deviceSpaceSyncRate": "Recent speed",
+  "deviceSpaceSyncScanningPath": "Scanning local changes",
+  "deviceSpaceSyncApplyingPath": "Applying a local file transaction",
+  "deviceSpaceSyncEta": "Estimated time left in batch",
+  "deviceSpaceSyncReused": "Resumed",
+  "deviceSpaceSyncConfirmed": "Verified size",
+  "deviceSpaceSyncObjects": "Files & blocks",
+  "deviceSpaceSyncApplied": "Records applied",
+  "deviceSpaceSyncChecked": "Checked",
+  "deviceSpaceSyncAccess": "Access",
+  "deviceSpaceSyncReceiptCheck": "Receipts",
+  "deviceSpaceSyncInventoryCheck": "Records",
+  "deviceSpaceSyncFileCheck": "Files",
+  "deviceSpaceSyncChatCheck": "Chats",
+  "deviceSpaceSyncBaselineCheck": "Baseline changes",
+  "deviceSpaceSyncLastStep": "Interrupted step",
+  "deviceSpaceSyncChecking": "Checking space membership and sync permissions",
+  "deviceSpaceSyncRecords": "Applying records",
+  "deviceSpaceSyncRecordProgress": "{completed} / {total} records",
   "@deviceSpaceSyncRecordProgress": {
     "placeholders": {
       "completed": {
         "type": "int"
       },
       "total": {
-        "type": "int"
-      },
-      "percent": {
         "type": "int"
       }
     }
@@ -3119,7 +3146,7 @@
       }
     }
   },
-  "deviceSpaceSyncFiles": "Transferring and verifying files",
+  "deviceSpaceSyncFiles": "Transferring files",
   "deviceSpaceSyncRetrying": "Sync interrupted. Retrying automatically.",
   "deviceSpaceSyncPending": "Some data is still pending.",
   "deviceSpaceSyncCurrentFile": "Current file: {done} / {total}",

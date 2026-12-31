@@ -68,21 +68,22 @@ impl JsPackageRuntime for PackageManagerJsRuntime {
         &self,
         package_name: &str,
         function_name: &str,
-    ) -> Result<operit_plugin_sdk::javascript::JsPackageToolSelection, String> {
-        let manager = self
-            .package_manager
-            .load_full();
-        manager.packageRegistryReadiness().require_ready()?;
-        if !manager.isPackageEnabled(package_name) {
-            return Err(format!("Package is disabled: {package_name}"));
-        }
-        let definition = manager.selectPackageTool(package_name, function_name)?;
-        Ok(operit_plugin_sdk::javascript::JsPackageToolSelection {
-            api_version: manager.packageApiVersion(package_name)
-                .ok_or_else(|| format!("Package not registered: {package_name}"))?.to_string(),
-            definition,
-            active_state_id: manager.getActivePackageStateId(package_name),
-            toolpkg_runtime: manager.resolveToolPkgSubpackageRuntimeInternal(package_name),
+    ) -> operit_plugin_sdk::javascript::JsExecutionCompletion<
+        Result<operit_plugin_sdk::javascript::JsPackageToolSelection, String>,
+    > {
+        let manager = self.package_manager.load_full();
+        let package_name = package_name.to_owned();
+        let function_name = function_name.to_owned();
+        Box::pin(async move {
+            manager.packageRegistryReadiness().require_ready()?;
+            let definition = manager.selectPackageTool(&package_name, &function_name).await?;
+            Ok(operit_plugin_sdk::javascript::JsPackageToolSelection {
+                api_version: manager.packageApiVersion(&package_name)
+                    .ok_or_else(|| format!("Package not registered: {package_name}"))?.to_string(),
+                definition,
+                active_state_id: manager.getActivePackageStateId(&package_name),
+                toolpkg_runtime: manager.resolveToolPkgSubpackageRuntimeInternal(&package_name),
+            })
         })
     }
 
@@ -337,7 +338,8 @@ async fn invokeToolPkgIpcMeasured(
             let containerRuntime = manager
                 .getToolPkgContainerRuntime(&packageTarget)
                 .ok_or_else(|| format!("ToolPkg container not found: {packageTarget}"))?;
-            if !manager.isPackageEnabled(&packageTarget) {
+            let enabledPackages = manager.getEnabledPackageNameSetInternal();
+            if !enabledPackages.contains(&packageTarget) {
                 return Err(format!("ToolPkg package is disabled: {packageTarget}"));
             }
             let mut publicMethod = None;
@@ -353,8 +355,8 @@ async fn invokeToolPkgIpcMeasured(
                 publicMethod = Some(validateDependencyCall(
                     &caller,
                     &containerRuntime,
-                    manager.isPackageEnabled(callerName),
-                    manager.isPackageEnabled(&packageTarget),
+                    enabledPackages.contains(callerName),
+                    enabledPackages.contains(&packageTarget),
                     &channel,
                 )?);
             }

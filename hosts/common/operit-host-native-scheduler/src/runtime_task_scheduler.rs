@@ -7,6 +7,10 @@ use operit_host_api::{
 };
 use std::sync::{Mutex, OnceLock};
 
+tokio::task_local! {
+    static SYNCHRONIZATION: ();
+}
+
 thread_local! {
     static HOST_RUNTIME_WORKER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
@@ -23,17 +27,14 @@ pub(crate) fn setManagedWorkerStack(managed: bool) {
 
 /// Publishes only successful initialization; a resource error never poisons future submissions.
 fn runtimeTaskQueue(class: ExecutionClass) -> HostResult<RuntimeTaskQueue> {
-    static EXECUTOR: Mutex<Option<RuntimeTaskQueue>> = Mutex::new(None);
-    let mut executor = EXECUTOR
-        .lock()
-        .expect("native Host executor initialization");
-    if executor.is_none() {
-        *executor = Some(RuntimeTaskQueue::native()?);
+    static EXECUTOR: OnceLock<RuntimeTaskQueue> = OnceLock::new();
+    if let Some(queue) = EXECUTOR.get() { return Ok(queue.forClass(class)); }
+    static INITIALIZE: Mutex<()> = Mutex::new(());
+    let _initializing = INITIALIZE.lock().expect("native Host executor initialization");
+    if EXECUTOR.get().is_none() {
+        let _ = EXECUTOR.set(RuntimeTaskQueue::native()?);
     }
-    Ok(executor
-        .as_ref()
-        .expect("initialized Host executor")
-        .forClass(class))
+    Ok(EXECUTOR.get().expect("initialized Host executor").forClass(class))
 }
 
 /// Adds diagnostics and asynchronously admits one task to the common Host queue.
@@ -90,6 +91,20 @@ impl NativeHostRuntimeTaskSchedulerHost {
         {
             schedule(ExecutionClass::Cooperative, name, task)
         }
+    }
+
+    /// Preserve the caller's execution class across the asynchronous storage handoff.
+    /// Background synchronization cannot consume the workers serving foreground SQL and files.
+    pub fn scheduleStorageTask(&self, name: &'static str, task: HostRuntimePooledTask) -> HostRuntimeTurnFuture {
+        let background = SYNCHRONIZATION.try_with(|_| ()).is_ok();
+        let class = if background { ExecutionClass::Synchronization } else { ExecutionClass::Dependency };
+        Box::pin(async move {
+            let queue = runtimeTaskQueue(class)?;
+            queue.sendStorage(Box::new(move || Box::pin(async move {
+                let _span = operit_host_api::profile::Span::new("task", name, None);
+                if background { SYNCHRONIZATION.scope((), task).await; } else { task.await; }
+            }))).await
+        })
     }
 
     /// Admits owner callbacks with dependency capacity available to synchronous Host callers.
@@ -277,6 +292,13 @@ impl HostRuntimeTaskSchedulerHost for NativeHostRuntimeTaskSchedulerHost {
         task: HostRuntimeAsyncTask,
     ) -> HostResult<()> {
         schedule(ExecutionClass::Blocking, name, task)
+    }
+
+    /// Keep long synchronization polls off workers that own foreground calls.
+    fn scheduleSynchronizationTask(&self, name: &str, task: HostRuntimeAsyncTask) -> HostResult<()> {
+        schedule(ExecutionClass::Synchronization, name, Box::new(move || {
+            Box::pin(SYNCHRONIZATION.scope((), async move { task().await }))
+        }))
     }
 
     /// Uses the same admission path as ordinary asynchronous and network work.

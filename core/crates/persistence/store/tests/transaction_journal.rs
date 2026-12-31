@@ -30,14 +30,14 @@ fn operation(origin: &str, sequence: i64) -> SyncOperation {
 }
 
 /// Retained old originals upgrade their identity atomically, independently of JSON map features.
-#[test]
-fn insertion_order_fingerprints_upgrade_from_retained_originals() {
+#[tokio::test]
+async fn insertion_order_fingerprints_upgrade_from_retained_originals() {
     use sha2::{Digest, Sha256};
     for completion in [false, true] {
         let fixture = Fixture::new();
         let mut original = operation("author", 242);
         original.payload = serde_json::from_str(r#"{"commandId":"242","spaceId":"space","issuerNodeId":"author","command":{"z":2,"a":1}}"#).unwrap();
-        fixture.journal().appendUnobservedOperation(&original).unwrap();
+        fixture.journal().appendUnobservedOperation(&original).await.unwrap();
         let mut raw: SyncOperation<Box<serde_json::value::RawValue>> =
             serde_json::from_str(&serde_json::to_string(&original).unwrap()).unwrap();
         raw.payload = serde_json::value::RawValue::from_string(r#"{"commandId":"242","spaceId":"space","issuerNodeId":"author","command":{"z":2,"a":1}}"#.into()).unwrap();
@@ -51,9 +51,9 @@ fn insertion_order_fingerprints_upgrade_from_retained_originals() {
             rusqlite::params![original.opId,original.originDeviceId,original.sequence,original.createdAt,legacy]).unwrap();
         original.payload.sort_all_objects();
         let journal = fixture.reopen();
-        if completion { journal.completeOperations(std::slice::from_ref(&original)).unwrap(); }
-        else { journal.appendUnobservedOperation(&original).unwrap(); }
-        journal.appendUnobservedOperation(&original).unwrap();
+        if completion { journal.completeOperations(std::slice::from_ref(&original)).await.unwrap(); }
+        else { journal.appendUnobservedOperation(&original).await.unwrap(); }
+        journal.appendUnobservedOperation(&original).await.unwrap();
         for table in ["originals","legacy_fingerprints","_operit_compacted"] {
             let fingerprint: String = sql.query_row(&format!("SELECT fingerprint FROM {table} WHERE id=?1"),
                 [&original.opId], |row|row.get(0)).unwrap();
@@ -61,53 +61,53 @@ fn insertion_order_fingerprints_upgrade_from_retained_originals() {
         }
         let mut conflict = original.clone();
         conflict.payload["command"]["a"] = json!(999);
-        assert!(journal.appendUnobservedOperation(&conflict).is_err());
+        assert!(journal.appendUnobservedOperation(&conflict).await.is_err());
         assert_eq!(sql.query_row("SELECT count(*) FROM originals",[],|row|row.get::<_,i64>(0)).unwrap(),1);
         drop(sql);
     }
 }
 
 /// A damaged retained original cannot authorize replacing an immutable identity during upgrade.
-#[test]
-fn legacy_fingerprint_upgrade_rejects_corrupt_local_evidence() {
+#[tokio::test]
+async fn legacy_fingerprint_upgrade_rejects_corrupt_local_evidence() {
     let fixture = Fixture::new();
     let original = operation("author",1);
-    fixture.journal().appendUnobservedOperation(&original).unwrap();
+    fixture.journal().appendUnobservedOperation(&original).await.unwrap();
     let mut altered = original.clone();
     altered.payload = json!({"z":2,"a":1});
     let sql = rusqlite::Connection::open(fixture.root.join("runtime/sync/transactions.sqlite")).unwrap();
     sql.execute("UPDATE originals SET original=?1",[serde_json::to_string(&altered).unwrap()]).unwrap();
-    assert!(fixture.reopen().appendUnobservedOperation(&altered).is_err());
+    assert!(fixture.reopen().appendUnobservedOperation(&altered).await.is_err());
     let fingerprint: String = sql.query_row("SELECT fingerprint FROM originals",[],|row|row.get(0)).unwrap();
     assert_eq!(fingerprint,operit_store::Transaction::digest(&original).unwrap());
     drop(sql);
 }
 
-#[test]
-fn pending_and_sparse_receipts_survive_restart_without_a_file_ledger() {
+#[tokio::test]
+async fn pending_and_sparse_receipts_survive_restart_without_a_file_ledger() {
     let fixture = Fixture::new();
     let op = operation("peer", 3);
     let journal = fixture.journal();
-    journal.receiveOperations(&[op.clone()]).unwrap();
+    journal.receiveOperations(&[op.clone()]).await.unwrap();
     drop(journal);
     let journal = fixture.reopen();
-    assert_eq!(journal.pendingOperations().unwrap(), vec![op.clone()]);
-    let receipt = journal.receipt().unwrap();
+    assert_eq!(journal.pendingOperations().await.unwrap(), vec![op.clone()]);
+    let receipt = journal.receipt().await.unwrap();
     assert!(receipt.containsSequence("peer", 3));
     assert!(!receipt.containsSequence("peer", 1));
     assert_eq!(receipt.sequenceFor("peer"), 0);
-    assert_eq!(journal.operationsSince(&SyncClock::empty(), &[], 10).unwrap(), vec![op]);
+    assert_eq!(journal.operationsSince(&SyncClock::empty(), &[], 10).await.unwrap(), vec![op]);
     assert!(!fixture.host.exists(&format!("{ROOT}/receive_state.json")).unwrap());
     assert!(!fixture.host.exists(&format!("{ROOT}/pending")).unwrap());
     assert!(!fixture.host.exists(&format!("{ROOT}/operations")).unwrap());
 }
 
 /// Upgrade both legacy work states and confirm without writing the immutable records.
-#[test]
-fn inline_journal_work_migrates_and_completion_leaves_originals_untouched() {
+#[tokio::test]
+async fn inline_journal_work_migrates_and_completion_leaves_originals_untouched() {
     let fixture = Fixture::new();
     let operations = [operation("peer", 1), operation("peer", 3), operation("peer", 4)];
-    fixture.journal().appendUnobservedOperations(&operations).unwrap();
+    fixture.journal().appendUnobservedOperations(&operations).await.unwrap();
     let mut db = fixture.host.openTransactionDatabase("runtime/sync/transactions.sqlite").unwrap();
     db.executeBatch("ALTER TABLE originals ADD COLUMN pending INTEGER NOT NULL DEFAULT 0;
         UPDATE originals SET pending=1 WHERE sequence=3;
@@ -116,16 +116,16 @@ fn inline_journal_work_migrates_and_completion_leaves_originals_untouched() {
         CREATE TRIGGER old_work_check BEFORE UPDATE ON originals BEGIN SELECT RAISE(ABORT,'unexpected original update'); END;").unwrap();
     drop(db);
     let journal = fixture.reopen();
-    assert_eq!(journal.pendingOperations().unwrap(), operations[1..2]);
-    assert_eq!(journal.skippedOperations().unwrap(), operations[2..]);
-    journal.completeOperations(&operations).unwrap();
+    assert_eq!(journal.pendingOperations().await.unwrap(), operations[1..2]);
+    assert_eq!(journal.skippedOperations().await.unwrap(), operations[2..]);
+    journal.completeOperations(&operations).await.unwrap();
     assert_eq!(journal_scalar(&fixture, "SELECT count(*) FROM journal_work"), 0);
-    assert_eq!(fixture.reopen().operationsSince(&SyncClock::empty(), &[], 10).unwrap(), operations);
+    assert_eq!(fixture.reopen().operationsSince(&SyncClock::empty(), &[], 10).await.unwrap(), operations);
 }
 
 /// An old incompatible file retains its receipt and fingerprint when admission rules migrate.
-#[test]
-fn legacy_nonportable_files_retire_once_and_reject_conflicting_redelivery() {
+#[tokio::test]
+async fn legacy_nonportable_files_retire_once_and_reject_conflicting_redelivery() {
     let fixture = Fixture::new();
     let journal = fixture.journal();
     let mut original = operation("file-peer", 1);
@@ -134,7 +134,7 @@ fn legacy_nonportable_files_retire_once_and_reject_conflicting_redelivery() {
     original.entityId = "workspaces/project/good.txt".into();
     original.operation = "upsert".into();
     original.semantics = SyncOperationSemantics::EntityState;
-    journal.receiveOperations(&[original.clone()]).unwrap();
+    journal.receiveOperations(&[original.clone()]).await.unwrap();
     original.entityId = "workspaces/project/old?.txt".into();
     let sql = rusqlite::Connection::open(fixture.root.join("runtime/sync/transactions.sqlite")).unwrap();
     sql.execute("UPDATE originals SET target=?1,original=?2,fingerprint=?3,header=json_set(header,'$.entity_id',?1)",
@@ -142,52 +142,52 @@ fn legacy_nonportable_files_retire_once_and_reject_conflicting_redelivery() {
     sql.execute("DELETE FROM journal_meta WHERE key='portable_file_admission'", []).unwrap();
     drop(sql);
     let reopened = fixture.reopen();
-    assert!(reopened.pendingOperations().unwrap().is_empty());
-    assert!(reopened.receipt().unwrap().containsSequence("file-peer", 1));
-    reopened.receiveOperations(&[original.clone()]).unwrap();
+    assert!(reopened.pendingOperations().await.unwrap().is_empty());
+    assert!(reopened.receipt().await.unwrap().containsSequence("file-peer", 1));
+    reopened.receiveOperations(&[original.clone()]).await.unwrap();
     original.payload = json!({"value":"conflict"});
-    assert!(reopened.receiveOperations(&[original]).is_err());
-    assert!(fixture.reopen().pendingOperations().unwrap().is_empty());
+    assert!(reopened.receiveOperations(&[original]).await.is_err());
+    assert!(fixture.reopen().pendingOperations().await.unwrap().is_empty());
 }
 
-#[test]
-fn identity_collision_rolls_back_the_whole_batch_in_both_orders() {
+#[tokio::test]
+async fn identity_collision_rolls_back_the_whole_batch_in_both_orders() {
     for conflict_first in [false, true] {
         let fixture = Fixture::new();
         let journal = fixture.journal();
         let original = operation("peer", 1);
-        journal.receiveOperations(&[original.clone()]).unwrap();
+        journal.receiveOperations(&[original.clone()]).await.unwrap();
         let mut conflict = original.clone();
         conflict.payload = json!({"value":"changed original"});
         let fresh = operation("peer", 2);
         let batch = if conflict_first { vec![conflict, fresh] } else { vec![fresh, conflict] };
-        assert!(journal.receiveOperations(&batch).is_err());
+        assert!(journal.receiveOperations(&batch).await.is_err());
         let reopened = fixture.reopen();
-        assert_eq!(reopened.pendingOperations().unwrap(), vec![original]);
-        assert!(!reopened.receipt().unwrap().containsSequence("peer", 2));
+        assert_eq!(reopened.pendingOperations().await.unwrap(), vec![original]);
+        assert!(!reopened.receipt().await.unwrap().containsSequence("peer", 2));
     }
 }
 
-#[test]
-fn completion_preserves_the_original_for_export_and_rejects_changed_redelivery() {
+#[tokio::test]
+async fn completion_preserves_the_original_for_export_and_rejects_changed_redelivery() {
     let fixture = Fixture::new();
     let journal = fixture.journal();
     let op = operation("peer", 1);
-    journal.receiveOperations(&[op.clone()]).unwrap();
-    journal.completeOperations(&[op.clone()]).unwrap();
+    journal.receiveOperations(&[op.clone()]).await.unwrap();
+    journal.completeOperations(&[op.clone()]).await.unwrap();
     drop(journal);
     let journal = fixture.reopen();
-    assert!(journal.pendingOperations().unwrap().is_empty());
-    assert_eq!(journal.operationsSince(&SyncClock::empty(), &[], 10).unwrap(), vec![op.clone()]);
-    journal.receiveOperations(&[op.clone()]).unwrap();
-    assert!(journal.pendingOperations().unwrap().is_empty());
+    assert!(journal.pendingOperations().await.unwrap().is_empty());
+    assert_eq!(journal.operationsSince(&SyncClock::empty(), &[], 10).await.unwrap(), vec![op.clone()]);
+    journal.receiveOperations(&[op.clone()]).await.unwrap();
+    assert!(journal.pendingOperations().await.unwrap().is_empty());
     let mut changed = op;
     changed.createdAt += 1;
-    assert!(journal.receiveOperations(&[changed]).is_err());
+    assert!(journal.receiveOperations(&[changed]).await.is_err());
 }
 
-#[test]
-fn legacy_handover_imports_pending_before_deleting_original_files() {
+#[tokio::test]
+async fn legacy_handover_imports_pending_before_deleting_original_files() {
     let fixture = Fixture::new();
     let journal = fixture.journal();
     let archived = operation("peer", 1);
@@ -200,20 +200,20 @@ fn legacy_handover_imports_pending_before_deleting_original_files() {
         "receipt":{"ranges":{"peer":[[1,1],[3,3]]}}, "pending":{pending.opId.clone(): pending.clone()}
     })).unwrap();
     fixture.host.writeBytesAtomically(&format!("{ROOT}/receive_state.json"), &received).unwrap();
-    assert_eq!(journal.pendingOperations().unwrap(), vec![pending.clone()]);
-    journal.completeOperations(&[pending]).unwrap();
-    journal.receiveOperations(&[operation("peer", 4)]).unwrap();
+    assert_eq!(journal.pendingOperations().await.unwrap(), vec![pending.clone()]);
+    journal.completeOperations(&[pending]).await.unwrap();
+    journal.receiveOperations(&[operation("peer", 4)]).await.unwrap();
     assert!(!fixture.host.exists(&log).unwrap());
     assert!(!fixture.host.exists(&format!("{ROOT}/receive_state.json")).unwrap());
-    let receipt = fixture.reopen().receipt().unwrap();
+    let receipt = fixture.reopen().receipt().await.unwrap();
     assert!(receipt.containsSequence("peer", 1));
     assert!(!receipt.containsSequence("peer", 2));
     assert!(receipt.containsSequence("peer", 3));
     assert!(receipt.containsSequence("peer", 4));
 }
 
-#[test]
-fn failed_legacy_import_resets_once_before_deleting_retired_files() {
+#[tokio::test]
+async fn failed_legacy_import_resets_once_before_deleting_retired_files() {
     let fixture = Fixture::new();
     let journal = fixture.journal();
     let op = operation("peer", 1);
@@ -221,15 +221,15 @@ fn failed_legacy_import_resets_once_before_deleting_retired_files() {
     let log = journal.operationsPath("peer");
     fixture.host.writeBytesAtomically(&log, format!("{valid}broken-json\n").as_bytes()).unwrap();
     fixture.host.writeBytesAtomically(&format!("{ROOT}/devices.json"), br#"["peer"]"#).unwrap();
-    assert!(!journal.receipt().unwrap().containsSequence("peer", 1));
+    assert!(!journal.receipt().await.unwrap().containsSequence("peer", 1));
     assert!(!fixture.host.exists(&log).unwrap());
     let mut sql = fixture.host.openTransactionDatabase(&format!("{ROOT}/transactions.sqlite")).unwrap();
     assert_eq!(sql.query("SELECT COUNT(*) FROM originals", vec![]).unwrap()[0].valueAt(0).unwrap(), &SqliteValue::Integer(0));
     fixture.host.writeBytesAtomically(&log, valid.as_bytes()).unwrap();
     drop(journal);
     let journal = fixture.reopen();
-    assert!(!journal.receipt().unwrap().containsSequence("peer", 1));
-    assert!(journal.operationsSince(&SyncClock::empty(), &[], 10).unwrap().is_empty());
+    assert!(!journal.receipt().await.unwrap().containsSequence("peer", 1));
+    assert!(journal.operationsSince(&SyncClock::empty(), &[], 10).await.unwrap().is_empty());
     assert!(!fixture.host.exists(&log).unwrap());
 }
 
@@ -240,19 +240,19 @@ fn journal_scalar(fixture: &Fixture, sql: &str) -> i64 {
 }
 
 /// Seeds the shared SQL rows retained by versions preceding direct owner reception.
-fn legacy_sql(fixture: &Fixture, journal: &SyncOperationStore, operations: &[SyncOperation]) {
-    journal.appendUnobservedOperations(operations).unwrap();
+async fn legacy_sql(fixture: &Fixture, journal: &SyncOperationStore, operations: &[SyncOperation]) {
+    journal.appendUnobservedOperations(operations).await.unwrap();
     fixture.host.openTransactionDatabase(&format!("{ROOT}/transactions.sqlite")).unwrap()
         .executeBatch("INSERT OR REPLACE INTO journal_work SELECT id,1 FROM originals WHERE domain IN ('chat','plugin_storage')").unwrap();
 }
 
 /// Existing installations release obsolete commit IDs while retaining sparse pending receipts.
-#[test]
-fn disk_upgrade_reclaims_unused_commit_history_and_preserves_pending() {
+#[tokio::test]
+async fn disk_upgrade_reclaims_unused_commit_history_and_preserves_pending() {
     let fixture = Fixture::new();
     let original = operation("offline", 3);
     let journal = fixture.journal();
-    journal.receiveOperations(&[original.clone()]).unwrap();
+    journal.receiveOperations(&[original.clone()]).await.unwrap();
     drop(journal);
     let mut sql = fixture.host.openTransactionDatabase(&format!("{ROOT}/transactions.sqlite")).unwrap();
     sql.executeBatch("PRAGMA auto_vacuum=NONE; VACUUM;
@@ -263,75 +263,75 @@ fn disk_upgrade_reclaims_unused_commit_history_and_preserves_pending() {
     let file = fixture.root.join("runtime/sync/transactions.sqlite");
     let before = std::fs::metadata(&file).unwrap().len();
     let journal = fixture.reopen();
-    assert_eq!(journal.pendingOperations().unwrap(), vec![original.clone()]);
+    assert_eq!(journal.pendingOperations().await.unwrap(), vec![original.clone()]);
     assert_eq!(journal_scalar(&fixture, "SELECT COUNT(*) FROM sqlite_master WHERE name='transaction_commits'"), 0);
     assert_eq!(journal_scalar(&fixture, "PRAGMA auto_vacuum"), 2);
     let after = std::fs::metadata(&file).unwrap().len();
     println!("SYNC_DISK upgrade before={before} after={after}");
     assert!(after < before / 4, "upgrade left obsolete ledger pages allocated");
-    let receipt = journal.receipt().unwrap();
+    let receipt = journal.receipt().await.unwrap();
     assert!(receipt.containsSequence("offline", 3));
     assert!(!receipt.containsSequence("offline", 2));
     let mut conflict = original;
     conflict.payload = json!({"changed":true});
-    assert!(journal.receiveOperations(&[conflict]).is_err());
+    assert!(journal.receiveOperations(&[conflict]).await.is_err());
 }
 
 /// Routine maintenance returns retired payload pages to disk without losing identity verification.
-#[test]
-fn disk_maintenance_shrinks_retired_payloads_across_repeated_sync_batches() {
+#[tokio::test]
+async fn disk_maintenance_shrinks_retired_payloads_across_repeated_sync_batches() {
     let fixture = Fixture::new();
     let pending = operation("offline", 3);
     let mut settled = Vec::new();
     for batch in 0..3 {
         let journal = fixture.reopen();
-        journal.receiveOperations(&[pending.clone()]).unwrap();
+        journal.receiveOperations(&[pending.clone()]).await.unwrap();
         let originals = (1..=16).map(|index| {
             let mut original = operation("peer:sql", batch * 16 + index);
             original.domain = "chat".into();
             original.payload = json!({"content":"x".repeat(128 * 1024)});
             original
         }).collect::<Vec<_>>();
-        legacy_sql(&fixture,&journal,&originals);
+        legacy_sql(&fixture,&journal,&originals).await;
         let file = fixture.root.join("runtime/sync/transactions.sqlite");
         let before = std::fs::metadata(&file).unwrap().len();
-        journal.completeOperations(&originals).unwrap();
-        journal.collectBlobs(None);
+        journal.completeOperations(&originals).await.unwrap();
+        journal.collectBlobs(None).await;
         let after = std::fs::metadata(&file).unwrap().len();
         println!("SYNC_DISK batch={batch} before={before} after={after}");
         assert!(after < before / 3, "retired payload space was not returned: {before} -> {after}");
         settled.push(after);
-        assert_eq!(journal.receiveOperations(&originals).unwrap().len(),originals.len()+1);
-        assert_eq!(journal.pendingOperations().unwrap(), vec![pending.clone()]);
-        assert!(journal.receipt().unwrap().containsSequence("peer:sql", (batch + 1) * 16));
+        assert_eq!(journal.receiveOperations(&originals).await.unwrap().len(),originals.len()+1);
+        assert_eq!(journal.pendingOperations().await.unwrap(), vec![pending.clone()]);
+        assert!(journal.receipt().await.unwrap().containsSequence("peer:sql", (batch + 1) * 16));
         let mut conflict = originals[0].clone();
         conflict.payload = json!({"changed":true});
-        assert!(journal.appendUnobservedOperation(&conflict).is_err());
+        assert!(journal.appendUnobservedOperation(&conflict).await.is_err());
     }
     assert!(settled[2] < settled[0] + 128 * 1024, "retired batches accumulated on disk: {settled:?}");
     assert_eq!(journal_scalar(&fixture, "SELECT COUNT(*) FROM originals"), 1);
 }
 
 /// Ordinary preference commits must not create a permanent row for each completed handoff.
-#[test]
-fn disk_counter_commits_do_not_accumulate_unused_handoff_ids() {
+#[tokio::test]
+async fn disk_counter_commits_do_not_accumulate_unused_handoff_ids() {
     use operit_store::PreferencesDataStore::{stringPreferencesKey, PreferencesDataStore};
     operit_host_api::HostManager::setDefaultHostRuntimeTaskSchedulerHost(Arc::new(
         operit_host_native_scheduler::NativeHostRuntimeTaskSchedulerHost::new()));
     let fixture = Fixture::new();
     let store = PreferencesDataStore::newWithStorage(fixture.host.clone(), "runtime/config/preferences/api_settings.json");
     let key = stringPreferencesKey("token_input_test");
-    for _ in 0..64 { store.try_edit_result(|values| values.incrementInteger(&key, 1)).unwrap(); }
-    assert_eq!(store.data().unwrap().get(&key), Some(&json!(64)));
+    for _ in 0..64 { store.try_edit_result(|values| values.incrementInteger(&key, 1)).await.unwrap(); }
+    assert_eq!(store.data().await.unwrap().get(&key), Some(&json!(64)));
     assert_eq!(journal_scalar(&fixture, "SELECT COUNT(*) FROM sqlite_master WHERE name='transaction_commits'"), 0);
     drop(store);
     let reopened = PreferencesDataStore::newWithStorage(fixture.host.clone(), "runtime/config/preferences/api_settings.json");
-    assert_eq!(reopened.data().unwrap().get(&key), Some(&json!(64)));
+    assert_eq!(reopened.data().await.unwrap().get(&key), Some(&json!(64)));
 }
 
 /// A large backlog is reclaimed in bounded passes rather than one full rebuild per write.
-#[test]
-fn disk_maintenance_limits_each_pass_and_reuses_the_existing_throttle() {
+#[tokio::test]
+async fn disk_maintenance_limits_each_pass_and_reuses_the_existing_throttle() {
     let fixture = Fixture::new();
     let journal = fixture.journal();
     let originals = (1..=80).map(|sequence| {
@@ -340,17 +340,17 @@ fn disk_maintenance_limits_each_pass_and_reuses_the_existing_throttle() {
         original.payload = json!({"content":"x".repeat(128 * 1024)});
         original
     }).collect::<Vec<_>>();
-    legacy_sql(&fixture,&journal,&originals);
-    journal.completeOperations(&originals).unwrap();
+    legacy_sql(&fixture,&journal,&originals).await;
+    journal.completeOperations(&originals).await.unwrap();
     let file = fixture.root.join("runtime/sync/transactions.sqlite");
     let before = std::fs::metadata(&file).unwrap().len();
-    journal.collectBlobs(None);
+    journal.collectBlobs(None).await;
     let after = std::fs::metadata(&file).unwrap().len();
     let reclaimed = before - after;
     println!("SYNC_DISK budget before={before} after={after} reclaimed={reclaimed}");
     assert!(reclaimed >= 3 * 1024 * 1024 && reclaimed <= 4 * 1024 * 1024 + 64 * 1024);
     assert!(journal_scalar(&fixture, "PRAGMA freelist_count") > 0);
-    journal.collectBlobs(None);
+    journal.collectBlobs(None).await;
     assert_eq!(std::fs::metadata(&file).unwrap().len(), after);
-    assert!(journal.receipt().unwrap().containsSequence("bulk:sql", 80));
+    assert!(journal.receipt().await.unwrap().containsSequence("bulk:sql", 80));
 }

@@ -145,7 +145,7 @@ impl HttpHost for ScriptHost {
 }
 
 /// Connects the real policy to deterministic isolated feedback storage.
-pub fn fixture() -> (KeyGetter, Arc<Mutex<(ProviderProfile, ApiKeyPoolState)>>) {
+pub fn fixture() -> (KeyGetter, Arc<tokio::sync::Mutex<(ProviderProfile, ApiKeyPoolState)>>) {
     let mut provider = ProviderProfile::new(
         "pool".into(),
         "Pool".into(),
@@ -156,27 +156,33 @@ pub fn fixture() -> (KeyGetter, Arc<Mutex<(ProviderProfile, ApiKeyPoolState)>>) 
     provider.apiKeyPool = (0..3)
         .map(|i| ApiKeyInfo::new(i.to_string(), format!("key-{i}")))
         .collect();
-    let state = Arc::new(Mutex::new((provider, ApiKeyPoolState::default())));
+    let state = Arc::new(tokio::sync::Mutex::new((provider, ApiKeyPoolState::default())));
     let acquire = state.clone();
     let report = state.clone();
     (
         KeyGetter::from_callbacks(
             Arc::new(move || {
-                let mut state = acquire.lock().unwrap();
-                let (provider, policy) = &mut *state;
-                policy.reserve(provider, operit_host_api::TimeUtils::currentTimeMillis())
+                let acquire = acquire.clone();
+                Box::pin(async move {
+                    let mut state = acquire.lock().await;
+                    let (provider, policy) = &mut *state;
+                    policy.reserve(provider, operit_host_api::TimeUtils::currentTimeMillis())
+                })
             }),
             Arc::new(move |key, started, outcome| {
-                let mut state = report.lock().unwrap();
-                let (provider, policy) = &mut *state;
-                policy.report(
-                    provider,
-                    key,
-                    started,
-                    outcome,
-                    operit_host_api::TimeUtils::currentTimeMillis(),
-                );
-                Ok(())
+                let report = report.clone();
+                Box::pin(async move {
+                    let mut state = report.lock().await;
+                    let (provider, policy) = &mut *state;
+                    policy.report(
+                        provider,
+                        &key,
+                        started,
+                        outcome,
+                        operit_host_api::TimeUtils::currentTimeMillis(),
+                    );
+                    Ok(())
+                })
             }),
         ),
         state,

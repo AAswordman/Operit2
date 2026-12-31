@@ -46,11 +46,46 @@ pub(crate) struct BridgeStartup {
 }
 
 /// Creates one Core tree after the selected platform module has assembled hosts.
+#[cfg(any(windows, target_os = "macos", all(target_os = "linux", not(target_env = "ohos"))))]
 pub(crate) fn startBridge(startup: BridgeStartup) -> Result<OperitFlutterBridge, String> {
     if startup.runtimeRoot.as_os_str().is_empty() || startup.workspaceRoot.as_os_str().is_empty() {
         return Err("Runtime and workspace storage roots must be explicit".to_string());
     }
     platform::start_core(startup)
+}
+
+/// Assembles and initializes an embedded Core before publishing its bridge.
+#[cfg(not(any(windows, target_os = "macos", all(target_os = "linux", not(target_env = "ohos")))))]
+pub(crate) async fn startEmbeddedBridge(startup: BridgeStartup) -> Result<OperitFlutterBridge, String> {
+    if startup.runtimeRoot.as_os_str().is_empty() || startup.workspaceRoot.as_os_str().is_empty() {
+        return Err("Runtime and workspace storage roots must be explicit".to_string());
+    }
+    platform::start_core(startup).await
+}
+
+/// Submits an embedded lifecycle operation to the native Host scheduler.
+#[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
+pub(crate) fn scheduleEmbeddedOperation<F>(
+    name: &'static str,
+    task: impl FnOnce() -> F + Send + 'static,
+) -> Result<(), String>
+where
+    F: std::future::Future<Output = ()> + 'static,
+{
+    use operit_host_api::HostRuntimeTaskSchedulerHost;
+    operit_host_native_common::NativeHostRuntimeTaskSchedulerHost::new()
+        .scheduleHostRuntimeAsyncTask(name, Box::new(move || Box::pin(task())))
+        .map_err(|error| error.to_string())
+}
+
+/// Applies an identity change after the embedded replacement is initialized.
+#[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
+pub(crate) async fn switch_embedded_identity(
+    bridge: &OperitFlutterBridge,
+    runtime: &std::path::Path,
+    workspace: &std::path::Path,
+) -> Result<String, String> {
+    platform::switch_embedded_identity(bridge, runtime, workspace).await
 }
 
 /// Releases registrations owned by the selected platform host module.
@@ -59,7 +94,7 @@ pub(crate) fn release_host() {
 }
 
 /// Applies an identity change through the selected platform Host contract.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(any(windows, target_os = "macos", all(target_os = "linux", not(target_env = "ohos"))))]
 pub(crate) fn switch_identity(
     bridge: &OperitFlutterBridge,
     runtime: &std::path::Path,

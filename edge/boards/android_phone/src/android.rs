@@ -88,7 +88,7 @@ pub extern "system" fn Java_com_operit_edgephone_EdgeNative_start(
                             return;
                         }
                     };
-                    let status = node.status();
+                    let status = node.status().await;
                     let failed = status.is_err();
                     let _ = ready.send(status);
                     if !failed {

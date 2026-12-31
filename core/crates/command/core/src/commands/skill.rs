@@ -7,7 +7,7 @@ use operit_tools::tools::skill_runtime::SkillRepository::SkillRepository;
 use serde_json::json;
 
 /// Runs skill repository commands.
-pub fn run_skill_command(
+pub async fn run_skill_command(
     application: &OperitApplication,
     args: &[String],
     output: &mut CoreCommandOutput,
@@ -26,19 +26,19 @@ pub fn run_skill_command(
             output.setJsonStdout(json!({ "skillsDirectory": path }));
             Ok(())
         }
-        "list" => list_skills(&repository, output),
-        "more" => list_more_skills(&repository, output),
+        "list" => list_skills(&repository, output).await,
+        "more" => list_more_skills(&repository, output).await,
         "load" => {
             let name = args
                 .get(1)
                 .ok_or_else(|| "usage: operit2 skill load <name>".to_string())?;
-            load_more_skill(&repository, name, output)
+            load_more_skill(&repository, name, output).await
         }
         "show" => {
             let name = args
                 .get(1)
                 .ok_or_else(|| "usage: operit2 skill show <name>".to_string())?;
-            show_skill(&repository, name, output)
+            show_skill(&repository, name, output).await
         }
         "create" => {
             let skillId = args.get(1).ok_or_else(|| {
@@ -57,7 +57,7 @@ pub fn run_skill_command(
                 description,
                 &content,
                 &attachmentPaths,
-            );
+            ).await;
             output.push_stdout_line("Skill create result");
             output.push_stdout_line(result.clone());
             output.setJsonStdout(json!({
@@ -74,9 +74,9 @@ pub fn run_skill_command(
             })?;
             let result = match args.get(2) {
                 Some(subDir) => {
-                    repository.importSkillFromZipWithSubDir(Path::new(zipPath), Some(subDir))
+                    repository.importSkillFromZipWithSubDir(Path::new(zipPath), Some(subDir)).await
                 }
-                None => repository.importSkillFromZip(Path::new(zipPath)),
+                None => repository.importSkillFromZip(Path::new(zipPath)).await,
             };
             output.push_stdout_line("Skill zip import result");
             output.push_stdout_line(result.clone());
@@ -91,7 +91,7 @@ pub fn run_skill_command(
             let name = args
                 .get(1)
                 .ok_or_else(|| "usage: operit2 skill delete <name>".to_string())?;
-            if repository.deleteSkill(name) {
+            if repository.deleteSkill(name).await {
                 output.push_stdout_line(format!("Deleted skill {name}"));
                 output.setJsonStdout(json!({
                     "name": name,
@@ -107,7 +107,7 @@ pub fn run_skill_command(
                 .get(1)
                 .ok_or_else(|| "usage: operit2 skill visible <name> [true|false]".to_string())?;
             if args.len() == 2 {
-                let visible = repository.isSkillVisibleToAi(name);
+                let visible = repository.isSkillVisibleToAi(name).await;
                 output.push_stdout_line(format!("Skill {name} visibility: {visible}"));
                 output.setJsonStdout(json!({
                     "name": name,
@@ -118,9 +118,7 @@ pub fn run_skill_command(
                     args.get(2),
                     "usage: operit2 skill visible <name> [true|false]",
                 )?;
-                repository
-                    .setSkillVisibleToAi(name, visible)
-                    .map_err(|error| error.to_string())?;
+                repository.setSkillVisibleToAi(name, visible).await?;
                 output.push_stdout_line(format!("Skill {name} visibility updated: {visible}"));
                 output.setJsonStdout(json!({
                     "name": name,
@@ -131,7 +129,7 @@ pub fn run_skill_command(
             Ok(())
         }
         "errors" => {
-            let errors = repository.getSkillLoadErrors();
+            let errors = repository.getSkillLoadErrors().await;
             output.push_stdout_line(format!("Skill load errors: {}", errors.len()));
             for (name, error) in &errors {
                 output.push_stdout_line(format!("- {name}: {error}"));
@@ -147,11 +145,11 @@ pub fn run_skill_command(
 }
 
 /// Lists bundled external skills available to import.
-fn list_more_skills(
+async fn list_more_skills(
     repository: &SkillRepository,
     output: &mut CoreCommandOutput,
 ) -> Result<(), String> {
-    let candidates = repository.getBundledExternalSkillCandidates();
+    let candidates = repository.getBundledExternalSkillCandidates().await;
     output.push_stdout_line(format!("Bundled skills available: {}", candidates.len()));
     for candidate in &candidates {
         output.push_stdout_line(format!("- {}: {}", candidate.name, candidate.description));
@@ -161,12 +159,12 @@ fn list_more_skills(
 }
 
 /// Imports one bundled external skill by exact name.
-fn load_more_skill(
+async fn load_more_skill(
     repository: &SkillRepository,
     name: &str,
     output: &mut CoreCommandOutput,
 ) -> Result<(), String> {
-    let skill = repository.importBundledExternalSkill(name)?;
+    let skill = repository.importBundledExternalSkill(name).await?;
     output.push_stdout_line(format!("Loaded skill {}", skill.name));
     output.push_stdout_line(format!("Description: {}", skill.description));
     output.push_stdout_line(format!(
@@ -178,12 +176,15 @@ fn load_more_skill(
 }
 
 /// Lists installed skill packages and scan errors.
-fn list_skills(repository: &SkillRepository, output: &mut CoreCommandOutput) -> Result<(), String> {
-    let (skills, errors) = repository.getAvailableSkillPackagesSnapshot();
+async fn list_skills(
+    repository: &SkillRepository,
+    output: &mut CoreCommandOutput,
+) -> Result<(), String> {
+    let (skills, errors) = repository.getAvailableSkillPackagesSnapshot().await;
     let mut rows = Vec::new();
     output.push_stdout_line(format!("Installed skills: {}", skills.len()));
     for (name, skill) in skills {
-        let visible = repository.isSkillVisibleToAi(&name);
+        let visible = repository.isSkillVisibleToAi(&name).await;
         output.push_stdout_line(format!(
             "- {name}: {} | visible: {visible}",
             skill.description
@@ -207,17 +208,17 @@ fn list_skills(repository: &SkillRepository, output: &mut CoreCommandOutput) -> 
 }
 
 /// Shows one installed skill and its SKILL.md content.
-fn show_skill(
+async fn show_skill(
     repository: &SkillRepository,
     name: &str,
     output: &mut CoreCommandOutput,
 ) -> Result<(), String> {
-    let skills = repository.getAvailableSkillPackages();
+    let skills = repository.getAvailableSkillPackages().await;
     let skill = skills
         .get(name)
         .ok_or_else(|| format!("skill not found: {name}"))?;
-    let visible = repository.isSkillVisibleToAi(name);
-    let content = repository.readSkillContent(name);
+    let visible = repository.isSkillVisibleToAi(name).await;
+    let content = repository.readSkillContent(name).await;
     output.push_stdout_line(format!("Skill {}", skill.name));
     output.push_stdout_line(format!("Description: {}", skill.description));
     output.push_stdout_line(format!(

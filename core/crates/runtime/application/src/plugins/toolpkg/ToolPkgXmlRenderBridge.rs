@@ -1,8 +1,6 @@
 use crate::plugins::PluginSnapshot::PluginSnapshot;
 use std::collections::HashMap;
 use std::sync::Arc;
-#[cfg(test)]
-use std::sync::Mutex;
 
 use operit_plugin_sdk::toolpkg::ToolPkgCommonPluginConstants::TOOLPKG_EVENT_XML_RENDER;
 use operit_plugin_sdk::toolpkg::ToolPkgHookModels::ToolPkgXmlRenderHookObjectResult;
@@ -302,19 +300,16 @@ mod tests {
     #[test]
     fn observers_see_committed_hook_snapshots() {
         let registry = Arc::new(XmlRenderHookRegistry::new());
-        let notifications = Arc::new(Mutex::new(Vec::new()));
+        let notifications = Arc::new(PluginSnapshot::new(Vec::new()));
         let observedRegistry = registry.clone();
         let observedNotifications = notifications.clone();
         let subscription = registry.revision.subscribe(move |revision| {
             let hooks = observedRegistry.hooks.load();
-            observedNotifications
-                .lock()
-                .unwrap()
-                .push((revision, hooks.len()));
+            observedNotifications.update(|entries| entries.push((revision, hooks.len())));
         });
         registry.replace(vec![hook()]);
         registry.replace(Vec::new());
-        assert_eq!(*notifications.lock().unwrap(), vec![(0, 0), (1, 1), (2, 0)]);
+        assert_eq!(*notifications.load(), vec![(0, 0), (1, 1), (2, 0)]);
         registry.revision.unsubscribe(subscription);
     }
 }

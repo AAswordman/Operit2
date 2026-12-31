@@ -246,14 +246,14 @@ async fn bound_chat(proxy: &LocalCoreProxy) -> String {
     let target = LocalCoreProxy::generatedTargetForSchema("chatRuntimeHolderMain").unwrap();
     let core = holder.coreForTarget(target).unwrap();
     let manager = &core.chatHistoryDelegate.chatHistoryManager;
-    let draft = manager.newChatDraft("External file open".into(), Default::default(), None, None).unwrap();
-    let chat = manager.commitChatDraft(draft, None).unwrap();
+    let draft = manager.newChatDraft("External file open".into(), Default::default(), None, None).await.unwrap();
+    let chat = manager.commitChatDraft(draft, None).await.unwrap();
     let workspace = manager.createWorkspace("External open project".into(), vec![
         operit_model::Workspace::WorkspaceFolder {
             name: "project".into(), path: "/operitapp/workspaces/project".into(),
         },
-    ]).unwrap();
-    manager.updateChatWorkspaceId(chat.id.clone(), Some(workspace.id)).unwrap();
+    ]).await.unwrap();
+    manager.updateChatWorkspaceId(chat.id.clone(), Some(workspace.id)).await.unwrap();
     core.chatHistoryDelegate.currentChatIdFlow.set_value(Some(chat.id.clone()));
     chat.id
 }
@@ -305,7 +305,7 @@ async fn workspace_open_worker() {
             hostRuntimeTaskSchedulerHost: Some(Arc::new(NativeHostRuntimeTaskSchedulerHost::new())),
             ..HostManager::default()
         };
-        let application = OperitApplication::newWithContext(context.clone());
+        let application = OperitApplication::newWithContext(context.clone()).await;
         let handler = application.aiToolHandler();
         let proxy = Arc::new(LocalCoreProxy::new(application));
         let chatId = bound_chat(proxy.as_ref()).await;
@@ -389,7 +389,7 @@ async fn workspace_open_worker() {
 
         let mut noScheduler = context.clone();
         noScheduler.hostRuntimeTaskSchedulerHost = None;
-        let service = WorkspaceService::new(&noScheduler, handler.clone());
+        let service = WorkspaceService::new(&noScheduler, handler.clone()).await;
         let owned = service.openWorkspaceFile(chatId.clone(), format!("project/{SAMPLE_NAME}"));
         drop(service);
         assert_eq!(owned.await.unwrap_err(),
@@ -403,7 +403,7 @@ async fn workspace_open_worker() {
             failingContext.hostRuntimeTaskSchedulerHost = Some(Arc::new(FaultScheduler {
                 inner: NativeHostRuntimeTaskSchedulerHost::new(), fault,
             }));
-            let service = WorkspaceService::new(&failingContext, handler.clone());
+            let service = WorkspaceService::new(&failingContext, handler.clone()).await;
             let owned = service.openWorkspaceFile(chatId.clone(), format!("project/{SAMPLE_NAME}"));
             drop(service);
             let error = tokio::time::timeout(Duration::from_secs(1), owned)

@@ -14,7 +14,6 @@ use operit_util::RuntimeStorageLayout::EXTENSIONS_PLUGIN_CONFIGS_DIR_PATH;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::OperitApplication::OperitApplication;
 use operit_host_api::HostManager::HostManager;
 use operit_tools::tools::AIToolHandler::AIToolHandler;
 
@@ -64,7 +63,7 @@ fn write_marker(
     .map_err(|error| error.to_string())
 }
 
-fn artifact_marker_root(tools: &AIToolHandler, package_name: &str) -> Result<PathBuf, String> {
+async fn artifact_marker_root(tools: &AIToolHandler, package_name: &str) -> Result<PathBuf, String> {
     let store = ExtensionStore::new(
         tools
             .getContext()
@@ -74,6 +73,7 @@ fn artifact_marker_root(tools: &AIToolHandler, package_name: &str) -> Result<Pat
     );
     let config_path = store
         .configPath(package_name)
+        .await
         .or_else(|_| ExtensionStore::configPathForScope(package_name, "device"))?;
     Ok(RuntimeStorePaths::default().runtime_storage_path(&config_path))
 }
@@ -88,7 +88,7 @@ fn mcp_config_marker_root(server_id: &str) -> PathBuf {
 }
 
 /// Enumerates loaded installations without checking whether each source can be exported.
-fn installed_marker_installations(
+async fn installed_marker_installations(
     tools: &operit_tools::tools::AIToolHandler::AIToolHandler,
     skills: &BTreeMap<String, operit_tools::tools::skill::SkillPackage::SkillPackage>,
 ) -> Result<Vec<(&'static str, String, PathBuf)>, String> {
@@ -112,14 +112,14 @@ fn installed_marker_installations(
         installations.push((
             "package",
             package_name.clone(),
-            artifact_marker_root(tools, &package_name)?,
+            artifact_marker_root(tools, &package_name).await?,
         ));
     }
     for skill in skills.values() {
         installations.push(("skill", skill.name.clone(), skill.directory.clone()));
     }
-    let mcp = MCPLocalServer::getInstance(&tools.getContext());
-    for id in mcp.getAllMCPServersChecked()?.keys() {
+    let mcp = MCPLocalServer::getInstance(&tools.getContext()).await;
+    for id in mcp.getAllMCPServersChecked().await?.keys() {
         installations.push(("mcp", id.clone(), mcp_config_marker_root(id)));
     }
     let plugins = RuntimeStorePaths::default().mcp_plugins_dir();
@@ -135,42 +135,43 @@ fn installed_marker_installations(
     Ok(installations)
 }
 
-pub(super) fn installed_versions(
-    app: &OperitApplication,
+/// Reads installed marketplace versions from the active runtime's extension owners.
+pub(super) async fn installed_versions(
+    host: &HostManager,
+    tools: &AIToolHandler,
 ) -> Result<BTreeMap<String, String>, String> {
-    let fs = app.hostManager.vfs()?;
-    let tools = &app.toolHandler;
-    let skills = operit_tools::tools::skill_runtime::SkillRepository::SkillRepository::getInstance(&tools.getContext(), tools.runtimeSupport()).getAvailableSkillPackages();
-    let mut versions: BTreeMap<_, _> = installed_marker_installations(tools, &skills)?
+    let fs = host.vfs()?;
+    let skills = operit_tools::tools::skill_runtime::SkillRepository::SkillRepository::getInstance(&tools.getContext(), tools.runtimeSupport()).getAvailableSkillPackages().await;
+    let mut versions: BTreeMap<_, _> = installed_marker_installations(tools, &skills).await?
         .into_iter()
         .filter_map(|(_, _, root)| read_marker(&fs, &root))
         .map(|marker| (marker.entry_id, marker.version_id))
         .collect();
-    for marker in a2a_marker_origins(&app.toolHandler)?.into_values() {
+    for marker in a2a_marker_origins(tools).await?.into_values() {
         versions.insert(marker.entry_id, marker.version_id);
     }
     Ok(versions)
 }
 
 /// Returns market ownership markers keyed by the extension kind and local id.
-pub(super) fn installed_marker_origins(
+pub(super) async fn installed_marker_origins(
     tools: &operit_tools::tools::AIToolHandler::AIToolHandler,
     skills: &BTreeMap<String, operit_tools::tools::skill::SkillPackage::SkillPackage>,
 ) -> Result<BTreeMap<(String, String), MarketInstallMarker>, String> {
     let fs = tools.getContext().vfs()?;
-    let mut origins: BTreeMap<_,_> = installed_marker_installations(tools, skills)?
+    let mut origins: BTreeMap<_,_> = installed_marker_installations(tools, skills).await?
         .into_iter()
         .filter_map(|(kind, id, root)| {
             read_marker(&fs, &root).map(|marker| ((kind.to_string(), id), marker))
         })
         .collect();
-    origins.extend(a2a_marker_origins(tools)?);
+    origins.extend(a2a_marker_origins(tools).await?);
     Ok(origins)
 }
 
-fn a2a_marker_origins(tools: &operit_tools::tools::AIToolHandler::AIToolHandler) -> Result<BTreeMap<(String, String), MarketInstallMarker>, String> {
+async fn a2a_marker_origins(tools: &operit_tools::tools::AIToolHandler::AIToolHandler) -> Result<BTreeMap<(String, String), MarketInstallMarker>, String> {
     let repository = operit_tools::tools::a2a::A2ARepository::A2ARepository::new(tools.getContext().clone())?;
-    Ok(repository.records()?.into_iter().filter_map(|record| {
+    Ok(repository.records().await?.into_iter().filter_map(|record| {
         let entry_id = record.settings["marketEntryId"].as_str()?.to_string();
         let version_id = record.settings["installedMarketVersionId"].as_str()?.to_string();
         Some((("a2a".into(), record.id), MarketInstallMarker {entry_id, version_id}))
@@ -262,7 +263,7 @@ pub(super) async fn install_entry(
                 .ok_or("Installed artifact package id is missing")?;
             write_marker(
                 &fs,
-                &artifact_marker_root(tools, runtime_id)?,
+                &artifact_marker_root(tools, runtime_id).await?,
                 &entry.id,
                 version_id,
             )?;
@@ -272,8 +273,8 @@ pub(super) async fn install_entry(
                 .ok_or("Requested A2A market version has no installation manifest")?;
             let config = version.install_config.as_deref().or_else(|| entry.repo_version.as_ref().and_then(|repo| repo.install_config.as_deref())).ok_or("A2A market entry has no installation configuration")?;
             let repository = operit_tools::tools::a2a::A2ARepository::A2ARepository::new(host.clone())?;
-            repository.import_market(config, &entry.id, version_id)?;
-            operit_tools::tools::packTool::RuntimePackageManager::RuntimePackageManager::edit(&tools.getOrCreatePackageManager(), |owner| owner.reloadA2APackages()).await;
+            repository.import_market(config, &entry.id, version_id).await?;
+            tools.getOrCreatePackageManager().load_full().reloadA2APackages().await;
         }
         "skill" => {
             install_skill(host, tools, &entry, version_id).await?;
@@ -296,14 +297,14 @@ pub(super) async fn install_entry(
                 .map(|source| source.url.trim())
                 .unwrap_or_default();
             if repo_url.is_empty() {
-                let mcp = MCPLocalServer::getInstance(host);
+                let mcp = MCPLocalServer::getInstance(host).await;
                 let parsed: serde_json::Value =
                     serde_json::from_str(config).map_err(|error| error.to_string())?;
                 let servers = parsed
                     .get("mcpServers")
                     .and_then(|value| value.as_object())
                     .ok_or("MCP configuration is missing mcpServers")?;
-                if mcp.mergeConfigFromJson(config)? == 0 {
+                if mcp.mergeConfigFromJson(config).await? == 0 {
                     return Err("MCP configuration contains no installable servers".into());
                 }
                 for id in servers.keys() {
@@ -321,7 +322,7 @@ pub(super) async fn install_entry(
                     .join(&plugin_id);
                 let backup = stage_existing_directory(&fs, &root)?;
                 let result = async {
-                    operit_tools::tools::mcp_runtime::MCPRepository::MCPRepository::getInstance(host, tools.runtimeSupport()).installMCPServerWithObjectForFlutter(
+                    operit_tools::tools::mcp_runtime::MCPRepository::MCPRepository::getInstance(host, tools.runtimeSupport()).await.installMCPServerWithObjectForFlutter(
                         plugin_id.clone(),
                         repo_url.into(),
                         entry.title.clone(),
@@ -354,6 +355,7 @@ async fn install_skill(
     let repo = operit_tools::tools::skill_runtime::SkillRepository::SkillRepository::getInstance(host, tools.runtimeSupport());
     let old_root = repo
         .getAvailableSkillPackages()
+        .await
         .into_values()
         .find_map(|skill| {
             read_marker(&fs, &skill.directory)

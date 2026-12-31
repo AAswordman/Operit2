@@ -138,12 +138,6 @@ class MainActivity : FlutterActivity() {
         incomingFileChannel.receive(intent)
     }
 
-    /** Rejects accidental local runtime creation from a module client process. */
-    fun ensureHostEventRuntimeHandle(): Long {
-        check(!isExternalRuntime) { "The module client does not own a local Core" }
-        return ensureRuntimeHost().ensureRuntimeHandle()
-    }
-
     fun handleRuntimeHostRequest(methodName: String, payloadJson: String): String {
         return ensureOwnerSystem(ensureRuntimeHost()).handleRuntimeHostRequest(methodName, payloadJson)
     }

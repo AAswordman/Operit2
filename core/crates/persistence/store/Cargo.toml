@@ -19,6 +19,7 @@ sqlite-journal = []
 full = ["node-state", "sqlite-journal", "dep:operit-model", "dep:regex", "dep:jieba-rs", "dep:turso_parser", "operit-util/full"]
 
 [dependencies]
+futures-util.workspace = true
 arc-swap = "1.9.5"
 base64.workspace = true
 chacha20poly1305 = "0.10"

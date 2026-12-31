@@ -72,11 +72,11 @@ async fn editor_executes_against_the_live_runtime_without_reentering_the_applica
                 hostJavaScriptRuntimeHost: Some(Arc::new(NativeHostJavaScriptRuntimeHost::new())),
                 hostRuntimeTaskSchedulerHost: Some(Arc::new(NativeHostRuntimeTaskSchedulerHost::new())),
                 ..HostManager::default()
-            });
+            }).await;
             application.toolHandler.registerDefaultTools();
             let handler = application.toolHandler.clone();
             let manager = handler.getOrCreatePackageManager();
-            manager.load_full().loadAvailablePackages();
+            operit_tools::tools::packTool::RuntimePackageManager::RuntimePackageManager::reloadRegistry(manager.clone()).await.unwrap();
             assert!(manager.load_full().getPackageTools("operit_editor").is_some());
             assert!(handler.getContext().coreCommandExecutor.is_none());
             let proxy = LocalCoreProxy::new(application);
@@ -107,7 +107,7 @@ exports.parallel = async function () {
 "#).unwrap();
             executor(vec!["package".into(), "import".into(), target.to_string_lossy().into_owned()])
                 .await.unwrap();
-            assert!(!manager.load_full().isPackageEnabled("editor_target"));
+            assert!(!manager.load_full().isPackageEnabled("editor_target").await);
             executor(vec!["package".into(), "enable".into(), "operit_editor".into()])
                 .await.unwrap();
 
@@ -121,7 +121,7 @@ exports.parallel = async function () {
             let output: operit_command_core::CoreCommandOutput = fromCoreValue(response.result.unwrap()).unwrap();
             let result: serde_json::Value = serde_json::from_str(&output.stdout).unwrap();
             assert_eq!(result["success"], true, "{output:?}");
-            assert!(manager.load_full().isPackageEnabled("editor_target"),
+            assert!(manager.load_full().isPackageEnabled("editor_target").await,
                 "the original application must observe the editor's mutation, not a second package manager");
 
             // Re-enter both the editor and execute_cli_command while their parent calls await.

@@ -130,17 +130,9 @@ mod tests {
     use std::cell::Cell;
     use std::future::ready;
 
-    /// Runs an isolated provider future without initializing application storage or plugins.
-    fn run<Execution: Future>(execution: Execution) -> Execution::Output {
-        tokio::runtime::Builder::new_current_thread()
-            .build()
-            .expect("command test runtime must initialize")
-            .block_on(execution)
-    }
-
     /// Verifies the immutable selected token, arguments, and JSON mode reach exactly one provider call.
-    #[test]
-    fn selected_handler_executes_once_with_exact_arguments() {
+    #[tokio::test]
+    async fn selected_handler_executes_once_with_exact_arguments() {
         for json_mode in [false, true] {
             let selected = ("arbitrary.plugin", "handler-728");
             let args = vec![
@@ -151,7 +143,7 @@ mod tests {
             let calls = Cell::new(0);
             let mut output = CoreCommandOutput::new();
             output.setJsonMode(json_mode);
-            run(execute_with_provider(
+            execute_with_provider(
                 &selected,
                 "new-root-728",
                 &args,
@@ -168,7 +160,8 @@ mod tests {
                         picker: None,
                     }))
                 },
-            ))
+            )
+            .await
             .expect("the selected provider must execute");
             assert_eq!(calls.get(), 1);
             if json_mode {
@@ -188,12 +181,12 @@ mod tests {
     }
 
     /// Verifies the selected handler owns its own empty-argument usage without a second lookup.
-    #[test]
-    fn empty_subcommands_reach_selected_handler() {
+    #[tokio::test]
+    async fn empty_subcommands_reach_selected_handler() {
         let selected = "selected.handler";
         let calls = Cell::new(0);
         let mut output = CoreCommandOutput::new();
-        run(execute_with_provider(
+        execute_with_provider(
             &selected,
             "custom-root",
             &[],
@@ -210,20 +203,21 @@ mod tests {
                     picker: None,
                 }))
             },
-        ))
+        )
+        .await
         .expect("the selected handler owns its help");
         assert_eq!(calls.get(), 1);
         assert_eq!(output.stdout, "registered usage\n");
     }
 
     /// Verifies original provider failures terminate execution without another provider or lookup.
-    #[test]
-    fn provider_errors_are_propagated_once() {
+    #[tokio::test]
+    async fn provider_errors_are_propagated_once() {
         for json_mode in [false, true] {
             let calls = Cell::new(0);
             let mut output = CoreCommandOutput::new();
             output.setJsonMode(json_mode);
-            let result = run(execute_with_provider(
+            let result = execute_with_provider(
                 &"handler-728",
                 "custom-root",
                 &[],
@@ -233,7 +227,8 @@ mod tests {
                     assert_eq!(mode, json_mode);
                     ready(Err("original provider storage error".to_string()))
                 },
-            ));
+            )
+            .await;
             assert_eq!(result, Err("original provider storage error".to_string()));
             assert_eq!(calls.get(), 1);
             assert_eq!(output.stdout, "");
@@ -242,11 +237,11 @@ mod tests {
     }
 
     /// Verifies JSON mode cannot synthesize a structured result from provider stdout.
-    #[test]
-    fn json_requires_the_selected_provider_document() {
+    #[tokio::test]
+    async fn json_requires_the_selected_provider_document() {
         let mut output = CoreCommandOutput::new();
         output.setJsonMode(true);
-        let result = run(execute_with_provider(
+        let result = execute_with_provider(
             &"handler-728",
             "custom-root",
             &[],
@@ -259,7 +254,8 @@ mod tests {
                     picker: None,
                 }))
             },
-        ));
+        )
+        .await;
         assert_eq!(
             result,
             Err("plugin command /custom-root did not return a JSON result".to_string())
@@ -269,12 +265,12 @@ mod tests {
     }
 
     /// Verifies structured application errors remain the selected provider's unchanged JSON document.
-    #[test]
-    fn structured_provider_error_documents_are_preserved() {
+    #[tokio::test]
+    async fn structured_provider_error_documents_are_preserved() {
         let expected = serde_json::json!({"ok": false, "error": {"code": "record_not_found", "message": "exact error"}});
         let mut output = CoreCommandOutput::new();
         output.setJsonMode(true);
-        run(execute_with_provider(
+        execute_with_provider(
             &"handler-728",
             "custom-root",
             &[],
@@ -288,7 +284,8 @@ mod tests {
                     picker: None,
                 }))
             },
-        ))
+        )
+        .await
         .expect("the structured error is a provider result");
         output.finalizeJson().expect("error document must finalize");
         assert_eq!(

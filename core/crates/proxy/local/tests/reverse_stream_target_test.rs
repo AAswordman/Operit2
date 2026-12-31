@@ -46,7 +46,7 @@ async fn generated_blob_stream_accepts_schema_target_and_persists_chunks() {
         hostRuntimeTaskSchedulerHost: Some(scheduler),
         ..HostManager::default()
     };
-    let proxy = LocalCoreProxy::new(OperitApplication::newWithContext(host));
+    let proxy = LocalCoreProxy::new(OperitApplication::newWithContext(host).await);
     let target =
         LocalCoreProxy::generatedTargetForSchema("services.syncBlobTransferManager").unwrap();
     assert_eq!(target, "core/services.syncBlobTransferManager");
@@ -76,7 +76,7 @@ async fn generated_blob_stream_accepts_schema_target_and_persists_chunks() {
     .await
     .expect("blob stream must complete");
     let store = RuntimeFileSyncStore::new(storage.clone(), RUNTIME_SYNC_DIR_PATH);
-    let path = store.blobStoragePath(&reference).unwrap();
+    let path = store.blobStoragePath(&reference).await.unwrap();
     assert_eq!(storage.readBytes(&path).unwrap(), b"abc");
 
     let second = RuntimeFileSyncReference {
@@ -93,7 +93,7 @@ async fn generated_blob_stream_accepts_schema_target_and_persists_chunks() {
         .unwrap();
     stream.close().await.unwrap();
     assert_eq!(storage.readBytes(&path).unwrap(), b"abc");
-    assert_eq!(storage.readBytes(&store.blobStoragePath(&second).unwrap()).unwrap(), b"def");
+    assert_eq!(storage.readBytes(&store.blobStoragePath(&second).await.unwrap()).unwrap(), b"def");
 
     for bad_target in [format!("\"{target}\""), "core/services.notDeclared".into()] {
         let request = CorePushRequest::new("bad-target", bad_target, "syncReceiveBlob");

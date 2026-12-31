@@ -83,7 +83,12 @@ class FfiCoreTransport implements CoreByteTransport {
   Future<void> close() async {
     _closed = true;
     final opening = _opening;
-    if (opening != null) (await opening).close();
+    if (opening != null) {
+      await opening.then<void>(
+        (connection) => connection.close(),
+        onError: (Object _, StackTrace _) {},
+      );
+    }
   }
 
   /// Reads the host function table without selecting a platform or library path.
@@ -99,6 +104,10 @@ class FfiCoreTransport implements CoreByteTransport {
         _attached = null;
       },
     );
+    if (_closed) {
+      connection.close();
+      throw StateError('Core FFI transport is closed');
+    }
     _attached = connection;
     return connection;
   }

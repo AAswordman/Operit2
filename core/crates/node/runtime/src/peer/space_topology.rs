@@ -19,7 +19,7 @@ pub const SPACE_TOPOLOGY_REFRESH_MARGIN_MS: i64 = 300_000;
 /// measured link quality yet, which keeps route selection at hop count. Returns whether
 /// the local record changed.
 #[allow(non_snake_case)]
-pub fn publishLocalTopology(
+pub async fn publishLocalTopology(
     spaceStore: &CoreSpaceStore,
     networkControlStore: &NetworkControlStore,
     localNodeId: &str,
@@ -44,5 +44,5 @@ pub fn publishLocalTopology(
         directPeers,
         SPACE_TOPOLOGY_LINK_TTL_MS,
         SPACE_TOPOLOGY_REFRESH_MARGIN_MS,
-    )
+    ).await
 }

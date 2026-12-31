@@ -84,77 +84,96 @@ impl CoreApplication {
     pub async fn start(config: CoreApplicationConfig) -> Result<Self, String> {
         let startSpaceSync = config.startSpaceSync;
         let nodeServices = config.nodeServices;
-        let mut runtimeApplication = OperitApplication::newWithContext(config.hostManager);
-        runtimeApplication.onCreate()?;
+        let mut runtimeApplication = Box::pin(OperitApplication::newWithContext(config.hostManager)).await;
+        Box::pin(runtimeApplication.onCreate()).await?;
         let mut localClient = LocalCoreProxy::new(runtimeApplication);
         if let Some(configurator) = config.localClientConfigurator {
             configurator(&mut localClient)?;
         }
         let mut application = Self::startWithSharedLocalClientConfigured(
             Arc::new(localClient), config.deviceInfo, startSpaceSync,
-        )?;
+        ).await?;
         let services = match nodeServices {
             Some(services) => services,
             None => NodeServices::new(operit_node_runtime::HostRuntimePeerService::HostRuntimePeerService::new(
                 Arc::new(application.localClient.hostManager().clone()), &application.nodeRouter, application.deviceInfo.clone())?),
         };
-        application.installNodeServices(services)?;
+        application.installNodeServices(services).await?;
+        application.startPluginSdkIpc()?;
         Ok(application)
     }
 
     /// Starts one Core tree from a configured local client owned by the caller until this point.
     #[allow(non_snake_case)]
-    pub fn startWithLocalClient(
+    pub async fn startWithLocalClient(
         localClient: LocalCoreProxy,
         deviceInfo: LinkDeviceInfo,
     ) -> Result<Self, String> {
-        Self::startWithSharedLocalClient(Arc::new(localClient), deviceInfo)
+        Self::startWithSharedLocalClient(Arc::new(localClient), deviceInfo).await
     }
 
     /// Starts one Core tree from a shared local client handle.
     #[allow(non_snake_case)]
-    pub fn startWithSharedLocalClient(
+    pub async fn startWithSharedLocalClient(
         localClient: Arc<LocalCoreProxy>,
         deviceInfo: LinkDeviceInfo,
     ) -> Result<Self, String> {
-        let mut application = Self::startWithSharedLocalClientConfigured(localClient, deviceInfo, true)?;
+        let application = Self::prepareSharedLocalClient(localClient, deviceInfo).await?;
+        application.startPluginSdkIpc()?;
+        Ok(application)
+    }
+
+    /// Initializes the shared client before exposing its SDK endpoint.
+    async fn prepareSharedLocalClient(
+        localClient: Arc<LocalCoreProxy>,
+        deviceInfo: LinkDeviceInfo,
+    ) -> Result<Self, String> {
+        let mut application = Self::startWithSharedLocalClientConfigured(localClient, deviceInfo, true).await?;
         let peers = operit_node_runtime::HostRuntimePeerService::HostRuntimePeerService::new(
             Arc::new(application.localClient.hostManager().clone()), &application.nodeRouter, application.deviceInfo.clone())?;
-        application.installNodeServices(NodeServices::new(peers))?;
+        application.installNodeServices(NodeServices::new(peers)).await?;
         Ok(application)
     }
 
     /// Transfers the process-wide SDK endpoint and routing to a replacement embedded identity.
     #[allow(non_snake_case)]
-    pub fn replaceWithSharedLocalClient(
+    pub async fn replaceWithSharedLocalClient(
         &self,
         client: Arc<LocalCoreProxy>,
         device: LinkDeviceInfo,
     ) -> Result<Self, String> {
-        if let Some(bridge) = &self.pluginSdkIpcBridge {
-            bridge.stop().map_err(|error| error.to_string())?;
-        }
-        match Self::startWithSharedLocalClient(client, device) {
-            Ok(next) => Ok(next),
+        let next = match Self::prepareSharedLocalClient(client, device).await {
+            Ok(next) => next,
             Err(error) => {
                 operit_link::installCoreRouteRuntime(self.nodeRouter.clone());
-                if let Some(bridge) = &self.pluginSdkIpcBridge {
-                    bridge.start().map_err(|restore| format!("{error}; SDK listener restore failed: {restore}"))?;
-                }
-                Err(error)
+                return Err(error);
+            }
+        };
+        if let Some(bridge) = &self.pluginSdkIpcBridge {
+            if let Err(error) = bridge.stop() {
+                operit_link::installCoreRouteRuntime(self.nodeRouter.clone());
+                return Err(error.to_string());
             }
         }
+        if let Err(error) = next.startPluginSdkIpc() {
+            operit_link::installCoreRouteRuntime(self.nodeRouter.clone());
+            if let Some(bridge) = &self.pluginSdkIpcBridge {
+                bridge.start().map_err(|restore| format!("{error}; SDK listener restore failed: {restore}"))?;
+            }
+            return Err(error);
+        }
+        Ok(next)
     }
 
     /// Starts one Core tree while explicitly selecting whether its persistence worker is owned here.
     #[allow(non_snake_case)]
-    fn startWithSharedLocalClientConfigured(
+    async fn startWithSharedLocalClientConfigured(
         localClient: Arc<LocalCoreProxy>,
         deviceInfo: LinkDeviceInfo,
         startSpaceSync: bool,
     ) -> Result<Self, String> {
         let nodeRuntime = localClient.coreNodeLocalRuntime();
-        let nodeRouter = Arc::new(CoreNodeRouter::new(nodeRuntime.clone())?);
+        let nodeRouter = Arc::new(CoreNodeRouter::new(nodeRuntime.clone()).await?);
         nodeRouter.bindDeviceToolService(localClient.deviceToolService())?;
         // Reduced/test hosts may omit task scheduling. Device calls then fail
         // explicitly, while Core startup and synchronous local tools remain available.
@@ -170,13 +189,7 @@ impl CoreApplication {
             (*accessServices).clone(), nodeRuntime.clone(), (*nodeRouter).clone(),
         ));
         localClient.bindCoreLinkCommandHandler(linkCommands.handler())?;
-        let deviceInfo = match accessServices.initializeDeviceInfo(deviceInfo.clone()) {
-            Ok(info) => info,
-            Err(error) => {
-                operit_util::AppLogger::AppLogger::w("CoreApplication", &format!("Initialize local Space device presentation: {error}"));
-                deviceInfo
-            }
-        };
+        let deviceInfo = accessServices.initializeDeviceInfo(deviceInfo).await?;
         let routeChangeServices = Arc::downgrade(&accessServices);
         localClient.bindCoreRouteChangeHandler(Arc::new(
             move |chatId, targetNodeId, resumeContext| {
@@ -204,9 +217,6 @@ impl CoreApplication {
                     operit_proxy_local::pluginSdkSurface(),
                 ))
             }).transpose()?;
-        if let Some(bridge) = &pluginSdkIpcBridge {
-            bridge.start().map_err(|error| error.to_string())?;
-        }
         Ok(Self {
             localClient,
             nodeRuntime,
@@ -219,14 +229,20 @@ impl CoreApplication {
         })
     }
 
-    /// 在启动装配或宿主注入阶段调用；Router 和外围共享同一个服务实例。
-    pub fn installNodeServices(&mut self, services: NodeServices) -> Result<(), String> {
+    /// Publishes the SDK endpoint after the Core and its node services are ready.
+    fn startPluginSdkIpc(&self) -> Result<(), String> {
+        if let Some(bridge) = &self.pluginSdkIpcBridge {
+            bridge.start().map_err(|error| error.to_string())?;
+        }
+        Ok(())
+    }
+
+    /// Installs shared node services before initializing their persistence synchronizer.
+    pub async fn installNodeServices(&mut self, services: NodeServices) -> Result<(), String> {
         self.nodeRouter.installNodeServices(services)?;
         // 同步必须在通信服务注入后启动；不能先启动旧连接管理器填补空缺。
         if self.startSpaceSync {
-            if let Err(error) = self.accessServices.startSpaceSync() {
-                operit_util::AppLogger::AppLogger::w("CoreApplication", &format!("Start Space synchronization: {error}"));
-            }
+            self.accessServices.startSpaceSync().await?;
         }
         Ok(())
     }
@@ -256,8 +272,9 @@ impl CoreApplication {
 
     pub fn localNodeId(&self) -> String { self.nodeRouter.localNodeId() }
 
-    pub fn updateDeviceInfo(&mut self, info: LinkDeviceInfo) -> Result<LinkDeviceInfo, String> {
-        self.deviceInfo = self.accessServices.updateDeviceInfo(info)?;
+    /// Updates this Core node’s local device presentation.
+    pub async fn updateDeviceInfo(&mut self, info: LinkDeviceInfo) -> Result<LinkDeviceInfo, String> {
+        self.deviceInfo = self.accessServices.updateDeviceInfo(info).await?;
         Ok(self.deviceInfo.clone())
     }
 

@@ -14,24 +14,22 @@ use serde_json::{json, Value};
 const CONTAINER_ID: &str = "io.github.test.cli_container";
 
 /// Gives the complete application and command futures a dedicated test stack.
-#[test]
-fn package_commands_report_toolpkg_containers_truthfully() {
+#[tokio::test]
+async fn package_commands_report_toolpkg_containers_truthfully() {
+    let (done, finished) = tokio::sync::oneshot::channel();
     std::thread::Builder::new()
         .name("cli-package-toolpkg-regression".into())
         .stack_size(32 * 1024 * 1024)
-        .spawn(|| {
-            tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .unwrap()
-                .block_on(Box::pin(exercise_package_commands()));
+        .spawn(move || {
+            exercise_package_commands();
+            let _ = done.send(());
         })
-        .unwrap()
-        .join()
         .unwrap();
+    finished.await.expect("CLI test thread failed");
 }
 
 /// Imports a real ToolPkg container and checks list/show against its subpackage tools.
+#[tokio::main(flavor = "current_thread")]
 async fn exercise_package_commands() {
     let root = std::env::temp_dir().join(format!(
         "operit-cli-package-{}-{}",
@@ -58,7 +56,7 @@ async fn exercise_package_commands() {
     // explicitly instead of relying on assembly to overwrite it.
     operit_store::RuntimeStorageHost::setDefaultRuntimeStorageHost(storage.clone());
     operit_store::RuntimeStorageHost::setDefaultRuntimeSqliteHost(storage.clone());
-    let mut app = OperitApplication::newWithContext(hosts);
+    let mut app = Box::pin(OperitApplication::newWithContext(hosts)).await;
     let package_manager = app.packageManager();
     package_manager.load_full().claimInitialPackageRegistryLoad().unwrap();
     RuntimePackageManager::reloadRegistry(Arc::clone(&package_manager)).await.unwrap();

@@ -31,7 +31,7 @@ async fn new_chat_creation_replaces_empty_drafts_with_fresh_ids() {
         .withHostRuntimeTaskSchedulerHost(Arc::new(NativeHostRuntimeTaskSchedulerHost::new()))
         .withHostJavaScriptRuntimeHost(Arc::new(NativeHostJavaScriptRuntimeHost::new()));
     context.runtimeSqliteHost = Some(storage);
-    let application = OperitApplication::newWithContext(context);
+    let application = OperitApplication::newWithContext(context).await;
     RuntimePackageManager::reloadRegistry(application.toolHandler.getOrCreatePackageManager())
         .await
         .unwrap();
@@ -43,16 +43,16 @@ async fn new_chat_creation_replaces_empty_drafts_with_fresh_ids() {
         defaultRuntimeStorageHost(),
         defaultRuntimeSqliteHost(),
         RuntimeStorePaths::default(),
-    )
+    ).await
     .unwrap();
     let mut delegate = ChatHistoryDelegate::withManager(ChatSelectionMode::FOLLOW_GLOBAL, manager);
     let first = delegate
         .createNewChat(service, true, None, None, None, None)
         .await
         .unwrap();
-    let bindings = CoreNodeBindingStore::new(defaultRuntimeStorageHost()).unwrap();
+    let bindings = CoreNodeBindingStore::new(defaultRuntimeStorageHost()).await.unwrap();
     let local = bindings.binding(&first).unwrap().nodeId;
-    bindings.compareAndSet(&first, &local, "remote").unwrap();
+    bindings.compareAndSet(&first, &local, "remote").await.unwrap();
     let second = delegate
         .createNewChat(service, true, None, None, None, None)
         .await
@@ -61,8 +61,8 @@ async fn new_chat_creation_replaces_empty_drafts_with_fresh_ids() {
     let inherited = bindings.binding(&second).unwrap();
     assert_eq!(inherited.nodeId, "remote");
     assert_eq!(inherited.generation, 1);
-    assert!(delegate.chatHistoryManager.chatIsDeleted(&first).unwrap());
-    assert!(!delegate.chatHistoryManager.chatExists(first).unwrap());
+    assert!(delegate.chatHistoryManager.chatIsDeleted(&first).await.unwrap());
+    assert!(!delegate.chatHistoryManager.chatExists(first).await.unwrap());
     assert_eq!(delegate.currentChatIdFlow.value(), Some(second.clone()));
     assert_eq!(
         delegate.chatHistoryManager.currentChatIdFlow().unwrap(),
@@ -74,11 +74,11 @@ async fn new_chat_creation_replaces_empty_drafts_with_fresh_ids() {
         .await
         .unwrap();
     assert_ne!(second, third);
-    assert!(delegate.chatHistoryManager.chatIsDeleted(&second).unwrap());
-    assert!(!delegate.chatHistoryManager.chatExists(second).unwrap());
+    assert!(delegate.chatHistoryManager.chatIsDeleted(&second).await.unwrap());
+    assert!(!delegate.chatHistoryManager.chatExists(second).await.unwrap());
     assert!(delegate
         .chatHistoryManager
-        .chatExists(third.clone())
+        .chatExists(third.clone()).await
         .unwrap());
 
     let background = delegate
@@ -95,10 +95,10 @@ async fn new_chat_creation_replaces_empty_drafts_with_fresh_ids() {
     assert_ne!(fourth, third);
     assert_ne!(fourth, background);
     for obsolete in [&third, &background] {
-        assert!(delegate.chatHistoryManager.chatIsDeleted(obsolete).unwrap());
+        assert!(delegate.chatHistoryManager.chatIsDeleted(obsolete).await.unwrap());
         assert!(!delegate
             .chatHistoryManager
-            .chatExists(obsolete.clone())
+            .chatExists(obsolete.clone()).await
             .unwrap());
     }
     assert_eq!(delegate.currentChatIdFlow.value(), Some(fourth.clone()));
@@ -109,17 +109,17 @@ async fn new_chat_creation_replaces_empty_drafts_with_fresh_ids() {
 
     delegate
         .chatHistoryManager
-        .updateChatTitle(fourth.clone(), "Keep named empty chat".into())
+        .updateChatTitle(fourth.clone(), "Keep named empty chat".into()).await
         .unwrap();
     let fifth = delegate
         .createNewChat(service, true, None, None, None, None)
         .await
         .unwrap();
     assert_ne!(fourth, fifth);
-    assert!(delegate.chatHistoryManager.chatExists(fourth.clone()).unwrap());
-    assert!(!delegate.chatHistoryManager.chatIsDeleted(&fifth).unwrap());
+    assert!(delegate.chatHistoryManager.chatExists(fourth.clone()).await.unwrap());
+    assert!(!delegate.chatHistoryManager.chatIsDeleted(&fifth).await.unwrap());
 
-    bindings.compareAndSet(&fifth, "remote", &local).unwrap();
+    bindings.compareAndSet(&fifth, "remote", &local).await.unwrap();
     let from_source = delegate
         .createNewChat(service, false, Some(fourth), None, None, None)
         .await

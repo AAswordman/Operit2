@@ -8,6 +8,7 @@ use crate::PreferencesDataStore::{
     self as file, stringPreferencesKey, Preferences, PreferencesDataStore,
     PreferencesDataStoreError as Error, PreferencesSyncedEntry,
 };
+use crate::RuntimeStorageHost::{storageFuture, storageOperation};
 use crate::SyncOperationStore::SyncOperation;
 use std::collections::{BTreeMap, BTreeSet};
 use std::{borrow::Cow, sync::Arc};
@@ -29,42 +30,44 @@ fn owner_paths(store: &PreferencesDataStore) -> Result<Vec<String>,Error> {
 }
 
 /// Checks for completed originals that the owner's committed coverage does not yet represent.
-fn has_unapplied_history(store: &PreferencesDataStore) -> Result<bool, Error> {
+async fn has_unapplied_history(store: &PreferencesDataStore) -> Result<bool, Error> {
     let paths = owner_paths(store)?;
-    Ok(journal(store)?.withJournal(|journal| {
+    let owner = store.storagePath.clone();
+    Ok(journal(store)?.writeJournal(move |journal| {
         for path in paths {
-            if journal.owner_has_unapplied_history(&path, &store.storagePath)? { return Ok(true); }
+            if journal.owner_has_unapplied_history(&path, &owner)? { return Ok(true); }
         }
         Ok(false)
-    })?)
+    }).await?)
 }
 
 /// Reads a projected owner's aliases when its file and committed coverage already absorb the inputs.
-pub(crate) fn covered_aliases(
+pub(crate) async fn covered_aliases(
     store: &PreferencesDataStore, absorbed: impl FnOnce(&Preferences) -> Result<bool, Error>,
 ) -> Result<Option<BTreeMap<String, String>>, Error> {
-    let _lock = store.lockTransaction();
+    let _lock = store.lockSnapshot().await;
     if !store.storageHost.exists(&store.storagePath)? { return Ok(None); }
-    let values = store.readFromStorage()?;
+    let values = store.readSnapshot().await?;
     let format = PreferencesDataStore::readSchemaVersion(&values)?;
     if values.commit.is_some() || store.schema.as_ref().is_some_and(|schema| schema.currentVersion != format)
         || !absorbed(&values)? { return Ok(None); }
     let paths = owner_paths(store)?;
-    Ok(journal(store)?.withJournal(|journal| {
-        if journal.prepared_owner_format(&store.storagePath)? != Some(i64::from(format)) {
+    let owner = store.storagePath.clone();
+    Ok(journal(store)?.writeJournal(move |journal| {
+        if journal.prepared_owner_format(&owner)? != Some(i64::from(format)) {
             return Ok(None);
         }
         for path in paths {
-            if journal.owner_has_unapplied_history(&path, &store.storagePath)? { return Ok(None); }
+            if journal.owner_has_unapplied_history(&path, &owner)? { return Ok(None); }
         }
-        Ok(Some(journal.preference_aliases(&store.storagePath)?))
-    })?)
+        Ok(Some(journal.preference_aliases(&owner)?))
+    }).await?)
 }
 
 /// A pending preference transaction may still introduce references to synchronized files.
-pub fn has_pending_changes(store: &PreferencesDataStore) -> Result<bool, Error> {
+pub async fn has_pending_changes(store: &PreferencesDataStore) -> Result<bool, Error> {
     let paths = owner_paths(store)?;
-    Ok(journal(store)?.withJournal(|journal| {
+    Ok(journal(store)?.writeJournal(move |journal| {
         for path in paths {
             if !journal.0.query("SELECT 1 FROM journal_work CROSS JOIN originals USING(id) WHERE target=?1 AND status=1 AND domain='preferences' LIMIT 1",
                 vec![super::journal::text(&path)])?.is_empty() {
@@ -72,7 +75,7 @@ pub fn has_pending_changes(store: &PreferencesDataStore) -> Result<bool, Error> 
             }
         }
         Ok(false)
-    })?)
+    }).await?)
 }
 
 /// Copies persisted business values, excluding the format stored in the owner identity.
@@ -94,6 +97,7 @@ fn data(store: &PreferencesDataStore, preferences: &Preferences) -> Result<Data,
     result.values = business_values(preferences);
     Ok(result)
 }
+/// Separates the business projection from its replay metadata.
 fn preferences(mut data: Data) -> Preferences {
     let mut result = file::emptyPreferences();
     for (key, value) in std::mem::take(&mut data.values) {
@@ -106,38 +110,76 @@ fn preferences(mut data: Data) -> Preferences {
     result.view = Some(data);
     result
 }
-fn state(store: &PreferencesDataStore) -> Result<Option<OwnerState>, Error> {
-    state_for_write(store, true)
+/// Loads the complete persisted replay state for an owner.
+async fn state(store: &PreferencesDataStore) -> Result<Option<OwnerState>, Error> {
+    state_for_write(store, true).await
+}
+
+/// Read a complete replay base on a private Host snapshot without holding the journal writer.
+async fn read_replay_owner(store: &PreferencesDataStore) -> Result<Option<OwnerState>, Error> {
+    let mut reader = journal(store)?.journalReader().await?;
+    let path = store.storagePath.clone();
+    let host = store.storageHost.clone();
+    Ok(storageFuture(store.storageHost.as_ref(), "preferences.replay.read", async move {
+        reader.read_owner(&path, true, host.as_ref()).await
+    }).await??)
 }
 
 /// Loads the replay fields required by the pending write and exports any legacy baseline once.
-fn state_for_write(store: &PreferencesDataStore, additions: bool) -> Result<Option<OwnerState>, Error> {
-    let mut owner = journal(store)?.withJournal(|j| j.owner_state_for_write(&store.storagePath, additions))?;
-    if let Some(owner) = &mut owner {
-        if let Some(baseline) = owner.legacy_baseline.take() {
-            if !baseline.data.values.is_empty() || !baseline.covered.is_empty() || !baseline.data.deleted.is_empty() {
-                let operation = super::compaction::Initialization::from_snapshot(baseline).operation("preferences",store.encryption.is_some()).map_err(Error::Message)?;
-                journal(store)?.appendOperations(&[operation])?;
-            }
-            journal(store)?.withJournal(|j|j.transaction(|tx|Journal::save_owner(tx,owner)))?;
-            return Ok(journal(store)?.withJournal(|journal| journal.owner_state_for_write(&store.storagePath, additions))?);
+async fn state_for_write(store: &PreferencesDataStore, additions: bool) -> Result<Option<OwnerState>, Error> {
+    let log = journal(store)?;
+    let mut reader = log.journalReader().await?;
+    let path = store.storagePath.clone();
+    let host = store.storageHost.clone();
+    let owner_from_reader = storageFuture(store.storageHost.as_ref(), "preferences.writeBase", async move {
+        if reader.has_legacy_preference_owner(&path)? { return Ok::<_, Error>(None); }
+        Ok(Some(reader.read_owner(&path, additions, host.as_ref()).await?))
+    }).await??;
+    let owner = if let Some(owner) = owner_from_reader {
+        owner
+    } else {
+        let path = store.storagePath.clone();
+        log.writeJournal(move |j| j.owner_state_for_write(&path, additions)).await?
+    };
+    let Some(mut owner) = owner else { return Ok(None); };
+    if let Some(baseline) = owner.legacy_baseline.take() {
+        if !baseline.data.values.is_empty() || !baseline.covered.is_empty() || !baseline.data.deleted.is_empty() {
+            let operation = super::compaction::Initialization::from_snapshot(baseline).inline_operation("preferences",store.encryption.is_some()).map_err(Error::Message)?;
+            log.appendOperations(&[operation]).await?;
         }
+        log.writeJournal(move |j| j.transaction(|tx| Journal::save_owner(tx, &owner))).await?;
+        let path = store.storagePath.clone();
+        return Ok(log.writeJournal(move |j| j.owner_state_for_write(&path, additions)).await?);
     }
-    Ok(owner)
+    Ok(Some(owner))
+}
+
+/// Merge owned checkpoints on the Host in the same deterministic replay order.
+async fn merge_checkpoints(store: &PreferencesDataStore, mut left: Data, right: Data) -> Result<Data, Error> {
+    let host = store.storageHost.clone();
+    storageFuture(store.storageHost.as_ref(), "merge preference checkpoints", async move {
+        left.merge(&right, || {
+            let turn = host.yieldStorageTurn();
+            async move { turn.await.map_err(|e| e.to_string()) }
+        }).await.map_err(Error::Message)?;
+        Ok(left)
+    }).await?
+}
+
+/// Validates originals and resolves their schema declarations in replay order.
+fn replay_inputs<'a>(history: impl IntoIterator<Item = &'a SyncOperation>, checkpoints: BTreeMap<String, Initialization>)
+    -> Result<(Option<operit_host_api::PluginStorage::StoragePreferencesSchema>, Vec<(String, Initialization)>), Error> {
+    let mut initializations = Vec::new();
+    let contract = crate::PluginPreferenceSchema::contract_with_initializations(history, checkpoints,
+        |operation, initialization| initializations.push((operation.opId.clone(), initialization)))?;
+    Ok((contract, initializations))
 }
 
 /// Joins archival checkpoints and normalizes their schema contracts for replay.
-fn replay_start<'a>(store: &PreferencesDataStore, history: impl IntoIterator<Item = &'a SyncOperation>, format: u32, local: &Preferences,
-    checkpoints: BTreeMap<String, Initialization>) -> Result<Snapshot,Error> {
-    // Schema-only checkpoints carry unversioned engine metadata. Resolve it
-    // before joining checkpoints, including contracts in covered originals.
-    // Normalize replay views only; immutable originals retain their payloads.
-    let mut initializations = Vec::new();
-    let mut contract = crate::PluginPreferenceSchema::contract_with_initializations(
-        history, checkpoints,
-        |operation, initialization| initializations.push((operation, initialization)),
-    )?;
-    if let Some(value) = local.get(&stringPreferencesKey(crate::PluginPreferenceSchema::KEY)) {
+async fn replay_start(store: &PreferencesDataStore, format: u32, local_contract: Option<&serde_json::Value>,
+    (mut contract, mut initializations): (Option<operit_host_api::PluginStorage::StoragePreferencesSchema>, Vec<(String, Initialization)>)
+) -> Result<Snapshot, Error> {
+    if let Some(value) = local_contract {
         let local = serde_json::from_value(value.clone())?;
         contract = Some(match contract {
             Some(incoming) => crate::PluginPreferenceSchema::combine(&local,&incoming)?,
@@ -145,39 +187,77 @@ fn replay_start<'a>(store: &PreferencesDataStore, history: impl IntoIterator<Ite
         });
     }
     let contract = contract.as_ref().map(serde_json::to_value).transpose()?;
-    let mut snapshot = Snapshot { damage: None, node:journal(store)?.localDeviceId()?,data:Data::empty(file::preferenceOwner(&store.storagePath,format)),covered:BTreeSet::new(),generation:0 };
-    snapshot.covered = initializations.iter().flat_map(|(operation, initialization)|
-        initialization.covered.iter().chain(std::iter::once(&operation.opId)))
-        .cloned().collect();
-    let covered = initializations.iter().flat_map(|(_, initialization)| initialization.covered.iter())
-        .cloned().collect::<BTreeSet<_>>();
-    for (index, (_, initialization)) in initializations.into_iter()
-        .filter(|(original, _)| !covered.contains(&original.opId)).enumerate() {
-        let mut source = initialization.data;
-        source.relocate(&store.storagePath).map_err(Error::Message)?;
-        let migration_source = (source.owner.format != format).then(|| source.clone());
-        let mut values = preferences(source);
-        if let Some(contract) = &contract {
-            values.set(&stringPreferencesKey(crate::PluginPreferenceSchema::KEY), contract.clone());
-        }
-        store.migratePreferencesToCurrentSchema(&mut values)?;
-        let mut current = values.view.take().expect("checkpoint replay context");
-        current.owner = file::preferenceOwner(&store.storagePath, PreferencesDataStore::readSchemaVersion(&values)?);
-        current.values = business_values(&values);
-        if let Some(source) = migration_source.filter(|source| source.owner.format != current.owner.format) {
-            journal(store)?.withJournal(|j|j.transaction(|tx|format::save_source(tx,&source)))?;
-        }
-        if index == 0 { snapshot.data = current; }
-        else { snapshot.data.merge(&current).map_err(Error::Message)?; }
+    let mut snapshot = Snapshot { damage: None, node:journal(store)?.localDeviceId().await?,data:Data::empty(file::preferenceOwner(&store.storagePath,format)),covered:BTreeSet::new(),generation:0 };
+    // Identify superseded checkpoints before recording the incoming checkpoint IDs.
+    for (_, initialization) in &mut initializations {
+        snapshot.covered.append(&mut initialization.covered);
     }
+    let mut seen = Vec::new();
+    let mut first = true;
+    for (id, initialization) in initializations {
+        let superseded = snapshot.covered.contains(&id);
+        seen.push(id);
+        if superseded { continue; }
+        let replay_store = store.clone();
+        let replay_contract = contract.clone();
+        let (current, migration_source) = storageOperation(store.storageHost.as_ref(), "normalize preference checkpoint", move || {
+            let mut source = initialization.data;
+            source.relocate(&replay_store.storagePath).map_err(Error::Message)?;
+            let migration_source = (source.owner.format != format).then(|| source.clone());
+            let mut values = preferences(source);
+            if let Some(contract) = replay_contract {
+                values.set(&stringPreferencesKey(crate::PluginPreferenceSchema::KEY), contract);
+            }
+            replay_store.migratePreferencesToCurrentSchema(&mut values)?;
+            let mut current = values.view.take().expect("checkpoint replay context");
+            current.owner = file::preferenceOwner(&replay_store.storagePath, PreferencesDataStore::readSchemaVersion(&values)?);
+            let mut entries = Arc::unwrap_or_clone(values.values);
+            entries.remove(file::PREFERENCES_SCHEMA_VERSION_KEY_NAME);
+            current.values = entries.into_iter().collect();
+            Ok::<_, Error>((current, migration_source))
+        }).await??;
+        if let Some(source) = migration_source.filter(|source| source.owner.format != current.owner.format) {
+            journal(store)?.writeJournal(move |j|j.transaction(|tx|format::save_source(tx,&source))).await?;
+        }
+        if first { snapshot.data = current; first = false; }
+        else {
+            snapshot.data = merge_checkpoints(store, snapshot.data, current).await?;
+        }
+    }
+    snapshot.covered.extend(seen);
     if let Some(contract) = contract {
         snapshot.data.values.insert(crate::PluginPreferenceSchema::KEY.into(), contract);
     }
     Ok(snapshot)
 }
 
+/// Encodes a checkpoint as a portable preference operation.
 fn initialization(store: &PreferencesDataStore, snapshot: &Snapshot) -> Result<SyncOperation,Error> {
-    super::compaction::Initialization::from_snapshot(snapshot).operation("preferences",store.encryption.is_some()).map_err(Error::Message)
+    super::compaction::Initialization::from_snapshot(snapshot).inline_operation("preferences",store.encryption.is_some()).map_err(Error::Message)
+}
+
+/// Selects the immutable local originals that can contribute compaction effects.
+fn local_compaction_candidate(original: &SyncOperation, local_origin: &str) -> bool {
+    original.originDeviceId == local_origin && original.payload["contractVersion"] == 1
+        && original.operation != "initialize" && !crate::PreferenceMerge::isMergeMetadata(original)
+}
+
+/// Retains replay order and moves archived originals into the compaction batch.
+fn own_local_originals(ids: &[String], archived: Vec<SyncOperation>, incoming: &[SyncOperation]) -> Vec<SyncOperation> {
+    let positions = ids.iter().enumerate().map(|(index, id)| (id.as_str(), index)).collect::<BTreeMap<_, _>>();
+    let mut local = Vec::with_capacity(ids.len());
+    local.resize_with(ids.len(), || None);
+    for original in archived {
+        if let Some(&index) = positions.get(original.opId.as_str()) {
+            local[index].get_or_insert(original);
+        }
+    }
+    for original in incoming {
+        if let Some(&index) = positions.get(original.opId.as_str()) {
+            local[index].get_or_insert_with(|| original.clone());
+        }
+    }
+    local.into_iter().map(|original| original.expect("selected local original")).collect()
 }
 
 /// Record only known-safe local effects. Replay can seed this same index from
@@ -189,9 +269,7 @@ fn compact_local<'a>(
     let local_origin = format!("{node}:preferences");
     if tx.query("SELECT 1 FROM preference_compaction_policy WHERE path=?1 AND format=?2 AND safe=1",
         vec![super::text(path), operit_host_api::SqliteValue::Integer(format.into())])?.is_empty() { return Ok(()); }
-    for original in originals.into_iter().filter(|op| op.originDeviceId == local_origin
-        && op.payload["contractVersion"] == 1 && op.operation != "initialize"
-        && !crate::PreferenceMerge::isMergeMetadata(op)) {
+    for original in originals.into_iter().filter(|op| local_compaction_candidate(op, &local_origin)) {
         let transaction = PreferencesSyncedEntry::fromOperation(original).and_then(|entry| entry.transaction())
             .map_err(|error| crate::SyncOperationStore::SyncOperationStoreError::Message(error.to_string()))?;
         let super::Target::Data(owner) = &transaction.target else { continue; };
@@ -204,22 +282,23 @@ fn compact_local<'a>(
 }
 
 /// Checks whether the file still needs SQL replay before publishing a cold snapshot.
-pub(crate) fn hasLegacyOwner(store: &PreferencesDataStore) -> Result<bool, Error> {
-    Ok(journal(store)?.withJournal(|j| j.has_legacy_preference_owner(&store.storagePath))?)
+pub(crate) async fn hasLegacyOwner(store: &PreferencesDataStore) -> Result<bool, Error> {
+    let path = store.storagePath.clone();
+    Ok(journal(store)?.readJournalTask(move |reader| reader.has_legacy_preference_owner(&path)).await?)
 }
 
 /// Complete a file/SQL handoff before reading its replay state or accepting another edit.
-pub(crate) fn recover(store: &PreferencesDataStore, values: &mut Preferences) -> Result<(), Error> {
+pub(crate) async fn recover(store: &PreferencesDataStore, values: &mut Preferences) -> Result<(), Error> {
     let Some(commit) = values.commit.clone() else {
         if values.view.is_none() && (!store.schemaIsCurrent(values)?
-            || hasLegacyOwner(store)?) {
-            if let Some(owner) = state(store)? { values.setReplayContext(&owner.current.data); }
+            || hasLegacyOwner(store).await?) {
+            if let Some(owner) = state(store).await? { values.setReplayContext(&owner.current.data); }
         }
         return Ok(());
     };
     let version = PreferencesDataStore::readSchemaVersion(values)?;
     let current = Snapshot { damage: None,
-        node: journal(store)?.localDeviceId()?,
+        node: journal(store)?.localDeviceId().await?,
         data: Data {
             values: business_values(values),
             aliases: commit.aliases.clone(),
@@ -232,26 +311,28 @@ pub(crate) fn recover(store: &PreferencesDataStore, values: &mut Preferences) ->
         covered: commit.covered.clone(),
         generation: commit.generation,
     };
-    finish_commit(store, values, current, &commit, None)
+    finish_commit(store, values, current, &commit, None).await?;
+    store.queueChanged();
+    Ok(())
 }
 
 /// Publishes the SQL half of the durable file intent and then removes the intent.
-fn finish_commit(
-    store: &PreferencesDataStore, values: &mut Preferences, mut current: Snapshot, commit: &FileCommit,
-    previous: Option<&OwnerState>,
+async fn finish_commit(
+    store: &PreferencesDataStore, values: &mut Preferences, mut current: Snapshot, commit: &Arc<FileCommit>,
+    previous: Option<OwnerState>,
 ) -> Result<(), Error> {
     let mut originals: Cow<'_, [SyncOperation]> = Cow::Borrowed(&commit.originals);
     if commit.legacy_reset && !originals.iter().any(|op|op.operation == "initialize") {
         originals.to_mut().push(initialization(store,&current)?);
     }
-    if let Err(error) = if commit.completed.is_empty() { journal(store)?.appendOperations(&originals) }
-        else if !originals.is_empty() { journal(store)?.observeOperations(originals.iter()) }
+    if let Err(error) = if commit.completed.is_empty() { journal(store)?.appendOperations(&originals).await }
+        else if !originals.is_empty() { journal(store)?.observeOperations(originals.iter()).await }
         else { Ok(()) } {
         // Recover only this device's unfinished legacy import through a complete initialization.
         if !commit.completed.is_empty() || originals.is_empty() || !originals.iter().all(|op|op.originDeviceId.starts_with("~import:"))
             || !error.to_string().contains("Conflicting immutable operation") { return Err(error.into()); }
         originals = Cow::Owned(vec![initialization(store,&current)?]);
-        journal(store)?.appendOperations(&originals)?;
+        journal(store)?.appendOperations(&originals).await?;
     }
     current.covered.extend(history_initialization_ids(&originals));
     let owner = OwnerState {
@@ -260,55 +341,69 @@ fn finish_commit(
         layout_progress: current.data.owner.layout,
         current,
     };
-    let mut sealed = BTreeSet::<String>::new();
-    for original in originals.iter().filter(|op|op.operation == "initialize") {
-        if previous.is_some() && !commit.completed.is_empty() {
-            // The live delivery validated this very payload in replay_start. Recovery has no
-            // in-memory proof and must check the complete immutable initialization again.
-            sealed.extend(<Vec<String> as serde::Deserialize>::deserialize(&original.payload["initialization"]["covered"])?);
-        } else if let Some(initialization) = Initialization::decode(original).map_err(Error::Message)? {
-            sealed.extend(initialization.covered);
-        }
-    }
-    sealed.retain(|id| !originals.iter().any(|op|&op.opId == id));
     let paths = originals.iter().any(|op| op.operation == "initialize")
         .then(|| owner_paths(store)).transpose()?;
-    let compact = originals.iter().any(|op| op.operation != "initialize");
-    journal(store)?.withJournal(|j| {
+    let replacement = match originals {
+        Cow::Borrowed(_) => None,
+        Cow::Owned(replacement) => Some(replacement),
+    };
+    let intent = commit.clone();
+    let validate = previous.is_none() || commit.completed.is_empty();
+    let sealed = storageOperation(store.storageHost.as_ref(), "preferences.coverage", move || {
+        let originals = replacement.as_deref().unwrap_or(&intent.originals);
+        let mut sealed = BTreeSet::<String>::new();
+        for original in originals.iter().filter(|op| op.operation == "initialize") {
+            if validate {
+                if let Some(initialization) = Initialization::decode(original).map_err(Error::Message)? {
+                    sealed.extend(initialization.covered);
+                }
+            } else {
+                // Live replay already validated the complete original. Recovery validates it again.
+                sealed.extend(<Vec<String> as serde::Deserialize>::deserialize(&original.payload["initialization"]["covered"])?);
+            }
+        }
+        sealed.retain(|id| !originals.iter().any(|op| &op.opId == id));
+        Ok::<_, Error>((sealed, replacement))
+    }).await??;
+    let (sealed, replacement) = sealed;
+    let path = store.storagePath.clone();
+    let intent = commit.clone();
+    let context = journal(store)?.writeJournal(move |j| {
+        let originals = replacement.as_deref().unwrap_or(&intent.originals);
         j.transaction(|tx| {
-            super::preference_state::save_delta(tx, &owner, commit.append_additions, previous, &commit.replaced_additions)?;
+            super::preference_state::save_delta(tx, &owner, intent.append_additions, previous.as_ref(), &intent.replaced_additions)?;
             #[cfg(feature = "full")]
-            if previous.is_none_or(|old| owner.current.data.values != old.current.data.values) {
-                Journal::index_owner_blobs(tx, &store.storagePath)?;
+            if previous.as_ref().is_none_or(|old| owner.current.data.values != old.current.data.values) {
+                Journal::index_owner_blobs(tx, &path)?;
             }
-            Journal::mark_complete(tx, &commit.completed)?;
-            if let Some(paths) = &paths {
-                Journal::retire_covered(tx, paths, &sealed)?;
-            }
-            Journal::retire_ids(tx, commit.retired.iter().cloned())?;
-            if compact {
-                compact_local(tx, &store.storagePath, owner.format_progress, &owner.current.node, originals.iter())?;
+            Journal::mark_complete(tx, &intent.completed)?;
+            if let Some(paths) = &paths { Journal::retire_covered(tx, paths, &sealed)?; }
+            Journal::retire_ids(tx, intent.retired.iter().cloned())?;
+            if originals.iter().any(|op| op.operation != "initialize") {
+                compact_local(tx, &path, owner.format_progress, &owner.current.node, originals.iter())?;
             }
             Ok(())
-        })
-    })?;
+        })?;
+        let mut context = owner.current.data;
+        context.values.clear();
+        Ok(context)
+    }).await?;
     let wrote_intent = values.commit.take().is_some();
     values.legacy = None;
-    let mut context = owner.current.data;
-    context.values.clear();
     values.view = Some(context);
     // Failure to remove a finished intent is safe: the next open repeats the same SQL commit.
     if wrote_intent {
         match &commit.file {
-            Some(file) => store.writePlaintextFile(file)?,
-            None => store.writeStoredPreferencesUnlocked(values)?,
+            Some(file) => store.writePlaintextFile(file).await?,
+            None => store.writeStoredPreferencesUnlocked(values).await?,
         }
     }
     store.publishCommitted(values);
     Ok(())
 }
 
-fn save(
+/// Saves a projection and the replay state that produced it.
+async fn save(
     store: &PreferencesDataStore,
     values: &mut Preferences,
     snapshot: Snapshot,
@@ -316,18 +411,27 @@ fn save(
     completed: Vec<String>,
     reset: bool,
 ) -> Result<(), Error> {
-    save_file(store, values, snapshot, originals, completed, reset, None, BTreeSet::new(), None, None, true)
+    save_file(store, values, snapshot, originals, completed, reset, None, BTreeSet::new(), None, None, true).await
 }
 
-fn save_file(
+/// Prepares the durable file intent and publishes both halves of the commit.
+async fn save_file(
     store: &PreferencesDataStore, values: &mut Preferences, snapshot: Snapshot,
     originals: Vec<SyncOperation>, completed: Vec<String>, reset: bool, file: Option<String>,
     retired: BTreeSet<String>,
-    delta: Option<BTreeSet<String>>, previous: Option<&OwnerState>, write_projection: bool,
+    delta: Option<BTreeSet<String>>, previous: Option<OwnerState>, write_projection: bool,
 ) -> Result<(), Error> {
     let mut originals = originals;
     if reset { originals.push(initialization(store,&snapshot)?); }
-    let commit = Arc::new(FileCommit {
+    let commit = file_intent(&snapshot, originals, completed, file, retired, delta);
+    let bytes = prepare_projection(store, values, &commit, write_projection).await?;
+    publish_file(store, values, snapshot, &commit, previous, bytes).await
+}
+
+/// Retain the exact intent for recovery across the file and SQL publications.
+fn file_intent(snapshot: &Snapshot, originals: Vec<SyncOperation>, completed: Vec<String>, file: Option<String>,
+    retired: BTreeSet<String>, delta: Option<BTreeSet<String>>) -> Arc<FileCommit> {
+    Arc::new(FileCommit {
         originals,
         retired,
         completed,
@@ -342,34 +446,53 @@ fn save_file(
         generation: snapshot.generation,
         legacy_reset: false,
         file,
-    });
-    if write_projection {
-        values.commit = Some(commit.clone());
-        values.legacy = None;
-        store.writeStoredPreferencesUnlocked(values)?;
+    })
+}
+
+/// Prepare the recoverable bytes privately. Only the atomic rename needs owner admission.
+async fn prepare_projection(store: &PreferencesDataStore, values: &mut Preferences, commit: &Arc<FileCommit>,
+    write_projection: bool) -> Result<Option<Vec<u8>>, Error> {
+    if !write_projection { return Ok(None); }
+    values.commit = Some(commit.clone());
+    values.legacy = None;
+    store.encodeStoredPreferences(values).await.map(Some)
+}
+
+/// Publish a validated intent and complete the same recovery protocol as a local edit.
+async fn publish_file(store: &PreferencesDataStore, values: &mut Preferences, snapshot: Snapshot, commit: &Arc<FileCommit>,
+    previous: Option<OwnerState>, bytes: Option<Vec<u8>>) -> Result<(), Error> {
+    if let Some(bytes) = bytes {
+        store.publishBytes(bytes).await?;
         store.publishCommitted(values);
     }
-    finish_commit(store, values, snapshot, &commit, previous)
+    finish_commit(store, values, snapshot, commit, previous).await
 }
 
 /// Opens the replay state, importing the legacy projection once when needed.
-fn initialize(store: &PreferencesDataStore, values: &mut Preferences, additions: bool) -> Result<OwnerState, Error> {
-    if values.commit.is_some() { recover(store, values)?; }
-    if let Some(mut existing) = state_for_write(store, additions)? {
+async fn initialize(store: &PreferencesDataStore, values: &mut Preferences, additions: bool) -> Result<OwnerState, Error> {
+    if values.commit.is_some() { recover(store, values).await?; }
+    if let Some(mut existing) = state_for_write(store, additions).await? {
         if existing.current.data.owner.format != PreferencesDataStore::readSchemaVersion(values)? {
             if !additions {
-                existing = state(store)?.ok_or_else(|| Error::Message("Preference migration owner is missing".into()))?;
+                existing = state(store).await?.ok_or_else(|| Error::Message("Preference migration owner is missing".into()))?;
             }
-            let history = journal(store)?.archivedPreferenceHistory(&store.storagePath)?;
-            let source = replay_start(store,&history,existing.current.data.owner.format,values, BTreeMap::new())?.data;
+            let history = journal(store)?.archivedPreferenceHistory(&store.storagePath).await?;
+            let inputs = storageOperation(store.storageHost.as_ref(), "decode archived preference checkpoints", move || {
+                replay_inputs(&history, BTreeMap::new())
+            }).await??;
+            let source = replay_start(store, existing.current.data.owner.format,
+                values.get(&stringPreferencesKey(crate::PluginPreferenceSchema::KEY)), inputs).await?.data;
             let mut converted = preferences(existing.current.data.clone());
             store.migratePreferencesToCurrentSchema(&mut converted)?;
             existing.current.data = data(store,&converted)?;
             existing.format_progress = existing.current.data.owner.format;
-            journal(store)?.withJournal(|j| j.transaction(|tx| {
-                format::save_source(tx, &source)?;
-                Journal::save_owner(tx, &existing)
-            }))?;
+            existing = journal(store)?.writeJournal(move |j| {
+                j.transaction(|tx| {
+                    format::save_source(tx, &source)?;
+                    Journal::save_owner(tx, &existing)
+                })?;
+                Ok(existing)
+            }).await?;
         }
         if !additions {
             existing.current.data.additions.clear();
@@ -379,15 +502,15 @@ fn initialize(store: &PreferencesDataStore, values: &mut Preferences, additions:
         return Ok(existing);
     }
     let paths = owner_paths(store)?;
-    let history = journal(store)?.withJournal(|journal| {
+    let history = journal(store)?.writeJournal(move |journal| {
         let mut history = Vec::new();
         for path in paths {
             history.extend(journal.preference_revisions(&path)?);
         }
         Ok(history)
-    })?;
+    }).await?;
     let mut baseline = Snapshot { damage: None,
-        node: journal(store)?.localDeviceId()?,
+        node: journal(store)?.localDeviceId().await?,
         data: data(store, values)?,
         covered: BTreeSet::new(),
         generation: 0,
@@ -436,11 +559,14 @@ fn initialize(store: &PreferencesDataStore, values: &mut Preferences, additions:
         layout_progress: 1,
     };
     if originals.is_empty() {
-        journal(store)?.withJournal(|j| j.transaction(|tx| Journal::save_owner(tx, &owner)))?;
+        owner = journal(store)?.writeJournal(move |j| {
+            j.transaction(|tx| Journal::save_owner(tx, &owner))?;
+            Ok(owner)
+        }).await?;
         values.setReplayContext(&owner.current.data);
     } else {
         // The import commit already persists the owner and its coverage together.
-        save(store, values, owner.current.clone(), originals, vec![], false)?;
+        save(store, values, owner.current.clone(), originals, vec![], false).await?;
     }
     if !additions {
         owner.current.data.additions.clear();
@@ -450,90 +576,103 @@ fn initialize(store: &PreferencesDataStore, values: &mut Preferences, additions:
 }
 
 /// Publishes a portable format contract as migrated state, preserving business order and coverage.
-pub(crate) fn declare_format(store: &PreferencesDataStore, key: &str, mut value: serde_json::Value) -> Result<(), Error> {
-    let _lock = store.lockTransaction();
-    store.loadUnlocked()?;
-    let mut values = store.loadedPreferences().expect("loaded file");
-    if let Some(existing) = values.get(&stringPreferencesKey(key)) {
-        value = serde_json::to_value(crate::PluginPreferenceSchema::combine(&serde_json::from_value(existing.clone())?,&serde_json::from_value(value.clone())?)?)?;
-    }
-    let migrated = store.migratePreferencesToCurrentSchema(&mut values)?;
-    let mut current = initialize(store,&mut values, true)?.current;
-    if !migrated && values.get(&stringPreferencesKey(key)) == Some(&value) { return Ok(()); }
-    values.set(&stringPreferencesKey(key),value);
-    current.data = data(store,&values)?;
-    current.generation += 1;
-    save(store,&mut values,current,vec![],vec![],true)?;
-    drop(_lock);
-    store.notifyChanged();
-    Ok(())
+pub(crate) async fn declare_format(store: &PreferencesDataStore, key: &str, mut value: serde_json::Value) -> Result<(), Error> {
+    let owner = store.clone();
+    let key = key.to_owned();
+    store.runTransaction("preferences.declareFormat", async move {
+        let store = owner;
+        store.loadUnlocked().await?;
+        let mut values = store.loadedPreferences().expect("loaded file");
+        if let Some(existing) = values.get(&stringPreferencesKey(&key)) {
+            value = serde_json::to_value(crate::PluginPreferenceSchema::combine(&serde_json::from_value(existing.clone())?,&serde_json::from_value(value.clone())?)?)?;
+        }
+        let migrated = store.migratePreferencesToCurrentSchema(&mut values)?;
+        let mut current = initialize(&store,&mut values, true).await?.current;
+        if !migrated && values.get(&stringPreferencesKey(&key)) == Some(&value) { return Ok(()); }
+        values.set(&stringPreferencesKey(&key),value);
+        current.data = data(&store,&values)?;
+        current.generation += 1;
+        save(&store,&mut values,current,vec![],vec![],true).await?;
+        store.queueChanged();
+        Ok(())
+    }).await
 }
 
 /// A layout move commits the migrated snapshot and exact coverage together.
 /// It never reimports moved values as a newer business assignment.
-pub(crate) fn move_to(
+pub(crate) async fn move_to(
     source: &PreferencesDataStore,
     destination: &PreferencesDataStore,
 ) -> Result<(), Error> {
-    let mut current = snapshot(source)?;
-    let _lock = destination.lockTransaction();
-    let existing = if destination.storageHost.exists(&destination.storagePath)? {
-        destination.loadUnlocked()?;
-        let mut values = destination.loadedPreferences().expect("loaded destination");
+    let mut current = snapshot(source).await?;
+    let owner = destination.clone();
+    destination.runTransaction("preferences.move", async move {
+        let destination = &owner;
+        let existing = if destination.storageHost.exists(&destination.storagePath)? {
+            destination.loadUnlocked().await?;
+            let mut values = destination.loadedPreferences().expect("loaded destination");
+            destination.migratePreferencesToCurrentSchema(&mut values)?;
+            let mut current = initialize(destination, &mut values, true).await?.current;
+            current.data.values = data(destination, &values)?.values;
+            Some(current)
+        } else {
+            None
+        };
+        current
+            .data
+            .relocate(&destination.storagePath)
+            .map_err(Error::Message)?;
+        let mut values = preferences(current.data.clone());
         destination.migratePreferencesToCurrentSchema(&mut values)?;
-        let mut current = initialize(destination, &mut values, true)?.current;
-        current.data.values = data(destination, &values)?.values;
-        Some(current)
-    } else {
-        None
-    };
-    current
-        .data
-        .relocate(&destination.storagePath)
-        .map_err(Error::Message)?;
-    let mut values = preferences(current.data.clone());
-    destination.migratePreferencesToCurrentSchema(&mut values)?;
-    current.data = data(destination, &values)?;
-    if let Some(mut existing) = existing {
-        existing.data.merge(&current.data).map_err(Error::Message)?;
-        existing.covered.extend(current.covered);
-        current = existing;
-        values = preferences(current.data.clone());
-    }
-    current.generation = current
-        .generation
-        .checked_add(1)
-        .ok_or_else(|| Error::Message("Snapshot generation overflow".into()))?;
-    journal(destination)?
-        .registerPreferenceOutbox(&destination.storagePath, destination.encryption.is_some())?;
-    save(destination, &mut values, current, vec![], vec![], true)
+        current.data = data(destination, &values)?;
+        if let Some(mut existing) = existing {
+            existing.data = merge_checkpoints(destination, existing.data, current.data).await?;
+            existing.covered.extend(current.covered);
+            current = existing;
+            values = preferences(current.data.clone());
+        }
+        current.generation = current
+            .generation
+            .checked_add(1)
+            .ok_or_else(|| Error::Message("Snapshot generation overflow".into()))?;
+        journal(destination)?
+            .registerPreferenceOutbox(&destination.storagePath, destination.encryption.is_some()).await?;
+        save(destination, &mut values, current, vec![], vec![], true).await?;
+        destination.queueChanged();
+        Ok(())
+    }).await
 }
 
 /// Checks schema readiness without opening rows that hold business or replay data.
-pub fn is_prepared(store: &PreferencesDataStore) -> Result<bool, Error> {
-    let format = store.syncSchemaVersion()?;
-    Ok(journal(store)?.withJournal(|journal| journal.prepared_owner_format(&store.storagePath))? == Some(i64::from(format)))
+pub async fn is_prepared(store: &PreferencesDataStore) -> Result<bool, Error> {
+    let format = store.syncSchemaVersion().await?;
+    let path = store.storagePath.clone();
+    Ok(journal(store)?.readJournalTask(move |reader| reader.prepared_owner_format(&path)).await? == Some(i64::from(format)))
 }
-pub fn prepare(store: &PreferencesDataStore) -> Result<(), Error> {
+/// Prepares a synchronized owner for subsequent replay.
+pub async fn prepare(store: &PreferencesDataStore) -> Result<(), Error> {
     if store.syncDescriptor.is_none() {
         return Ok(());
     }
-    let _lock = store.lockTransaction();
-    snapshot_unlocked(store).map(|_| ())
+    let owner = store.clone();
+    store.runTransaction("preferences.prepare", async move {
+        snapshot_unlocked(&owner).await?;
+        Ok(())
+    }).await
 }
 
 /// Read and correct the same materialized view under the dataset lock. Missing
 /// projection files recover from SQL; an existing file remains visible to CAS.
-fn snapshot_unlocked(store: &PreferencesDataStore) -> Result<Snapshot, Error> {
+async fn snapshot_unlocked(store: &PreferencesDataStore) -> Result<Snapshot, Error> {
     let exists = store.storageHost.exists(&store.storagePath)?;
-    let mut values = match store.readFromStorage() {
+    let mut values = match store.readSnapshot().await {
         Ok(values) => values,
         Err(error @ (Error::Json(_) | Error::Encryption(_) | Error::Message(_))) => {
             operit_util::AppLogger::AppLogger::w("TransactionSync", &format!("sync_consistency.damaged owner={} error={error}", store.storagePath));
-            let mut capture = Snapshot { damage: None, node: journal(store)?.localDeviceId()?,
+            let mut capture = Snapshot { damage: None, node: journal(store)?.localDeviceId().await?,
                 data: Data::empty(file::preferenceOwner(&store.storagePath, store.schema.as_ref().map_or(0, |schema|schema.currentVersion))),
                 covered: BTreeSet::new(), generation: 0 };
-            if let Some(owner) = state(store)? { capture = owner.current; }
+            if let Some(owner) = state(store).await? { capture = owner.current; }
             capture.damage = Some(super::digest(&store.storageHost.readBytes(&store.storagePath)?).map_err(Error::Message)?);
             return Ok(capture);
         },
@@ -541,315 +680,476 @@ fn snapshot_unlocked(store: &PreferencesDataStore) -> Result<Snapshot, Error> {
     };
     let mut restored = false;
     if !exists {
-        if let Some(owner) = state(store)? {
+        if let Some(owner) = state(store).await? {
             values = preferences(owner.current.data);
             restored = true;
         }
     }
     if values.commit.is_some() {
-        recover(store, &mut values)?;
+        recover(store, &mut values).await?;
     }
     let migrated = store.migratePreferencesToCurrentSchema(&mut values)?;
-    let mut current = initialize(store, &mut values, true)?.current;
+    let mut current = initialize(store, &mut values, true).await?.current;
     current.data.values = business_values(&values);
     // An absent, empty owner needs no placeholder. A real business deletion
     // lives in the SQL checkpoint and must not resurrect the previous record.
-    if (restored || migrated) && (exists || !current.data.values.is_empty()) {
-        store.writeStoredPreferencesUnlocked(&values)?;
-    }
+    let wrote_projection = (restored || migrated) && (exists || !current.data.values.is_empty());
+    if wrote_projection { store.writeStoredPreferencesUnlocked(&values).await?; }
     store.publishCommitted(&values);
+    if wrote_projection { store.queueChanged(); }
     Ok(current)
 }
 
 /// Load only counters that an absolute edit can overwrite, after routing and alias resolution.
 /// Increment-only roots use the committed total and append without reading old contributions.
-pub(crate) fn load_assigned(store: &PreferencesDataStore, data: &mut Data, transactions: &[super::Transaction])
+pub(crate) async fn load_assigned(store: &PreferencesDataStore, data: &mut Data, transactions: &[super::Transaction])
     -> Result<BTreeSet<String>, Error> {
     let mut roots = BTreeSet::new();
     let mut prefixes = BTreeSet::new();
     for edit in transactions.iter().flat_map(|tx| &tx.edits) {
         match edit {
             super::Edit::Increment { .. } => continue,
-            super::Edit::ReplaceRecords { prefix, .. } => { prefixes.insert(prefix.as_str()); }
-            _ => { roots.insert(edit.key()); }
+            super::Edit::ReplaceRecords { prefix, .. } => { prefixes.insert(prefix.clone()); }
+            _ => { roots.insert(edit.key().to_owned()); }
         }
     }
     if roots.is_empty() && prefixes.is_empty() { return Ok(BTreeSet::new()); }
-    Ok(journal(store)?.withJournal(|j| j.transaction(|tx|
-        super::preference_state::load_assigned(tx, data, &roots, &prefixes)))?)
+    let log = journal(store)?;
+    let mut counters = Data::empty(data.owner.clone());
+    counters.additions = std::mem::take(&mut data.additions);
+    let (additions, scopes) = log.writeJournal(move |j| {
+        let roots = roots.iter().map(String::as_str).collect();
+        let prefixes = prefixes.iter().map(String::as_str).collect();
+        let scopes = j.transaction(|tx| super::preference_state::load_assigned(tx, &mut counters, &roots, &prefixes))?;
+        Ok((counters.additions, scopes))
+    }).await?;
+    data.additions = additions;
+    Ok(scopes)
 }
 
 /// Commit one local mutation using the already locked owner as the SQL comparison base.
-pub(crate) fn commit_local(
+pub(crate) async fn commit_local(
     store: &PreferencesDataStore,
     previous: &Preferences,
     values: &mut Preferences,
 ) -> Result<(), Error> {
-    journal(store)?.registerPreferenceOutbox(&store.storagePath, store.encryption.is_some())?;
+    journal(store)?.registerPreferenceOutbox(&store.storagePath, store.encryption.is_some()).await?;
     let mut previous = previous.clone();
     let format = PreferencesDataStore::readSchemaVersion(values)?;
     let incremental = PreferencesDataStore::readSchemaVersion(&previous)? == format;
-    let mut owner = initialize(store, &mut previous, !incremental)?;
+    let mut owner = initialize(store, &mut previous, !incremental).await?;
     if owner.current.data.owner.format != format {
         owner.current.data.owner.format = format;
         owner.format_progress = format;
-        journal(store)?.withJournal(|j| j.transaction(|tx| Journal::save_owner(tx, &owner)))?;
+        owner = journal(store)?.writeJournal(move |j| {
+            j.transaction(|tx| Journal::save_owner(tx, &owner))?;
+            Ok(owner)
+        }).await?;
     }
     let Some(mutation) = file::local_mutation(store, &previous, values)? else {
-        return store.writeStoredPreferencesUnlocked(values);
+        return store.writeStoredPreferencesUnlocked(values).await;
     };
-    let origin = format!("{}:preferences", journal(store)?.localDeviceId()?);
-    let original = journal(store)?.withJournal(|j| j.reserve(&origin, mutation))?;
+    let origin = format!("{}:preferences", journal(store)?.localDeviceId().await?);
+    let original = journal(store)?.writeJournal(move |j| j.reserve(&origin, mutation)).await?;
     let entry = PreferencesSyncedEntry::fromOperation(&original)?;
     let transaction = entry.transaction()?;
     let mut current = owner.current.clone();
     let edits = std::slice::from_ref(&transaction);
-    let delta = incremental.then(|| load_assigned(store, &mut current.data, edits)).transpose()?;
-    current.data = current.data.into_applied_batch(edits).map_err(Error::Message)?;
+    let delta = if incremental {
+        Some(load_assigned(store, &mut current.data, edits).await?)
+    } else {
+        None
+    };
+    let data = current.data;
+    current.data = storageOperation(store.storageHost.as_ref(), "replay local preference edit", move || {
+        data.into_applied_batch(std::slice::from_ref(&transaction)).map_err(Error::Message)
+    }).await??;
     current.data.values = business_values(values);
     current.covered.insert(original.opId.clone());
     current.generation += 1;
-    save_file(store, values, current, vec![original], vec![], false, None, BTreeSet::new(), delta, Some(&owner), true)
+    save_file(store, values, current, vec![original], vec![], false, None, BTreeSet::new(), delta, Some(owner), true).await
 }
 
-pub fn snapshot(store: &PreferencesDataStore) -> Result<Snapshot, Error> {
-    let _lock = store.lockTransaction();
-    snapshot_unlocked(store)
+/// Reads the file and its committed checkpoint under the owner lock.
+pub async fn snapshot(store: &PreferencesDataStore) -> Result<Snapshot, Error> {
+    let owner = store.clone();
+    store.runTransaction("preferences.snapshot", async move { snapshot_unlocked(&owner).await }).await
 }
 
 /// Completes an interrupted file intent before querying the committed identity index.
-pub(crate) fn coverage(store: &PreferencesDataStore) -> Result<BTreeSet<String>, Error> {
-    let _lock = store.lockTransaction();
-    if let Some(mut values) = store.loadedPreferences() {
-        if values.commit.is_some() { recover(store, &mut values)?; }
-    }
-    Ok(journal(store)?.withJournal(|journal| journal.owner_coverage(&store.storagePath))?)
+pub(crate) async fn coverage(store: &PreferencesDataStore) -> Result<BTreeSet<String>, Error> {
+    let owner = store.clone();
+    store.runTransaction("preferences.coverage", async move {
+        let store = &owner;
+        if let Some(mut values) = store.loadedPreferences() {
+            if values.commit.is_some() { recover(store, &mut values).await?; }
+        }
+        let mut reader = journal(store)?.journalReader().await?;
+        let path = store.storagePath.clone();
+        let host = store.storageHost.clone();
+        Ok(storageFuture(store.storageHost.as_ref(), "preferences.coverage.read", async move {
+            reader.owner_coverage(&path, host.as_ref()).await
+        }).await??)
+    }).await
 }
 /// Checkpoint only the expired prefix. A live suffix must reproduce the full committed state.
 #[cfg(feature = "sqlite-journal")]
-pub(crate) fn seal_expired(store: &PreferencesDataStore, cutoff: i64) -> Result<bool, Error> {
-    let _lock = store.lockTransaction();
-    let current = snapshot_unlocked(store)?;
-    if current.damage.is_some() || has_unapplied_history(store)? { return Ok(false); }
+pub(crate) async fn seal_expired(store: &PreferencesDataStore, cutoff: i64) -> Result<bool, Error> {
     let log = journal(store)?;
-    let history = log.archivedPreferenceHistory(&store.storagePath)?;
-    if history.iter().any(|op| !current.covered.contains(&op.opId)) { return Ok(false); }
-    let ordered = super::ordered(history.iter().filter(|op| op.operation != "initialize"),
-        |op| &op.opId, |op| Revision::fromOperation(op)).map_err(Error::Message)?;
-    let count = ordered.iter().take_while(|op| Revision::fromOperation(op).createdAt <= cutoff).count();
-    if count == 0 { return Ok(false); }
-    let baseline = if count == ordered.len() {
-        current
-    } else {
-        // Only split native edits. A migration, catalog projection or alias can depend on the
-        // rest of its owner; keep that history until the complete owner can be sealed.
-        let format = current.data.owner.format;
-        if ordered.iter().any(|op| op.payload["schemaVersion"].as_u64() != Some(u64::from(format))
-            || op.originDeviceId.starts_with("~import:") || crate::PreferenceMerge::isMergeMetadata(op)) {
-            return Ok(false);
-        }
-        let mut prefix = replay_start(store, &history, format, &preferences(current.data.clone()), BTreeMap::new())?;
-        let mut edits = Vec::new();
-        for op in &ordered {
-            let mut entry = PreferencesSyncedEntry::fromOperation(op)?;
-            entry.routeTo(&store.storagePath);
-            edits.push(entry.transaction()?);
-        }
-        prefix.data = prefix.data.into_applied_batch(&edits[..count]).map_err(Error::Message)?;
-        if prefix.data.clone().into_applied_batch(&edits[count..]).map_err(Error::Message)? != current.data {
-            return Ok(false);
-        }
-        prefix.covered.extend(ordered[..count].iter().map(|op| op.opId.clone()));
-        prefix
-    };
-    let operation = initialization(store, &baseline)?;
-    log.seal_preference_history(&operation, &owner_paths(store)?, &baseline.covered)?;
-    Ok(true)
+    crate::SyncOperationStore::CommitNotices::new().scope(async {
+        let owner = store.clone();
+        let Some((base, paths)) = store.runTransaction("preferences.sealBase", async move {
+            let store = &owner;
+            store.loadUnlocked().await?;
+            let mut values = store.loadedPreferences().expect("loaded preference file");
+            if values.commit.is_some() { recover(store, &mut values).await?; }
+            if !store.schemaIsCurrent(&values)? || !is_prepared(store).await? {
+                if snapshot_unlocked(store).await?.damage.is_some() { return Ok(None); }
+            }
+            let base = store.loadedPreferences().expect("prepared preference file");
+            let paths = owner_paths(store)?;
+            Ok::<_, Error>(Some((base, paths)))
+        }).await? else { return Ok(false); };
+        let Some(owner) = read_replay_owner(store).await? else { return Ok(false); };
+        let mut current = owner.current;
+        current.data.values = business_values(&base);
+        let generation = current.generation;
+        if has_unapplied_history(store).await? { return Ok(false); }
+        let history = log.archivedPreferenceHistory(&store.storagePath).await?;
+        if history.iter().any(|op| !current.covered.contains(&op.opId)) { return Ok(false); }
+        let ordered = super::ordered(history.iter().filter(|op| op.operation != "initialize"),
+            |op| &op.opId, |op| Revision::fromOperation(op)).map_err(Error::Message)?;
+        let count = ordered.iter().take_while(|op| Revision::fromOperation(op).createdAt <= cutoff).count();
+        if count == 0 { return Ok(false); }
+        let baseline = if count == ordered.len() {
+            current
+        } else {
+            // Only split native edits. A migration, catalog projection or alias can depend on the
+            // rest of its owner; keep that history until the complete owner can be sealed.
+            let format = current.data.owner.format;
+            if ordered.iter().any(|op| op.payload["schemaVersion"].as_u64() != Some(u64::from(format))
+                || op.originDeviceId.starts_with("~import:") || crate::PreferenceMerge::isMergeMetadata(op)) {
+                return Ok(false);
+            }
+            let ids = ordered.into_iter().map(|op| op.opId.clone()).collect::<Vec<_>>();
+            let (history, inputs) = storageOperation(store.storageHost.as_ref(), "decode retained preference checkpoints", move || {
+                let inputs = replay_inputs(&history, BTreeMap::new())?;
+                Ok::<_, Error>((history, inputs))
+            }).await??;
+            let prefix = replay_start(store, format,
+                current.data.values.get(crate::PluginPreferenceSchema::KEY), inputs).await?;
+            let path = store.storagePath.clone();
+            let prefix = storageOperation(store.storageHost.as_ref(), "replay preference retention prefix", move || {
+                let mut by_id = BTreeMap::new();
+                for op in history.iter().filter(|op| op.operation != "initialize") {
+                    by_id.entry(op.opId.as_str()).or_insert(op);
+                }
+                let mut edits = Vec::with_capacity(ids.len());
+                for id in &ids {
+                    let mut entry = PreferencesSyncedEntry::fromOperation(by_id[id.as_str()])?;
+                    entry.routeTo(&path);
+                    edits.push(entry.transaction()?);
+                }
+                let mut prefix = prefix;
+                prefix.data = prefix.data.into_applied_batch(&edits[..count]).map_err(Error::Message)?;
+                if prefix.data.clone().into_applied_batch(&edits[count..]).map_err(Error::Message)? != current.data {
+                    return Ok(None);
+                }
+                prefix.covered.extend(ids.into_iter().take(count));
+                Ok::<_, Error>(Some(prefix))
+            }).await??;
+            let Some(prefix) = prefix else { return Ok(false); };
+            prefix
+        };
+        let encrypted = store.encryption.is_some();
+        let (operation, covered) = storageOperation(store.storageHost.as_ref(), "encode preference retention checkpoint", move || {
+            let covered = baseline.covered.clone();
+            let operation = Initialization::from_snapshot(baseline)
+                .inline_operation("preferences", encrypted).map_err(Error::Message)?;
+            Ok::<_, Error>((operation, covered))
+        }).await??;
+        let owner = store.clone();
+        store.runTransaction("preferences.seal", async move {
+            if !still_current(&owner, &base, generation, &paths).await? || has_unapplied_history(&owner).await? { return Ok(false); }
+            journal(&owner)?.seal_preference_history(operation, paths, covered).await?;
+            Ok(true)
+        }).await
+    }).await
 }
 
 /// Export a complete file and its checkpoint under the same dataset lock.
-pub fn file_snapshot(store: &PreferencesDataStore, expected: &str) -> Result<String, Error> {
-    let _lock = store.lockTransaction();
-    let current = snapshot_unlocked(store)?;
-    if current.token().map_err(Error::Message)? != expected {
-        return Err(Error::Message("File changed before export".into()));
-    }
-    if store.storageHost.exists(&store.storagePath)? {
-        store.readPlaintextFile()
-    } else {
-        let format = current.data.owner.format;
-        let mut entries = current.data.values;
-        entries.insert("__operit_preferences_schema_version".into(), serde_json::json!(format));
-        Ok(serde_json::to_string_pretty(&entries)?)
-    }
-}
-
-pub fn repair(store: &PreferencesDataStore, expected: &str, source: &Snapshot) -> Result<bool, Error> {
-    repair_file(store, expected, source, None)
-}
-
-pub fn repair_file(store: &PreferencesDataStore, expected: &str, source: &Snapshot, file: Option<&str>) -> Result<bool, Error> {
-    let lock = store.lockTransaction();
-    let absent = expected.is_empty() && state(store)?.is_none() && !store.storageHost.exists(&store.storagePath)?;
-    if expected.is_empty() && !absent { return Ok(false); }
-    let mut current = if absent {
-        // A new generic file adopts the source format; it has no old format to migrate.
-        if source.data.owner != file::preferenceOwner(&store.storagePath, source.data.owner.format)
-            || store.schema.as_ref().is_some_and(|schema| schema.currentVersion != source.data.owner.format) {
-            return Err(Error::Message("Source file format/layout is not supported".into()));
+pub async fn file_snapshot(store: &PreferencesDataStore, expected: &str) -> Result<String, Error> {
+    let owner = store.clone();
+    let expected = expected.to_owned();
+    store.runTransaction("preferences.export", async move {
+        let store = &owner;
+        let current = snapshot_unlocked(store).await?;
+        if current.token().map_err(Error::Message)? != expected {
+            return Err(Error::Message("File changed before export".into()));
         }
-        Snapshot { damage: None, node: journal(store)?.localDeviceId()?, data: Data::empty(source.data.owner.clone()),
-            covered: BTreeSet::new(), generation: 0 }
-    } else { snapshot_unlocked(store)? };
-    let expected = if absent { current.token().map_err(Error::Message)? } else { expected.to_owned() };
-    let unchanged = !absent && current.damage.is_none() && current.data == source.data && match file {
-        Some(file) => store.storageHost.exists(&store.storagePath)? && store.readPlaintextFile()? == file,
-        None => true,
-    };
-    if !current.replace(&expected, source).map_err(Error::Message)? { return Ok(false); }
-    let mut values = match file {
-        Some(file) => {
-            let values: Preferences = serde_json::from_str(file)?;
-            if values.commit.is_some() || values.legacy.is_some() || data(store, &values)?.values != source.data.values
-                || PreferencesDataStore::readSchemaVersion(&values)? != source.data.owner.format {
-                return Err(Error::Message("File differs from its baseline".into()));
-            }
-            values
-        },
-        None => preferences(current.data.clone()),
-    };
-    journal(store)?.registerPreferenceOutbox(&store.storagePath, store.encryption.is_some())?;
-    if unchanged {
-        // Only SQL changes when the correct file already exists. No file/SQL handoff is needed.
-        values.setReplayContext(&current.data);
-        let original = initialization(store,&current)?;
-        journal(store)?.appendOperations(&[original.clone()])?;
-        let sealed = current.covered.clone();
-        current.covered.insert(original.opId);
-        let owner = OwnerState { legacy_baseline: None, format_progress: current.data.owner.format,
-            layout_progress: current.data.owner.layout, current };
-        let paths = owner_paths(store)?;
-        journal(store)?.withJournal(|j| j.transaction(|tx| {
-            Journal::retire_covered(tx,&paths,&sealed)?;
-            Journal::save_owner(tx,&owner)
-        }))?;
-        store.publishCommitted(&values);
-    } else {
-        save_file(store, &mut values, current, vec![], vec![], true, file.map(str::to_owned), BTreeSet::new(), None, None, true)?;
-        drop(lock);
-        store.notifyChanged();
-    }
-    Ok(true)
+        if store.storageHost.exists(&store.storagePath)? {
+            store.readPlaintextFile()
+        } else {
+            let format = current.data.owner.format;
+            let mut entries = current.data.values;
+            entries.insert("__operit_preferences_schema_version".into(), serde_json::json!(format));
+            Ok(serde_json::to_string_pretty(&entries)?)
+        }
+    }).await
 }
 
+/// Replaces a matching checkpoint with the supplied replay state.
+pub async fn repair(store: &PreferencesDataStore, expected: &str, source: &Snapshot) -> Result<bool, Error> {
+    repair_file(store, expected, source, None).await
+}
+
+/// Repairs a matching projection and checkpoint from the supplied source.
+pub async fn repair_file(store: &PreferencesDataStore, expected: &str, source: &Snapshot, file: Option<&str>) -> Result<bool, Error> {
+    let owner = store.clone();
+    let expected = expected.to_owned();
+    let source = source.clone();
+    let file = file.map(str::to_owned);
+    store.runTransaction("preferences.repair", async move {
+        let store = &owner;
+        let absent = expected.is_empty() && state(store).await?.is_none() && !store.storageHost.exists(&store.storagePath)?;
+        if expected.is_empty() && !absent { return Ok(false); }
+        let mut current = if absent {
+            // A new generic file adopts the source format; it has no old format to migrate.
+            if source.data.owner != file::preferenceOwner(&store.storagePath, source.data.owner.format)
+                || store.schema.as_ref().is_some_and(|schema| schema.currentVersion != source.data.owner.format) {
+                return Err(Error::Message("Source file format/layout is not supported".into()));
+            }
+            Snapshot { damage: None, node: journal(store)?.localDeviceId().await?, data: Data::empty(source.data.owner.clone()),
+                covered: BTreeSet::new(), generation: 0 }
+        } else { snapshot_unlocked(store).await? };
+        let expected = if absent { current.token().map_err(Error::Message)? } else { expected.to_owned() };
+        let unchanged = !absent && current.damage.is_none() && current.data == source.data && match file.as_deref() {
+            Some(file) => store.storageHost.exists(&store.storagePath)? && store.readPlaintextFile()? == file,
+            None => true,
+        };
+        if !current.replace(&expected, &source).map_err(Error::Message)? { return Ok(false); }
+        let mut values = match file.as_deref() {
+            Some(file) => {
+                let values: Preferences = serde_json::from_str(file)?;
+                if values.commit.is_some() || values.legacy.is_some() || data(store, &values)?.values != source.data.values
+                    || PreferencesDataStore::readSchemaVersion(&values)? != source.data.owner.format {
+                    return Err(Error::Message("File differs from its baseline".into()));
+                }
+                values
+            },
+            None => preferences(current.data.clone()),
+        };
+        journal(store)?.registerPreferenceOutbox(&store.storagePath, store.encryption.is_some()).await?;
+        if unchanged {
+            // Only SQL changes when the correct file already exists. No file/SQL handoff is needed.
+            values.setReplayContext(&current.data);
+            let original = initialization(store,&current)?;
+            journal(store)?.appendOperations(std::slice::from_ref(&original)).await?;
+            let sealed = current.covered.clone();
+            current.covered.insert(original.opId);
+            let owner = OwnerState { legacy_baseline: None, format_progress: current.data.owner.format,
+                layout_progress: current.data.owner.layout, current };
+            let paths = owner_paths(store)?;
+            journal(store)?.writeJournal(move |j| j.transaction(|tx| {
+                Journal::retire_covered(tx,&paths,&sealed)?;
+                Journal::save_owner(tx,&owner)
+            })).await?;
+            store.publishCommitted(&values);
+        } else {
+            save_file(store, &mut values, current, vec![], vec![], true, file, BTreeSet::new(), None, None, true).await?;
+        }
+        if !unchanged { store.queueChanged(); }
+        Ok(true)
+    }).await
+}
+
+/// Returns the immutable identities of initialization operations.
 fn history_initialization_ids(originals: &[SyncOperation]) -> impl Iterator<Item=String> + '_ {
     originals.iter().filter(|op|op.operation == "initialize").map(|op|op.opId.clone())
 }
 
-/// One owner commit, with its business merge rule operating on a private replay view.
-pub(crate) fn apply<F>(
+/// The published file and the normalized SQL generation must still describe the same owner.
+async fn still_current(store: &PreferencesDataStore, base: &Preferences, generation: u64, paths: &[String]) -> Result<bool, Error> {
+    let path = store.storagePath.clone();
+    Ok(store.loadedPreferences().is_some_and(|cached| cached.sharesSnapshot(base) && cached.commit.is_none())
+        && owner_paths(store)? == paths
+        && journal(store)?.readJournalTask(move |reader| reader.owner_generation(&path)).await? == Some(generation))
+}
+
+/// Replays and commits one owner, releasing its writer while applying the merge rule.
+pub(crate) async fn apply<F>(
+    store: &PreferencesDataStore,
+    originals: &[SyncOperation],
+    reindex: bool,
+    mut checkpoints: BTreeMap<String, Initialization>,
+    rule: F,
+) -> Result<BTreeMap<String, String>, Error>
+where
+    F: AsyncFn(&mut Preferences, &[&SyncOperation], Option<&mut BTreeSet<String>>)
+        -> Result<(BTreeMap<String, String>, BTreeSet<String>), Error>,
+{
+    for _ in 0..2 {
+        if let Some(aliases) = plan_replay(store, originals, reindex, std::mem::take(&mut checkpoints), &rule).await? {
+            return Ok(aliases);
+        }
+    }
+    Err(owner_changed(store))
+}
+
+/// Repeated conflicting edits leave the durable original pending for the next delivery.
+fn owner_changed(store: &PreferencesDataStore) -> Error {
+    crate::SyncOperationStore::SyncOperationStoreError::Message(
+        format!("Preference owner changed during replay: {}", store.storagePath)).into()
+}
+
+/// Capture a bounded owner, compute without its writer, and revalidate before any publication.
+async fn plan_replay<F>(
     store: &PreferencesDataStore,
     originals: &[SyncOperation],
     reindex: bool,
     checkpoints: BTreeMap<String, Initialization>,
-    rule: F,
-) -> Result<BTreeMap<String, String>, Error>
+    rule: &F,
+) -> Result<Option<BTreeMap<String, String>>, Error>
 where
-    F: FnOnce(&mut Preferences, &[&SyncOperation], Option<&mut BTreeSet<String>>) -> Result<(BTreeMap<String, String>, BTreeSet<String>), Error>,
+    F: AsyncFn(&mut Preferences, &[&SyncOperation], Option<&mut BTreeSet<String>>)
+        -> Result<(BTreeMap<String, String>, BTreeSet<String>), Error>,
 {
-    let _lock = store.lockTransaction();
-    store.loadUnlocked()?;
-    let mut values = store.loadedPreferences().expect("loaded file");
-    let projection = values.values.clone();
-    let legacy_projection = values.legacy.is_some();
-    store.migratePreferencesToCurrentSchema(&mut values)?;
-    let version = PreferencesDataStore::readSchemaVersion(&values)?;
-    let increments = !originals.is_empty() && originals.iter().all(|operation| {
-        // Native increments cannot remove retained contributions. The merge rule
-        // still decodes and validates every original before any intent is written.
-        operation.payload["schemaVersion"].as_u64() == Some(u64::from(version))
-            && operation.payload["formatVersion"] == 2
-            && (operation.operation == "increment" || operation.operation == "transaction"
-                && operation.payload["entries"].as_array().is_some_and(|entries|
-                    !entries.is_empty() && entries.iter().all(|entry| entry["operation"] == "increment")))
-    });
-    let incremental = !reindex && !originals.is_empty() && originals.iter().all(|op|
-        op.operation != "initialize" && !op.originDeviceId.starts_with("~import:")
-        && !crate::PreferenceMerge::isMergeMetadata(op)
-        && op.payload["schemaVersion"].as_u64() == Some(u64::from(version)) && op.payload["formatVersion"] == 2);
-    let mut owner = initialize(store, &mut values, !incremental)?;
-    let replay = reindex || originals.iter().any(|op| op.operation == "initialize"
-        || crate::PreferenceMerge::isMergeMetadata(op)
-        || !increments && owner.current.data.revision.as_ref().is_some_and(|latest| !super::newer(&Revision::fromOperation(op), latest))
-        || op.payload.get("schemaVersion").and_then(serde_json::Value::as_u64).unwrap_or(0) < u64::from(owner.current.data.owner.format))
-        || has_unapplied_history(store)?;
-    if replay && incremental {
-        owner = state(store)?.ok_or_else(|| Error::Message("Initialized preference owner is missing".into()))?;
-    }
-    let archived = if replay { journal(store)?.archivedPreferenceHistory(&store.storagePath)? } else { Vec::new() };
-    let history = super::ordered(
-        archived.iter().chain(originals),
-        |op| &op.opId,
-        |op| Revision::fromOperation(op),
-    )
-    .map_err(Error::Message)?;
-    let start = if replay { replay_start(store, history.iter().copied(), owner.current.data.owner.format, &values, checkpoints)? }
-        else { owner.current.clone() };
-    values = preferences(start.data);
-    let mut covered = start.covered;
-    for operation in &history {
-        if operation.originDeviceId.starts_with("~import:") {
-            if let Some(ids) = operation.payload.get("importCoverage") {
-                covered.extend(serde_json::from_value::<BTreeSet<String>>(ids.clone())?);
+    crate::SyncOperationStore::CommitNotices::new().scope(async {
+        let store_owner = store.clone();
+        let (mut values, projection, legacy_projection, version, mut owner, base, paths) =
+            store.runTransaction("preferences.replayBase", async move {
+                let store = &store_owner;
+                store.loadUnlocked().await?;
+                let mut values = store.loadedPreferences().expect("loaded file");
+                let projection = values.values.clone();
+                let legacy_projection = values.legacy.is_some();
+                store.migratePreferencesToCurrentSchema(&mut values)?;
+                let version = PreferencesDataStore::readSchemaVersion(&values)?;
+                let owner = initialize(store, &mut values, false).await?;
+                let base = store.loadedPreferences().expect("initialized owner");
+                let paths = owner_paths(store)?;
+                Ok::<_, Error>((values, projection, legacy_projection, version, owner, base, paths))
+            }).await?;
+        let increments = !originals.is_empty() && originals.iter().all(|operation| {
+            // Native increments cannot remove retained contributions. The merge rule
+            // still decodes and validates every original before any intent is written.
+            operation.payload["schemaVersion"].as_u64() == Some(u64::from(version))
+                && operation.payload["formatVersion"] == 2
+                && (operation.operation == "increment" || operation.operation == "transaction"
+                    && operation.payload["entries"].as_array().is_some_and(|entries|
+                        !entries.is_empty() && entries.iter().all(|entry| entry["operation"] == "increment")))
+        });
+        let incremental = !reindex && !originals.is_empty() && originals.iter().all(|op|
+            op.operation != "initialize" && !op.originDeviceId.starts_with("~import:")
+            && !crate::PreferenceMerge::isMergeMetadata(op)
+            && op.payload["schemaVersion"].as_u64() == Some(u64::from(version)) && op.payload["formatVersion"] == 2);
+        let generation = owner.current.generation;
+        let replay = reindex || originals.iter().any(|op| op.operation == "initialize"
+            || crate::PreferenceMerge::isMergeMetadata(op)
+            || !increments && owner.current.data.revision.as_ref().is_some_and(|latest| !super::newer(&Revision::fromOperation(op), latest))
+            || op.payload.get("schemaVersion").and_then(serde_json::Value::as_u64).unwrap_or(0) < u64::from(owner.current.data.owner.format))
+            || has_unapplied_history(store).await?;
+        if replay || !incremental {
+            let Some(full) = read_replay_owner(store).await? else { return Ok(None); };
+            if full.current.generation != generation { return Ok(None); }
+            owner = full;
+        }
+        if replay { store.storageHost.yieldStorageTurn().await?; }
+        let (archived, inputs) = if replay {
+            let archived = journal(store)?.archivedPreferenceHistory(&store.storagePath).await?;
+            let incoming = originals.to_vec();
+            storageOperation(store.storageHost.as_ref(), "decode preference replay", move || {
+                let ordered = super::ordered(archived.iter().chain(&incoming),
+                    |op| &op.opId, |op| Revision::fromOperation(op)).map_err(Error::Message)?;
+                let inputs = replay_inputs(ordered, checkpoints)?;
+                Ok::<_, Error>((archived, Some(inputs)))
+            }).await??
+        } else { (Vec::new(), None) };
+        let history = super::ordered(
+            archived.iter().chain(originals),
+            |op| &op.opId,
+            |op| Revision::fromOperation(op),
+        )
+        .map_err(Error::Message)?;
+        let start = if let Some(inputs) = inputs {
+            replay_start(store, owner.current.data.owner.format,
+                values.get(&stringPreferencesKey(crate::PluginPreferenceSchema::KEY)), inputs).await?
+        } else { owner.current.clone() };
+        values = preferences(start.data);
+        let mut covered = start.covered;
+        for operation in &history {
+            if operation.originDeviceId.starts_with("~import:") {
+                if let Some(ids) = operation.payload.get("importCoverage") {
+                    covered.extend(serde_json::from_value::<BTreeSet<String>>(ids.clone())?);
+                }
             }
         }
-    }
-    let uncovered = history
-        .into_iter()
-        .filter(|op| op.operation != "initialize" && !covered.contains(&op.opId))
-        .collect::<Vec<_>>();
-    let mut delta = (incremental && !replay).then(BTreeSet::new);
-    let (aliases, retired) = rule(&mut values, &uncovered, delta.as_mut())?;
-    let mut data = values.view.take().expect("replayed view");
-    data.owner = file::preferenceOwner(&store.storagePath, PreferencesDataStore::readSchemaVersion(&values)?);
-    data.values = business_values(&values);
-    let mut current = Snapshot { damage: None,
-        node: owner.current.node.clone(),
-        data,
-        covered,
-        generation: owner.current.generation + 1,
-    };
-    current.covered.extend(history_initialization_ids(originals));
-    current.covered.extend(uncovered.iter().map(|op| op.opId.clone()));
-    let local_origin = format!("{}:preferences", current.node);
-    let has_local_effects = uncovered.iter().any(|op| op.originDeviceId == local_origin);
-    if current.data == owner.current.data && current.covered == owner.current.covered {
-        if !retired.is_empty() || has_local_effects {
-            journal(store)?.withJournal(|j|j.transaction(|tx| {
-                Journal::retire_ids(tx, retired.iter().cloned())?;
-                compact_local(tx, &store.storagePath, current.data.owner.format, &current.node, uncovered.iter().copied())
-            }))?;
-        }
-        if !originals.is_empty() { journal(store)?.completeOperations(originals)?; }
-        return Ok(aliases);
-    }
-    // Received edits already have durable journal originals. Only initialization publication
-    // needs its payload during recovery to retire the history it explicitly covers.
-    // The committed file already represents a metadata-only transition, including after restart.
-    // initialize() has already completed any interrupted file commit.
-    let write_projection = values.values != projection || legacy_projection;
-    save_file(store, &mut values, current, originals.iter().filter(|operation| operation.operation == "initialize").cloned().collect(),
-        originals.iter().map(|op| op.opId.clone()).collect(), false, None, retired, delta, Some(&owner), write_projection)?;
-    // Validation already materialized this batch. Seed surviving local effects
-    // here without adding any history query to the ordinary commit path.
-    if has_local_effects {
-        journal(store)?.withJournal(|j|j.transaction(|tx|
-            compact_local(tx, &store.storagePath, values.view.as_ref().expect("replayed view").owner.format,
-                &owner.current.node, uncovered.iter().copied())))?;
-    }
-    drop(_lock);
-    store.notifyChanged();
-    Ok(aliases)
+        let uncovered = history
+            .into_iter()
+            .filter(|op| op.operation != "initialize" && !covered.contains(&op.opId))
+            .collect::<Vec<_>>();
+        if replay { store.storageHost.yieldStorageTurn().await?; }
+        let mut delta = (incremental && !replay).then(BTreeSet::new);
+        let (aliases, mut retired) = rule(&mut values, &uncovered, delta.as_mut()).await?;
+        let mut data = values.view.take().expect("replayed view");
+        data.owner = file::preferenceOwner(&store.storagePath, PreferencesDataStore::readSchemaVersion(&values)?);
+        data.values = business_values(&values);
+        let mut current = Snapshot { damage: None,
+            node: owner.current.node.clone(),
+            data,
+            covered,
+            generation: owner.current.generation + 1,
+        };
+        current.covered.extend(history_initialization_ids(originals));
+        current.covered.extend(uncovered.iter().map(|op| op.opId.clone()));
+        let local_origin = format!("{}:preferences", current.node);
+        let has_local_effects = uncovered.iter().any(|op| op.originDeviceId == local_origin);
+        let changed = current.data != owner.current.data || current.covered != owner.current.covered;
+        let prepared = if changed {
+            // Only initializations need their original payload in the durable recovery intent.
+            let commit = file_intent(&current, originals.iter().filter(|op| op.operation == "initialize").cloned().collect(),
+                originals.iter().map(|op| op.opId.clone()).collect(), None, std::mem::take(&mut retired), delta);
+            let write_projection = values.values != projection || legacy_projection;
+            let bytes = prepare_projection(store, &mut values, &commit, write_projection).await?;
+            Some((commit, bytes))
+        } else { None };
+        let local_ids = uncovered.into_iter().filter(|op| local_compaction_candidate(op, &local_origin))
+            .map(|op| op.opId.clone()).collect::<Vec<_>>();
+        let completion = prepared.is_none().then(|| originals.to_vec());
+        let local = own_local_originals(&local_ids, archived, originals);
+        let store_owner = store.clone();
+        let committed = store.runTransaction("preferences.replayCommit", async move {
+            let store = &store_owner;
+            if !still_current(store, &base, generation, &paths).await? { return Ok(false); }
+            let Some((commit, bytes)) = prepared else {
+                if !retired.is_empty() || has_local_effects {
+                    let path = store.storagePath.clone();
+                    let format = current.data.owner.format;
+                    let node = current.node;
+                    journal(store)?.writeJournal(move |j| j.transaction(|tx| {
+                        Journal::retire_ids(tx, retired)?;
+                        compact_local(tx, &path, format, &node, local.iter())
+                    })).await?;
+                }
+                let completion = completion.expect("unmodified replay completion");
+                if !completion.is_empty() { journal(store)?.completeOwnedOperations(completion).await?; }
+                return Ok(true);
+            };
+            let node = owner.current.node.clone();
+            publish_file(store, &mut values, current, &commit, Some(owner), bytes).await?;
+            // Validation already materialized this batch. Seed surviving local effects
+            // here without adding any history query to the ordinary commit path.
+            if has_local_effects {
+                let path = store.storagePath.clone();
+                let format = values.view.as_ref().expect("replayed view").owner.format;
+                journal(store)?.writeJournal(move |j| j.transaction(|tx|
+                    compact_local(tx, &path, format, &node, local.iter()))).await?;
+            }
+            store.queueChanged();
+            Ok(true)
+        }).await?;
+        Ok(committed.then_some(aliases))
+    }).await
 }
 
 #[path = "PreferenceMigration.rs"]

@@ -3,7 +3,7 @@ use operit_host_api::HostManager::HostManager;
 use operit_tools::tools::ToolPermissionSystem::{AiPermissionMode, ToolPermissionSystem};
 
 /// Reads and writes approval policy through the command owner's runtime storage.
-pub fn run_approval_command(
+pub async fn run_approval_command(
     context: HostManager,
     args: &[String],
     output: &mut CoreCommandOutput,
@@ -17,6 +17,7 @@ pub fn run_approval_command(
         "status" => {
             let mode = permissionSystem
                 .getAiPermissionMode()
+                .await
                 .map_err(|error| error.to_string())?;
             output.push_stdout_line(format!("Approval mode: {}", mode.name()));
             output.setJsonStdout(serde_json::json!({"mode": mode.name()}));
@@ -26,6 +27,7 @@ pub fn run_approval_command(
             let mode = parse_ai_permission_mode_arg(Some(args[0].as_str()))?;
             permissionSystem
                 .saveAiPermissionMode(mode.clone())
+                .await
                 .map_err(|error| error.to_string())?;
             output.push_stdout_line(format!("Approval mode updated: {}", mode.name()));
             output.setJsonStdout(serde_json::json!({"mode": mode.name(), "updated": true}));

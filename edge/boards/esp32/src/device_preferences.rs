@@ -8,7 +8,7 @@ use operit_edge_sdk::storage::{
 use serde_json::Value;
 use std::sync::Arc;
 
-pub fn call(
+pub async fn call(
     storage: Arc<dyn RuntimeStorageHost>,
     nodeId: &str,
     request: &CoreCallRequest,
@@ -16,7 +16,7 @@ pub fn call(
     if request.target != "edge.preferences" {
         return None;
     }
-    let result = (|| -> Result<_, String> {
+    let result = async {
         let space = CoreSpaceStore::newNodeLocal(storage.clone()).space()?;
         let store = DevicePreferencesStore::new(storage);
         let args: Value = if request.args == operit_link::CoreValue::Null {
@@ -52,13 +52,13 @@ pub fn call(
                             .ok_or("Missing preference value")?,
                     )
                 };
-                store.set(&space.spaceId, nodeId, nodeId, key, value)?;
+                store.set(&space.spaceId, nodeId, nodeId, key, value).await?;
                 serde_json::json!({"updated":true})
             }
             _ => return Err("Unknown device preference method".into()),
         };
         toCoreValue(value).map_err(|e| e.to_string())
-    })()
+    }.await
     .map_err(CoreLinkError::internal);
     Some(CoreCallResponse {
         requestId: request.requestId.clone(),

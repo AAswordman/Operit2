@@ -45,8 +45,9 @@ pub(crate) fn combine(a: &StoragePreferencesSchema, b: &StoragePreferencesSchema
     Ok(if canonical(a)? >= canonical(b)? { a } else { b }.clone())
 }
 
-pub(crate) fn read(store: &PreferencesDataStore) -> Result<Option<StoragePreferencesSchema>, Error> {
-    store.data()?.get(&stringPreferencesKey(KEY)).cloned().map(serde_json::from_value).transpose().map_err(Into::into)
+/// Reads the portable schema contract after the store completes recovery.
+pub(crate) async fn read(store: &PreferencesDataStore) -> Result<Option<StoragePreferencesSchema>, Error> {
+    store.data().await?.get(&stringPreferencesKey(KEY)).cloned().map(serde_json::from_value).transpose().map_err(Into::into)
 }
 
 pub(crate) fn configure(store: PreferencesDataStore, schema: StoragePreferencesSchema) -> Result<PreferencesDataStore, Error> {
@@ -88,16 +89,16 @@ pub(crate) fn configure(store: PreferencesDataStore, schema: StoragePreferencesS
 }
 
 /// Data upgrades and publication of their portable contract share the file/SQL commit boundary.
-pub(crate) fn declare(store: &PreferencesDataStore, schema: StoragePreferencesSchema) -> Result<(), Error> {
+pub(crate) async fn declare(store: &PreferencesDataStore, schema: StoragePreferencesSchema) -> Result<(), Error> {
     validate(&schema)?;
-    let schema = match read(store)? { Some(existing) => combine(&existing,&schema)?, None => schema };
+    let schema = match read(store).await? { Some(existing) => combine(&existing,&schema)?, None => schema };
     let store = configure(store.clone(),schema.clone())?;
     let value = serde_json::to_value(&schema)?;
     if store.syncOperationStore.is_some() {
-        crate::PreferenceMerge::applyDeclaredOperations(&store, &Default::default(), &[], &Default::default(), |_, _| true, false, Default::default())?;
-        crate::Transaction::preference::declare_format(&store,KEY,value)
+        crate::PreferenceMerge::applyDeclaredOperations(&store, &Default::default(), &[], &Default::default(), |_, _| true, false, Default::default()).await?;
+        crate::Transaction::preference::declare_format(&store,KEY,value).await
     } else {
-        store.edit(|preferences| preferences.set(&stringPreferencesKey(KEY),value.clone()))?;
+        store.edit(|preferences| preferences.set(&stringPreferencesKey(KEY),value.clone())).await?;
         Ok(())
     }
 }

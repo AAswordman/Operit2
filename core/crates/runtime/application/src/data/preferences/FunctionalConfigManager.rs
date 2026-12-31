@@ -103,14 +103,15 @@ impl FunctionalConfigManager {
         }
     }
     /// Observes persisted bindings after initializing missing functions and their default model.
-    pub fn functionModelBindingFlow(
+    pub async fn functionModelBindingFlow(
         &self,
     ) -> Result<Flow<HashMap<FunctionType, FunctionModelBinding>>, FunctionalConfigError> {
-        let manager = self.clone();
+        let preferences = self.functionalConfigDataStore.data().await?;
+        self.readOrInitializeFunctionModelBinding(&preferences).await?;
         Ok(self
             .functionalConfigDataStore
             .dataFlow()
-            .mapResult(move |preferences| manager.readOrInitializeFunctionModelBinding(&preferences)))
+            .mapResult(|preferences| Self::readFunctionModelBinding(&preferences)))
     }
 
     /// Reads only bindings present in the persisted snapshot.
@@ -133,7 +134,7 @@ impl FunctionalConfigManager {
     }
 
     /// Commits the backing default model before publishing any binding that refers to it.
-    fn readOrInitializeFunctionModelBinding(
+    async fn readOrInitializeFunctionModelBinding(
         &self,
         preferences: &Preferences,
     ) -> Result<HashMap<FunctionType, FunctionModelBinding>, PreferencesDataStoreError> {
@@ -147,7 +148,7 @@ impl FunctionalConfigManager {
         });
         if missingFunctions || usesDefaultModel {
             self.modelConfigManager
-                .ensureDefaultModelConfig()
+                .ensureDefaultModelConfig().await
                 .map_err(|error| PreferencesDataStoreError::Message(error.to_string()))?;
         }
         if !missingFunctions {
@@ -163,17 +164,17 @@ impl FunctionalConfigManager {
             Self::normalizeBinding(&mut binding);
             Self::writeFunctionModelBinding(preferences, binding.clone())?;
             Ok(binding)
-        })
+        }).await
     }
 
     /// Saves the complete function-to-model binding map after normalizing follow-chat links.
-    pub fn saveFunctionModelBinding(
+    pub async fn saveFunctionModelBinding(
         &self,
         mut binding: HashMap<FunctionType, FunctionModelBinding>,
     ) -> Result<(), FunctionalConfigError> {
         Self::normalizeBinding(&mut binding);
         self.functionalConfigDataStore
-            .try_edit_result(|preferences| Self::writeFunctionModelBinding(preferences, binding))?;
+            .try_edit_result(|preferences| Self::writeFunctionModelBinding(preferences, binding)).await?;
         Ok(())
     }
 
@@ -288,19 +289,19 @@ impl FunctionalConfigManager {
     }
 
     /// Resolves all roles from one preferences snapshot, including follow-chat assignments.
-    pub(crate) fn effectiveBindings(&self) -> Result<Vec<(&'static str, FunctionModelBinding)>, FunctionalConfigError> {
-        let bindings = self.functionModelBindingFlow()?.first()?;
+    pub(crate) async fn effectiveBindings(&self) -> Result<Vec<(&'static str, FunctionModelBinding)>, FunctionalConfigError> {
+        let bindings = self.functionModelBindingFlow().await?.first()?;
         Ok(Self::functionTypeValues().into_iter().filter_map(|role| {
             Self::resolveBinding(&bindings, &role).map(|binding| (Self::functionTypeName(role), binding))
         }).collect())
     }
 
     /// Reads the effective model binding for one runtime function.
-    pub fn getModelBindingForFunction(
+    pub async fn getModelBindingForFunction(
         &self,
         functionType: FunctionType,
     ) -> Result<FunctionModelBinding, FunctionalConfigError> {
-        let binding = self.functionModelBindingFlow()?.first()?;
+        let binding = self.functionModelBindingFlow().await?.first()?;
         Self::resolveBinding(&binding, &functionType).ok_or_else(|| {
             FunctionalConfigError::ModelConfigManager(format!(
                 "missing model binding: {}",
@@ -310,22 +311,22 @@ impl FunctionalConfigManager {
     }
 
     /// Assigns one runtime function to the specified provider and model.
-    pub fn setModelForFunction(
+    pub async fn setModelForFunction(
         &self,
         functionType: FunctionType,
         providerId: String,
         modelId: String,
     ) -> Result<(), FunctionalConfigError> {
         self.modelConfigManager
-            .getModelProfile(&providerId, &modelId)
+            .getModelProfile(&providerId, &modelId).await
             .map_err(|error| FunctionalConfigError::ModelConfigManager(error.to_string()))?;
-        let mut binding = self.functionModelBindingFlow()?.first()?;
+        let mut binding = self.functionModelBindingFlow().await?.first()?;
         binding.insert(functionType, FunctionModelBinding::new(providerId, modelId));
-        self.saveFunctionModelBinding(binding)
+        self.saveFunctionModelBinding(binding).await
     }
 
     /// Assigns one runtime function to dynamically follow the chat model binding.
-    pub fn setFunctionFollowChat(
+    pub async fn setFunctionFollowChat(
         &self,
         functionType: FunctionType,
     ) -> Result<(), FunctionalConfigError> {
@@ -334,12 +335,12 @@ impl FunctionalConfigManager {
                 "chat binding cannot follow itself".to_string(),
             ));
         }
-        let mut binding = self.functionModelBindingFlow()?.first()?;
+        let mut binding = self.functionModelBindingFlow().await?.first()?;
         let chat = binding.get(&FunctionType::CHAT).cloned().ok_or_else(|| {
             FunctionalConfigError::ModelConfigManager("missing model binding: CHAT".to_string())
         })?;
         self.modelConfigManager
-            .getModelProfile(&chat.providerId, &chat.modelId)
+            .getModelProfile(&chat.providerId, &chat.modelId).await
             .map_err(|error| FunctionalConfigError::ModelConfigManager(error.to_string()))?;
         binding.insert(
             functionType,
@@ -349,17 +350,17 @@ impl FunctionalConfigManager {
                 followsChat: true,
             },
         );
-        self.saveFunctionModelBinding(binding)
+        self.saveFunctionModelBinding(binding).await
     }
 
     /// Assigns every non-chat runtime function to follow the chat model binding.
-    pub fn setAllFunctionsFollowChat(&self) -> Result<(), FunctionalConfigError> {
-        let mut binding = self.functionModelBindingFlow()?.first()?;
+    pub async fn setAllFunctionsFollowChat(&self) -> Result<(), FunctionalConfigError> {
+        let mut binding = self.functionModelBindingFlow().await?.first()?;
         let chat = binding.get(&FunctionType::CHAT).cloned().ok_or_else(|| {
             FunctionalConfigError::ModelConfigManager("missing model binding: CHAT".to_string())
         })?;
         self.modelConfigManager
-            .getModelProfile(&chat.providerId, &chat.modelId)
+            .getModelProfile(&chat.providerId, &chat.modelId).await
             .map_err(|error| FunctionalConfigError::ModelConfigManager(error.to_string()))?;
         for (functionType, value) in binding.iter_mut() {
             if *functionType == FunctionType::CHAT {
@@ -369,11 +370,11 @@ impl FunctionalConfigManager {
             value.modelId = chat.modelId.clone();
             value.followsChat = true;
         }
-        self.saveFunctionModelBinding(binding)
+        self.saveFunctionModelBinding(binding).await
     }
 
     /// Restores one runtime function to the default provider and model.
-    pub fn resetFunctionConfig(
+    pub async fn resetFunctionConfig(
         &self,
         functionType: FunctionType,
     ) -> Result<(), FunctionalConfigError> {
@@ -381,16 +382,16 @@ impl FunctionalConfigManager {
             functionType,
             ModelConfigManager::DEFAULT_PROVIDER_ID.to_string(),
             ModelConfigManager::DEFAULT_MODEL_ID.to_string(),
-        )
+        ).await
     }
 
     /// Restores every runtime function to the default provider and model map.
-    pub fn resetAllFunctionConfigs(&self) -> Result<(), FunctionalConfigError> {
-        self.saveFunctionModelBinding(Self::defaultBinding())
+    pub async fn resetAllFunctionConfigs(&self) -> Result<(), FunctionalConfigError> {
+        self.saveFunctionModelBinding(Self::defaultBinding()).await
     }
 
     /// Reassigns bindings on `providerId` whose target model is absent from `remainingModelIds`.
-    pub(crate) fn reconcileRemovedProviderModels(
+    pub(crate) async fn reconcileRemovedProviderModels(
         &self,
         providerId: &str,
         remainingModelIds: &[String],
@@ -460,7 +461,7 @@ impl FunctionalConfigManager {
                 }
                 Ok(adjustments)
             },
-        )
+        ).await
     }
 
     /// Builds the complete default binding map for every functional model role.
@@ -634,7 +635,7 @@ mod tests {
                     } else {
                         preferences.remove(&key);
                     }
-                })
+                }).await
                 .unwrap();
             manager
                 .modelConfigManager
@@ -645,28 +646,28 @@ mod tests {
                 "provider_{}",
                 ModelConfigManager::DEFAULT_PROVIDER_ID
             ));
-            assert!(!store.data().unwrap().contains(&key));
+            assert!(!store.data().await.unwrap().contains(&key));
 
             let chat = manager
-                .getModelBindingForFunction(FunctionType::CHAT)
+                .getModelBindingForFunction(FunctionType::CHAT).await
                 .unwrap();
-            let persisted = manager.functionalConfigDataStore.data().unwrap();
+            let persisted = manager.functionalConfigDataStore.data().await.unwrap();
             assert_eq!(
                 FunctionalConfigManager::readFunctionModelBinding(&persisted).unwrap(),
                 FunctionalConfigManager::defaultBinding(),
             );
             let mut provider: ProviderProfile =
-                serde_json::from_value(store.data().unwrap().get(&key).unwrap().clone()).unwrap();
+                serde_json::from_value(store.data().await.unwrap().get(&key).unwrap().clone()).unwrap();
             assert!(provider.models.iter().any(|model| model.id == chat.modelId));
             let model_manager = &manager.modelConfigManager;
             model_manager
-                .getResolvedModelConfig(&chat.providerId, &chat.modelId)
+                .getResolvedModelConfig(&chat.providerId, &chat.modelId).await
                 .unwrap();
             model_manager
-                .getThinkingSettingsForModel(&chat.providerId, &chat.modelId)
+                .getThinkingSettingsForModel(&chat.providerId, &chat.modelId).await
                 .unwrap();
             assert!(model_manager
-                .getProviderProfiles()
+                .getProviderProfiles().await
                 .unwrap()
                 .iter()
                 .any(|value| value.id == chat.providerId));
@@ -675,11 +676,11 @@ mod tests {
             model_manager.updateProviderProfile(provider).await.unwrap();
             let before = manager
                 .functionalConfigDataStore
-                .syncSnapshot()
+                .syncSnapshot().await
                 .unwrap()
                 .token()
                 .unwrap();
-            let model_before = store.syncSnapshot().unwrap().token().unwrap();
+            let model_before = store.syncSnapshot().await.unwrap().token().unwrap();
             // Open fresh storage hosts so these reads cannot use either manager's cache.
             let cold_storage: std::sync::Arc<dyn operit_host_api::RuntimeStorageHost> =
                 std::sync::Arc::new(operit_host_native_storage::NativeRuntimeStorageHost::new(
@@ -690,27 +691,27 @@ mod tests {
                 cold_storage.clone(),
                 operit_util::RuntimeStorageLayout::FUNCTIONAL_CONFIGS_PREFERENCES_PATH,
             )
-            .data()
+            .data().await
             .unwrap();
             assert_eq!(cold_bindings, persisted);
             let cold_models = ModelConfigManager::preferenceStore(
                 cold_storage,
                 operit_util::RuntimeStorageLayout::MODEL_CONFIGS_PREFERENCES_PATH,
             )
-            .data()
+            .data().await
             .unwrap();
             assert_eq!(cold_models.get(&key).unwrap()["apiKey"], "test-persisted-key");
             let reopened = FunctionalConfigManager::withStorage(fixture.storage.clone());
             assert_eq!(
                 reopened
-                    .getModelBindingForFunction(FunctionType::CHAT)
+                    .getModelBindingForFunction(FunctionType::CHAT).await
                     .unwrap(),
                 chat
             );
             assert_eq!(
                 reopened
                     .modelConfigManager
-                    .getResolvedModelConfig(&chat.providerId, &chat.modelId)
+                    .getResolvedModelConfig(&chat.providerId, &chat.modelId).await
                     .unwrap()
                     .apiKey,
                 "test-persisted-key",
@@ -718,18 +719,18 @@ mod tests {
             assert_eq!(
                 manager
                     .functionalConfigDataStore
-                    .syncSnapshot()
+                    .syncSnapshot().await
                     .unwrap()
                     .token()
                     .unwrap(),
                 before
             );
-            assert_eq!(store.syncSnapshot().unwrap().token().unwrap(), model_before);
+            assert_eq!(store.syncSnapshot().await.unwrap().token().unwrap(), model_before);
         }
     }
 
-    #[test]
-    fn partial_bindings_are_completed_in_storage_without_replacing_user_choices() {
+    #[tokio::test]
+    async fn partial_bindings_are_completed_in_storage_without_replacing_user_choices() {
         let fixture = ConfigFixture::new();
         let manager = &fixture.manager;
         manager
@@ -743,11 +744,11 @@ mod tests {
                         "TRANSLATION": binding("translation-provider", "translation-model", false),
                     }),
                 );
-            })
+            }).await
             .unwrap();
 
-        let bindings = manager.functionModelBindingFlow().unwrap().first().unwrap();
-        let persisted = manager.functionalConfigDataStore.data().unwrap();
+        let bindings = manager.functionModelBindingFlow().await.unwrap().first().unwrap();
+        let persisted = manager.functionalConfigDataStore.data().await.unwrap();
         assert_eq!(
             FunctionalConfigManager::readFunctionModelBinding(&persisted).unwrap(),
             bindings
@@ -767,7 +768,7 @@ mod tests {
         assert!(bindings[&FunctionType::SUMMARY].followsChat);
         assert_eq!(
             manager
-                .getModelBindingForFunction(FunctionType::SUMMARY)
+                .getModelBindingForFunction(FunctionType::SUMMARY).await
                 .unwrap(),
             bindings[&FunctionType::CHAT]
         );
@@ -785,7 +786,7 @@ mod tests {
         let manager = &fixture.manager;
         let model_manager = &manager.modelConfigManager;
         let mut provider = model_manager
-            .getProviderProfile(ModelConfigManager::DEFAULT_PROVIDER_ID)
+            .getProviderProfile(ModelConfigManager::DEFAULT_PROVIDER_ID).await
             .unwrap();
         provider.apiKey = "test-existing-key".into();
         provider.endpoint = "https://example.test/v1/chat/completions".into();
@@ -794,20 +795,20 @@ mod tests {
             .deleteModel(
                 ModelConfigManager::DEFAULT_PROVIDER_ID,
                 ModelConfigManager::DEFAULT_MODEL_ID,
-            )
+            ).await
             .unwrap();
         assert!(model_manager
             .getModelProfile(
                 ModelConfigManager::DEFAULT_PROVIDER_ID,
                 ModelConfigManager::DEFAULT_MODEL_ID
-            )
+            ).await
             .is_err());
 
-        let flow = manager.functionModelBindingFlow().unwrap();
+        let flow = manager.functionModelBindingFlow().await.unwrap();
         let bindings = flow.first().unwrap();
         let chat = &bindings[&FunctionType::CHAT];
         let config = model_manager
-            .getResolvedModelConfig(&chat.providerId, &chat.modelId)
+            .getResolvedModelConfig(&chat.providerId, &chat.modelId).await
             .unwrap();
         assert_eq!(config.apiKey, "test-existing-key");
         assert_eq!(
@@ -820,12 +821,12 @@ mod tests {
             .functionalConfigDataStore
             .edit(|preferences| {
                 preferences.remove(&FunctionalConfigManager::FUNCTION_MODEL_BINDING());
-            })
+            }).await
             .unwrap();
         assert_eq!(flow.first().unwrap(), bindings);
         assert!(manager
             .functionalConfigDataStore
-            .data()
+            .data().await
             .unwrap()
             .contains(&FunctionalConfigManager::FUNCTION_MODEL_BINDING()));
     }
@@ -845,10 +846,10 @@ mod tests {
         provider.models = vec![ModelProfile::new("saved-model".into())];
         let backup = serde_json::to_string(&vec![provider.clone()]).unwrap();
         fixture.manager.modelConfigManager.importAllProvidersFromBackupContent(&backup).await.unwrap();
-        let values = fixture.modelStore().data().unwrap();
+        let values = fixture.modelStore().data().await.unwrap();
         assert_eq!(values.get(&stringPreferencesKey("provider_dormant-profile")),
             Some(&serde_json::to_value(&provider).unwrap()));
-        assert_eq!(fixture.manager.modelConfigManager.getProviderProfile(&provider.id).unwrap(), provider);
+        assert_eq!(fixture.manager.modelConfigManager.getProviderProfile(&provider.id).await.unwrap(), provider);
     }
 
     #[test]

@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use crate::core::chat::ChatRuntimeSlot::ChatRuntimeSlot;
-use crate::services::core::ChatHistoryDelegate::ChatSelectionMode;
+use crate::services::core::ChatHistoryDelegate::{ChatHistoryDelegate, ChatSelectionMode};
 use crate::services::core::MessageProcessingDelegate::ChatExecutionState;
 use crate::services::ChatServiceCore::{ChatServiceCore, PendingChatQueueStore};
 use operit_providers::chat::EnhancedAIService::EnhancedAIService;
@@ -69,18 +69,21 @@ pub struct ChatRuntimeCoreFactory {
     storageHost: Arc<dyn operit_host_api::RuntimeStorageHost>,
     sqliteHost: Arc<dyn operit_host_api::RuntimeSqliteHost>,
     filesystem: Arc<VisualFileSystem>,
+    historyManager: operit_store::repository::ChatHistoryManager::ChatHistoryManager,
     runtimeDependencies: Option<ChatRuntimeDependencies>,
     pendingQueueStore: Arc<PendingChatQueueStore>,
 }
 
 impl ChatRuntimeCoreFactory {
     /// Creates a storage-bound factory before the enhanced AI dependencies are installed.
-    pub fn bootstrap(
+    pub async fn bootstrap(
         filesystem: Arc<VisualFileSystem>,
         storageHost: Arc<dyn operit_host_api::RuntimeStorageHost>,
         sqliteHost: Arc<dyn operit_host_api::RuntimeSqliteHost>,
     ) -> Self {
+        let historyManager = ChatHistoryDelegate::openManager(storageHost.clone(), sqliteHost.clone()).await;
         Self {
+            historyManager,
             storageHost,
             sqliteHost,
             filesystem,
@@ -90,16 +93,20 @@ impl ChatRuntimeCoreFactory {
     }
 
     /// Creates a factory that wires chat cores to runtime dependencies.
-    pub fn new(
+    pub async fn new(
         holder: std::sync::Weak<tokio::sync::Mutex<ChatRuntimeHolder>>,
         filesystem: Arc<VisualFileSystem>,
         toolHandler: AIToolHandler,
         providerRuntimeContext: ProviderRuntimeContext,
     ) -> Self {
         let context = toolHandler.getContext();
+        let storageHost = context.runtimeStorageHost.clone().expect("Chat runtime requires storage");
+        let sqliteHost = context.runtimeSqliteHost.clone().expect("Chat runtime requires SQLite");
+        let historyManager = ChatHistoryDelegate::openManager(storageHost.clone(), sqliteHost.clone()).await;
         Self {
-            storageHost: context.runtimeStorageHost.clone().expect("Chat runtime requires storage"),
-            sqliteHost: context.runtimeSqliteHost.clone().expect("Chat runtime requires SQLite"),
+            storageHost,
+            sqliteHost,
+            historyManager,
             filesystem,
             pendingQueueStore: Arc::new(PendingChatQueueStore::withRuntime(
                 holder, context.hostRuntimeTaskSchedulerHost.clone(),
@@ -125,6 +132,7 @@ impl ChatRuntimeCoreFactory {
             self.pendingQueueStore.clone(),
             self.storageHost.clone(),
             self.sqliteHost.clone(),
+            self.historyManager.clone(),
         );
         if let Some(runtimeDependencies) = &self.runtimeDependencies {
             core.enhancedAiService = Some(EnhancedAIService::new(
@@ -161,13 +169,17 @@ impl ChatRuntimeHolder {
         &mut self,
         chatId: &str,
         message: operit_model::ChatMessage::ChatMessage,
-    ) -> Result<bool, String> {
-        let history = &mut self.getCore(ChatRuntimeSlot::MAIN).chatHistoryDelegate;
-        let (duplicate, message) = history.commitPreparedAssistantMessageSnapshot(chatId, message)?;
-        for core in self.cores.values() {
-            core.chatHistoryDelegate.publishChatMessage(chatId, message.clone());
+    ) -> impl std::future::Future<Output = Result<bool, String>> + 'static {
+        let chatId = chatId.to_owned();
+        let mut history = self.getCore(ChatRuntimeSlot::MAIN).chatHistoryDelegate.clone_for_core();
+        let delegates = self.cores.values().map(|core| core.chatHistoryDelegate.clone_for_core()).collect::<Vec<_>>();
+        async move {
+            let (duplicate, message) = history.commitPreparedAssistantMessageSnapshot(&chatId, message).await?;
+            for delegate in delegates {
+                delegate.publishChatMessage(&chatId, message.clone());
+            }
+            Ok(duplicate)
         }
-        Ok(duplicate)
     }
 
     /// Resolves one generated proxy object id to the main chat service core.
@@ -186,17 +198,17 @@ impl ChatRuntimeHolder {
     }
 
     /// Creates a holder using bootstrap cores without host-backed enhanced AI services.
-    pub fn new(
+    pub async fn new(
         filesystem: Arc<VisualFileSystem>,
         storageHost: Arc<dyn operit_host_api::RuntimeStorageHost>,
         sqliteHost: Arc<dyn operit_host_api::RuntimeSqliteHost>,
     ) -> Self {
-        Self::newWithFactory(ChatRuntimeCoreFactory::bootstrap(filesystem, storageHost, sqliteHost))
+        Self::newWithFactory(ChatRuntimeCoreFactory::bootstrap(filesystem, storageHost, sqliteHost).await)
     }
 
     /// Creates a holder that injects runtime dependencies into newly created cores.
     #[allow(non_snake_case)]
-    pub fn newWithRuntimeDependencies(
+    pub async fn newWithRuntimeDependencies(
         holder: std::sync::Weak<tokio::sync::Mutex<ChatRuntimeHolder>>,
         filesystem: Arc<VisualFileSystem>,
         toolHandler: AIToolHandler,
@@ -207,7 +219,7 @@ impl ChatRuntimeHolder {
             filesystem,
             toolHandler,
             providerRuntimeContext,
-        ))
+        ).await)
     }
 
     /// Creates a holder with a custom core factory and eager main/floating cores.

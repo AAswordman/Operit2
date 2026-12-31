@@ -63,9 +63,9 @@ impl GateTestApplicationClient {
     }
 
     /// Uses the production boundary for both probe and final receipt acknowledgements.
-    fn gateSummary(&self) -> Result<String,String> {
+    async fn gateSummary(&self) -> Result<String,String> {
         operit_store::SyncOperationStore::SyncOperationStore::new(self.storage.clone(),operit_util::RuntimeStorageLayout::RUNTIME_SYNC_DIR_PATH)
-            .synchronizationSummary(Ok(operit_store::SyncOperationStore::SyncClock::empty())).map_err(|e|e.to_string())
+            .synchronizationSummary(Ok(operit_store::SyncOperationStore::SyncClock::empty())).await.map_err(|e|e.to_string())
     }
 
     /// Returns exact receipt intervals for the gate fixture.
@@ -81,7 +81,7 @@ impl GateTestApplicationClient {
 #[async_trait(?Send)]
 impl operit_link::CoreLinkSharedClient for GateTestApplicationClient {
     async fn call(&self, request: operit_link::CoreCallRequest) -> operit_link::CoreCallResponse {
-        let result = (|| -> Result<operit_link::CoreValue, String> {
+        let result = async {
             match request.methodName.as_str() {
                 "coreVersion" => operit_link::toCoreValue(
                     serde_json::json!(env!("CARGO_PKG_VERSION")),
@@ -89,14 +89,14 @@ impl operit_link::CoreLinkSharedClient for GateTestApplicationClient {
                 .map_err(|error| error.to_string()),
                 // Match the generated application dispatcher on both sides of the routed call.
                 "syncClock" => operit_rslink_runtime::to_core_reply_value(
-                    serde_json::json!({"ranges":self.gateClock()?.ranges, "stateSummary":format!("digest:{}",self.gateSummary()?), "pending":0, "pendingBlobs":[], "errors":self.gateErrors()}),
+                    serde_json::json!({"ranges":self.gateClock()?.ranges, "stateSummary":format!("digest:{}",self.gateSummary().await?), "pending":0, "pendingBlobs":[], "errors":self.gateErrors()}),
                 )
                 .map_err(|error| error.to_string()),
                 "syncConsistency" => operit_link::toCoreValue(
                     serde_json::json!({"manifests":[], "errors":self.gateErrors(), "pendingOwners":[], "boundary":operit_store::Transaction::digest(&self.gateClock()?)?}),
                 ).map_err(|error| error.to_string()),
                 "syncClockDigest" => operit_link::toCoreValue(serde_json::json!({
-                    "digest": self.gateSummary()?,
+                    "digest": self.gateSummary().await?,
                 }))
                 .map_err(|error| error.to_string()),
                 "syncOperationsSince" => {
@@ -145,7 +145,7 @@ impl operit_link::CoreLinkSharedClient for GateTestApplicationClient {
                     })?;
                     let mut applied = 0_usize;
                     for operation in &operations {
-                        self.control.applySyncedOperation(operation)?;
+                        self.control.applySyncedOperation(operation).await?;
                         applied += 1;
                     }
                     operit_link::toCoreValue(
@@ -157,7 +157,7 @@ impl operit_link::CoreLinkSharedClient for GateTestApplicationClient {
                     "gate test application does not implement {other}"
                 )),
             }
-        })();
+        }.await;
         let servedMethod = request.methodName.clone();
         operit_link::CoreCallResponse {
             requestId: request.requestId,
@@ -208,7 +208,7 @@ pub(super) fn installControlSyncTestApplication(router: &mut CoreNodeRouter) {
 
 /// Builds a two-node authorized Space whose routers carry the minimal gate
 /// application, so full passes run their business leg against real stores.
-fn gateMesh(
+async fn gateMesh(
     prefix: &str,
 ) -> (
     Vec<CoreNodeRouter>,
@@ -216,9 +216,7 @@ fn gateMesh(
     Vec<Arc<ApprovalMeshPeer>>,
     Arc<std::sync::atomic::AtomicBool>,
 ) {
-    let services = (0..2)
-        .map(|index| approvalService(&format!("{prefix}-{}",1-index)))
-        .collect::<Vec<_>>();
+    let services = futures_util::future::join_all((0..2).map(|index| async move { approvalService(&format!("{prefix}-{}",1-index)).await })).await;
     let mut routers = services
         .iter()
         .map(|(router, _)| router.clone())
@@ -240,7 +238,7 @@ fn gateMesh(
         .iter()
         .map(|(_, service)| service.clone())
         .collect::<Vec<_>>();
-    mergedChainFixture(&routers.iter().collect::<Vec<_>>());
+    mergedChainFixture(&routers.iter().collect::<Vec<_>>()).await;
     let peers = routers
         .iter()
         .map(|router| ApprovalMeshPeer::new(router.localNodeId()))
@@ -254,7 +252,7 @@ fn gateMesh(
             .installNodeServices(NodeServices::new(peer.clone()))
             .unwrap();
     }
-    publishRevocationFixtureAdjacency(&routers, &peers);
+    publishRevocationFixtureAdjacency(&routers, &peers).await;
     (routers, access, peers, pendingFailure)
 }
 
@@ -265,7 +263,7 @@ fn gateMesh(
 async fn idle_cycles_probe_clocks_without_repeating_full_exchanges() {
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
-    let (routers, access, peers, _pendingFailure) = gateMesh("sync-idle");
+    let (routers, access, peers, _pendingFailure) = gateMesh("sync-idle").await;
     let observer = idleObserver(&routers[1]);
 
     // The first pass converges with the remote and seeds the clock baseline.
@@ -317,7 +315,7 @@ async fn idle_cycles_probe_clocks_without_repeating_full_exchanges() {
         .unwrap()
         .len();
     access[0]
-        .updateDeviceSpacePolicy("sync.idle.probe".into(), "v2".into())
+        .updateDeviceSpacePolicy("sync.idle.probe".into(), "v2".into()).await
         .unwrap();
     observer.synchronizeOnce().await.unwrap();
     assert!(
@@ -346,7 +344,7 @@ async fn idle_cycles_probe_clocks_without_repeating_full_exchanges() {
     );
     let progress = reopenedFacade.spaceSyncProgressFlow();
     access[0]
-        .updateDeviceSpacePolicy("sync.small.incremental".into(), "v1".into())
+        .updateDeviceSpacePolicy("sync.small.incremental".into(), "v1".into()).await
         .unwrap();
     let (arrived, resume) = peers[1].pauseResponse("syncApplyOperations");
     let (result, ()) = tokio::join!(observer.synchronizeOnce(), async {
@@ -374,7 +372,7 @@ async fn idle_cycles_probe_clocks_without_repeating_full_exchanges() {
 async fn the_unified_protocol_admits_receipts_without_secondary_versions() {
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
-    let (routers, _access, peers, _) = gateMesh("sync-unified-protocol");
+    let (routers, _access, peers, _) = gateMesh("sync-unified-protocol").await;
     let observer = idleObserver(&routers[1]);
     observer.synchronizeOnce().await.unwrap();
     assert!(
@@ -389,7 +387,7 @@ async fn the_unified_protocol_admits_receipts_without_secondary_versions() {
 async fn invalid_receipt_stops_exchange_without_network_backoff() {
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
-    let (routers, _, peers, _) = gateMesh("sync-invalid-receipt");
+    let (routers, _, peers, _) = gateMesh("sync-invalid-receipt").await;
     let observer = idleObserver(&routers[1]);
     peers[1].faults.lock().unwrap().insert("syncClock".into(), CallFault::DropReceiptRanges);
     let error = observer.synchronizeOnce().await.unwrap_err();
@@ -408,7 +406,7 @@ async fn invalid_receipt_stops_exchange_without_network_backoff() {
 async fn a_failed_pass_backs_off_before_retrying_the_full_exchange() {
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
-    let (routers, _access, peers, _pendingFailure) = gateMesh("sync-backoff");
+    let (routers, _access, peers, _pendingFailure) = gateMesh("sync-backoff").await;
     let observer = idleObserver(&routers[1]);
 
     // One-shot fault: the authority page is lost during the member pass.
@@ -457,7 +455,7 @@ async fn a_failed_pass_backs_off_before_retrying_the_full_exchange() {
 async fn a_lost_clock_probe_backs_off_instead_of_forcing_a_full_exchange() {
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
-    let (routers, _access, peers, _pendingFailure) = gateMesh("sync-probe-loss");
+    let (routers, _access, peers, _pendingFailure) = gateMesh("sync-probe-loss").await;
     let observer = idleObserver(&routers[1]);
     observer.synchronizeOnce().await.unwrap();
     observer.synchronizeOnce().await.unwrap();
@@ -516,7 +514,7 @@ async fn a_lost_clock_probe_backs_off_instead_of_forcing_a_full_exchange() {
 async fn rejected_digest_probe_reports_the_error_without_exporting() {
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
-    let (routers, _access, peers, _) = gateMesh("sync-rejected-probe");
+    let (routers, _access, peers, _) = gateMesh("sync-rejected-probe").await;
     let observer = idleObserver(&routers[1]);
     observer.synchronizeOnce().await.unwrap();
     observer.synchronizeOnce().await.unwrap();
@@ -534,7 +532,7 @@ async fn rejected_digest_probe_reports_the_error_without_exporting() {
 async fn preference_edits_reopen_a_settled_storage_provider_gate() {
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
-    let (routers, access, peers, _pendingFailure) = gateMesh("sync-device-preferences");
+    let (routers, access, peers, _pendingFailure) = gateMesh("sync-device-preferences").await;
     let observer = idleObserver(&routers[1]);
     observer.synchronizeOnce().await.unwrap();
     observer.synchronizeOnce().await.unwrap();
@@ -576,7 +574,7 @@ async fn preference_edits_reopen_a_settled_storage_provider_gate() {
     });
     access[1]
         .setDevicePreference(target.clone(), "volume".into(), Some(serde_json::json!(42)))
-        .unwrap();
+        .await.unwrap();
     assert!(notifications.load(std::sync::atomic::Ordering::Relaxed) > 0);
     observer.synchronizeOnce().await.unwrap();
     assert!(fullPassMarkers(&peers[1]) > markersBefore);
@@ -586,7 +584,7 @@ async fn preference_edits_reopen_a_settled_storage_provider_gate() {
     );
     let notificationsAfterSync = notifications.load(std::sync::atomic::Ordering::Relaxed);
     let state = source.read(&space.spaceId, &target).unwrap();
-    source.merge(&state).unwrap();
+    source.merge(&state).await.unwrap();
     assert_eq!(
         notifications.load(std::sync::atomic::Ordering::Relaxed),
         notificationsAfterSync,
@@ -601,7 +599,7 @@ async fn preference_edits_reopen_a_settled_storage_provider_gate() {
     let local = routers[1].localNodeId();
     access[1]
         .setDevicePreference(local.clone(), "volume".into(), Some(serde_json::json!(7)))
-        .unwrap();
+        .await.unwrap();
     observer.synchronizeOnce().await.unwrap();
     assert_eq!(
         destination.read(&space.spaceId, &local).unwrap().values()["volume"],
@@ -631,7 +629,7 @@ async fn preference_edits_reopen_a_settled_storage_provider_gate() {
 async fn preference_edit_during_business_receipt_is_delivered_before_the_gate_settles() {
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
-    let (routers, access, peers, _) = gateMesh("sync-preference-boundary");
+    let (routers, access, peers, _) = gateMesh("sync-preference-boundary").await;
     let observer = idleObserver(&routers[1]);
     let target = routers[0].localNodeId();
     let local = routers[1].localNodeId();
@@ -639,8 +637,8 @@ async fn preference_edit_during_business_receipt_is_delivered_before_the_gate_se
     let (arrived, release) = peers[1].pauseResponse("syncClock");
     let (result, ()) = tokio::join!(observer.synchronizeOnce(), async {
         arrived.await.unwrap();
-        access[1].setDevicePreference(local.clone(), "during-pass".into(), Some(serde_json::json!(42))).unwrap();
-        access[0].setDevicePreference(target.clone(), "during-pass".into(), Some(serde_json::json!(7))).unwrap();
+        access[1].setDevicePreference(local.clone(), "during-pass".into(), Some(serde_json::json!(42))).await.unwrap();
+        access[0].setDevicePreference(target.clone(), "during-pass".into(), Some(serde_json::json!(7))).await.unwrap();
         release.send(()).unwrap();
     });
     result.unwrap();
@@ -661,7 +659,7 @@ async fn preference_edit_during_business_receipt_is_delivered_before_the_gate_se
 async fn partial_plugin_failure_keeps_healthy_replication_moving() {
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
-    let (routers, access, peers, pendingFailure) = gateMesh("sync-partial-plugin");
+    let (routers, access, peers, pendingFailure) = gateMesh("sync-partial-plugin").await;
     let observer = idleObserver(&routers[1]);
     observer.synchronizeOnce().await.unwrap();
     observer.synchronizeOnce().await.unwrap();
@@ -672,7 +670,7 @@ async fn partial_plugin_failure_keeps_healthy_replication_moving() {
         .unwrap()
         .len();
     access[0]
-        .updateDeviceSpacePolicy("sync.partial.plugin".into(), "v1".into())
+        .updateDeviceSpacePolicy("sync.partial.plugin".into(), "v1".into()).await
         .unwrap();
     observer.testExpirePeerSyncBackoff(&routers[0].localNodeId());
     assert!(observer.synchronizeOnce().await.is_err());
@@ -695,7 +693,7 @@ async fn partial_plugin_failure_keeps_healthy_replication_moving() {
     assert!(observer.synchronizeOnce().await.is_err());
     assert!(fullPassMarkers(&peers[1]) > markers, "correction failures must not close the gate");
     access[0]
-        .updateDeviceSpacePolicy("sync.partial.plugin".into(), "v2".into())
+        .updateDeviceSpacePolicy("sync.partial.plugin".into(), "v2".into()).await
         .unwrap();
     let error = observer.synchronizeRequestedPeer(routers[0].localNodeId(), 512, false).await.err().unwrap();
     assert!(error.to_string().contains("plugin database is unavailable"));
@@ -723,7 +721,7 @@ async fn partial_plugin_failure_keeps_healthy_replication_moving() {
 async fn applied_remote_progress_does_not_reopen_a_settled_gate() {
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
-    let (routers, _access, peers, _pendingFailure) = gateMesh("sync-remote-progress");
+    let (routers, _access, peers, _pendingFailure) = gateMesh("sync-remote-progress").await;
     let observer = idleObserver(&routers[1]);
     observer.synchronizeOnce().await.unwrap();
     observer.synchronizeOnce().await.unwrap();
@@ -737,7 +735,7 @@ async fn applied_remote_progress_does_not_reopen_a_settled_gate() {
     );
     let mut clock = store.currentLocalClock().unwrap();
     clock.setSequence("core-remote-applied-peer", 9);
-    store.writeLocalClock(&clock).unwrap();
+    store.writeLocalClock(&clock).await.unwrap();
 
     observer.synchronizeOnce().await.unwrap();
     assert_eq!(
@@ -765,7 +763,7 @@ impl operit_link::CoreLinkSharedClient for CorrectionRaceApplication {
             "syncClock" if self.fault == "metadata-relay" => {
                 operit_link::toCoreValue(serde_json::json!({
                     "ranges": self.inner.gateClock().unwrap().ranges,
-                    "stateSummary": format!("digest:{}", self.inner.gateSummary().unwrap()),
+                    "stateSummary": format!("digest:{}", self.inner.gateSummary().await.unwrap()),
                     "pending": 0, "errors": [],
                     "pendingBlobs": [{"contentHash": "a".repeat(64), "size": 1}],
                 })).map_err(|error| operit_link::CoreLinkError::internal(error.to_string()))
@@ -775,7 +773,7 @@ impl operit_link::CoreLinkSharedClient for CorrectionRaceApplication {
                 let report = self.reports.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 if self.fault == "manifest" && report == 1 { snapshot.generation += 1; }
                 if self.fault == "new-write" && report == 0 && snapshot.node == "z" {
-                    self.inner.control.updatePolicy("async-boundary".into(), "new".into()).unwrap();
+                    self.inner.control.updatePolicy("async-boundary".into(), "new".into()).await.unwrap();
                 }
                 let content = operit_store::sync::SqlChatSyncStore::SqlChatSyncStore::snapshotContentSummary(&snapshot).unwrap();
                 let manifest = snapshot.manifest_with_content(content).unwrap();
@@ -873,7 +871,7 @@ async fn snapshot_changes_finish_in_the_same_pass_and_storage_errors_do_not_retr
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
     for fault in ["stage", "missing-blob", "syncReadSnapshot", "syncReadCoverage", "manifest", "syncRepairSnapshot", "repeated-writes", "incremental", "hydrate", "pending", "storage", "larger-older"] {
-        let (mut routers, _access, peers, _) = gateMesh(&format!("sync-quiet-{fault}"));
+        let (mut routers, _access, peers, _) = gateMesh(&format!("sync-quiet-{fault}")).await;
         let snapshots = ["z", "a"].map(|node| {
             let mut data = Data::empty(Owner { backend: Backend::Sql,
                 path: operit_util::RuntimeStorageLayout::SQLITE_DATABASE_PATH.into(), format: 1, layout: 1 });
@@ -950,7 +948,7 @@ async fn metadata_relays_do_not_claim_missing_bodies_or_repeat_business_exchange
     use operit_store::Transaction::{Backend, Data, Owner, Snapshot};
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
-    let (mut routers, access, peers, _) = gateMesh("sync-body-relay");
+    let (mut routers, access, peers, _) = gateMesh("sync-body-relay").await;
     for router in &mut routers {
         let snapshot = Snapshot { damage: None, node: router.localNodeId(),
             data: Data::empty(Owner { backend: Backend::DataStore, path: "files.preferences.json".into(), format: 1, layout: 1 }),
@@ -973,7 +971,7 @@ async fn metadata_relays_do_not_claim_missing_bodies_or_repeat_business_exchange
     }
     assert_eq!(fullPassMarkers(&peers[1]), before);
     assert!(workers.iter().all(|worker| worker.progressFlow().value().is_empty()));
-    access[0].updateDeviceSpacePolicy("sync.body_relay".into(), "edit".into()).unwrap();
+    access[0].updateDeviceSpacePolicy("sync.body_relay".into(), "edit".into()).await.unwrap();
     workers[1].synchronizeOnce().await.unwrap();
     assert!(fullPassMarkers(&peers[1]) > before);
     assert!(workers[1].progressFlow().value().is_empty());
@@ -986,7 +984,7 @@ async fn metadata_differences_and_new_incremental_writes_never_start_a_full_tran
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
     for scenario in ["metadata", "local-row-ids", "new-write"] {
-        let (mut routers, _access, peers, _) = gateMesh(&format!("sync-no-full-{scenario}"));
+        let (mut routers, _access, peers, _) = gateMesh(&format!("sync-no-full-{scenario}")).await;
         let snapshots = ["z", "a"].map(|node| {
             let mut data = Data::empty(Owner { backend: Backend::Sql,
                 path: operit_util::RuntimeStorageLayout::SQLITE_DATABASE_PATH.into(), format: 1, layout: 1 });
@@ -1038,13 +1036,13 @@ async fn metadata_differences_and_new_incremental_writes_never_start_a_full_tran
 async fn concurrent_peer_wakeups_use_one_coordinator_and_verified_boundaries() {
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
-    let (routers,access,peers,_) = gateMesh("sync-one-coordinator");
+    let (routers,access,peers,_) = gateMesh("sync-one-coordinator").await;
     let promoted = routers[0].networkControlStore.setIdentity(operit_store::NetworkControlStore::NetworkControlIdentityAssignment {
-        nodeId: routers[1].localNodeId(), roleId: "admin".into() }).unwrap();
-    routers[1].networkControlStore.applySyncedOperation(&promoted).unwrap();
+        nodeId: routers[1].localNodeId(), roleId: "admin".into() }).await.unwrap();
+    routers[1].networkControlStore.applySyncedOperation(&promoted).await.unwrap();
     let workers = routers.iter().map(idleObserver).collect::<Vec<_>>();
     for round in 0..2 {
-        for service in &access { service.updateDeviceSpacePolicy(format!("both-{round}"),"written".into()).unwrap(); }
+        for service in &access { service.updateDeviceSpacePolicy(format!("both-{round}"),"written".into()).await.unwrap(); }
         let (a,b) = tokio::join!(workers[0].synchronizeOnce(),workers[1].synchronizeOnce());
         a.unwrap(); b.unwrap();
         assert_eq!(synchronizedMethodCount(&peers[0],"syncOperationsSince"),0);
@@ -1064,13 +1062,13 @@ async fn concurrent_peer_wakeups_use_one_coordinator_and_verified_boundaries() {
 async fn different_software_versions_still_synchronize_with_one_protocol_version() {
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
-    let (routers, _, peers, _) = gateMesh("protocol-release-independence");
+    let (routers, _, peers, _) = gateMesh("protocol-release-independence").await;
     for (index, router) in routers.iter().enumerate() {
         router.spaceStore.writeLocalDeviceProfile(format!("device-{index}"), "test".into(), "test".into(),
-            format!("{}.0.0", index + 2), None).unwrap();
-        router.spaceStore.writeLocalProtocol(crate::PeerProtocol::VERSION).unwrap();
+            format!("{}.0.0", index + 2), None).await.unwrap();
+        router.spaceStore.writeLocalProtocol(crate::PeerProtocol::VERSION).await.unwrap();
     }
-    routers[0].networkControlStore.updatePolicy("release-independent".into(), "synced".into()).unwrap();
+    routers[0].networkControlStore.updatePolicy("release-independent".into(), "synced".into()).await.unwrap();
     idleObserver(&routers[1]).synchronizeOnce().await.unwrap();
     assert!(synchronizedMethodCount(&peers[1], "protocol") > 0);
     assert_eq!(routers[1].networkControlStore.currentState().unwrap().policies.get("release-independent"), Some(&"synced".to_owned()));
@@ -1081,7 +1079,7 @@ async fn different_software_versions_still_synchronize_with_one_protocol_version
 async fn paged_exchange_reuses_receipts_and_verifies_the_final_boundary() {
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
-    let (routers, access, peers, _) = gateMesh("sync-page-cursor");
+    let (routers, access, peers, _) = gateMesh("sync-page-cursor").await;
     let worker = idleObserver(&routers[1]);
     worker.synchronizeOnce().await.unwrap();
     let calls = |method| synchronizedMethodCount(&peers[1], method);
@@ -1092,7 +1090,7 @@ async fn paged_exchange_reuses_receipts_and_verifies_the_final_boundary() {
     let (result, ()) = tokio::join!(worker.synchronizeReachablePeer(routers[0].localNodeId(), 1), async {
         arrived.await.unwrap();
         for i in 0..5 {
-            access[0].updateDeviceSpacePolicy(format!("cursor-{i}"), "written".into()).unwrap();
+            access[0].updateDeviceSpacePolicy(format!("cursor-{i}"), "written".into()).await.unwrap();
         }
         resume.send(()).unwrap();
     });
@@ -1112,7 +1110,7 @@ async fn paged_exchange_reuses_receipts_and_verifies_the_final_boundary() {
 async fn page_budget_keeps_unfinished_history_out_of_correction() {
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
-    let (routers, access, peers, _) = gateMesh("sync-page-budget");
+    let (routers, access, peers, _) = gateMesh("sync-page-budget").await;
     let worker = idleObserver(&routers[1]);
     let peer = routers[0].localNodeId();
     let calls = |method| synchronizedMethodCount(&peers[1], method);
@@ -1120,7 +1118,7 @@ async fn page_budget_keeps_unfinished_history_out_of_correction() {
     let (result, ()) = tokio::join!(worker.synchronizeRequestedPeer(peer.clone(), 1, false), async {
         clock.await.unwrap();
         for index in 0..65 {
-            access[0].updateDeviceSpacePolicy(format!("page-{index}"), "written".into()).unwrap();
+            access[0].updateDeviceSpacePolicy(format!("page-{index}"), "written".into()).await.unwrap();
         }
         resume.send(()).unwrap();
     });
@@ -1138,18 +1136,18 @@ async fn page_budget_keeps_unfinished_history_out_of_correction() {
 async fn handoff_releases_after_apply_and_leaves_verification_to_background() {
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
-    let (routers, access, peers, _) = gateMesh("handoff-boundary");
+    let (routers, access, peers, _) = gateMesh("handoff-boundary").await;
     let worker = idleObserver(&routers[1]);
     let peer = routers[0].localNodeId();
     let calls = |method| synchronizedMethodCount(&peers[1], method);
     let (clock, resume_clock) = peers[1].pauseResponse("syncClock");
     let (result, ()) = tokio::join!(worker.synchronizeForHandoff(&peer), async {
         clock.await.unwrap();
-        access[0].updateDeviceSpacePolicy("required".into(), "v1".into()).unwrap();
+        access[0].updateDeviceSpacePolicy("required".into(), "v1".into()).await.unwrap();
         let (applied, resume_apply) = peers[1].pauseResponse("syncApplyOperations");
         resume_clock.send(()).unwrap();
         applied.await.unwrap();
-        access[0].updateDeviceSpacePolicy("later".into(), "v2".into()).unwrap();
+        access[0].updateDeviceSpacePolicy("later".into(), "v2".into()).await.unwrap();
         resume_apply.send(()).unwrap();
     });
     result.unwrap();
@@ -1168,14 +1166,14 @@ async fn handoff_releases_after_apply_and_leaves_verification_to_background() {
 async fn handoff_requires_complete_pages_and_successful_application() {
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
-    let (routers, access, peers, failure) = gateMesh("handoff-pages");
+    let (routers, access, peers, failure) = gateMesh("handoff-pages").await;
     let worker = idleObserver(&routers[1]);
     let peer = routers[0].localNodeId();
     let (clock, resume) = peers[1].pauseResponse("syncClock");
     let (result, ()) = tokio::join!(worker.synchronizeRequestedPeer(peer.clone(), 1, true), async {
         clock.await.unwrap();
         for key in ["first", "second", "third"] {
-            access[0].updateDeviceSpacePolicy(key.into(), "written".into()).unwrap();
+            access[0].updateDeviceSpacePolicy(key.into(), "written".into()).await.unwrap();
         }
         resume.send(()).unwrap();
     });
@@ -1201,26 +1199,26 @@ async fn handoff_requires_complete_pages_and_successful_application() {
 async fn background_inventory_yields_without_sealing_an_unverified_idle_boundary() {
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
-    let (routers, access, peers, _) = gateMesh("background-inventory");
+    let (routers, access, peers, _) = gateMesh("background-inventory").await;
     let worker = idleObserver(&routers[1]);
     let peer = routers[0].localNodeId();
     worker.synchronizeOnce().await.unwrap();
     let baseline = serde_json::to_value(worker.synchronizeRequestedPeer(peer.clone(), 1, false).await.unwrap()).unwrap();
     let calls = |method| synchronizedMethodCount(&peers[1], method);
     let before = (calls("syncClock"), calls("syncOperationsSince"), calls("syncConsistency"));
-    access[0].updateDeviceSpacePolicy("wake".into(), "written".into()).unwrap();
+    access[0].updateDeviceSpacePolicy("wake".into(), "written".into()).await.unwrap();
     let (clock, resume_clock) = peers[1].pauseResponse("syncClock");
     let (result, ()) = tokio::time::timeout(Duration::from_secs(15), async {
         tokio::join!(worker.synchronizeRequestedPeer(peer.clone(), 1, false), async {
             clock.await.unwrap();
             for index in 0..3 {
-                access[0].updateDeviceSpacePolicy(format!("inventory-{index}"), "written".into()).unwrap();
+                access[0].updateDeviceSpacePolicy(format!("inventory-{index}"), "written".into()).await.unwrap();
             }
             let (mut applied, mut resume_apply) = peers[1].pauseResponse("syncApplyOperations");
             resume_clock.send(()).unwrap();
             for index in 0..3 {
                 applied.await.unwrap();
-                access[0].updateDeviceSpacePolicy(format!("deferred-{index}"), "later".into()).unwrap();
+                access[0].updateDeviceSpacePolicy(format!("deferred-{index}"), "later".into()).await.unwrap();
                 if index == 2 {
                     resume_apply.send(()).unwrap();
                     break;
@@ -1257,21 +1255,21 @@ async fn background_inventory_yields_without_sealing_an_unverified_idle_boundary
 async fn forwarded_background_inventory_continues_before_returning_to_idle() {
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
-    let (routers, access, peers, _) = gateMesh("background-forwarded");
+    let (routers, access, peers, _) = gateMesh("background-forwarded").await;
     let workers = routers.iter().map(idleObserver).collect::<Vec<_>>();
     for worker in &workers { worker.synchronizeOnce().await.unwrap(); }
     let calls = |method| synchronizedMethodCount(&peers[1], method);
     let before = (calls("syncClock"), calls("syncConsistency"));
-    access[0].updateDeviceSpacePolicy("wake".into(), "written".into()).unwrap();
+    access[0].updateDeviceSpacePolicy("wake".into(), "written".into()).await.unwrap();
     let (clock, resume_clock) = peers[1].pauseResponse("syncClock");
     let (result, ()) = tokio::time::timeout(Duration::from_secs(15), async {
         tokio::join!(workers[0].synchronizeOnce(), async {
             clock.await.unwrap();
-            access[0].updateDeviceSpacePolicy("inventory".into(), "written".into()).unwrap();
+            access[0].updateDeviceSpacePolicy("inventory".into(), "written".into()).await.unwrap();
             let (applied, resume_apply) = peers[1].pauseResponse("syncApplyOperations");
             resume_clock.send(()).unwrap();
             applied.await.unwrap();
-            access[0].updateDeviceSpacePolicy("deferred".into(), "later".into()).unwrap();
+            access[0].updateDeviceSpacePolicy("deferred".into(), "later".into()).await.unwrap();
             resume_apply.send(()).unwrap();
         })
     }).await.expect("a forwarded background sync must return after its inventory");

@@ -2,6 +2,7 @@
 
 import 'dart:async';
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -38,6 +39,7 @@ class DecentralizedFiberTopologyPanel extends StatefulWidget {
     required this.canSelectDevice,
     required this.onSelectDevice,
     required this.onAddDevice,
+    this.fileActivity,
     this.localSync = const [],
     this.observedSync = const [],
   });
@@ -56,6 +58,7 @@ class DecentralizedFiberTopologyPanel extends StatefulWidget {
   canSelectDevice;
   final ValueChanged<core_proxy.RuntimeDeviceSpaceDevice> onSelectDevice;
   final VoidCallback onAddDevice;
+  final Stream<core_proxy.WorkspaceSyncActivity?>? fileActivity;
   final List<core_proxy.SpaceSyncProgress> localSync;
   final List<core_proxy.SpaceSyncObservation> observedSync;
 
@@ -117,7 +120,6 @@ class _DecentralizedFiberTopologyPanelState
       vsync: this,
       duration: const Duration(milliseconds: 1600),
     );
-    _syncAnimation();
     _syncTickerTimer();
   }
 
@@ -128,8 +130,22 @@ class _DecentralizedFiberTopologyPanelState
     _syncTickerTimer();
   }
 
+  bool _reduceMotion = false;
+
+  /// Use the same animation preference for topology and sync activity.
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _reduceMotion = MediaQuery.disableAnimationsOf(context);
+    _syncAnimation();
+  }
+
+  /// Keep one clock for the visible fibers, including active sync links.
   void _syncAnimation() {
-    if (_hasActiveFiberMotion) {
+    final syncing = widget.localSync.any(
+      (item) => item.status == core_proxy.SpaceSyncStatus.syncing,
+    );
+    if (!_reduceMotion && (_hasActiveFiberMotion || syncing)) {
       if (!_fiberController.isAnimating) {
         _fiberController.repeat();
       }
@@ -560,6 +576,47 @@ class _DecentralizedFiberTopologyPanelState
       );
     }
 
+    /// Preserve the filename on narrow menus and expose the complete path on hover.
+    Widget fileDescription(core_proxy.WorkspaceSyncActivity activity) {
+      final label = activity.applying
+          ? l10n.deviceSpaceSyncApplyingPath
+          : l10n.deviceSpaceSyncScanningPath;
+      return Padding(
+        padding: const EdgeInsets.only(top: 10),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              label,
+              style: theme.textTheme.labelSmall?.copyWith(
+                color: colors.onSurfaceVariant,
+              ),
+            ),
+            const SizedBox(height: 4),
+            Tooltip(
+              message: activity.path,
+              child: Semantics(
+                label: activity.path,
+                child: _MiddleEllipsisText(
+                  text: activity.path,
+                  style: DefaultTextStyle.of(context).style
+                      .merge(theme.textTheme.bodySmall)
+                      .copyWith(color: colors.onSurface),
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    final selected = primaryRemoteDevices
+        .where(
+          (device) =>
+              _selectedSync == _pair(localId, device.deviceId) &&
+              localSync.containsKey(device.deviceId),
+        )
+        .firstOrNull;
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -575,13 +632,32 @@ class _DecentralizedFiberTopologyPanelState
           ),
           child: buildMainCanvas(),
         ),
-        for (final device in primaryRemoteDevices)
-          if (_selectedSync == _pair(localId, device.deviceId) &&
-              localSync[device.deviceId] != null)
-            SpaceSyncRouteDetails(
-              progress: localSync[device.deviceId]!,
-              label: '${l10n.deviceSpaceLocalDevice} · ${device.deviceName}',
-            ),
+        // Keep the watch mounted when a link is collapsed or reopened.
+        StreamBuilder<core_proxy.WorkspaceSyncActivity?>(
+          key: ObjectKey(widget.fileActivity),
+          stream: widget.fileActivity,
+          builder: (context, snapshot) {
+            final activity = snapshot.data;
+            if (selected != null) {
+              return SpaceSyncRouteDetails(
+                progress: localSync[selected.deviceId]!,
+                label:
+                    '${l10n.deviceSpaceLocalDevice} · ${selected.deviceName}',
+                fileActivity: activity == null
+                    ? null
+                    : fileDescription(activity),
+              );
+            }
+            // Discovery can start before a peer session exists.
+            if (localSync.isEmpty && activity != null) {
+              return Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                child: fileDescription(activity),
+              );
+            }
+            return const SizedBox.shrink();
+          },
+        ),
         if (observedSync.isNotEmpty) ...[
           const SizedBox(height: 6),
           Text(
@@ -731,7 +807,7 @@ class _DecentralizedFiberTopologyPanelState
       state: state,
       hasRelay: isRelay,
       syncColor: progress?.color(colors),
-      syncFraction: progress?.fraction,
+      syncing: progress?.item.status == core_proxy.SpaceSyncStatus.syncing,
     );
   }
 
@@ -1177,13 +1253,13 @@ class _FiberLinkSpec {
     required this.state,
     required this.hasRelay,
     this.syncColor,
-    this.syncFraction,
+    this.syncing = false,
   });
 
   final FiberLinkState state;
   final bool hasRelay;
   final Color? syncColor;
-  final double? syncFraction;
+  final bool syncing;
 
   @override
   bool operator ==(Object other) =>
@@ -1192,10 +1268,10 @@ class _FiberLinkSpec {
           state == other.state &&
           hasRelay == other.hasRelay &&
           syncColor == other.syncColor &&
-          syncFraction == other.syncFraction;
+          syncing == other.syncing;
 
   @override
-  int get hashCode => Object.hash(state, hasRelay, syncColor, syncFraction);
+  int get hashCode => Object.hash(state, hasRelay, syncColor, syncing);
 }
 
 /// Computes the same route for the painter and its interactive marker.
@@ -1323,28 +1399,21 @@ class _CurvedFiberBundlePainter extends CustomPainter {
       }
 
       if (link.syncColor case final color?) {
-        final metric = path.computeMetrics().first;
-        final middle = metric.getTangentForOffset(metric.length / 2)!.position;
-        canvas.drawPath(
-          path,
-          Paint()
-            ..color = color.withValues(alpha: 0.25)
-            ..style = PaintingStyle.stroke
-            ..strokeWidth = 2
-            ..strokeCap = StrokeCap.round,
-        );
-        if (link.syncFraction case final fraction? when fraction > 0) {
+        if (link.state == FiberLinkState.idle) {
           canvas.drawPath(
-            metric.extractPath(0, metric.length * fraction),
+            path,
             Paint()
-              ..color = color
+              ..color = color.withValues(alpha: 0.56)
               ..style = PaintingStyle.stroke
-              ..strokeWidth = 2.6
+              ..strokeWidth = 1.5
               ..strokeCap = StrokeCap.round,
           );
         }
-        canvas.drawCircle(middle, 2.8, Paint()..color = cardSurface);
-        canvas.drawCircle(middle, 1.8, Paint()..color = color);
+        if (link.syncing &&
+            (link.state == FiberLinkState.idle ||
+                link.state == FiberLinkState.active)) {
+          _paintSyncPulse(canvas, path, color);
+        }
       } else if (link.hasRelay && link.state != FiberLinkState.broken) {
         final metrics = path.computeMetrics().toList(growable: false);
         if (metrics.isNotEmpty) {
@@ -1360,6 +1429,43 @@ class _CurvedFiberBundlePainter extends CustomPainter {
         }
       }
     }
+  }
+
+  /// Ease a single highlight along the fiber, fading at both device ports.
+  void _paintSyncPulse(Canvas canvas, Path path, Color color) {
+    if (t <= 0 || t >= 1) return;
+    final metric = path.computeMetrics().first;
+    final phase = t - 0.03 * math.sin(2 * math.pi * t);
+    final head = metric.length * phase;
+    final tail = math.max(0.0, head - metric.length * 0.36);
+    final point = metric.getTangentForOffset(head)!.position;
+    final start = metric.getTangentForOffset(tail)!.position;
+    if (start == point) return;
+    final opacity = Curves.easeInOut.transform(
+      (math.min(phase, 1 - phase) / 0.16).clamp(0.0, 1.0),
+    );
+    final ink = color.withValues(alpha: color.a * opacity);
+    final clear = color.withValues(alpha: 0);
+    canvas.drawPath(
+      metric.extractPath(tail, head),
+      Paint()
+        ..shader = ui.Gradient.linear(start, point, [clear, ink])
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2.2
+        ..strokeCap = StrokeCap.round,
+    );
+    const radius = 5.0;
+    canvas.drawCircle(
+      point,
+      radius,
+      Paint()..shader = ui.Gradient.radial(point, radius, [ink, clear]),
+    );
+    canvas.drawCircle(point, 2.2, Paint()..color = ink);
+    canvas.drawCircle(
+      point,
+      1.1,
+      Paint()..color = Colors.white.withValues(alpha: 0.92 * opacity),
+    );
   }
 
   void _paintLitCurve(

@@ -10,7 +10,7 @@ use operit_util::ImagePoolManager::ImagePoolManager;
 use crate::runtime_support::{
     ChatConfigurationRequest, ChatConfigurationResult, ProviderFunctionModelBinding,
     ProviderMessageTiming, ProviderPackageInfo, ProviderRuntimeContext, ProviderRuntimeSupport,
-    ProviderToolPkgAiProviderRegistration,
+    ProviderRuntimeSupportFuture, ProviderToolPkgAiProviderRegistration,
 };
 use operit_model::FunctionType::FunctionType;
 use operit_model::ModelConfigData::{ProviderProfile, ResolvedModelConfig};
@@ -84,14 +84,16 @@ impl ProviderRuntimeSupport for TestRuntimeSupport {
 
 
     /// Accepts token updates without persisting them.
-    fn updateTokensForProviderModel(
-        &self,
-        _providerModel: &str,
+    fn updateTokensForProviderModel<'a>(
+        &'a self,
+        _providerModel: &'a str,
         _inputTokens: i64,
         _outputTokens: i64,
         _cachedInputTokens: i64,
-    ) -> Result<(), String> {
-        Ok(())
+    ) -> ProviderRuntimeSupportFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            Ok(())
+        })
     }
 
     /// Does not disable profile text in the isolated media formatting fixture.
@@ -115,61 +117,75 @@ impl ProviderRuntimeSupport for TestRuntimeSupport {
     }
 
     /// Returns no visible skill packages in the isolated test runtime.
-    fn aiVisibleSkillPackages(&self) -> Result<Vec<ProviderPackageInfo>, String> {
-        Ok(Vec::new())
+    fn aiVisibleSkillPackages(&self) -> ProviderRuntimeSupportFuture<'_, Result<Vec<ProviderPackageInfo>, String>> {
+        Box::pin(async { Ok(Vec::new()) })
     }
 
     /// Returns no function binding in the isolated test runtime.
     fn modelBindingForFunction(
         &self,
         _functionType: FunctionType,
-    ) -> Result<ProviderFunctionModelBinding, String> {
-        Err("test runtime does not expose model bindings".to_string())
+    ) -> ProviderRuntimeSupportFuture<'_, Result<ProviderFunctionModelBinding, String>> {
+        Box::pin(async move {
+            Err("test runtime does not expose model bindings".to_string())
+        })
     }
 
     /// Uses the fixture's functional binding for conversations without persisted overrides.
-    fn modelBindingForChat(
-        &self,
-        _chatId: Option<&str>,
+    fn modelBindingForChat<'a>(
+        &'a self,
+        _chatId: Option<&'a str>,
         functionType: FunctionType,
-    ) -> Result<ProviderFunctionModelBinding, String> {
-        self.modelBindingForFunction(functionType)
+    ) -> ProviderRuntimeSupportFuture<'a, Result<ProviderFunctionModelBinding, String>> {
+        Box::pin(async move {
+            self.modelBindingForFunction(functionType).await
+        })
     }
 
     /// Returns no model configuration in the isolated test runtime.
-    fn resolvedModelConfig(
-        &self,
-        _providerId: &str,
-        _modelId: &str,
-    ) -> Result<ResolvedModelConfig, String> {
-        Err("test runtime does not expose model configuration".to_string())
+    fn resolvedModelConfig<'a>(
+        &'a self,
+        _providerId: &'a str,
+        _modelId: &'a str,
+    ) -> ProviderRuntimeSupportFuture<'a, Result<ResolvedModelConfig, String>> {
+        Box::pin(async move {
+            Err("test runtime does not expose model configuration".to_string())
+        })
     }
 
     /// Reports that no auxiliary recognition model is configured in this fixture.
     fn modelCapabilitiesForFunction(
         &self,
         _functionType: FunctionType,
-    ) -> Result<Option<operit_model::ModelConfigData::ModelCapabilities>, String> {
-        Ok(None)
+    ) -> ProviderRuntimeSupportFuture<'_, Result<Option<operit_model::ModelConfigData::ModelCapabilities>, String>> {
+        Box::pin(async move {
+            Ok(None)
+        })
     }
 
     /// Returns no provider profile in the isolated test runtime.
-    fn providerProfile(
-        &self,
-        _providerId: &str,
-    ) -> Result<ProviderProfile, String> {
-        Err("test runtime does not expose provider profiles".to_string())
+    fn providerProfile<'a>(
+        &'a self,
+        _providerId: &'a str,
+    ) -> ProviderRuntimeSupportFuture<'a, Result<ProviderProfile, String>> {
+        Box::pin(async move {
+            Err("test runtime does not expose provider profiles".to_string())
+        })
     }
 
     /// Rejects pool reservation in the media-only test runtime.
-    fn reserveProviderApiKey(&self, _providerId: &str) -> Result<String, String> {
-        Err("test runtime does not expose API key pools".to_string())
+    fn reserveProviderApiKey<'a>(&'a self, _providerId: &'a str) -> ProviderRuntimeSupportFuture<'a, Result<String, String>> {
+        Box::pin(async move {
+            Err("test runtime does not expose API key pools".to_string())
+        })
     }
 
     /// Rejects feedback in the media-only test runtime.
-    fn reportProviderApiKey(&self, _: &str, _: &str, _: i64,
-        _: crate::chat::llmprovider::ApiKeyProvider::ApiKeyOutcome) -> Result<(), String> {
-        Err("test runtime does not expose API key pools".to_string())
+    fn reportProviderApiKey<'a>(&'a self, _: &'a str, _: &'a str, _: i64,
+        _: crate::chat::llmprovider::ApiKeyProvider::ApiKeyOutcome) -> ProviderRuntimeSupportFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            Err("test runtime does not expose API key pools".to_string())
+        })
     }
 
     fn toolPkgProviderCredential(

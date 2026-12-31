@@ -48,8 +48,8 @@ impl ApiPreferences {
     }
 
     /// Reads the committed typed values for another owning runtime module.
-    pub(crate) fn snapshot(&self) -> Result<Preferences, PreferencesDataStoreError> {
-        self.apiDataStore.data()
+    pub(crate) async fn snapshot(&self) -> Result<Preferences, PreferencesDataStoreError> {
+        self.apiDataStore.data().await
     }
 
     /// Drops the keys a version retires, then converts the remaining values.
@@ -298,7 +298,7 @@ impl ApiPreferences {
 
     #[allow(non_snake_case)]
     /// Adds token counts to the cumulative total for one provider/model.
-    pub fn updateTokensForProviderModel(
+    pub async fn updateTokensForProviderModel(
         &self,
         providerModel: &str,
         inputTokens: i64,
@@ -319,16 +319,16 @@ impl ApiPreferences {
                 outputTokens,
             )?;
             Ok(())
-        })
+        }).await
     }
 
     #[allow(non_snake_case)]
     /// Reads total input token count for one provider/model.
-    pub fn getInputTokensForProviderModel(
+    pub async fn getInputTokensForProviderModel(
         &self,
         providerModel: &str,
     ) -> Result<i64, PreferencesDataStoreError> {
-        let preferences = self.apiDataStore.data()?;
+        let preferences = self.apiDataStore.data().await?;
         Ok(Self::readRecordedTokenCount(
             &preferences,
             &Self::tokenInputKey(providerModel),
@@ -337,11 +337,11 @@ impl ApiPreferences {
 
     #[allow(non_snake_case)]
     /// Reads cached input token count for one provider/model.
-    pub fn getCachedInputTokensForProviderModel(
+    pub async fn getCachedInputTokensForProviderModel(
         &self,
         providerModel: &str,
     ) -> Result<i64, PreferencesDataStoreError> {
-        let preferences = self.apiDataStore.data()?;
+        let preferences = self.apiDataStore.data().await?;
         Ok(Self::readRecordedTokenCount(
             &preferences,
             &Self::tokenCachedInputKey(providerModel),
@@ -350,11 +350,11 @@ impl ApiPreferences {
 
     #[allow(non_snake_case)]
     /// Reads output token count for one provider/model.
-    pub fn getOutputTokensForProviderModel(
+    pub async fn getOutputTokensForProviderModel(
         &self,
         providerModel: &str,
     ) -> Result<i64, PreferencesDataStoreError> {
-        let preferences = self.apiDataStore.data()?;
+        let preferences = self.apiDataStore.data().await?;
         Ok(Self::readRecordedTokenCount(
             &preferences,
             &Self::tokenOutputKey(providerModel),
@@ -363,10 +363,10 @@ impl ApiPreferences {
 
     #[allow(non_snake_case)]
     /// Reads all provider/model token counters.
-    pub fn getAllProviderModelTokens(
+    pub async fn getAllProviderModelTokens(
         &self,
     ) -> Result<HashMap<String, Vec<i64>>, PreferencesDataStoreError> {
-        Self::providerModelTokensFromPreferences(&self.apiDataStore.data()?)
+        Self::providerModelTokensFromPreferences(&self.apiDataStore.data().await?)
     }
 
     #[allow(non_snake_case)]
@@ -379,7 +379,7 @@ impl ApiPreferences {
 
     #[allow(non_snake_case)]
     /// Clears every provider/model token counter.
-    pub fn resetAllProviderModelTokenCounts(&self) -> Result<(), PreferencesDataStoreError> {
+    pub async fn resetAllProviderModelTokenCounts(&self) -> Result<(), PreferencesDataStoreError> {
         self.apiDataStore.edit(|preferences| {
             let keysToRemove = preferences
                 .entries()
@@ -394,12 +394,12 @@ impl ApiPreferences {
             for keyName in keysToRemove {
                 preferences.remove(&stringPreferencesKey(&keyName));
             }
-        })
+        }).await
     }
 
     #[allow(non_snake_case)]
     /// Clears token counters for one provider/model.
-    pub fn resetProviderModelTokenCounts(
+    pub async fn resetProviderModelTokenCounts(
         &self,
         providerModel: &str,
     ) -> Result<(), PreferencesDataStoreError> {
@@ -416,7 +416,7 @@ impl ApiPreferences {
                 &stringPreferencesKey(&Self::tokenOutputKey(providerModel)),
                 0,
             );
-        })
+        }).await
     }
 
     /// Observes the persisted feature toggle map.
@@ -534,7 +534,7 @@ impl ApiPreferences {
     }
 
     /// Saves one feature toggle value.
-    pub fn saveFeatureToggle(
+    pub async fn saveFeatureToggle(
         &self,
         featureKey: &str,
         isEnabled: bool,
@@ -549,18 +549,18 @@ impl ApiPreferences {
                 &normalizedKey,
                 Value::Bool(isEnabled),
             )
-        })
+        }).await
     }
 
     /// Saves the global tools toggle.
-    pub fn saveEnableTools(&self, isEnabled: bool) -> Result<(), PreferencesDataStoreError> {
+    pub async fn saveEnableTools(&self, isEnabled: bool) -> Result<(), PreferencesDataStoreError> {
         self.apiDataStore.edit(|preferences| {
             preferences.set(&stringPreferencesKey("enable_tools"), isEnabled);
-        })
+        }).await
     }
 
     /// Saves prompt visibility for one tool.
-    pub fn saveToolPromptVisibility(
+    pub async fn saveToolPromptVisibility(
         &self,
         toolName: &str,
         isVisible: bool,
@@ -571,11 +571,11 @@ impl ApiPreferences {
                 toolName,
                 Value::Bool(isVisible),
             )
-        })
+        }).await
     }
 
     /// Replaces the full tool prompt visibility map.
-    pub fn saveToolPromptVisibilityMap(
+    pub async fn saveToolPromptVisibilityMap(
         &self,
         visibilityMap: HashMap<String, bool>,
     ) -> Result<(), PreferencesDataStoreError> {
@@ -585,14 +585,14 @@ impl ApiPreferences {
                 serde_json::to_value(&visibilityMap)
                     .expect("tool prompt visibility map must serialize"),
             );
-        })
+        }).await
     }
 
     /// Reads the full tool prompt visibility map.
-    pub fn getToolPromptVisibilityMap(
+    pub async fn getToolPromptVisibilityMap(
         &self,
     ) -> Result<HashMap<String, bool>, PreferencesDataStoreError> {
-        let preferences = self.apiDataStore.data()?;
+        let preferences = self.apiDataStore.data().await?;
         let map = preferences
             .get(&stringPreferencesKey("tool_prompt_visibility_json"))
             .map(|value| {
@@ -609,17 +609,17 @@ impl ApiPreferences {
     }
 
     /// Saves whether streaming output should be disabled.
-    pub fn saveDisableStreamOutput(
+    pub async fn saveDisableStreamOutput(
         &self,
         isDisabled: bool,
     ) -> Result<(), PreferencesDataStoreError> {
         self.apiDataStore.edit(|preferences| {
             preferences.set(&stringPreferencesKey("disable_stream_output"), isDisabled);
-        })
+        }).await
     }
 
     /// Saves whether user preference descriptions should be hidden from prompts.
-    pub fn saveDisableUserPreferenceDescription(
+    pub async fn saveDisableUserPreferenceDescription(
         &self,
         isDisabled: bool,
     ) -> Result<(), PreferencesDataStoreError> {
@@ -628,11 +628,11 @@ impl ApiPreferences {
                 &stringPreferencesKey("disable_user_preference_description"),
                 isDisabled,
             );
-        })
+        }).await
     }
 
     /// Saves image and media history turn limits.
-    pub fn updateMediaHistorySettings(
+    pub async fn updateMediaHistorySettings(
         &self,
         maxImageHistoryUserTurns: i32,
         maxMediaHistoryUserTurns: i32,
@@ -646,11 +646,11 @@ impl ApiPreferences {
                 &stringPreferencesKey("max_media_history_user_turns"),
                 maxMediaHistoryUserTurns,
             );
-        })
+        }).await
     }
 
     /// Saves the MCP startup timeout in seconds.
-    pub fn saveMcpStartupTimeoutSeconds(
+    pub async fn saveMcpStartupTimeoutSeconds(
         &self,
         seconds: i32,
     ) -> Result<(), PreferencesDataStoreError> {
@@ -659,12 +659,12 @@ impl ApiPreferences {
                 &stringPreferencesKey("mcp_startup_timeout_seconds"),
                 seconds.clamp(1, 60),
             );
-        })
+        }).await
     }
 
     /// Saves the per-plugin time limit for each pre-hook dispatch.
     #[allow(non_snake_case)]
-    pub fn saveToolPkgPreHookTimeoutSeconds(
+    pub async fn saveToolPkgPreHookTimeoutSeconds(
         &self,
         seconds: i32,
     ) -> Result<(), PreferencesDataStoreError> {
@@ -673,12 +673,12 @@ impl ApiPreferences {
                 &stringPreferencesKey("toolpkg_pre_hook_timeout_seconds"),
                 seconds.clamp(1, 60),
             );
-        })
+        }).await
     }
 
     /// Reads the MCP startup timeout in seconds.
-    pub fn getMcpStartupTimeoutSeconds(&self) -> Result<i32, PreferencesDataStoreError> {
-        let preferences = self.apiDataStore.data()?;
+    pub async fn getMcpStartupTimeoutSeconds(&self) -> Result<i32, PreferencesDataStoreError> {
+        let preferences = self.apiDataStore.data().await?;
         Ok(preferences
             .getTyped::<i32>(&stringPreferencesKey("mcp_startup_timeout_seconds"))?
             .unwrap_or(Self::DEFAULT_MCP_STARTUP_TIMEOUT_SECONDS)
@@ -687,8 +687,8 @@ impl ApiPreferences {
 
     /// Reads the per-plugin time limit for each pre-hook dispatch.
     #[allow(non_snake_case)]
-    pub fn getToolPkgPreHookTimeoutSeconds(&self) -> Result<i32, PreferencesDataStoreError> {
-        let preferences = self.apiDataStore.data()?;
+    pub async fn getToolPkgPreHookTimeoutSeconds(&self) -> Result<i32, PreferencesDataStoreError> {
+        let preferences = self.apiDataStore.data().await?;
         Ok(preferences
             .getTyped::<i32>(&stringPreferencesKey("toolpkg_pre_hook_timeout_seconds"))?
             .unwrap_or(Self::DEFAULT_TOOLPKG_PRE_HOOK_TIMEOUT_SECONDS)
@@ -713,35 +713,35 @@ mod tests {
 
     /// A raised MCP startup timeout must survive the save/read round trip so cold
     /// npx/uvx installs can outlast the default budget.
-    #[test]
-    fn mcpStartupTimeoutRoundTripsAboveDefault() {
+    #[tokio::test]
+    async fn mcpStartupTimeoutRoundTripsAboveDefault() {
         let preferences = isolatedPreferences();
         assert_eq!(
-            preferences.getMcpStartupTimeoutSeconds().unwrap(),
+            preferences.getMcpStartupTimeoutSeconds().await.unwrap(),
             ApiPreferences::DEFAULT_MCP_STARTUP_TIMEOUT_SECONDS
         );
-        preferences.saveMcpStartupTimeoutSeconds(30).unwrap();
-        assert_eq!(preferences.getMcpStartupTimeoutSeconds().unwrap(), 30);
+        preferences.saveMcpStartupTimeoutSeconds(30).await.unwrap();
+        assert_eq!(preferences.getMcpStartupTimeoutSeconds().await.unwrap(), 30);
     }
 
     /// Defaults new stores to four seconds and preserves explicit user choices.
-    #[test]
-    fn toolPkgPreHookTimeoutDefaultsAndRoundTrips() {
+    #[tokio::test]
+    async fn toolPkgPreHookTimeoutDefaultsAndRoundTrips() {
         let preferences = isolatedPreferences();
-        assert_eq!(preferences.getToolPkgPreHookTimeoutSeconds().unwrap(), 4);
+        assert_eq!(preferences.getToolPkgPreHookTimeoutSeconds().await.unwrap(), 4);
         for (saved, expected) in [(10, 10), (2, 2), (0, 1), (61, 60)] {
-            preferences.saveToolPkgPreHookTimeoutSeconds(saved).unwrap();
-            assert_eq!(preferences.getToolPkgPreHookTimeoutSeconds().unwrap(), expected);
+            preferences.saveToolPkgPreHookTimeoutSeconds(saved).await.unwrap();
+            assert_eq!(preferences.getToolPkgPreHookTimeoutSeconds().await.unwrap(), expected);
         }
     }
 
     /// Out-of-range input is bounded identically by the saver and the reader.
-    #[test]
-    fn mcpStartupTimeoutClampsToBounds() {
+    #[tokio::test]
+    async fn mcpStartupTimeoutClampsToBounds() {
         let preferences = isolatedPreferences();
-        preferences.saveMcpStartupTimeoutSeconds(0).unwrap();
-        assert_eq!(preferences.getMcpStartupTimeoutSeconds().unwrap(), 1);
-        preferences.saveMcpStartupTimeoutSeconds(600).unwrap();
-        assert_eq!(preferences.getMcpStartupTimeoutSeconds().unwrap(), 60);
+        preferences.saveMcpStartupTimeoutSeconds(0).await.unwrap();
+        assert_eq!(preferences.getMcpStartupTimeoutSeconds().await.unwrap(), 1);
+        preferences.saveMcpStartupTimeoutSeconds(600).await.unwrap();
+        assert_eq!(preferences.getMcpStartupTimeoutSeconds().await.unwrap(), 60);
     }
 }

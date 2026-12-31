@@ -392,9 +392,7 @@ object AndroidHostEventScheduler {
                     Log.e(logTag, "Could not persist the undelivered host event ${outcome.fire.scheduleId}", error)
                 }
             }
-            is HostEventHandoffOutcome.Submitted,
-            is HostEventHandoffOutcome.WaitingForStorage,
-            -> {}
+            is HostEventHandoffOutcome.Submitted -> {}
         }
     }
 
@@ -578,21 +576,12 @@ class HostEventScheduleReceiver : BroadcastReceiver() {
             val outcome = HostEventHandoff.begin(
                 schedule = schedule,
                 firedAtMillis = System.currentTimeMillis(),
-                storageReady = { storageConfigured(context) },
                 startCore = { fired, atMillis -> OperitCoreService.deliverSchedule(context, fired, atMillis) },
                 retain = retain,
             )
             when (outcome) {
                 is HostEventHandoffOutcome.Undelivered -> {
                     AndroidHostEventScheduler.recordHandoffOutcome(context, schedule.scheduleId, outcome)
-                }
-                is HostEventHandoffOutcome.WaitingForStorage -> {
-                    AndroidHostEventScheduler.recordDeliveryFailure(context, schedule.scheduleId)
-                    Log.i(
-                        LOG_TAG,
-                        "Host event schedule waiting for Flutter storage roots " +
-                            "(scheduleId=$scheduleId); next fire will be delayed",
-                    )
                 }
                 is HostEventHandoffOutcome.Delivered,
                 is HostEventHandoffOutcome.Submitted,
@@ -603,10 +592,5 @@ class HostEventScheduleReceiver : BroadcastReceiver() {
         } finally {
             pendingResult.finish()
         }
-    }
-
-    /** Returns whether the runtime storage roots are installed; a seam for receiver tests. */
-    internal fun storageConfigured(context: Context): Boolean {
-        return AndroidCoreRuntime.get(context).isStorageConfigured()
     }
 }

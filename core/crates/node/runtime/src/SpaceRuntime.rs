@@ -228,7 +228,7 @@ impl operit_link::CoreLinkSharedClient for SpaceRuntime {
             let mut holder = operit_host_api::tracked_lock!("chatRuntimeHolder", self.chatRuntimeHolder);
             holder.getCore(ChatRuntimeSlot::MAIN).toolPkgRouteHost()
         };
-        operit_tools::tools::packTool::ToolPkgRouteRuntime::requireSpacePackage(&handler, &args.package_name).map_err(CoreLinkError::internal)?;
+        operit_tools::tools::packTool::ToolPkgRouteRuntime::requireSpacePackage(&handler, &args.package_name).await.map_err(CoreLinkError::internal)?;
         let input = args.input_index.ok_or_else(|| CoreLinkError::new("INVALID_ARGS", "Push input index is required"))?;
         let (sender, values) = operit_rslink_runtime::core_reverse_stream_channel::<serde_json::Value>();
         let (mut completion, result) = tokio::sync::oneshot::channel();

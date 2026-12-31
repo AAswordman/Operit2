@@ -241,6 +241,7 @@ enum JsIntermediateCallback {
 struct JsCallContext {
     interrupt: HostJavaScriptExecutionInterrupt,
     executionHost: Option<Arc<dyn JsExecutionHost>>,
+    toolCatalog: Result<Value, String>,
     runtimeKind: Option<String>,
     intermediateCallback: JsIntermediateCallback,
     executionListener: Option<JsExecutionListenerRef>,
@@ -1403,6 +1404,7 @@ impl JsEngineState {
         };
         let context = JsCallContext {
             interrupt,
+            toolCatalog: captureToolCatalog(executionHost.as_ref()).await,
             executionHost,
             runtimeKind: params
                 .get("__operit_toolpkg_runtime_kind")
@@ -1487,7 +1489,7 @@ impl JsEngineState {
     #[cfg(test)]
     #[allow(non_snake_case)]
     /// Executes a test script against its explicitly supplied module-resource owner.
-    fn execute_script_function_on_current_thread(
+    async fn execute_script_function_on_current_thread(
         &mut self,
         textResourceSource: JsTextResourceSource,
         script: &str,
@@ -1502,6 +1504,7 @@ impl JsEngineState {
         let apiVersion = self.scriptApiVersion(script, params)?;
         let context = JsCallContext {
             interrupt: HostJavaScriptExecutionInterrupt::unlimited(),
+            toolCatalog: captureToolCatalog(self.executionHost.as_ref()).await,
             executionHost: self.executionHost.clone(),
             runtimeKind: params
                 .get("__operit_toolpkg_runtime_kind")
@@ -1623,6 +1626,7 @@ impl JsEngineState {
                             JsExecutionError::invalid_request("Environment preparation requires an execution host")
                         })?
                         .prepare_environment(owner, &declared)
+                        .await
                         .map_err(JsExecutionError::runtime)?;
                 }
             }
@@ -1648,6 +1652,7 @@ impl JsEngineState {
             );
             let context = JsCallContext {
                 interrupt: HostJavaScriptExecutionInterrupt::unlimited(),
+                toolCatalog: captureToolCatalog(self.executionHost.as_ref()).await,
                 executionHost: self.executionHost.clone(),
                 runtimeKind: registrationParams
                     .get("__operit_toolpkg_runtime_kind")
@@ -1679,19 +1684,10 @@ impl JsEngineState {
                 self.cancelJavaScriptExecutionAsync(&callId).await;
                 return Err(JsExecutionError::runtime(error.to_string()));
             }
-            if let Err(error) = self.runJavaScriptJobsAsync().await {
+            let output = self.waitForRegistrationResult(&callId).await;
+            if output.is_err() {
                 self.cancelJavaScriptExecutionAsync(&callId).await;
-                return Err(JsExecutionError::runtime(error));
             }
-            let output = match readNativeExecutionSession(&callId) {
-                Some(output) => output,
-                None => {
-                    self.cancelJavaScriptExecutionAsync(&callId).await;
-                    return Err(JsExecutionError::runtime(
-                        "ToolPkg registration JavaScript did not complete",
-                    ));
-                }
-            };
             clearNativeExecutionSession(&callId);
             ensureRegistrationExecutionSucceeded(&output?).map_err(JsExecutionError::runtime)?;
 
@@ -1712,6 +1708,25 @@ impl JsEngineState {
         self.runtime.executeHostJavaScriptCommand(HostJavaScriptCommand::Evaluate("operit-registration.js", &runtimeBridge)).await
             .map_err(|error| JsExecutionError::runtime(error.to_string()))?;
         registrationResult
+    }
+
+    /// Drives registration promises while their host work is pending.
+    #[allow(non_snake_case)]
+    async fn waitForRegistrationResult(&mut self, callId: &str) -> JsExecutionResult<Value> {
+        loop {
+            self.runJavaScriptJobsAsync().await.map_err(JsExecutionError::runtime)?;
+            if let Some(output) = readNativeExecutionSession(callId) {
+                return output;
+            }
+            let pending = self.hostTasks.pending.load_full()
+                .is_some_and(|tasks| tasks.contains_key(callId));
+            let callback = if pending {
+                self.asyncCallbackReceiver.recv().await
+            } else {
+                self.asyncCallbackReceiver.try_recv().ok()
+            }.ok_or_else(|| JsExecutionError::runtime("ToolPkg registration JavaScript did not complete"))?;
+            self.deliverAsyncCallback(callback).await.map_err(JsExecutionError::runtime)?;
+        }
     }
 
     #[allow(non_snake_case)]
@@ -2154,8 +2169,6 @@ impl JsEngineState {
             "__operitNativeSendStructuredIntermediate",
             "__operitNativeReadToolPkgTextResource",
             "__operitNativeGetEnvForCall",
-            "__operitNativeSetEnv",
-            "__operitNativeSetEnvs",
             "__operitNativeGetScopedPluginConfigDir",
             "__operitNativeGetToolCatalog",
             "__operitNativeLog",
@@ -2392,6 +2405,32 @@ impl JsEngineState {
                 .registerHostJavaScriptAsyncJsonFunction(name, callback)
                 .map_err(|error| error.to_string())?;
         }
+        self.registerCoreRoute("__operitNativeSetEnv", asyncCallbackSink.clone(), |_, [callId, key, value]| {
+            let context = environmentWriteContext(callId)?;
+            let key = hostJavaScriptStringArgument(key)?;
+            let value = hostJavaScriptStringArgument(value)?;
+            Ok(Box::new(move || Box::pin(async move {
+                setHostEnvironmentValue(&context, &key, &value).await?;
+                Ok(Value::Null)
+            })))
+        })?;
+        self.registerCoreRoute("__operitNativeSetEnvs", asyncCallbackSink.clone(), |_, [callId, values]| {
+            let context = environmentWriteContext(callId)?;
+            let Value::Object(values) = values else {
+                return Err(HostError::new("setEnvs requires an object"));
+            };
+            Ok(Box::new(move || Box::pin(async move {
+                for (key, value) in values {
+                    let value = match value {
+                        Value::String(value) => value,
+                        Value::Null => String::new(),
+                        value => value.to_string(),
+                    };
+                    setHostEnvironmentValue(&context, &key, &value).await?;
+                }
+                Ok(Value::Null)
+            })))
+        })?;
         let migratorBinding = self.packageBinding.clone();
         self.registerCoreRoute("__operitNativeImportV1MigratorArchive", asyncCallbackSink.clone(), move |host, [path]| {
             let binding = migratorBinding.load_full().filter(|binding| {
@@ -2444,6 +2483,18 @@ impl JsEngineState {
                 .map_err(|error| HostError::new(format!("Invalid record watch state: {error}")))?;
             Ok(Box::new(move || host.wait_plugin_storage_record(handle, collection, key, after)))
         })?;
+        self.registerCoreRoute("__operitNativeIsPackageImported", asyncCallbackSink.clone(), |host, [package]| {
+            let package = hostJavaScriptStringArgument(package)?;
+            Ok(Box::new(move || Box::pin(async move {
+                host.is_package_imported(package.trim()).await.map(Value::Bool)
+            })))
+        })?;
+        self.registerCoreRoute("__operitNativeListImportedPackages", asyncCallbackSink.clone(), |host, []| {
+            Ok(Box::new(move || Box::pin(async move {
+                host.list_imported_packages().await
+                    .map(|values| Value::Array(values.into_iter().map(Value::String).collect()))
+            })))
+        })?;
         self.registerCoreRoute("__operitNativeImportPackage", asyncCallbackSink.clone(), |host, [package]| {
             let package = hostJavaScriptStringArgument(package)?;
             Ok(Box::new(move || Box::pin(async move {
@@ -2478,8 +2529,6 @@ impl JsEngineState {
             "__operitNativeReadToolPkgResource",
             "__operitNativeCallToolPkgWasm",
             "__operitNativeImageProcessing",
-            "__operitNativeIsPackageImported",
-            "__operitNativeListImportedPackages",
             "__operitNativeResolveToolName",
         ];
         for name in asyncNames {
@@ -3377,31 +3426,6 @@ fn executeHostOperation(name: &str, arguments: Vec<impl Into<operit_host_api::Ho
                 .map(|value| value.map(Value::String).unwrap_or(Value::Null))
                 .map_err(HostError::new)
         }
-        "__operitNativeSetEnv" => {
-            let [callId, key, value] = exactHostJavaScriptJsonArguments(name, arguments)?;
-            setHostEnvironmentValue(
-                &hostJavaScriptStringArgument(callId)?,
-                &hostJavaScriptStringArgument(key)?,
-                &hostJavaScriptStringArgument(value)?,
-            )?;
-            Ok(Value::Null)
-        }
-        "__operitNativeSetEnvs" => {
-            let [callId, values] = exactHostJavaScriptJsonArguments(name, arguments)?;
-            let callId = hostJavaScriptStringArgument(callId)?;
-            let values = values
-                .as_object()
-                .ok_or_else(|| HostError::new("setEnvs requires an object"))?;
-            for (key, value) in values {
-                let value = match value {
-                    Value::String(value) => value.clone(),
-                    Value::Null => String::new(),
-                    value => value.to_string(),
-                };
-                setHostEnvironmentValue(&callId, key, &value)?;
-            }
-            Ok(Value::Null)
-        }
         "__operitNativeGetScopedPluginConfigDir" => {
             let [owner, plugin] = exactHostJavaScriptJsonArguments(name, arguments)?;
             scopedPluginConfigDirectory(
@@ -3411,26 +3435,13 @@ fn executeHostOperation(name: &str, arguments: Vec<impl Into<operit_host_api::Ho
             .map(Value::String)
             .map_err(HostError::new)
         }
-        "__operitNativeIsPackageImported" => {
-            let [package] = exactHostJavaScriptJsonArguments(name, arguments)?;
-            let package = hostJavaScriptStringArgument(package)?;
-            currentExecutionHost()
-                .and_then(|host| host.is_package_imported(package.trim()))
-                .map(Value::Bool)
-                .map_err(HostError::new)
-        }
-        "__operitNativeListImportedPackages" => {
-            let [] = exactHostJavaScriptJsonArguments(name, arguments)?;
-            currentExecutionHost()
-                .and_then(|host| host.list_imported_packages())
-                .map(|values| Value::Array(values.into_iter().map(Value::String).collect()))
-                .map_err(HostError::new)
-        }
         "__operitNativeGetToolCatalog" => {
             let [] = exactHostJavaScriptJsonArguments(name, arguments)?;
-            currentExecutionHost()
-                .and_then(|host| host.get_tool_catalog())
-                .map_err(HostError::new)
+            CURRENT_CALL_CONTEXT.with(|context| {
+                context.borrow().as_ref()
+                    .ok_or_else(|| HostError::new("JavaScript execution context is unavailable"))?
+                    .toolCatalog.clone().map_err(HostError::new)
+            })
         }
         "__operitNativeResolveToolName" => {
             let [package, subpackage, tool, preferImported] =
@@ -3768,22 +3779,26 @@ fn environmentOwner(
     }
 }
 
-/// Writes one environment value and records it only after the host accepts the write.
+/// Captures the owning call before its environment write leaves the realm.
 #[allow(non_snake_case)]
-fn setHostEnvironmentValue(callId: &str, key: &str, value: &str) -> HostResult<()> {
+fn environmentWriteContext(callId: Value) -> HostResult<JsCallContext> {
+    let callId = hostJavaScriptStringArgument(callId)?;
+    CURRENT_ACTIVE_CALL_CONTEXTS
+        .with(|contexts| contexts.borrow().get(&callId).cloned())
+        .ok_or_else(|| HostError::new("Environment write requires an active owning call"))
+}
+
+/// Writes one environment value and records it only after persistence succeeds.
+#[allow(non_snake_case)]
+async fn setHostEnvironmentValue(context: &JsCallContext, key: &str, value: &str) -> Result<(), String> {
     let key = key.trim();
     if key.is_empty() {
-        return Err(HostError::new("Environment variable name is required"));
+        return Err("Environment variable name is required".into());
     }
-    let context = CURRENT_ACTIVE_CALL_CONTEXTS
-        .with(|contexts| contexts.borrow().get(callId).cloned())
-        .ok_or_else(|| HostError::new("Environment write requires an active owning call"))?;
-    context
-        .executionHost
-        .ok_or_else(|| HostError::new("JavaScript execution host is unavailable"))?
-        .write_environment_variable(context.environmentOwner.as_ref().ok_or_else(||
-            HostError::new("Environment access requires an owning package installation"))?, key, value)
-        .map_err(HostError::new)?;
+    let host = context.executionHost.as_ref().ok_or("JavaScript execution host is unavailable")?;
+    let owner = context.environmentOwner.as_ref()
+        .ok_or("Environment access requires an owning package installation")?;
+    host.write_environment_variable(owner, key, value).await?;
     context.envOverrides.rcu(|overrides| {
         let mut next = (**overrides).clone();
         next.insert(key.to_string(), value.to_string());
@@ -3825,6 +3840,12 @@ fn scopedPluginConfigDirectory(ownerId: String, pluginId: String) -> Result<Stri
     }
     Ok(path)
 }
+/// Captures the catalog before entering JavaScript so its synchronous getter can read the invocation snapshot.
+async fn captureToolCatalog(host: Option<&Arc<dyn JsExecutionHost>>) -> Result<Value, String> {
+    let host = host.ok_or("JavaScript execution host is unavailable")?;
+    host.get_tool_catalog().await
+}
+
 /// Returns the execution host bound to the active JavaScript call.
 #[allow(non_snake_case)]
 fn currentExecutionHost() -> Result<Arc<dyn JsExecutionHost>, String> {
