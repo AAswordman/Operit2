@@ -1,8 +1,9 @@
 # Device tools (ToolPkg API v2)
 
-`Tools.device(nodeId)` selects the device that executes a tool. Core namespaces
-(`Files`, `Net`, `System`, `UI`, `SoftwareSettings`, `Chat`, `Memory`) retain the
-overloads and return types of local `Tools`. The device view also exposes
+`Tools.device(nodeId)` selects the device that executes a tool. The namespaces
+listed in [`DeviceTools`](../types/v201/index.d.ts) retain the overloads and
+return types of local `Tools`. In v201 these include `Files`, `Net`, `System`,
+`UI`, `SoftwareSettings` and `Chat`. The device view also exposes
 `Edge.execute(interfaceInfo, args?)` and `Io.execute(interfaceInfo, args?)` for
 firmware actions; the global `Tools.Edge` and `Tools.Io` APIs have been removed.
 The interface requires `manifest.api_version` in the v2 family. It is absent from

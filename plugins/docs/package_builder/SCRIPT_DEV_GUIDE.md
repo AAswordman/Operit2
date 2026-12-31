@@ -353,15 +353,23 @@ METADATA
 
 ### 3.3. 使用内置工具 (Tools)
 
-平台提供了一个全局的 `Tools` 对象，它包含了所有与底层系统交互的API。这些API被分类到不同的命名空间下:
+全局 `Tools` 的声明位于随包的 `types/index.d.ts`。下表中的文件均相对于 `types/`。方法重载、返回值及调用条件见对应声明和 JSDoc。
 
--   `Tools.System`: 系统级操作，如 `sleep()`, `startApp()`, `stopApp()`。
--   `Tools.UI`: UI自动化操作，如 `getPageInfo()`, `pressKey()`, `swipe()`, `setText()`。
--   `Tools.Files`: 文件系统操作，如 `read()`, `write()`, `list()`。
--   `Tools.Net`: 网络请求，如 `httpGet()`, `httpPost()`。
--   `UINode`: 用于表示和操作UI元素的类。
+| 任务 | 入口 | 声明文件 |
+| --- | --- | --- |
+| 文件、VFS 和归档 | `Tools.Files.read`、`write`、`zip` | `files.d.ts`、`results.d.ts` |
+| HTTP、浏览器和文本 WebSocket | `Tools.Net.httpGet`、`browserNavigate`、`webSocket` | `network.d.ts` |
+| 系统、终端与界面自动化 | `Tools.System.terminal`、`Tools.UI`、`UINode` | `system.d.ts`、`ui.d.ts` |
+| 应用命令和环境变量 | `Tools.SoftwareSettings` | `software_settings.d.ts` |
+| 聊天、流式发送和定时消息 | `Tools.Chat` | `chat.d.ts` |
+| 模型、主题和工具来源 | `Tools.Models`、`Tools.Theme`、`Tools.Catalog` | `models.d.ts`、`theme.d.ts`、`catalog.d.ts` |
+| 语音合成、识别和媒体注册 | `Tools.Tts`、`Tools.Stt`、`Tools.Media` | `tts.d.ts`、`stt.d.ts`、`media.d.ts` |
+| 插件存储 | `Tools.Storage` | `storage.d.ts`、`storage.generated.d.ts` |
+| 指定设备、硬件和双向通道 | `Tools.device(nodeId)` 返回 `DeviceTools`，可用 `catalog()`、`call()`、`cancel()`、`Edge`、`Io`、`transport` | `index.d.ts`、`core.d.ts`、`edge.d.ts` |
 
-所有这些工具函数都是**异步**的，调用时必须使用 `await`。
+按返回类型判断是否需要等待结果。例如 `const view = Tools.device(nodeId)` 同步创建指定设备的工具视图，`await view.catalog()` 查询目标设备的可执行工具。使用 `view.UI` 前可通过 `await view.UI.capabilities()` 检查目标设备支持的操作。
+
+ToolPkg 注册和回调见[格式指南](./TOOLPKG_FORMAT_GUIDE.md)第 3.2.5 节及 `toolpkg.d.ts`，页面组件见 `compose-dsl.d.ts`。
 
 **示例：**
 ```typescript

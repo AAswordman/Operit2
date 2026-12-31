@@ -149,6 +149,9 @@ windows_control.toolpkg (ZIP 压缩包)
 | `author` | string \| string[] | 否 | 作者信息，支持单个作者字符串或作者字符串数组 |
 | `main` | string | 按需 | 子包和脚本公共 API 必须指定主入口。UI 和钩子也通过主入口注册。纯声明式主题可省略 |
 | `enabled_by_default` | boolean | 否 | 容器默认启用状态，缺省为 `true` |
+| `public_api` | string | 否 | 供依赖方复制的独立 TypeScript 客户端文件路径，如 `src/api.ts`，文件必须随包提供 |
+| `requires` | array | 否 | 必需的前置包。每项用 `id` 标识目标 ToolPkg，可附 `description`、`min_version`、`max_version` |
+| `optional_requires` | array | 否 | 可选的公开 API 提供方，字段同 `requires`。提供方缺失或停用时本包仍可用，同一 ID 不能同时列入两组 |
 | `installation_scope` | string | 否 | 固定安装范围，`device` 或 `space` |
 | `display_name` | LocalizedText | 否 | 包的显示名称，支持多语言 |
 | `description` | LocalizedText | 否 | 包的描述信息，支持多语言 |
@@ -443,8 +446,8 @@ exports.onInputMenuToggle = onInputMenuToggle;
 | `ToolPkg.registerUiRoute` | `params` | 否 | UI 模块初始化参数对象 |
 | `ToolPkg.registerUiRoute` | `title` | 否 | 路由标题（支持 `LocalizedText`） |
 | `ToolPkg.registerNavigationEntry` | `id` | 是 | 导航入口唯一标识 |
-| `ToolPkg.registerNavigationEntry` | `route` | 与 `action` 至少填写一项 | 已注册路由 ID |
-| `ToolPkg.registerNavigationEntry` | `surface` | 是 | 挂载面，当前支持 `toolbox`、`main_sidebar_plugins`、`app_bar` |
+| `ToolPkg.registerNavigationEntry` | `route` | 按挂载面填写 | 附件和嵌入式页面必须指定本包的路由 |
+| `ToolPkg.registerNavigationEntry` | `surface` | 是 | 挂载面，见下方 `NavigationSurface` 表 |
 | `ToolPkg.registerNavigationEntry` | `title` | 否 | 导航入口标题（支持 `LocalizedText`） |
 | `ToolPkg.registerNavigationEntry` | `icon` | 否 | 图标名 |
 | `ToolPkg.registerNavigationEntry` | `order` | 否 | 同一 surface 内排序值，越小越靠前 |
@@ -510,6 +513,96 @@ Android 的 `activity_*` 仍表达 Activity 事实；跨平台产品行为应使
 - 提供丰富的 UI 组件（Column, Row, Button, TextField 等）
 - 支持状态管理和事件处理
 - 可以调用工具和访问资源
+
+随包的 `types/toolpkg.d.ts` 定义了各注册方法的参数、事件和返回值。例如 `registerChatInputHook` 的参数类型是 `ChatInputHookRegistration`，其中 `function` 接收 `ChatInputHookEvent`，返回 `ChatInputHookReturn`。回调通过 `event.eventName` 区分阶段，通过 `event.eventPayload` 读取本次事件的数据。
+
+##### 导航挂载面（NavigationSurface）
+
+| 挂载面 | 用途 | 注册要求 |
+| --- | --- | --- |
+| `toolbox`、`main_sidebar_plugins`、`app_bar`、`system_assistant` | 工具箱、主侧栏、顶栏、系统助手 | 提供 `route` 或导出的 `action`。实际入口取决于宿主支持 |
+| `chat_attachments` | 聊天附件选择 | 必须提供本包路由，不能提供 `action` |
+| `chat_sidebar_tabs`、`chat_input_menu`、`chat_input_menu_sections`、`chat_message_after` | 聊天侧栏标签、输入菜单、菜单分区、消息下方 | 嵌入式页面，先注册本包的 Compose DSL 路由，只传 `route`，不传 `action` |
+| `workspace`、`workspace_file`、`workspace_home` | 工作区标签、文件打开方式、工作区首页 | 同上。`workspace_file` 还要传 `params.extensions`，如 `["md", "txt"]`，非空、小写、无前导点且不重复 |
+
+先用 `registerUiRoute` 声明页面，再用 `registerNavigationEntry` 将同一个路由挂到 `workspace`。页面内调用 `await ctx.navigate(route, args)` 将请求排入导航队列。再次打开同一工作区路由会聚焦已有标签并更新 `input`，页面用 `ctx.useState("input", {})` 读取参数。宿主提供的 `workspacePath` 和 `chatId` 单独传递。
+
+##### 聊天界面与消息
+
+| 需要做什么 | 注册方法 | 何时调用，如何处理 |
+| --- | --- | --- |
+| 在输入框上方嵌入页面 | `registerChatComposerSlot` | 传 `id`、`slot: "above_input"` 和导出的 `screen`。`order` 控制顺序，`keepAlive` 控制聊天打开期间是否保留页面 |
+| 处理输入与提交 | `registerChatInputHook` | `input_changed`、`submit_requested`、`submitted` 分别对应编辑、请求提交、已提交。需要阻止或替换提交时处理 `submit_requested`。`ChatInputHookObjectResult.action` 可取 `Allow`、`Block`、`Replace`、`Consume` |
+| 跟踪页面 | `registerChatViewHook` | 在 `view_opened`、`view_updated`、`view_closed` 读取可选的 `viewId`、`chatId` 和 `workspacePath`。关闭时释放本页面的订阅 |
+| 创建、分支或截断历史 | `registerChatLifecycleHook` | 每包最多一个。`before_create` 读取 `creationKind` 和本包的 `sourceExtension`，`before_history_truncate` 读取 `firstDeletedMessageTimestamp`。用 `"chat" in event.eventPayload` 区分创建载荷。必须返回 `ChatLifecycleHookResult`，其中 `extension` 为本包的 JSON 对象或 `null`，宿主确定所属包并等待结果 |
+| 添加消息菜单项 | `registerChatMessageMenuItem` | 传 `id`、`title`、`function`，可用 `senders` 限定 `user` 或 `ai`。点击时从 `eventPayload.message` 读消息快照。需要对话框时先声明 `dialog.screen` 和 `dialog.title`，回调可返回 `{ dialog: { state } }` |
+| 观察执行进度 | `registerChatRuntimeHook` | `state_changed` 的 `slot` 区分 `main` 和 `floating`，`state`、`toolName`、`progress` 描述执行进度 |
+| 观察或呈现回复 | `registerChatResponseHook` | 在 `started` 返回 `{ observe: true }` 可只读观察。以 `chatId`、`messageTimestamp`、`variantIndex` 区分回复，`snapshot` 和 `finished` 提供 `parts`，`closed` 时清理。自定义呈现参见 `ResponsePresenter` 和 `ResponsePresentationDelta` |
+| 改写保存文本 | `registerMessageTransformHook` | `before_persist` 返回替换字符串，空串清空，`null` 或 `undefined` 保留原文。宿主依次等待各处理函数，可通过 `isEdit` 区分编辑 |
+| 仅改变显示 | `registerMessageStreamTransform` | 返回 `TextTransformBatch` 供宿主在生成和完整消息展示时应用。准备函数应允许重复执行，保存内容和模型历史保持原文 |
+| 观察保存结果 | `registerChatMessageHook` | `message_persisted` 是已保存通知。要修改保存内容，使用上面的 `before_persist` |
+
+以下示例在请求提交时将完整输入 `::hello` 替换为问候语。输入过程中和提交后均不改写文本。
+
+```ts
+export function expandGreeting(event: ToolPkg.ChatInputHookEvent): ToolPkg.ChatInputHookReturn {
+  if (event.eventName !== "submit_requested" || event.eventPayload.text !== "::hello") return;
+  return { action: "Replace", text: "你好！" };
+}
+
+export function registerToolPkg(): void {
+  ToolPkg.registerChatInputHook({ id: "greeting", function: expandGreeting });
+}
+```
+
+##### Prompt、摘要与工具执行
+
+| 阶段 | 注册方法 | 输入和结果 |
+| --- | --- | --- |
+| 处理模型输入 | `registerPromptInputHook` | `before_process`、`after_process` 对应处理前后，按阶段读取 `rawInput`、`processedInput`。独立估算跳过输入提交处理 |
+| 准备历史 | `registerPromptHistoryHook`、`registerPromptEstimateHistoryHook` | 分别用于发送和独立估算。在 `before_prepare_history`、`after_prepare_history` 可返回 `PromptTurn[]` 或 `PromptHookObjectResult` |
+| 组装系统提示 | `registerSystemPromptComposeHook` | `before_compose_system_prompt`、`compose_system_prompt_sections`、`after_compose_system_prompt`。可返回 `systemPrompt`，发送与估算共享 |
+| 组装工具提示 | `registerToolPromptComposeHook` | `before_compose_tool_prompt`、`filter_tool_prompt_items`、`filter_tool_call_tools`、`after_compose_tool_prompt`。按阶段处理 `toolPrompt` 或 `availableTools`，发送与估算共享。过滤模型可见列表不限制实际工具执行 |
+| 最终请求 | `registerPromptFinalizeHook`、`registerPromptEstimateFinalizeHook` | 分别处理发送和独立估算的 `before_finalize_prompt`、`before_send_to_model`。仅最终阶段可将 `modelParameters` 修改后以完整的 `modelParams` 列表返回 |
+| 摘要 | `registerSummaryGenerateHook` | `before_prepare_summary_prompt`、`before_send_to_model`、`after_generate_summary`，按阶段读取 `summaryPrompt`、`summaryResult` 和 `metadata` |
+| 工具执行策略与通知 | `registerToolLifecycleHook` | 在 `tool_call_intercept` 检查 `toolName` 和可能为 `null` 的 `runtimeContext`，可返回 `{ action: "allow" }` 或 `{ action: "block", reason }`。其余阶段见 `ToolLifecycleEventName`。展示用户审批用 `registerToolPermissionHook`，见文末 |
+
+Prompt 回调省略字段表示保留，空字符串或空历史数组表示清空，`null` 或 `undefined` 表示不参与。需要让发送与独立估算得到相同处理时，为两组历史或最终请求钩子分别注册同一只读函数。估算回调中不要写入消息或推进任务。
+
+以下示例在发送和独立估算时复用同一个处理函数。该示例与上面的输入钩子示例各自定义入口，合用时将注册语句放到同一个 `registerToolPkg` 中。
+
+```ts
+export function addSummaryHint(
+  event: ToolPkg.PromptFinalizeHookEvent | ToolPkg.PromptEstimateFinalizeHookEvent
+): ToolPkg.PromptHookObjectResult | void {
+  const prompt = event.eventPayload.systemPrompt;
+  if (event.eventName !== "before_send_to_model" || !prompt) return;
+  return { systemPrompt: prompt + "\n请在答复末尾概括关键结论。" };
+}
+
+export function registerToolPkg(): void {
+  ToolPkg.registerPromptFinalizeHook({ id: "hint-send", function: addSummaryHint });
+  ToolPkg.registerPromptEstimateFinalizeHook({ id: "hint-estimate", function: addSummaryHint });
+}
+```
+
+##### 跨包调用、清单扩展和后台事件
+
+**公开方法**
+
+提供方用 `ToolPkg.registerApi({ name, function: handler })` 发布导出的异步函数，通过 `PublicApiEvent<T>.payload` 读取请求。`public_api` 指向可单独复制的 TypeScript 客户端。调用方在 `requires` 或 `optional_requires` 声明依赖，在运行阶段通过客户端调用 `ToolPkg.callDependency(packageId, methodName, payload)`。请求和结果须可用 JSON 表示。提供方未启用、版本不符或方法未公开时，调用方应处理被拒绝的 Promise。同包不同引擎间通信用下节的 `ToolPkg.ipc`。
+
+**清单扩展**
+
+提供方用 `ToolPkg.registerManifestExtension({ key, function: handler })` 注册字段处理函数。收到 `manifest_extension` 时根据 `sourceToolPkgId` 和 `extensionKey` 确认来源与字段，校验 `eventPayload.extension` 后再使用。工作流模板见 3.2.8。
+
+**宿主事件**
+
+`registerHostEventHook` 有 `timer`、`interval`、`broadcast` 三种重载。按 `source` 选择对应的 `trigger.kind`，例如周期触发器用 `{ kind: "interval", intervalMs: 60000 }`。广播主题和载荷取自 `BroadcastTopic` 及相应注册类型。
+
+**模型提供方**
+
+`registerAiProvider` 需要 `id` 和四个操作 `listModels`、`sendMessage`、`testConnection`、`calculateInputTokens`。从 `AiProviderRegistration` 查看各自的请求和结果类型。认证、用量和签到分别由可选的 `authMethods`、`usage`、`checkin` 描述。
 
 #### 3.2.6 执行上下文、模块实例与 IPC
 
@@ -659,7 +752,7 @@ await ToolPkg.ipc.call(
 
 #### 3.2.8 工作流模板
 
-当前解析器不从 `workflow_templates` 注册工作流。下面的 `workspace_templates` 用于创建工作区。
+ToolPkg 解析器不直接注册工作流。`workflow_templates` 是清单扩展，由工作流插件通过 `registerManifestExtension` 注册处理函数。下一节的 `workspace_templates` 由宿主用于创建工作区。
 
 #### 3.2.9 Workspace Templates（工作区模板）
 
