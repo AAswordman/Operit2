@@ -242,6 +242,7 @@ enum _QueuedMessageSendMode { guide, interrupt }
 
 final Map<String, Map<String?, TextEditingValue>> _chatInputDraftStores =
     <String, Map<String?, TextEditingValue>>{};
+final _chatRejectedDraftStores = <String, Map<String, List<String>>>{};
 
 class _ChatContentData {
   const _ChatContentData({
@@ -260,6 +261,7 @@ class _ChatContentData {
     required this.isPendingQueueExpanded,
     required this.toolPermissionRequests,
     required this.attachments,
+    required this.rejectedDrafts,
   });
 
   final bool loading;
@@ -278,6 +280,7 @@ class _ChatContentData {
   final List<core_proxy.RuntimeHostInteractionToolPermissionRequest>
   toolPermissionRequests;
   final List<AttachmentInfo> attachments;
+  final List<String> rejectedDrafts;
 
   /// Compares screen structure independently of the live processing subscription.
   bool hasSamePresentation(_ChatContentData other) =>
@@ -295,7 +298,8 @@ class _ChatContentData {
       listEquals(pendingQueueMessages, other.pendingQueueMessages) &&
       isPendingQueueExpanded == other.isPendingQueueExpanded &&
       listEquals(toolPermissionRequests, other.toolPermissionRequests) &&
-      listEquals(attachments, other.attachments);
+      listEquals(attachments, other.attachments) &&
+      listEquals(rejectedDrafts, other.rejectedDrafts);
 }
 
 class _MentionDeletionNormalization {
@@ -326,6 +330,7 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
     loadSettings: VoiceInputPreferences(clients: _viewModel.clients).load,
   );
   late final Map<String?, TextEditingValue> _inputDraftsByChatId;
+  late final Map<String, List<String>> _rejectedDraftsByChatId;
   List<ChatUiMessage> _messages = const [];
   List<AttachmentInfo> _attachments = const <AttachmentInfo>[];
   Set<String>? _attachmentHostCapabilities;
@@ -455,6 +460,10 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
     _inputDraftsByChatId = _chatInputDraftStores.putIfAbsent(
       widget.draftStoreKey,
       () => <String?, TextEditingValue>{},
+    );
+    _rejectedDraftsByChatId = _chatRejectedDraftStores.putIfAbsent(
+      widget.draftStoreKey,
+      () => <String, List<String>>{},
     );
     _chatContentDataNotifier = ValueNotifier<_ChatContentData>(
       _currentChatContentData(),
@@ -2288,6 +2297,7 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
         _loading = false;
         _messages = const [];
         _inputDraftsByChatId.remove(_currentChatId);
+        _rejectedDraftsByChatId.remove(_currentChatId);
         _currentChatId = null;
         _currentChatTitle = '';
         _chatUiContext = null;
@@ -2668,7 +2678,8 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
       }
     }
 
-    final submittedText = _messageController.text.trim();
+    final submittedValue = _messageController.value;
+    final submittedText = submittedValue.text.trim();
     if (busyMode == _BusyDraftSendMode.guide) {
       if (submittedText.isEmpty && submittedAttachments.isEmpty) {
         return;
@@ -2691,10 +2702,13 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
     if (busyMode == _BusyDraftSendMode.interrupt) {
       await _viewModel.cancelMessage(chatId);
     }
-    _clearMentionSuggestionState();
-    _messageController.clear();
-    _inputFocusNode.unfocus();
-    _startSendMessageText(submittedText, chatId);
+    if (!mounted || _currentChatId != chatId) return;
+    if (_messageController.value == submittedValue) {
+      _clearMentionSuggestionState();
+      _messageController.clear();
+      _inputFocusNode.unfocus();
+    }
+    _startSendMessageText(submittedText, chatId, submittedValue);
   }
 
   /// Watches plugin receivers only for the selected chat's active tool call.
@@ -2727,7 +2741,11 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
   }
 
   /// Starts one send while retaining the chat id that accepted the submit hook.
-  void _startSendMessageText(String text, String chatId) {
+  void _startSendMessageText(
+    String text,
+    String chatId,
+    TextEditingValue submittedValue,
+  ) {
     if (_currentChatId != chatId) {
       return;
     }
@@ -2741,7 +2759,7 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
       );
     });
     _scheduleScrollToBottom();
-    _sendMessageAfterNextFrame(text, chatId);
+    _sendMessageAfterNextFrame(text, chatId, submittedValue);
   }
 
   /// Requests the latest display window before ChatArea follows layout growth.
@@ -2763,7 +2781,11 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
   }
 
   /// Sends the submitted text after layout has accepted the optimistic UI state.
-  void _sendMessageAfterNextFrame(String text, String chatId) {
+  void _sendMessageAfterNextFrame(
+    String text,
+    String chatId,
+    TextEditingValue submittedValue,
+  ) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) {
         return;
@@ -2787,6 +2809,9 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
             if (!mounted) {
               return null;
             }
+            if (error is ChatDraftRejected) {
+              _recoverRejectedDraft(chatId, submittedValue);
+            }
             if (_currentChatId != chatId) {
               return null;
             }
@@ -2800,6 +2825,54 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
             return null;
           });
     });
+  }
+
+  /// Restore only a positively rejected, not-yet-persisted submission.
+  /// If the user has since typed something else, retain the old text separately.
+  void _recoverRejectedDraft(String chatId, TextEditingValue submittedValue) {
+    if (submittedValue.text.isEmpty ||
+        !_inputDraftsByChatId.containsKey(chatId)) {
+      return;
+    }
+    final restored = submittedValue.copyWith(composing: TextRange.empty);
+    final current = _currentChatId == chatId;
+    final saved = current
+        ? _messageController.value
+        : _inputDraftsByChatId[chatId]!;
+    if (saved.text.isEmpty) {
+      _inputDraftsByChatId[chatId] = restored;
+      if (current) {
+        // Restoration is not a paste and must not trigger long-paste conversion.
+        _applyMessageControllerValue(restored);
+        _recordMessageInputChange(restored);
+      }
+    } else if (saved.text != restored.text) {
+      final rejected = _rejectedDraftsByChatId.putIfAbsent(chatId, () => []);
+      if (!rejected.contains(restored.text)) rejected.add(restored.text);
+      if (current) _publishChatContentData();
+    }
+  }
+
+  /// Copies the rejected message without changing the newer composer or sending it.
+  Future<void> _copyRejectedDraft(String chatId, String text) async {
+    try {
+      await Clipboard.setData(ClipboardData(text: text));
+      if (mounted && _currentChatId == chatId) {
+        _showLocalToast(context.l10n.chatMessageCopied);
+      }
+    } catch (error) {
+      if (mounted && _currentChatId == chatId) {
+        _showLocalToast(context.l10n.chatCopyFailed(error.toString()));
+      }
+    }
+  }
+
+  /// Removes only the selected recovery entry after an explicit discard.
+  void _discardRejectedDraft(String chatId, String text) {
+    final rejected = _rejectedDraftsByChatId[chatId];
+    rejected?.remove(text);
+    if (rejected?.isEmpty == true) _rejectedDraftsByChatId.remove(chatId);
+    if (_currentChatId == chatId) _publishChatContentData();
   }
 
   /// Cancels the active turn for the selected chat.
@@ -3442,6 +3515,22 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
           loading: data.loading,
           onCancelSyncSend: data.waitingForChatSync ? _cancelChatSyncWait : null,
           errorMessage: data.errorMessage,
+          onCopyRejectedDraft:
+              data.rejectedDrafts.isEmpty || data.currentChatId == null
+              ? null
+              : () => unawaited(
+                  _copyRejectedDraft(
+                    data.currentChatId!,
+                    data.rejectedDrafts.first,
+                  ),
+                ),
+          onDiscardRejectedDraft:
+              data.rejectedDrafts.isEmpty || data.currentChatId == null
+              ? null
+              : () => _discardRejectedDraft(
+                  data.currentChatId!,
+                  data.rejectedDrafts.first,
+                ),
           messageController: _messageController,
           inputFocusNode: _inputFocusNode,
           scrollController: _scrollController,
@@ -3685,6 +3774,9 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
             core_proxy.RuntimeHostInteractionToolPermissionRequest
           >.unmodifiable(_toolPermissionRequests),
       attachments: List<AttachmentInfo>.unmodifiable(_attachments),
+      rejectedDrafts: List<String>.unmodifiable(
+        _rejectedDraftsByChatId[_currentChatId] ?? const [],
+      ),
     );
   }
 

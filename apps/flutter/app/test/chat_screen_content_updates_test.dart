@@ -1,7 +1,7 @@
 import 'dart:async';
-import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:operit_ui/operit_ui.dart' show ThemeComposerActionButton;
 import 'package:operit2/core/bridge/OperitRuntimeBridge.dart';
@@ -18,7 +18,8 @@ import 'package:operit2/ui/features/chat/components/NewChatIntro.dart';
 import 'package:operit2/ui/features/chat/components/style/input/agent/AgentChatInputSection.dart';
 import 'package:operit2/ui/features/chat/components/style/input/classic/ClassicChatInputSection.dart';
 import 'package:operit2/ui/features/chat/screens/AIChatScreen.dart';
-import 'package:operit2/ui/features/chat/viewmodel/ChatViewModel.dart';
+import 'package:operit2/ui/features/chat/viewmodel/ChatViewModel.dart'
+    hide AttachmentInfo;
 import 'package:operit2/ui/theme/OperitTheme.dart';
 
 import 'support/chat_voice_input_session.dart';
@@ -74,6 +75,221 @@ void main() {
     expect(args['chatIdOverride'], 'sync-chat');
     expect(args['messageText'], '同步测试');
     expect(content.messageController.text, isEmpty);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  test('only send RPC rejection is classified as an uncommitted draft', () async {
+    final bridge = _PendingMetadataBridge();
+    final model = ChatViewModel(bridge: bridge);
+    final rejection = encodeCoreLink({
+      'Err': {
+        'code': 'INTERNAL_ERROR',
+        'message':
+            'request failed: chat.input.not_committed: pre-process failure',
+      },
+    });
+    bridge.sendResult = Completer<Uint8List>()..complete(rejection);
+    await expectLater(
+      model.sendUserMessage('test', chatIdOverride: 'chat-a'),
+      throwsA(isA<ChatDraftRejected>()),
+    );
+    // Once accepted, attachment cleanup errors must not permit resending the text.
+    bridge.sendResult = null;
+    bridge.draftAttachment = AttachmentInfo(
+      filePath: '/draft.txt',
+      vfsPath: null,
+      nodeId: null,
+      fileName: 'draft.txt',
+      mimeType: 'text/plain',
+      fileSize: 4,
+      content: 'data',
+    );
+    bridge.clearAttachmentError = rejection;
+    await expectLater(
+      model.sendUserMessage('test', chatIdOverride: 'chat-a'),
+      throwsA(isA<CoreLinkError>()),
+    );
+    expect(bridge.clearAttachmentCalls, 1);
+  });
+
+  for (final scenario in [
+    (name: 'confirmed pre-commit failure', preCommit: true, newer: false),
+    (name: 'unknown delivery failure', preCommit: false, newer: false),
+    (
+      name: 'confirmed failure with a newer draft',
+      preCommit: true,
+      newer: true,
+    ),
+  ]) {
+    testWidgets('composer handles ${scenario.name}', (tester) async {
+      final dispatcher = tester.binding.platformDispatcher;
+      dispatcher.localesTestValue = const [Locale('zh')];
+      addTearDown(dispatcher.clearLocalesTestValue);
+      final bridge = _PendingMetadataBridge();
+      bridge.sendResult = Completer<Uint8List>();
+      bridge.draftAttachment = AttachmentInfo(
+        filePath: '/draft.txt',
+        vfsPath: null,
+        nodeId: null,
+        fileName: 'draft.txt',
+        mimeType: 'text/plain',
+        fileSize: 4,
+        content: 'data',
+      );
+      final model = _SyncChatModel(bridge: bridge);
+      addTearDown(model.states.close);
+      await tester.pumpWidget(
+        OperitTheme(
+          initialThemePreferenceSnapshot:
+              UserPreferencesManager.defaultThemePreferenceSnapshot,
+          initialThemeIsReady: false,
+          unconfiguredChildEnabled: true,
+          hostInteractionHostsEnabled: false,
+          child: Scaffold(body: AIChatEmbed(viewModel: model)),
+        ),
+      );
+      await tester.pump();
+      model.states.add(true);
+      await tester.pump();
+      final content = tester.widget<ChatScreenContent>(
+        find.byType(ChatScreenContent),
+      );
+      const draft = '保留用户的原始内容';
+      content.messageController.value = const TextEditingValue(
+        text: draft,
+        selection: TextSelection.collapsed(offset: 4),
+      );
+      content.onSendMessage();
+      await tester.pump();
+      await tester.pump();
+      expect(bridge.submissions, hasLength(1));
+      expect(content.messageController.text, isEmpty);
+      if (scenario.newer) {
+        content.messageController.text = '正在编辑的下一条消息';
+        await tester.pump();
+      }
+      final message = scenario.preCommit
+          ? 'request failed: chat.input.not_committed: TOOLPKG_BEFORE_HOOK_TIMEOUT: before_process'
+          : 'request failed: transport connection lost';
+      bridge.sendResult!.complete(
+        encodeCoreLink({
+          'Err': {
+            'code': 'INTERNAL_ERROR',
+            'message': message,
+            'details': null,
+            'location': null,
+            'backtrace': null,
+          },
+        }),
+      );
+      await tester.pump();
+      await tester.pump();
+      expect(bridge.submissions, hasLength(1));
+      expect(bridge.clearAttachmentCalls, 0);
+      expect((bridge.submissions.single.args as Map)['attachments'], [
+        bridge.draftAttachment!.toJson(),
+      ]);
+      final expected = scenario.newer
+          ? '正在编辑的下一条消息'
+          : scenario.preCommit
+          ? draft
+          : '';
+      expect(content.messageController.text, expected);
+      if (scenario.preCommit && !scenario.newer) {
+        expect(
+          content.messageController.selection,
+          const TextSelection.collapsed(offset: 4),
+        );
+      }
+      if (scenario.newer) {
+        String? copied;
+        final messenger = tester.binding.defaultBinaryMessenger;
+        messenger.setMockMethodCallHandler(SystemChannels.platform, (
+          call,
+        ) async {
+          if (call.method == 'Clipboard.setData') {
+            copied = (call.arguments as Map)['text'] as String;
+          }
+          return null;
+        });
+        addTearDown(
+          () =>
+              messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+        );
+        expect(find.text('已保留未发送的消息。'), findsOneWidget);
+        await tester.tap(find.text('复制消息'));
+        await tester.pump();
+        expect(copied, draft);
+        expect(content.messageController.text, '正在编辑的下一条消息');
+        await tester.tap(find.text('丢弃未发送草稿'));
+        await tester.pump();
+        expect(find.text('已保留未发送的消息。'), findsNothing);
+        expect(bridge.submissions, hasLength(1));
+      } else {
+        expect(find.text('已保留未发送的消息。'), findsNothing);
+      }
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
+  testWidgets('rejected draft stays with its originating chat when switching', (
+    tester,
+  ) async {
+    final bridge = _PendingMetadataBridge();
+    bridge.sendResult = Completer<Uint8List>();
+    final selection = StreamController<String?>();
+    final model = _SyncChatModel(bridge: bridge, selection: selection.stream);
+    addTearDown(selection.close);
+    addTearDown(model.states.close);
+    await tester.pumpWidget(
+      OperitTheme(
+        initialThemePreferenceSnapshot:
+            UserPreferencesManager.defaultThemePreferenceSnapshot,
+        initialThemeIsReady: false,
+        unconfiguredChildEnabled: true,
+        hostInteractionHostsEnabled: false,
+        child: Scaffold(body: AIChatEmbed(viewModel: model)),
+      ),
+    );
+    await tester.pump();
+    selection.add('draft-origin');
+    await tester.pump();
+    model.states.add(true);
+    await tester.pump();
+    ChatScreenContent content() =>
+        tester.widget<ChatScreenContent>(find.byType(ChatScreenContent));
+    expect(content().currentChatId, 'draft-origin');
+    content().messageController.text = 'origin message';
+    content().onSendMessage();
+    await tester.pump();
+    await tester.pump();
+    expect(bridge.submissions, hasLength(1));
+    selection.add('draft-other');
+    await tester.pump();
+    model.states.add(true);
+    await tester.pump();
+    expect(content().currentChatId, 'draft-other');
+    content().messageController.text = 'other draft';
+    bridge.sendResult!.complete(
+      encodeCoreLink({
+        'Err': {
+          'code': 'INTERNAL_ERROR',
+          'message':
+              'request failed: chat.input.not_committed: TOOLPKG_BEFORE_HOOK_TIMEOUT: before_process',
+        },
+      }),
+    );
+    await tester.pump();
+    expect(content().messageController.text, 'other draft');
+    selection.add('draft-origin');
+    await tester.pump();
+    model.states.add(true);
+    await tester.pump();
+    expect(content().currentChatId, 'draft-origin');
+    expect(content().messageController.text, 'origin message');
+    expect(bridge.submissions, hasLength(1));
+    expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
@@ -434,13 +650,15 @@ ChatMessage _message(int timestamp) => ChatMessage(
 /// Keeps the selected id constant while the executor receives its metadata.
 class _SyncChatModel extends ChatViewModel {
   /// Uses the same captured Core calls as the other chat surface tests.
-  _SyncChatModel({required super.bridge});
+  _SyncChatModel({required super.bridge, this.selection});
 
-  final states = StreamController<bool>();
+  final Stream<String?>? selection;
+  final states = StreamController<bool>.broadcast();
 
   /// Selects the new conversation before its remote copy exists.
   @override
-  Stream<String?> watchCurrentChatId() => Stream.value('sync-chat');
+  Stream<String?> watchCurrentChatId() =>
+      selection ?? Stream.value('sync-chat');
 
   /// Publishes the routed state without requiring a transport in this test.
   @override
@@ -470,6 +688,10 @@ class _PendingMetadataBridge extends OperitRuntimeBridge {
   final pending = Completer<Uint8List>();
 
   final submissions = <CoreCallRequest>[];
+  Completer<Uint8List>? sendResult;
+  AttachmentInfo? draftAttachment;
+  int clearAttachmentCalls = 0;
+  Uint8List? clearAttachmentError;
 
   /// Resolves timed model reads and captures sends while other metadata is pending.
   @override
@@ -479,6 +701,8 @@ class _PendingMetadataBridge extends OperitRuntimeBridge {
     }
     if (request.methodName == 'sendUserMessage') {
       submissions.add(request);
+      final response = sendResult;
+      if (response != null) return response.future;
       return encodeCoreLink({'Ok': null});
     }
     if (request.methodName == 'getModelBindingForFunction' ||
@@ -491,8 +715,18 @@ class _PendingMetadataBridge extends OperitRuntimeBridge {
         },
       });
     }
-    if (request.methodName == 'attachments' ||
-        request.methodName == 'getProviderProfiles' ||
+    if (request.methodName == 'attachments') {
+      return encodeCoreLink({
+        'Ok': draftAttachment == null
+            ? <Object?>[]
+            : [draftAttachment!.toJson()],
+      });
+    }
+    if (request.methodName == 'clearAttachments') {
+      clearAttachmentCalls++;
+      return clearAttachmentError ?? encodeCoreLink({'Ok': null});
+    }
+    if (request.methodName == 'getProviderProfiles' ||
         request.methodName == 'getAllModelSummaries' ||
         request.methodName == 'getToolPkgPublicApiOwners') {
       return encodeCoreLink({'Ok': <Object?>[]});

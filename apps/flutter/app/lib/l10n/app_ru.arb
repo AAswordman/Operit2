@@ -3734,6 +3734,8 @@
       }
     }
   },
+  "chatUnsentDraftPreserved": "Неотправленное сообщение сохранено для восстановления.",
+  "chatDiscardUnsentDraft": "Удалить неотправленный черновик",
   "chatCopyMessage": "Копированное сообщение",
   "chatViewOriginalReply": "Исходный ответ",
   "chatEditResend": "Редактировать и пересылать",

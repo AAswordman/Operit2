@@ -42,6 +42,8 @@ class ChatScreenContent extends StatelessWidget {
     required this.loading,
     this.onCancelSyncSend,
     required this.errorMessage,
+    this.onCopyRejectedDraft,
+    this.onDiscardRejectedDraft,
     required this.messageController,
     required this.inputFocusNode,
     required this.scrollController,
@@ -131,6 +133,8 @@ class ChatScreenContent extends StatelessWidget {
   final bool loading;
   final VoidCallback? onCancelSyncSend;
   final String? errorMessage;
+  final VoidCallback? onCopyRejectedDraft;
+  final VoidCallback? onDiscardRejectedDraft;
   final TextEditingController messageController;
   final FocusNode inputFocusNode;
   final ScrollController scrollController;
@@ -323,6 +327,35 @@ class ChatScreenContent extends StatelessWidget {
                           child: Text(context.l10n.cancel),
                         ),
                       ],
+                    ),
+                  ),
+                if (!isPreparingChatSwitch &&
+                    showInput &&
+                    !isMultiSelectMode &&
+                    onCopyRejectedDraft != null &&
+                    onDiscardRejectedDraft != null)
+                  Semantics(
+                    liveRegion: true,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                      child: Wrap(
+                        alignment: WrapAlignment.center,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          Text(
+                            context.l10n.chatUnsentDraftPreserved,
+                            style: ChatActivityRowStyle.textStyle(context),
+                          ),
+                          TextButton(
+                            onPressed: onCopyRejectedDraft,
+                            child: Text(context.l10n.chatCopyMessage),
+                          ),
+                          TextButton(
+                            onPressed: onDiscardRejectedDraft,
+                            child: Text(context.l10n.chatDiscardUnsentDraft),
+                          ),
+                        ],
+                      ),
                     ),
                   ),
                 // Keep the input subtree mounted during chat switches: tearing

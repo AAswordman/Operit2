@@ -3809,6 +3809,8 @@
       }
     }
   },
+  "chatUnsentDraftPreserved": "A message that was not sent is available to recover.",
+  "chatDiscardUnsentDraft": "Discard unsent draft",
   "chatCopyMessage": "Copy message",
   "chatViewOriginalReply": "View original reply",
   "chatEditResend": "Edit and resend",
