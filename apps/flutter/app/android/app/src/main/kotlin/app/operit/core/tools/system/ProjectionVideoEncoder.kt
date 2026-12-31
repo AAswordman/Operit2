@@ -24,11 +24,16 @@ internal class ProjectionVideoEncoder(
     private val gpu: ProjectionGpuSurface,
     val bounds: Rect,
     config: JSONObject,
+    sdkInt: Int,
     private val onClosed: (String) -> Unit,
 ) {
+    constructor(
+        context: Context, gpu: ProjectionGpuSurface, bounds: Rect, config: JSONObject, onClosed: (String) -> Unit,
+    ) : this(context, gpu, bounds, config, android.os.Build.VERSION.SDK_INT, onClosed)
+
     val id = UUID.randomUUID().toString()
     private val power = context.getSystemService(PowerManager::class.java)
-    private val thread = HandlerThread("OperitHardwareVideo").apply { start() }
+    private val thread = HandlerThread("OperitHardwareVideo")
     private val codecLock = Any()
     private val lock = Object()
     private data class Packet(val data: ByteArray, val pts: Long, val sequence: Long, val key: Boolean, val queuedAt: Long = SystemClock.uptimeMillis())
@@ -37,6 +42,7 @@ internal class ProjectionVideoEncoder(
     private val height = maxOf(2, (bounds.height().toLong() * width / bounds.width()).toInt() and -2)
     private var fps = config.getInt("fps")
     private var bitrate = config.getInt("bitrateKbps")
+    private val fallbackFpsLimit: Int?
     private val codec: MediaCodec
     private val input: Surface
     private var sequence = 0L
@@ -54,7 +60,8 @@ internal class ProjectionVideoEncoder(
 
     /** Selects codec capabilities before allocation and never enables a software encoder. */
     init {
-        check(android.os.Build.VERSION.SDK_INT >= 29) { "Hardware video requires Android 10 or later" }
+        check(sdkInt >= 29) { "Hardware video requires Android 10 or later" }
+        require(fps in 1..120) { "Video FPS must be 1..120" }
         val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
             setInteger(MediaFormat.KEY_BIT_RATE, bitrate * 1000)
@@ -64,12 +71,26 @@ internal class ProjectionVideoEncoder(
             setInteger(MediaFormat.KEY_PRIORITY, 0)
             setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR)
         }
-        val selected = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.firstOrNull { info ->
-            info.isEncoder && info.isHardwareAccelerated && info.supportedTypes.any { it == MediaFormat.MIMETYPE_VIDEO_AVC } &&
-                info.getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC).isFormatSupported(format)
+        val hardware = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.filter { info ->
+            info.isEncoder && info.isHardwareAccelerated && info.supportedTypes.any { it == MediaFormat.MIMETYPE_VIDEO_AVC }
+        }
+        val capabilities = mutableMapOf<MediaCodecInfo, MediaCodecInfo.CodecCapabilities>()
+        // Prefer the original full format on any hardware encoder before lowering FPS.
+        // Check every resulting format, not just a codec's global FPS range.
+        val requestedFps = fps
+        val (selected, selectedFps) = (requestedFps downTo 1).firstNotNullOfOrNull { rate ->
+            format.setInteger(MediaFormat.KEY_FRAME_RATE, rate)
+            hardware.firstOrNull { info ->
+                capabilities.getOrPut(info) { info.getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC) }
+                    .isFormatSupported(format)
+            }?.let { it to rate }
         } ?: error("No hardware AVC Surface encoder supports the selected dimensions and frame rate")
+        fps = selectedFps
+        fallbackFpsLimit = selectedFps.takeIf { it < requestedFps }
         codec = MediaCodec.createByCodecName(selected.name)
         try {
+            // Failed negotiation or codec creation must not leave a running callback thread.
+            thread.start()
             codec.setCallback(object : MediaCodec.Callback() {
                 /** Surface-input encoders never request ByteBuffer input. */
                 override fun onInputBufferAvailable(codec: MediaCodec, index: Int) = Unit
@@ -158,7 +179,11 @@ internal class ProjectionVideoEncoder(
     fun update(feedback: JSONObject) {
         check(!closed) { "Video session has ended" }; lastRead = SystemClock.uptimeMillis()
         synchronized(lock) { paused = feedback.getBoolean("paused") }
-        val rate = feedback.getInt("fps"); val budget = feedback.getInt("bitrateKbps")
+        val requestedRate = feedback.getInt("fps")
+        // A downgraded session must not immediately return to the rejected FPS
+        // on the viewer's next feedback. Ordinary sessions retain existing pacing.
+        val rate = fallbackFpsLimit?.let { minOf(requestedRate, it) } ?: requestedRate
+        val budget = feedback.getInt("bitrateKbps")
         // GPU submission may need output buffers to drain, so never wait for it under codecLock.
         gpu.setFrameRate(rate)
         synchronized(codecLock) {
