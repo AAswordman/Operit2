@@ -12,6 +12,7 @@ use operit_store::RuntimeStorePaths::RuntimeStorePaths;
 struct CompactionScheduler {
     native: NativeHostRuntimeTaskSchedulerHost,
     configurations: Mutex<Vec<HostRuntimeAsyncTask>>,
+    configurationQueued: tokio::sync::Notify,
 }
 
 impl HostRuntimeTaskSchedulerHost for CompactionScheduler {
@@ -25,6 +26,7 @@ impl HostRuntimeTaskSchedulerHost for CompactionScheduler {
     fn scheduleHostRuntimeAsyncTask(&self, name: &str, task: HostRuntimeAsyncTask) -> HostResult<()> {
         if name == "resolve-chat-configuration" {
             self.configurations.lock().unwrap().push(task);
+            self.configurationQueued.notify_one();
             Ok(())
         } else {
             self.native.scheduleHostRuntimeAsyncTask(name, task)
@@ -44,13 +46,10 @@ impl HostRuntimeTaskSchedulerHost for CompactionScheduler {
     }
 }
 
-/// Requires a control-plane read to finish without waiting for the blocked compaction.
-async fn immediatelyReady<T>(future: impl std::future::Future<Output = T>) -> T {
-    let mut future = Box::pin(future);
-    std::future::poll_fn(|context| match std::future::Future::poll(future.as_mut(), context) {
-        std::task::Poll::Ready(result) => std::task::Poll::Ready(result),
-        std::task::Poll::Pending => panic!("compaction must not block chat or model reads"),
-    }).await
+/// Storage may yield, but the operation must finish independently of the held configuration.
+async fn withoutConfiguration<T>(future: impl std::future::Future<Output = T>) -> T {
+    tokio::time::timeout(std::time::Duration::from_secs(10), future).await
+        .expect("operation stalled while chat configuration was held")
 }
 
 /// Chat operations release Holder before configuration waits and preserve per-chat execution ownership.
@@ -63,6 +62,7 @@ async fn chat_operations_keep_chat_and_model_reads_available() {
         let scheduler = Arc::new(CompactionScheduler {
             native: NativeHostRuntimeTaskSchedulerHost::new(),
             configurations: Mutex::new(Vec::new()),
+            configurationQueued: tokio::sync::Notify::new(),
         });
         let mut hosts = HostManager::withFileSystemHost(Arc::new(PosixFileSystemHost::new()));
         hosts.runtimeStorageHost = Some(storage.clone());
@@ -124,10 +124,10 @@ async fn chat_operations_keep_chat_and_model_reads_available() {
                     CoreLinkSharedClient::call(&proxy, request).await
                 }
             });
-            std::future::poll_fn(|context| {
-                assert!(std::future::Future::poll(pending.as_mut(), context).is_pending());
-                std::task::Poll::Ready(())
-            }).await;
+            tokio::select! {
+                response = &mut pending => panic!("{method} ended before configuration: {response:?}"),
+                _ = withoutConfiguration(scheduler.configurationQueued.notified()) => {}
+            }
             assert_eq!(scheduler.configurations.lock().unwrap().len(), 1);
             assert!(holder.try_lock().is_ok(), "configuration must not retain Holder");
             if matches!(method, "compactChat" | "insertSummary") {
@@ -135,7 +135,7 @@ async fn chat_operations_keep_chat_and_model_reads_available() {
             }
 
             let read = CoreCallRequest::new("compact-model", target, "chatModelBinding", args.clone());
-            let response = immediatelyReady(async {
+            let response = withoutConfiguration(async {
                 if throughSpace { space.call(read).await } else {
                     CoreLinkSharedClient::call(&proxy, read).await
                 }
@@ -143,7 +143,7 @@ async fn chat_operations_keep_chat_and_model_reads_available() {
             assert!(response.result.is_ok(), "model reads must remain available: {response:?}");
             for property in ["chatMessagesFlow", "chatStateFlow"] {
                 let read = CoreWatchRequest::new(property, target, property, args.clone());
-                immediatelyReady(async {
+                withoutConfiguration(async {
                     if throughSpace { space.watchSnapshot(read).await } else {
                         CoreLinkSharedClient::watchSnapshot(&proxy, read).await
                     }
@@ -152,8 +152,8 @@ async fn chat_operations_keep_chat_and_model_reads_available() {
             if method == "insertSummary" && interrupt {
                 // Cancel while configuration is still pending, before any provider can reply.
                 let cancel = CoreCallRequest::new("stop-summary", target, "cancelMessage", args.clone());
-                immediatelyReady(CoreLinkSharedClient::call(&proxy, cancel)).await.result.unwrap();
-                let response = immediatelyReady(pending).await;
+                withoutConfiguration(CoreLinkSharedClient::call(&proxy, cancel)).await.result.unwrap();
+                let response = withoutConfiguration(pending).await;
                 assert!(!fromCoreValue::<bool>(response.result.unwrap()).unwrap());
                 let mut runtime = holder.lock().await;
                 let core = runtime.getCore(operit_runtime::core::chat::ChatRuntimeSlot::ChatRuntimeSlot::MAIN);
@@ -169,7 +169,7 @@ async fn chat_operations_keep_chat_and_model_reads_available() {
                 scheduler.configurations.lock().unwrap().clear();
             } else {
                 scheduler.configurations.lock().unwrap().clear();
-                let response = immediatelyReady(pending).await;
+                let response = withoutConfiguration(pending).await;
                 if method == "insertSummary" {
                     assert_eq!(fromCoreValue::<bool>(response.result.unwrap()).unwrap(), false,
                         "insertion must retain its boolean failure contract");
