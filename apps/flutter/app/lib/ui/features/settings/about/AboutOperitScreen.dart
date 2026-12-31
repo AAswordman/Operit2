@@ -1574,6 +1574,161 @@ class _MergedSourceLicenseBarState extends State<_MergedSourceLicenseBar> {
     final satin = SettingsSatinPalette.of(theme);
     final isDark = theme.brightness == Brightness.dark;
 
+    final source = MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _sourceHovered = true),
+      onExit: (_) => setState(() => _sourceHovered = false),
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: widget.onOpenSource,
+          borderRadius: BorderRadius.circular(8),
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 170),
+            decoration: BoxDecoration(
+              color: _sourceHovered
+                  ? satin.primaryFill.withValues(alpha: 0.72)
+                  : Colors.transparent,
+              borderRadius: BorderRadius.circular(8),
+            ),
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
+            child: Row(
+              children: <Widget>[
+                Container(
+                  width: 28,
+                  height: 28,
+                  decoration: BoxDecoration(
+                    color: scheme.primary.withValues(
+                      alpha: isDark ? 0.16 : 0.10,
+                    ),
+                    borderRadius: BorderRadius.circular(7.5),
+                    border: Border.all(
+                      color: scheme.primary.withValues(
+                        alpha: isDark ? 0.20 : 0.14,
+                      ),
+                      width: 0.75,
+                    ),
+                  ),
+                  child: Center(
+                    child: _GitHubGlyph(size: 15, color: scheme.primary),
+                  ),
+                ),
+                const SizedBox(width: 9),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      Text(
+                        widget.sourceTitle,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          fontWeight: FontWeight.w700,
+                          fontSize: 13,
+                        ),
+                      ),
+                      const SizedBox(height: 1),
+                      Text(
+                        widget.sourceSubtitle,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                          fontSize: 11.5,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 6),
+                AnimatedSlide(
+                  duration: const Duration(milliseconds: 170),
+                  offset: _sourceHovered
+                      ? const Offset(0.12, -0.12)
+                      : Offset.zero,
+                  child: Icon(
+                    Icons.north_east_rounded,
+                    size: 14.5,
+                    color: _sourceHovered
+                        ? scheme.primary
+                        : scheme.onSurfaceVariant,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+
+    final license = MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _licenseHovered = true),
+      onExit: (_) => setState(() => _licenseHovered = false),
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: widget.onOpenLicenses,
+          borderRadius: BorderRadius.circular(8),
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 170),
+            decoration: BoxDecoration(
+              color: _licenseHovered
+                  ? satin.primaryFill
+                  : satin.secondaryFill.withValues(alpha: 0.72),
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(
+                color: _licenseHovered
+                    ? satin.primaryBorder
+                    : satin.secondaryBorder,
+                width: 0.75,
+              ),
+            ),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                Icon(
+                  Icons.verified_user_outlined,
+                  size: 15,
+                  color: scheme.primary,
+                ),
+                const SizedBox(width: 6),
+                Flexible(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      Text(
+                        widget.licenseTitle,
+                        style: theme.textTheme.labelSmall?.copyWith(
+                          color: scheme.onSurface,
+                          fontWeight: FontWeight.w700,
+                          fontSize: 11.5,
+                        ),
+                      ),
+                      Text(
+                        widget.licenseTag,
+                        style: theme.textTheme.labelSmall?.copyWith(
+                          color: scheme.primary,
+                          fontWeight: FontWeight.w700,
+                          fontSize: 10.5,
+                          fontFeatures: const <FontFeature>[
+                            FontFeature.tabularFigures(),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+
     return Container(
       decoration: BoxDecoration(
         color: _aboutSurfaceFill(theme, satin, hovered: false),
@@ -1581,177 +1736,38 @@ class _MergedSourceLicenseBarState extends State<_MergedSourceLicenseBar> {
         border: Border.all(color: satin.trackBorder, width: 0.85),
       ),
       padding: const EdgeInsets.all(4),
-      child: Row(
-        children: <Widget>[
-          Expanded(
-            child: MouseRegion(
-              cursor: SystemMouseCursors.click,
-              onEnter: (_) => setState(() => _sourceHovered = true),
-              onExit: (_) => setState(() => _sourceHovered = false),
-              child: Material(
-                color: Colors.transparent,
-                child: InkWell(
-                  onTap: widget.onOpenSource,
-                  borderRadius: BorderRadius.circular(8),
-                  child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 170),
-                    decoration: BoxDecoration(
-                      color: _sourceHovered
-                          ? satin.primaryFill.withValues(alpha: 0.72)
-                          : Colors.transparent,
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
-                      vertical: 7,
-                    ),
-                    child: Row(
-                      children: <Widget>[
-                        Container(
-                          width: 28,
-                          height: 28,
-                          decoration: BoxDecoration(
-                            color: scheme.primary.withValues(
-                              alpha: isDark ? 0.16 : 0.10,
-                            ),
-                            borderRadius: BorderRadius.circular(7.5),
-                            border: Border.all(
-                              color: scheme.primary.withValues(
-                                alpha: isDark ? 0.20 : 0.14,
-                              ),
-                              width: 0.75,
-                            ),
-                          ),
-                          child: Center(
-                            child: _GitHubGlyph(
-                              size: 15,
-                              color: scheme.primary,
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 9),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            mainAxisSize: MainAxisSize.min,
-                            children: <Widget>[
-                              Text(
-                                widget.sourceTitle,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: theme.textTheme.bodyMedium?.copyWith(
-                                  fontWeight: FontWeight.w700,
-                                  fontSize: 13,
-                                ),
-                              ),
-                              const SizedBox(height: 1),
-                              Text(
-                                widget.sourceSubtitle,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: theme.textTheme.bodySmall?.copyWith(
-                                  color: scheme.onSurfaceVariant,
-                                  fontSize: 11.5,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        const SizedBox(width: 6),
-                        AnimatedSlide(
-                          duration: const Duration(milliseconds: 170),
-                          offset: _sourceHovered
-                              ? const Offset(0.12, -0.12)
-                              : Offset.zero,
-                          child: Icon(
-                            Icons.north_east_rounded,
-                            size: 14.5,
-                            color: _sourceHovered
-                                ? scheme.primary
-                                : scheme.onSurfaceVariant,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          if (constraints.maxWidth < 320) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                source,
+                Container(
+                  height: 1,
+                  margin: const EdgeInsets.symmetric(vertical: 4),
+                  color: satin.trackBorder,
                 ),
+                license,
+              ],
+            );
+          }
+          return Row(
+            children: <Widget>[
+              Expanded(child: source),
+              Container(
+                width: 1,
+                height: 28,
+                margin: const EdgeInsets.symmetric(horizontal: 4),
+                color: satin.trackBorder,
               ),
-            ),
-          ),
-          Container(
-            width: 1,
-            height: 28,
-            margin: const EdgeInsets.symmetric(horizontal: 4),
-            color: satin.trackBorder,
-          ),
-          MouseRegion(
-            cursor: SystemMouseCursors.click,
-            onEnter: (_) => setState(() => _licenseHovered = true),
-            onExit: (_) => setState(() => _licenseHovered = false),
-            child: Material(
-              color: Colors.transparent,
-              child: InkWell(
-                onTap: widget.onOpenLicenses,
-                borderRadius: BorderRadius.circular(8),
-                child: AnimatedContainer(
-                  duration: const Duration(milliseconds: 170),
-                  decoration: BoxDecoration(
-                    color: _licenseHovered
-                        ? satin.primaryFill
-                        : satin.secondaryFill.withValues(alpha: 0.72),
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border.all(
-                      color: _licenseHovered
-                          ? satin.primaryBorder
-                          : satin.secondaryBorder,
-                      width: 0.75,
-                    ),
-                  ),
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 7,
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: <Widget>[
-                      Icon(
-                        Icons.verified_user_outlined,
-                        size: 15,
-                        color: scheme.primary,
-                      ),
-                      const SizedBox(width: 6),
-                      Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        mainAxisSize: MainAxisSize.min,
-                        children: <Widget>[
-                          Text(
-                            widget.licenseTitle,
-                            style: theme.textTheme.labelSmall?.copyWith(
-                              color: scheme.onSurface,
-                              fontWeight: FontWeight.w700,
-                              fontSize: 11.5,
-                            ),
-                          ),
-                          Text(
-                            widget.licenseTag,
-                            style: theme.textTheme.labelSmall?.copyWith(
-                              color: scheme.primary,
-                              fontWeight: FontWeight.w700,
-                              fontSize: 10.5,
-                              fontFeatures: const <FontFeature>[
-                                FontFeature.tabularFigures(),
-                              ],
-                            ),
-                          ),
-                        ],
-                      ),
-                    ],
-                  ),
-                ),
+              ConstrainedBox(
+                constraints: BoxConstraints(maxWidth: constraints.maxWidth / 2),
+                child: license,
               ),
-            ),
-          ),
-        ],
+            ],
+          );
+        },
       ),
     );
   }
