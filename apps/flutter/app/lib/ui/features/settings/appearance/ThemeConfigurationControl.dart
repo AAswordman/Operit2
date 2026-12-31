@@ -383,9 +383,7 @@ class _ThemeConfigurationControlState extends State<ThemeConfigurationControl> {
         ),
         borderRadius: BorderRadius.circular(14),
         border: Border.all(
-          color: scheme.onSurface.withValues(
-            alpha: isDark ? 0.065 : 0.08,
-          ),
+          color: scheme.onSurface.withValues(alpha: isDark ? 0.065 : 0.08),
           width: 0.9,
         ),
       ),
@@ -399,9 +397,7 @@ class _ThemeConfigurationControlState extends State<ThemeConfigurationControl> {
                 width: 22,
                 height: 22,
                 decoration: BoxDecoration(
-                  color: scheme.primary.withValues(
-                    alpha: isDark ? 0.14 : 0.11,
-                  ),
+                  color: scheme.primary.withValues(alpha: isDark ? 0.14 : 0.11),
                   borderRadius: BorderRadius.circular(6.5),
                 ),
                 child: Icon(
