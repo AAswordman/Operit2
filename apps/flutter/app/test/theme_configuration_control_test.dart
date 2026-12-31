@@ -51,6 +51,37 @@ Future<void> _tapSetting(WidgetTester tester, Finder target) async {
 /// Verifies the real named-theme selector and generated proxy calls without a platform runtime.
 void main() {
   setUp(ClientLogger.initialize);
+
+  testWidgets('UI engine switch is visible directly in the appearance library', (
+    tester,
+  ) async {
+    final bridge = _ThemeBridge();
+    await _mount(tester, bridge);
+
+    final card = find.byKey(const ValueKey('appearance-ui-engine-card'));
+    expect(card, findsOneWidget);
+    expect(
+      find.descendant(of: card, matching: find.text('Material')),
+      findsOneWidget,
+    );
+    final miuix = find.descendant(
+      of: card,
+      matching: find.text('Miuix OS4'),
+    );
+    expect(miuix, findsOneWidget);
+
+    await tester.tap(miuix);
+    await tester.pumpAndSettle();
+
+    final patch = bridge.calls
+        .where((call) => call.methodName == 'patchAppearance')
+        .last;
+    expect(
+      (patch.args as Map)['values'],
+      containsPair('ui_engine', 'miuix'),
+    );
+  });
+
   testWidgets('custom colors open from a preset and default without saving', (
     tester,
   ) async {
