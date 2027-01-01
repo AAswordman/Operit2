@@ -31,6 +31,46 @@ void main() {
   );
 
   test(
+    'weights grouped requests and excludes ineligible output from speed',
+    () {
+      final rows = [
+        UsageTimelineRecord(
+          occurredAt: DateTime.fromMillisecondsSinceEpoch(start),
+          provider: 'A',
+          model: 'model',
+          requestCount: 100,
+          inputTokens: 2000,
+          cachedInputTokens: 500,
+          outputTokens: 1500,
+          speedOutput: 300,
+          stream: true,
+          outputDurationMs: 2000,
+        ),
+      ];
+      expect(data(rows).requestCount, 100);
+      expect(
+        data(rows, metric: UsageTimelineMetric.requests).series.single.total,
+        100,
+      );
+      expect(
+        data(
+          rows,
+          metric: UsageTimelineMetric.averageInput,
+        ).series.single.total,
+        20,
+      );
+      expect(
+        data(rows, metric: UsageTimelineMetric.cacheRate).series.single.total,
+        25,
+      );
+      expect(
+        data(rows, metric: UsageTimelineMetric.speed).series.single.total,
+        150,
+      );
+    },
+  );
+
+  test(
     'sums same-minute requests, fills idle minutes, and excludes end boundary',
     () {
       final result = data([

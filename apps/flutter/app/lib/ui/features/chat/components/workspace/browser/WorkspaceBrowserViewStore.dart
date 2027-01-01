@@ -243,6 +243,7 @@ class WorkspaceBrowserViewStore extends ChangeNotifier {
       throw StateError('Browser session is not attached');
     }
     _selectedIndex = index;
+    _watchSession(_tabs[index]);
     // Workspace already selected its tab before synchronizing the session.
     // Calling back into tab selection here re-enters selectSession and can
     // activate the previous tab while a new browser content widget is mounting.
@@ -325,6 +326,7 @@ class WorkspaceBrowserViewStore extends ChangeNotifier {
       unawaited(_sessions.stop(tab.id));
       return;
     }
+    _watchSession(tab);
     unawaited(_sessions.reload(tab.id));
   }
 
@@ -505,6 +507,7 @@ class WorkspaceBrowserViewStore extends ChangeNotifier {
   }) async {
     final existing = _tabById(info.sessionId);
     if (existing != null) {
+      _watchSession(existing);
       _applySessionInfo(existing, info);
       if (select) {
         _selectedIndex = _tabs.indexOf(existing);
@@ -528,14 +531,7 @@ class WorkspaceBrowserViewStore extends ChangeNotifier {
     _tabs.add(tab);
     _closedSurfaceInteractionDropLogged.remove(tab.id);
     sessionCount.value = _tabs.length;
-    _subscriptions[tab.id] = _sessions
-        .watchEvents(tab.id)
-        .listen(
-          (event) => _handleEvent(tab.id, event),
-          onError: (Object error, StackTrace stackTrace) {
-            tab.update(errorText: error.toString(), isLoading: false);
-          },
-        );
+    _watchSession(tab);
     await refreshDownloads(tab.id);
     if (!usesNativeSurface) {
       final snapshot = await _sessions.getSnapshot(
@@ -553,6 +549,27 @@ class WorkspaceBrowserViewStore extends ChangeNotifier {
     }
     notifyListeners();
     return tab;
+  }
+
+  /// Keeps one live event subscription per tab across workspace attachments.
+  void _watchSession(WorkspaceBrowserTabState tab) {
+    if (_subscriptions.containsKey(tab.id)) return;
+    if (tab.errorText != null) tab.update(errorText: null);
+
+    /// Invalidate the viewer before a later selection opens a new subscription.
+    void ended(Object failure) {
+      if (tab.isDisposed) return;
+      _subscriptions.remove(tab.id);
+      tab.surfaceStreamReady = false;
+      tab.update(errorText: failure.toString(), isLoading: false);
+    }
+
+    _subscriptions[tab.id] = _sessions.watchEvents(tab.id).listen(
+      (event) => _handleEvent(tab.id, event),
+      onError: ended,
+      onDone: () => ended(StateError('Browser event stream ended')),
+      cancelOnError: true,
+    );
   }
 
   /// Applies one Core browser event to an attached surface.

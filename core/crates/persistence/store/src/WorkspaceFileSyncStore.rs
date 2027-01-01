@@ -950,7 +950,6 @@ impl WorkspaceInventory {
         for (path, stamp) in &large {
             if self.lock.revision.load(Ordering::Acquire) != revision { return Ok(changes); }
             if isSkipped(path, &skipped.paths) { continue; }
-            let _activity = self.activeFile(|| WorkspaceFileActivity::Scanning(path.clone()));
             let sidecar = format!("{path}{REFERENCE_SUFFIX}");
             if !FileUtils::isPortableFilePath(&sidecar) { skipped.paths.insert(path.clone()); continue; }
             // A formerly small file exceeding the limit is no longer uploaded,
@@ -987,7 +986,6 @@ impl WorkspaceInventory {
         for (path, stamp) in &current {
             if self.lock.revision.load(Ordering::Acquire) != revision { return Ok(changes); }
             if isSkipped(path, &skipped.paths) { continue; }
-            let _activity = self.activeFile(|| WorkspaceFileActivity::Scanning(path.clone()));
             // Opening an old chat may seed a default policy before its remote
             // policy body arrives. That placeholder must not replace the source
             // policy or become an authored sync operation.
@@ -995,6 +993,7 @@ impl WorkspaceInventory {
                 && !state.files.contains_key(path) && !isSkipped(path, &dirty) { continue; }
             let localDeferred = state.deferred.contains_key(path) && isSkipped(path, &dirty);
             if state.files.get(path) != Some(stamp) || localDeferred {
+                let _activity = self.activeFile(|| WorkspaceFileActivity::Scanning(path.clone()));
                 let root = managedDirectory(path)?;
                 let source = path.clone();
                 let policyRoot = root.clone();
@@ -1051,7 +1050,6 @@ impl WorkspaceInventory {
         for path in deleted {
             if self.lock.revision.load(Ordering::Acquire) != revision { return Ok(changes); }
             if isSkipped(&path, &skipped.paths) { continue; }
-            let _activity = self.activeFile(|| WorkspaceFileActivity::Scanning(path.clone()));
             let target = path.clone();
             let exists = self.storageRead("check workspace deletion", move |store| store.host.exists(&target)).await?;
             let Some(exists) = self.scanRead(exists, &path, &mut skipped)? else {
@@ -1067,6 +1065,7 @@ impl WorkspaceInventory {
                 let target = path.clone();
                 if !self.storageRead("check workspace deletion policy", move |store| store.accepts(&target, None)).await?? { continue; }
             }
+            let _activity = self.activeFile(|| WorkspaceFileActivity::Scanning(path.clone()));
             files.recordDeletion(&path).await?;
             state.deferred.remove(&path);
             changes += 1;
@@ -1177,6 +1176,7 @@ impl WorkspaceFileSyncStore {
         let sidecar = format!("{path}{REFERENCE_SUFFIX}");
         let missing = !self.host.exists(&sidecar)?;
         if previous != Some(stamp) || missing || observed.is_none() {
+            let _activity = self.activeFile(|| WorkspaceFileActivity::Scanning(path.to_owned()));
             let reference = FileReference::new(self.host.clone(), managedVfsPath(path).map_err(HostError::new)?, path.rsplit('/').next().unwrap().into(), stamp.size, stamp.modifiedAt).map_err(HostError::new)?;
             let bytes = reference.bytes().map_err(HostError::new)?;
             if !missing {

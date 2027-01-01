@@ -18,13 +18,15 @@ enum UsageLogFilter { recent, peakTokens, issues, reasoning }
 class UsageAttributionSection extends StatefulWidget {
   const UsageAttributionSection({
     super.key,
-    required this.records,
+    required this.report,
+    required this.loadLogs,
     required this.pricing,
     required this.devicesById,
     required this.selectedCurrency,
   });
 
-  final List<core.UsageRequestRecord> records;
+  final core.UsageReport report;
+  final Future<List<core.UsageRequestRecord>> Function(UsageLogFilter) loadLogs;
   final UsagePricingIndex pricing;
   final Map<String, core.RuntimeDeviceSpaceDevice> devicesById;
   final String? selectedCurrency;
@@ -35,6 +37,15 @@ class UsageAttributionSection extends StatefulWidget {
 }
 
 class _UsageAttributionSectionState extends State<UsageAttributionSection> {
+  Future<List<core.UsageRequestRecord>>? _logs;
+
+  /// Invalidates logs only when a new report replaces the current scope.
+  @override
+  void didUpdateWidget(covariant UsageAttributionSection oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.report != widget.report) _logs = null;
+  }
+
   UsageAttributionTab _tab = UsageAttributionTab.models;
   UsageLogFilter _logFilter = UsageLogFilter.recent;
 
@@ -118,7 +129,8 @@ class _UsageAttributionSectionState extends State<UsageAttributionSection> {
     TextTheme text,
   ) {
     final groups = _groupRecords(
-      widget.records,
+      widget.report.buckets,
+      dimension: 'model',
       keyOf: (r) => '${r.provider}:${r.modelName}',
       titleOf: (r) =>
           '${r.provider.isEmpty ? l10n.settingsDataDetailedStatsUnlabeledProvider : r.provider} · ${r.modelName.isEmpty ? l10n.settingsDataDetailedStatsUnlabeledModel : formatModelDisplayName(r.modelName)}',
@@ -149,7 +161,7 @@ class _UsageAttributionSectionState extends State<UsageAttributionSection> {
                 ),
                 title: group.title,
                 subtitle:
-                    '${l10n.settingsDataDetailedStatsRequestCountSummary(group.records.length)} · In ${formatCompactTokenCount(group.inputTokens)} · Out ${formatCompactTokenCount(group.outputTokens)}${group.cachedTokens > 0 ? ' · Cache ${formatCompactTokenCount(group.cachedTokens)}' : ''}${group.reasoningTokens > 0 ? ' · ${l10n.settingsUsageKpiReasoning} ${formatCompactTokenCount(group.reasoningTokens)}' : ''}',
+                    '${l10n.settingsDataDetailedStatsRequestCountSummary(group.requestCount)} · In ${formatCompactTokenCount(group.inputTokens)} · Out ${formatCompactTokenCount(group.outputTokens)}${group.cachedTokens > 0 ? ' · Cache ${formatCompactTokenCount(group.cachedTokens)}' : ''}${group.reasoningTokens > 0 ? ' · ${l10n.settingsUsageKpiReasoning} ${formatCompactTokenCount(group.reasoningTokens)}' : ''}',
                 group: group,
                 grandTokens: grandTokens,
               ),
@@ -165,13 +177,15 @@ class _UsageAttributionSectionState extends State<UsageAttributionSection> {
     TextTheme text,
   ) {
     final functionGroups = _groupRecords(
-      widget.records,
+      widget.report.buckets,
+      dimension: 'function',
       keyOf: (r) => r.functionType.value,
       titleOf: (r) => r.functionType.value,
       providerOf: (r) => r.provider,
     );
     final sourceGroups = _groupRecords(
-      widget.records,
+      widget.report.buckets,
+      dimension: 'source',
       keyOf: (r) => r.source.value,
       titleOf: (r) => usageSourceLabel(l10n, r.source),
       providerOf: (r) => r.provider,
@@ -208,7 +222,7 @@ class _UsageAttributionSectionState extends State<UsageAttributionSection> {
                 leading: _badgeIcon(context, Icons.auto_awesome_outlined),
                 title: group.title,
                 subtitle: l10n.settingsDataDetailedStatsRequestCountSummary(
-                  group.records.length,
+                  group.requestCount,
                 ),
                 group: group,
                 grandTokens: grandTokens,
@@ -230,7 +244,7 @@ class _UsageAttributionSectionState extends State<UsageAttributionSection> {
                 leading: _badgeIcon(context, Icons.bolt_outlined),
                 title: group.title,
                 subtitle: l10n.settingsDataDetailedStatsRequestCountSummary(
-                  group.records.length,
+                  group.requestCount,
                 ),
                 group: group,
                 grandTokens: grandTokens,
@@ -247,7 +261,8 @@ class _UsageAttributionSectionState extends State<UsageAttributionSection> {
     TextTheme text,
   ) {
     final groups = _groupRecords(
-      widget.records,
+      widget.report.buckets,
+      dimension: 'device',
       keyOf: (r) => r.originNodeId.trim(),
       titleOf: (r) {
         final id = r.originNodeId.trim();
@@ -278,9 +293,9 @@ class _UsageAttributionSectionState extends State<UsageAttributionSection> {
                   final device = widget.devicesById[group.key];
                   final statusLabel = device == null
                       ? l10n.settingsDataDetailedStatsRequestCountSummary(
-                          group.records.length,
+                          group.requestCount,
                         )
-                      : '${device.platform} · ${l10n.settingsDataDetailedStatsRequestCountSummary(group.records.length)}';
+                      : '${device.platform} · ${l10n.settingsDataDetailedStatsRequestCountSummary(group.requestCount)}';
                   return _buildAttributionRowCard(
                     context: context,
                     l10n: l10n,
@@ -311,35 +326,16 @@ class _UsageAttributionSectionState extends State<UsageAttributionSection> {
     TextTheme text,
   ) {
     final colors = Theme.of(context).colorScheme;
-    final filtered = widget.records.where((record) {
-      return switch (_logFilter) {
-        UsageLogFilter.issues =>
-          record.status != core.UsageRequestStatus.completed,
-        UsageLogFilter.reasoning => record.reasoningTokens > 0,
-        _ => true,
-      };
-    }).toList();
-    switch (_logFilter) {
-      case UsageLogFilter.recent:
-      case UsageLogFilter.issues:
-      case UsageLogFilter.reasoning:
-        filtered.sort((a, b) => b.createdAtMs.compareTo(a.createdAtMs));
-      case UsageLogFilter.peakTokens:
-        filtered.sort(
-          (a, b) => (b.inputTokens + b.outputTokens).compareTo(
-            a.inputTokens + a.outputTokens,
-          ),
-        );
-    }
-    final shown = filtered.take(60).toList();
-
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         BentoSegmentedControl<UsageLogFilter>(
           compact: true,
           selected: _logFilter,
-          onSelected: (filter) => setState(() => _logFilter = filter),
+          onSelected: (filter) => setState(() {
+            _logFilter = filter;
+            _logs = null;
+          }),
           options: [
             for (final filter in UsageLogFilter.values)
               BentoSegmentedOption<UsageLogFilter>(
@@ -349,23 +345,42 @@ class _UsageAttributionSectionState extends State<UsageAttributionSection> {
           ],
         ),
         const SizedBox(height: 12),
-        if (shown.isEmpty)
-          _emptyPlaceholder(
-            context,
-            l10n.settingsDataDetailedStatsNoDataInRange,
-          )
-        else
-          for (final record in shown)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 6),
-              child: BentoSurfaceCard(
-                width: double.infinity,
-                padding: const EdgeInsets.all(10),
-                radius: 12,
-                onTap: () => _showRequestDetail(context, l10n, record),
-                child: _buildLogRowContent(context, l10n, text, colors, record),
-              ),
-            ),
+        FutureBuilder<List<core.UsageRequestRecord>>(
+          future: _logs ??= widget.loadLogs(_logFilter),
+          builder: (context, result) {
+            if (result.hasError) return Text('${result.error}');
+            if (result.connectionState != ConnectionState.done)
+              return const Center(child: CircularProgressIndicator());
+            final shown = result.requireData;
+            return Column(
+              children: [
+                if (shown.isEmpty)
+                  _emptyPlaceholder(
+                    context,
+                    l10n.settingsDataDetailedStatsNoDataInRange,
+                  )
+                else
+                  for (final record in shown)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 6),
+                      child: BentoSurfaceCard(
+                        width: double.infinity,
+                        padding: const EdgeInsets.all(10),
+                        radius: 12,
+                        onTap: () => _showRequestDetail(context, l10n, record),
+                        child: _buildLogRowContent(
+                          context,
+                          l10n,
+                          text,
+                          colors,
+                          record,
+                        ),
+                      ),
+                    ),
+              ],
+            );
+          },
+        ),
       ],
     );
   }
@@ -799,12 +814,13 @@ class _UsageAttributionSectionState extends State<UsageAttributionSection> {
   }
 
   List<_RecordGroup> _groupRecords(
-    List<core.UsageRequestRecord> records, {
-    required String Function(core.UsageRequestRecord) keyOf,
-    required String Function(core.UsageRequestRecord) titleOf,
-    required String Function(core.UsageRequestRecord) providerOf,
+    List<core.UsageReportBucket> records, {
+    required String dimension,
+    required String Function(core.UsageReportBucket) keyOf,
+    required String Function(core.UsageReportBucket) titleOf,
+    required String Function(core.UsageReportBucket) providerOf,
   }) {
-    final buckets = <String, List<core.UsageRequestRecord>>{};
+    final buckets = <String, List<core.UsageReportBucket>>{};
     final titles = <String, String>{};
     final providers = <String, String>{};
     for (final record in records) {
@@ -825,7 +841,7 @@ class _UsageAttributionSectionState extends State<UsageAttributionSection> {
         output += r.outputTokens;
         cached += r.cachedInputTokens.clamp(0, r.inputTokens).toInt();
         reasoning += r.reasoningTokens;
-        final cost = widget.pricing.costForRecord(r);
+        final cost = widget.pricing.costForBucket(r);
         if (cost != null) {
           costByCurrency.update(
             cost.currency,
@@ -839,16 +855,17 @@ class _UsageAttributionSectionState extends State<UsageAttributionSection> {
           key: entry.key,
           title: titles[entry.key]!,
           providerTypeId: providers[entry.key]!,
-          records: entry.value,
+          requestCount: entry.value.fold<int>(
+            0,
+            (n, row) => n + row.requestCount,
+          ),
           inputTokens: input,
           outputTokens: output,
           cachedTokens: cached,
           reasoningTokens: reasoning,
           costByCurrency: costByCurrency,
-          avgSpeedTokPerSec: weightedAverageTokensPerSecond(entry.value),
-          medianTtftMs: medianLatencyMs(
-            entry.value.map((r) => r.waitDurationMs),
-          ),
+          avgSpeedTokPerSec: usageBucketSpeed(entry.value),
+          medianTtftMs: widget.report.medians['$dimension:${entry.key}'],
         ),
       );
     }
@@ -862,7 +879,7 @@ class _RecordGroup {
     required this.key,
     required this.title,
     required this.providerTypeId,
-    required this.records,
+    required this.requestCount,
     required this.inputTokens,
     required this.outputTokens,
     required this.cachedTokens,
@@ -875,7 +892,7 @@ class _RecordGroup {
   final String key;
   final String title;
   final String providerTypeId;
-  final List<core.UsageRequestRecord> records;
+  final int requestCount;
   final int inputTokens;
   final int outputTokens;
   final int cachedTokens;

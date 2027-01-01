@@ -36,6 +36,7 @@ ChatHistoryListItem _chat(String id, String title) => ChatHistoryListItem(
 Widget _item(
   ChatHistoryListItem history,
   ValueChanged<ChatHistoryListItem> onMoveTo,
+  VoidCallback onLongPress,
 ) => ConversationDrawerItem(
       history: history,
       title: history.title,
@@ -49,7 +50,7 @@ Widget _item(
       onToggleLocked: () {},
       onDelete: () {},
       onSwipeDelete: () {},
-      onLongPress: () {},
+      onLongPress: onLongPress,
       onMoveTo: onMoveTo,
       canAcceptDrop: (_) => true,
       canDetach: false,
@@ -62,6 +63,7 @@ Future<void> _dragWithKind(
   PointerDeviceKind kind,
 ) async {
   String? moved;
+  var menuCount = 0;
   final first = _chat('a', 'First');
   final second = _chat('b', 'Second');
   await tester.pumpWidget(
@@ -72,8 +74,8 @@ Future<void> _dragWithKind(
           width: 320,
           child: ListView(
             children: [
-              _item(first, (item) => moved = item.id),
-              _item(second, (item) => moved = item.id),
+              _item(first, (item) => moved = item.id, () => menuCount++),
+              _item(second, (item) => moved = item.id, () => menuCount++),
               const SizedBox(height: 600),
             ],
           ),
@@ -93,7 +95,13 @@ Future<void> _dragWithKind(
         .opacity,
     greaterThan(0),
   );
+  await tester.longPress(find.text('First'));
+  expect(menuCount, 1);
   final gesture = await tester.startGesture(start, kind: kind);
+  if (kind == PointerDeviceKind.touch) {
+    await tester.pump(kLongPressTimeout);
+    expect(menuCount, 1);
+  }
   await tester.pump(const Duration(milliseconds: 50));
   await gesture.moveTo(Offset(start.dx, target.dy));
   await tester.pump(const Duration(milliseconds: 50));

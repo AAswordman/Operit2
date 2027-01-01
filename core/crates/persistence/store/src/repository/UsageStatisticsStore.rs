@@ -211,6 +211,54 @@ pub struct UsageCalendarBucket {
     pub cacheWriteTokens: i64,
 }
 
+/// Additive counters for a pricing class within a model and time bucket.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[allow(non_snake_case)]
+pub struct UsageReportBucket {
+    pub createdAtMs: i64,
+    pub provider: String,
+    pub modelName: String,
+    pub originNodeId: String,
+    pub functionType: FunctionType,
+    pub source: UsageRequestSource,
+    pub currency: String,
+    pub estimatedCost: f64,
+    pub requestCount: i64,
+    pub completedCount: i64,
+    pub inputTokens: i64,
+    pub outputTokens: i64,
+    pub cachedInputTokens: i64,
+    pub cacheWriteTokens: i64,
+    pub billedWrites: i64,
+    pub reasoningTokens: i64,
+    pub visibleOutput: i64,
+    pub speedSamples: i64,
+    pub speedOutput: i64,
+    pub speedDurationMs: i64,
+}
+
+/// Distinct counts and exact latency medians cannot be summed across buckets.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[allow(non_snake_case)]
+pub struct UsageReport {
+    pub buckets: Vec<UsageReportBucket>,
+    pub uniqueChats: i64,
+    pub activeSlots: Vec<i64>,
+    pub medians: BTreeMap<String, i64>,
+}
+
+/// Selects the middle samples in linear time, rounding half milliseconds up.
+fn usage_median(samples: &mut [i64]) -> i64 {
+    let len = samples.len();
+    let (left, middle, _) = samples.select_nth_unstable(len / 2);
+    if len % 2 == 1 { return *middle; }
+    let lower = *left.iter().max().expect("even nonempty sample");
+    *middle - (*middle - lower) / 2
+}
+
+const REPORT_SCOPE: &str = "createdAtMs BETWEEN ?1 AND ?2 AND
+    (?3 IS NULL OR originNodeId = ?3 OR (?4 AND originNodeId = ''))";
+
 pub struct UsageStatisticsStore {
     storage: Arc<dyn RuntimeStorageHost>,
     sqlite: Arc<dyn RuntimeSqliteHost>,
@@ -273,6 +321,102 @@ impl UsageStatisticsStore {
                 cacheWriteTokens: row.get("written")?,
             })
         }).collect::<Result<Vec<_>, _>>().map_err(|error| error.to_string())
+    }
+
+    /// A zero interval requests overview dimensions. Plots group only by time, model and pricing.
+    #[allow(non_snake_case)]
+    pub async fn getUsageReport(&self, startMs: i64, endMs: i64, nodeId: Option<String>,
+        includeLocal: bool, bucketMs: i64, hiddenModels: Vec<String>) -> Result<UsageReport, String> {
+        let db = self.database().await?;
+        let scope = sqliteParams![startMs, endMs, nodeId, includeLocal];
+        let overview = bucketMs == 0;
+        let (uniqueChats, activeSlots) = if overview {
+            let sql = format!("SELECT COUNT(DISTINCT NULLIF(TRIM(chatId), '')) AS chats,
+                json_group_array(DISTINCT createdAtMs / 900000) AS slots
+                FROM usage_request_records WHERE {REPORT_SCOPE}");
+            let rows = db.store().queryRows(&sql, scope.clone()).await.map_err(|e| e.to_string())?;
+            let slots: String = rows[0].get("slots").map_err(|e| e.to_string())?;
+            (rows[0].get("chats").map_err(|e| e.to_string())?,
+             serde_json::from_str(&slots).map_err(|e| e.to_string())?)
+        } else { (0, Vec::new()) };
+        let dimensions = if overview { "originNodeId, functionType, source" } else { "createdAtMs / ?5" };
+        let sql = format!(r#"
+            WITH scoped AS (
+                SELECT createdAtMs, provider, modelName, originNodeId, functionType, source,
+                    currency, estimatedCost, status, inputTokens, outputTokens, reasoningTokens,
+                    cacheWriteTokens, outputDurationMs, waitDurationMs,
+                    MIN(inputTokens, MAX(0, cachedInputTokens)) AS hits,
+                    CASE WHEN cacheWriteTokens > 0 AND json_extract(reportedUsage, '$.cacheWriteSeparateBilling')
+                        THEN MIN(MAX(0, inputTokens - MAX(0, cachedInputTokens)), cacheWriteTokens)
+                        ELSE 0 END AS writes,
+                    stream AND outputDurationMs >= 100 AND outputTokens > 0 AS eligible
+                FROM usage_request_records WHERE {REPORT_SCOPE}
+            )
+            SELECT MIN(createdAtMs) AS firstMs, provider, modelName, originNodeId, functionType, source,
+                currency, SUM(estimatedCost) AS cost, COUNT(*) AS requests, SUM(status = 'COMPLETED') AS completed,
+                SUM(inputTokens) AS inputs, SUM(outputTokens) AS outputs, SUM(hits) AS cached,
+                SUM(cacheWriteTokens) AS written, SUM(writes) AS billed, SUM(reasoningTokens) AS reasoning,
+                SUM(MAX(0, outputTokens - reasoningTokens)) AS visible, SUM(eligible) AS samples,
+                SUM(eligible * outputTokens) AS speedOutput, SUM(eligible * outputDurationMs) AS duration,
+                json_group_array(waitDurationMs) FILTER (WHERE waitDurationMs > 0) AS waits
+            FROM scoped GROUP BY {dimensions}, provider, modelName, currency,
+                inputTokens > hits + writes, hits > 0, outputTokens > 0, inputTokens > hits
+        "#);
+        let mut params = scope;
+        if !overview { params.extend(sqliteParams![bucketMs]); }
+        let rows = db.store().queryRows(&sql, params).await.map_err(|e| e.to_string())?;
+        let mut waits = BTreeMap::<String, Vec<i64>>::new();
+        let buckets = rows.into_iter().map(|row| -> Result<_, SqliteStoreError> {
+            let provider: String = row.get("provider")?;
+            let model: String = row.get("modelName")?;
+            let node: String = row.get("originNodeId")?;
+            let function: String = row.get("functionType")?;
+            let source: String = row.get("source")?;
+            let key = format!("{}:{provider}{model}", provider.encode_utf16().count());
+            if !hiddenModels.contains(&key) {
+                let json: String = row.get("waits")?;
+                let values: Vec<i64> = serde_json::from_str(&json).map_err(|e| SqliteStoreError::Message(e.to_string()))?;
+                if !values.is_empty() {
+                    waits.entry("total".into()).or_default().extend_from_slice(&values);
+                    if overview {
+                        for k in [format!("model:{provider}:{model}"), format!("device:{node}"),
+                                  format!("function:{function}"), format!("source:{source}")] {
+                            waits.entry(k).or_default().extend_from_slice(&values);
+                        }
+                    }
+                }
+            }
+            Ok(UsageReportBucket {
+                createdAtMs: row.get("firstMs")?, provider, modelName: model, originNodeId: node,
+                functionType: parseFunctionType(&function)?, source: parseUsageRequestSource(&source)?,
+                currency: row.get("currency")?, estimatedCost: row.get("cost")?,
+                requestCount: row.get("requests")?, completedCount: row.get("completed")?,
+                inputTokens: row.get("inputs")?, outputTokens: row.get("outputs")?, cachedInputTokens: row.get("cached")?,
+                cacheWriteTokens: row.get("written")?, billedWrites: row.get("billed")?,
+                reasoningTokens: row.get("reasoning")?, visibleOutput: row.get("visible")?,
+                speedSamples: row.get("samples")?, speedOutput: row.get("speedOutput")?, speedDurationMs: row.get("duration")?,
+            })
+        }).collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?;
+        let medians = waits.into_iter().map(|(k, mut v)| (k, usage_median(&mut v))).collect();
+        Ok(UsageReport { buckets, uniqueChats, activeSlots, medians })
+    }
+
+    /// Limits log rows before decoding telemetry. Export explicitly requests every matching row.
+    #[allow(non_snake_case)]
+    pub async fn getUsageDetails(&self, startMs: i64, endMs: i64, nodeId: Option<String>,
+        includeLocal: bool, filter: String) -> Result<Vec<UsageRequestRecord>, String> {
+        let clause = match filter.as_str() {
+            "recent" => "ORDER BY createdAtMs DESC LIMIT 60",
+            "issues" => "AND status != 'COMPLETED' ORDER BY createdAtMs DESC LIMIT 60",
+            "reasoning" => "AND reasoningTokens > 0 ORDER BY createdAtMs DESC LIMIT 60",
+            "peakTokens" => "ORDER BY inputTokens + outputTokens DESC LIMIT 60",
+            "export" => "ORDER BY createdAtMs ASC, id ASC",
+            _ => return Err("Unknown usage detail filter".into()),
+        };
+        let sql = format!("SELECT * FROM usage_request_records WHERE {REPORT_SCOPE} {clause}");
+        self.database().await?.store().queryRows(&sql, sqliteParams![startMs, endMs, nodeId, includeLocal])
+            .await.map_err(|e| e.to_string())?.into_iter()
+            .map(|row| mapUsageRequestRecord(&row).map_err(|e| e.to_string())).collect()
     }
 
     /// Reads the inclusive report window using the creation time index.
@@ -1097,6 +1241,16 @@ mod tests {
             // Synced telemetry is queried even when it has no corresponding local token ledger row.
             insertOrReplaceRequestRecord(&db, &record, false).await.unwrap();
         }
+        let summary = store.getUsageReport(5, 20, None, false, 0, vec![]).await.unwrap();
+        assert_eq!(summary.uniqueChats, 2);
+        assert_eq!(summary.buckets.len(), 1);
+        assert_eq!(summary.buckets[0].requestCount, 4);
+        let plot = store.getUsageReport(5, 20, None, false, 10, vec![]).await.unwrap();
+        assert_eq!(plot.buckets.len(), 3);
+        assert_eq!(plot.buckets.iter().map(|b| b.inputTokens).sum::<i64>(), 400);
+        let details = store.getUsageDetails(5, 20, None, false, "issues".into()).await.unwrap();
+        assert_eq!(details.len(), 4);
+        assert_eq!(details[0].createdAtMs, 20);
         let window = store.getRequestRecordsInRange(5, 10).await.unwrap();
         assert_eq!(window.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["other-chat", "earlier-a", "earlier-b"]);
         assert_eq!(store.getRequestRecordCount().await.unwrap(), 6);

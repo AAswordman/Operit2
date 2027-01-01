@@ -11,6 +11,7 @@ import 'package:operit2/core/bridge/OperitRuntimeBridge.dart';
 import 'package:operit2/core/bridge/ProxyCoreRuntimeBridge.dart';
 import 'package:operit2/core/link/CoreLinkCodec.dart';
 import 'package:operit2/core/link/CoreLinkProtocol.dart';
+import 'package:operit2/core/logging/ClientLogger.dart';
 import 'package:operit2/core/proxy/generated/CoreProxyClients.g.dart';
 import 'package:operit2/core/proxy/generated/CoreProxyModels.g.dart';
 import 'package:operit2/core/browser/BrowserSessions.dart';
@@ -18,6 +19,34 @@ import 'package:operit2/ui/features/chat/components/workspace/terminal/Workspace
 
 /// Verifies generated reverse-stream clients serialize structured item values.
 void main() {
+  test('a failed browser write releases the stream and stale input', () async {
+    await ClientLogger.initialize();
+    final bridge = _PausedBrowserBridge();
+    final browser = BrowserSessions(clients: GeneratedCoreProxyClients(bridge));
+    await browser.interact('tab', {'type': 'key'});
+    final failed = bridge.sink;
+    await failed.entered.future;
+    await browser.interact('tab', {'type': 'pointer', 'eventType': 'down'});
+    await browser.interact('tab', {
+      'type': 'surfaceFeedback',
+      'viewerId': 'v',
+      'sequence': 1,
+    });
+    failed.resume.completeError(
+      const CoreLinkError(code: 'INTERNAL_ERROR', message: 'connection abort'),
+    );
+    await Future<void>.delayed(Duration.zero);
+    expect(failed.closed, isTrue);
+    expect(failed.items, hasLength(1));
+
+    final next = bridge._pausedSink = _PausedBrowserSink();
+    next.resume.complete();
+    await browser.interact('tab', {'type': 'surfaceStart', 'viewerId': 'v'});
+    await Future<void>.delayed(Duration.zero);
+    final sent = next.items.single as Map;
+    expect(jsonDecode(sent['payloadJson'] as String)['type'], 'surfaceStart');
+  });
+
   test(
     'paused browser input coalesces decode feedback until the writer resumes',
     () async {
@@ -390,7 +419,7 @@ class _RecordingPushSink implements CorePushSink {
 
 /// Gives the browser's real generated reverse-stream writer a blocked first send.
 class _PausedBrowserBridge extends _RecordingBridge {
-  final _pausedSink = _PausedBrowserSink();
+  var _pausedSink = _PausedBrowserSink();
 
   /// Exposes the transport gate with its concrete test controls.
   @override

@@ -155,6 +155,35 @@ class UsagePricingIndex {
   UsageModelPrice? forModel(String provider, String model) =>
       _prices[_key(provider, model)];
 
+  /// Applies model rates to additive counters, charging count pricing per request.
+  UsageRecordCost? costForBucket(core.UsageReportBucket bucket) {
+    final currency = bucket.currency.trim().toUpperCase();
+    if (currency.isNotEmpty) {
+      return UsageRecordCost(
+        currency: currency,
+        cost: bucket.estimatedCost,
+        fromSnapshot: true,
+      );
+    }
+    final price = forModel(bucket.provider, bucket.modelName);
+    if (price == null) return null;
+    final amount = price.estimate(
+      input: bucket.inputTokens,
+      cached: bucket.cachedInputTokens,
+      cacheWrite: bucket.billedWrites,
+      cacheWriteSeparateBilling: bucket.billedWrites > 0,
+      output: bucket.outputTokens,
+    );
+    if (amount == null) return null;
+    return UsageRecordCost(
+      currency: price.currency.trim().toUpperCase(),
+      cost: price.billingMode == 'COUNT'
+          ? amount * bucket.requestCount
+          : amount,
+      fromSnapshot: false,
+    );
+  }
+
   /// Returns the snapshotted request cost when stored, otherwise estimates from pricing rules.
   UsageRecordCost? costForRecord(core.UsageRequestRecord record) {
     final currency = record.currency.trim().toUpperCase();

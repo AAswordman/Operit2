@@ -5,6 +5,7 @@ import 'dart:collection';
 import 'dart:convert';
 
 import '../bridge/ProxyCoreRuntimeBridge.dart';
+import '../logging/ClientLogger.dart';
 import '../proxy/generated/CoreProxyClients.g.dart';
 import '../proxy/generated/CoreProxyModels.g.dart';
 
@@ -230,14 +231,35 @@ class BrowserSessions {
       onListen: () => scheduleMicrotask(_scheduleInteractionDrain),
       onResume: _scheduleInteractionDrain,
     );
-    unawaited(
-      _browser.submitBrowserInteractions(
+    _interactionInput = input;
+    unawaited(_runInteractionStream(input));
+    return input;
+  }
+
+  /// Retires failed input without replaying gestures or credits on a new stream.
+  Future<void> _runInteractionStream(
+    StreamController<RuntimeBrowserCommand> input,
+  ) async {
+    try {
+      await _browser.submitBrowserInteractions(
         commands: input.stream,
         targetNodeId: targetNodeId,
-      ),
-    );
-    _interactionInput = input;
-    return input;
+      );
+    } catch (error, stack) {
+      ClientLogger.w(
+        'Browser interaction stream failed for node $targetNodeId',
+        tag: 'BrowserSessions',
+        error: error,
+        stackTrace: stack,
+      );
+    } finally {
+      _interactionInput = null;
+      _motionTimer?.cancel();
+      _motionTimer = null;
+      _orderedInteractions.clear();
+      _pendingSurfaceFeedback.clear();
+      unawaited(input.close());
+    }
   }
 
   /// Coalesces motion for one short input interval, flushing transitions immediately.
@@ -308,7 +330,7 @@ class BrowserSessions {
   /// Drains browser interactions through the generated reverse stream.
   Future<void> _drainInteractions() async {
     try {
-      while (true) {
+      while (_hasQueuedInteractions) {
         if (_interactionStream().isPaused) return;
         final interaction = _takeInteraction();
         if (interaction == null) {

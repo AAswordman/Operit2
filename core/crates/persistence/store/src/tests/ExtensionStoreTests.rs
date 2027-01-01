@@ -416,10 +416,21 @@ async fn workspace_sync_activity_tracks_scan_and_apply() {
     let subscription = activity.subscribe(move |file| {
         if let Some(file) = file { events.lock().unwrap().push(file); }
     });
-    let inventory = WorkspaceFileSyncStore::new(source.clone(), RUNTIME_SYNC_DIR_PATH).inventory().await;
+    let mut inventory = WorkspaceFileSyncStore::new(source.clone(), RUNTIME_SYNC_DIR_PATH).inventory().await;
     inventory.scan().await.unwrap();
     assert!(seen.lock().unwrap().contains(&WorkspaceFileActivity::Scanning(path.into())));
     assert!(activity.value().is_none());
+    seen.lock().unwrap().clear();
+    source.reads.lock().unwrap().clear();
+    source.lists.lock().unwrap().clear();
+    assert_eq!(inventory.scanDueBatch(&mut None).await.unwrap(), Some(0));
+    assert!(source.lists.lock().unwrap().iter().any(|dir| dir == "workspaces/demo"));
+    assert!(!source.reads.lock().unwrap().iter().any(|file| file == path));
+    assert!(seen.lock().unwrap().is_empty());
+    source.writeBytes(path, b"updated draft").unwrap();
+    assert_eq!(inventory.scanDueBatch(&mut None).await.unwrap(), Some(1));
+    assert!(source.reads.lock().unwrap().iter().any(|file| file == path));
+    assert!(seen.lock().unwrap().as_slice() == [WorkspaceFileActivity::Scanning(path.into())]);
     inventory.apply(path, "delete", serde_json::Value::Null).await.unwrap();
     assert!(seen.lock().unwrap().contains(&WorkspaceFileActivity::Applying(path.into())));
     assert!(activity.value().is_none());

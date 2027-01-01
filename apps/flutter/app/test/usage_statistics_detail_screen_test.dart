@@ -547,6 +547,14 @@ void main() {
         bridge.calendarCalls,
         2,
       ); // Initial load and explicit refresh only.
+      await _openDateRangeDialog(tester);
+      await tester.tap(find.text('30 days').last);
+      await tester.tap(find.text('Save'));
+      await tester.pumpAndSettle();
+      final month = _plotData(tester);
+      expect(bridge.intervals.last, month.bucketMs);
+      expect(month.series.first.values.length, lessThanOrEqualTo(161));
+      expect(bridge.detailCalls, 0);
       expect(bridge.fullHistoryCalls, 0);
       expect(bridge.quotaCalls, 0);
       expect(tester.takeException(), isNull);
@@ -1149,6 +1157,8 @@ class _UsageStatisticsBridge extends OperitRuntimeBridge {
   final bool failPricing;
   final List<Map<String, Object?>> extraRecords;
   final windows = <(int, int)>[];
+  final intervals = <int>[];
+  int detailCalls = 0;
   int fullHistoryCalls = 0;
   int quotaCalls = 0;
   int calendarCalls = 0;
@@ -1519,16 +1529,54 @@ class _UsageStatisticsBridge extends OperitRuntimeBridge {
             for (final row in records) {...row, 'requestCount': 1},
           ],
         });
-      case 'getRequestRecordsInRange':
+      case 'getUsageDetails':
+      case 'getUsageReport':
         final args = request.args as Map;
         final start = args['startMs'] as int;
         final end = args['endMs'] as int;
-        windows.add((start, end));
+        final rows = records.where((row) {
+          final time = row['createdAtMs'] as int;
+          return time >= start &&
+              time <= end &&
+              (args['nodeId'] == null || row['originNodeId'] == args['nodeId']);
+        }).toList();
+        if (request.methodName == 'getUsageDetails') {
+          detailCalls++;
+          return encodeCoreLink({'Ok': rows});
+        }
+        final interval = args['bucketMs'] as int;
+        if (interval == 0) {
+          windows.add((start, end));
+        } else {
+          intervals.add(interval);
+        }
         return encodeCoreLink({
-          'Ok': records.where((row) {
-            final time = row['createdAtMs'] as int;
-            return time >= start && time <= end;
-          }).toList(),
+          'Ok': {
+            'activeSlots': [
+              for (final row in rows) (row['createdAtMs'] as int) ~/ 900000,
+            ],
+            'uniqueChats': rows.map((r) => r['chatId']).toSet().length,
+            'medians': {'total': 420},
+            'buckets': [
+              for (final row in rows)
+                {
+                  ...row,
+                  'requestCount': 1,
+                  'completedCount': row['status'] == 'COMPLETED' ? 1 : 0,
+                  'visibleOutput':
+                      (row['outputTokens'] as int) -
+                      (row['reasoningTokens'] as int),
+                  'billedWrites': 0,
+                  'speedSamples': row['stream'] == true ? 1 : 0,
+                  'speedOutput': row['stream'] == true
+                      ? row['outputTokens']
+                      : 0,
+                  'speedDurationMs': row['stream'] == true
+                      ? row['outputDurationMs']
+                      : 0,
+                },
+            ],
+          },
         });
       case 'getAllRequestRecords':
         fullHistoryCalls++;

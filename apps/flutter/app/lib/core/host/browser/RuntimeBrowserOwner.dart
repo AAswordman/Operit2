@@ -1029,6 +1029,7 @@ class RuntimeBrowserOwner extends ChangeNotifier {
             'web resource error tab=${tab.id} url=${error.url} description=${error.description}',
             tag: _logTag,
           );
+          if (error.isForMainFrame == false) return;
           tab.update(errorText: error.description, isLoading: false);
           _syncSessionRegistry(
             eventType: 'error',
@@ -1044,15 +1045,8 @@ class RuntimeBrowserOwner extends ChangeNotifier {
             'http error tab=${tab.id} status=${error.response?.statusCode} url=${error.request?.uri}',
             tag: _logTag,
           );
-          tab.update(
-            errorText: 'HTTP ${error.response?.statusCode ?? ''}',
-            isLoading: false,
-          );
-          _syncSessionRegistry(
-            eventType: 'error',
-            sessionId: tab.id,
-            error: 'HTTP ${error.response?.statusCode ?? ''}',
-          );
+          // HTTP responses include subresources and API calls. Let the WebView
+          // render the document, including any HTTP error page it received.
         },
         onSslAuthError: (request) {
           if (tab.isDisposed) {

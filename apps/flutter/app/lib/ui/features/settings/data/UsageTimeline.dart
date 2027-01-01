@@ -2,7 +2,9 @@
 
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/gestures.dart';
+import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as core;
 import 'package:flutter/material.dart';
 import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
@@ -13,7 +15,7 @@ import 'UsageFormatters.dart';
 import 'UsagePricing.dart';
 import 'UsageTimelineCurve.dart';
 
-/// One request, kept at its original timestamp until a chart window is chosen.
+/// A time bucket with additive request counts and eligible speed samples.
 class UsageTimelineRecord {
   const UsageTimelineRecord({
     required this.occurredAt,
@@ -22,6 +24,8 @@ class UsageTimelineRecord {
     required this.inputTokens,
     required this.outputTokens,
     required this.cachedInputTokens,
+    this.requestCount = 1,
+    this.speedOutput,
     this.cacheWriteTokens = 0,
     this.cacheWriteSeparateBilling = false,
     this.reasoningTokens = 0,
@@ -39,6 +43,9 @@ class UsageTimelineRecord {
   final int inputTokens;
   final int outputTokens;
   final int cachedInputTokens;
+  final int requestCount;
+  final int? speedOutput;
+  int get eligibleOutput => speedOutput ?? outputTokens;
   final int cacheWriteTokens;
   final bool cacheWriteSeparateBilling;
   final int reasoningTokens;
@@ -80,10 +87,10 @@ class UsageTimelineRecord {
   }
 
   bool get hasSpeedSample =>
-      stream && outputDurationMs >= 100 && outputTokens > 0;
+      stream && outputDurationMs >= 100 && eligibleOutput > 0;
 
   double? get tokensPerSecond =>
-      hasSpeedSample ? outputTokens / (outputDurationMs / 1000.0) : null;
+      hasSpeedSample ? eligibleOutput / (outputDurationMs / 1000.0) : null;
 
   // Length-prefixed keys avoid merging equal model names from different providers.
   String get modelKey => '${provider.length}:$provider$model';
@@ -131,36 +138,12 @@ class UsageTimelineData {
     int targetBucketCount = 120,
     Duration minimumBucketDuration = const Duration(minutes: 1),
   }) {
-    final target = targetBucketCount.clamp(1, 1440);
-    final minimum = math.max(1000, minimumBucketDuration.inMilliseconds);
-    final ideal = math.max(minimum, (end - start) / target);
-    bucketMs =
-        const [
-              5,
-              10,
-              15,
-              30,
-              60,
-              120,
-              180,
-              300,
-              600,
-              900,
-              1800,
-              3600,
-              7200,
-              10800,
-              21600,
-              43200,
-              86400,
-            ]
-            .map((seconds) => seconds * 1000)
-            .firstWhere(
-              (milliseconds) => milliseconds >= ideal,
-              orElse: () =>
-                  (ideal / const Duration(days: 1).inMilliseconds).ceil() *
-                  const Duration(days: 1).inMilliseconds,
-            );
+    bucketMs = intervalFor(
+      start,
+      end,
+      targetBucketCount,
+      minimumBucketDuration,
+    );
     bucketStart = (start ~/ bucketMs) * bucketMs;
     final count = ((end - bucketStart) / bucketMs).ceil();
     final models = <String, UsageTimelineRecord>{};
@@ -193,10 +176,13 @@ class UsageTimelineData {
         ),
     };
     final inputs = <String, List<int>>{
-      for (final model in ordered) model.modelKey: List.filled(count, 0),
+      if (metric == UsageTimelineMetric.averageInput ||
+          metric == UsageTimelineMetric.cacheRate)
+        for (final model in ordered) model.modelKey: List.filled(count, 0),
     };
     final hits = <String, List<int>>{
-      for (final model in ordered) model.modelKey: List.filled(count, 0),
+      if (metric == UsageTimelineMetric.cacheRate)
+        for (final model in ordered) model.modelKey: List.filled(count, 0),
     };
     final counts = <String, List<int>>{
       if (metric == UsageTimelineMetric.averageInput)
@@ -228,8 +214,8 @@ class UsageTimelineData {
       if (record.hasSpeedSample) {
         speedOutputByModel.update(
           record.modelKey,
-          (value) => value + record.outputTokens,
-          ifAbsent: () => record.outputTokens,
+          (value) => value + record.eligibleOutput,
+          ifAbsent: () => record.eligibleOutput,
         );
         speedDurationMsByModel.update(
           record.modelKey,
@@ -245,7 +231,7 @@ class UsageTimelineData {
             ? record.estimatedCacheSavings
             : record.estimatedCost;
         if (cost == null) {
-          unpricedRequests++;
+          unpricedRequests += record.requestCount;
           row[index] = null;
         } else if (record.currency == this.currency) {
           if (row[index] != null) row[index] = row[index]! + cost;
@@ -258,7 +244,7 @@ class UsageTimelineData {
         }
       } else if (metric == UsageTimelineMetric.averageInput) {
         inputs[record.modelKey]![index] += record.inputTokens;
-        counts[record.modelKey]![index]++;
+        counts[record.modelKey]![index] += record.requestCount;
       } else if (metric == UsageTimelineMetric.cacheRate) {
         inputs[record.modelKey]![index] += record.inputTokens;
         hits[record.modelKey]![index] += record.cachedInputTokens.clamp(
@@ -267,7 +253,7 @@ class UsageTimelineData {
         );
       } else if (metric == UsageTimelineMetric.speed) {
         if (record.hasSpeedSample) {
-          speedOutput[record.modelKey]![index] += record.outputTokens;
+          speedOutput[record.modelKey]![index] += record.eligibleOutput;
           speedDurationMs[record.modelKey]![index] += record.outputDurationMs;
         }
       } else {
@@ -282,11 +268,11 @@ class UsageTimelineData {
                 0,
                 record.inputTokens,
               ),
-              UsageTimelineMetric.requests => 1,
+              UsageTimelineMetric.requests => record.requestCount,
               _ => 0,
             };
       }
-      requestCount++;
+      requestCount += record.requestCount;
     }
     for (final model in ordered) {
       if (metric == UsageTimelineMetric.averageInput) {
@@ -328,6 +314,44 @@ class UsageTimelineData {
             values: values[model.modelKey]!,
           ),
     ];
+  }
+
+  /// Shares the same time grid between SQL grouping and canvas coordinates.
+  static int intervalFor(
+    int start,
+    int end,
+    int targetBucketCount,
+    Duration minimumBucketDuration,
+  ) {
+    final target = targetBucketCount.clamp(1, 1440);
+    final minimum = math.max(1000, minimumBucketDuration.inMilliseconds);
+    final ideal = math.max(minimum, (end - start) / target);
+    return const [
+          5,
+          10,
+          15,
+          30,
+          60,
+          120,
+          180,
+          300,
+          600,
+          900,
+          1800,
+          3600,
+          7200,
+          10800,
+          21600,
+          43200,
+          86400,
+        ]
+        .map((seconds) => seconds * 1000)
+        .firstWhere(
+          (milliseconds) => milliseconds >= ideal,
+          orElse: () =>
+              (ideal / const Duration(days: 1).inMilliseconds).ceil() *
+              const Duration(days: 1).inMilliseconds,
+        );
   }
 
   final int start;
@@ -387,12 +411,17 @@ const _presets = [60, 180, 360, 1440, 10080, 0];
 class UsageTimeline extends StatefulWidget {
   const UsageTimeline({
     super.key,
-    required this.records,
+    required this.overview,
+    required this.pricing,
+    required this.loadWindow,
     this.dateRange,
     this.pricingLoadFailed = false,
   });
 
-  final List<UsageTimelineRecord> records;
+  final core.UsageReport overview;
+  final UsagePricingIndex pricing;
+  final Future<core.UsageReport> Function(int, int, int, List<String>)
+  loadWindow;
   final DateTimeRange? dateRange;
   final bool pricingLoadFailed;
 
@@ -411,6 +440,10 @@ class _UsageTimelineState extends State<UsageTimeline> {
   int? _selected;
   String _selectedPlot = 'usage-timeline-plot';
   RangeValues? _rangePreview;
+  (int, int)? _gestureWindow;
+  Future<core.UsageReport>? _query;
+  core.UsageReport? _loaded;
+  List<UsageTimelineRecord> _records = const [];
   int _gestureStart = 0;
   int _gestureEnd = 0;
   double _gestureX = 0;
@@ -449,15 +482,11 @@ class _UsageTimelineState extends State<UsageTimeline> {
   @override
   void didUpdateWidget(covariant UsageTimeline oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (identical(oldWidget.overview, widget.overview) &&
+        oldWidget.dateRange == widget.dateRange) {
+      return;
+    }
     _syncRecords();
-    _cachedData = null;
-    _cachedSpend = null;
-    _cachedRate = null;
-    _cachedAverageInput = null;
-    _cachedSavings = null;
-    _cachedSpeed = null;
-    _insightRecords = null;
-    _insightCurrencies = null;
     if (oldWidget.dateRange != widget.dateRange) {
       _preset = widget.dateRange == null ? 180 : 0;
       _resetWindow();
@@ -471,11 +500,13 @@ class _UsageTimelineState extends State<UsageTimeline> {
   void _syncRecords() {
     _historyStart = _upper;
     final keys = <String>{};
-    for (final record in widget.records) {
-      keys.add(record.modelKey);
+    for (final record in widget.overview.buckets) {
+      keys.add(
+        '${record.provider.length}:${record.provider}${record.modelName}',
+      );
       _historyStart = math.min(
         _historyStart,
-        (record.occurredAt.millisecondsSinceEpoch ~/ _minuteMs) * _minuteMs,
+        (record.createdAtMs ~/ _minuteMs) * _minuteMs,
       );
     }
     for (final key in keys.toList()..sort()) {
@@ -486,12 +517,14 @@ class _UsageTimelineState extends State<UsageTimeline> {
   Color _colorFor(UsageTimelineSeries series, ColorScheme colors) =>
       _seriesColor(_colorIndices[series.key]!, colors);
 
-  void _resetWindow() {
-    _end = _upper;
-    _start = _preset == 0
-        ? _lower
-        : math.max(_lower, _end - _preset! * _minuteMs);
-    _selected = null;
+  /// Resolves pricing once per returned bucket for all six plots.
+  void _applyWindow(core.UsageReport report) {
+    if (identical(_loaded, report)) return;
+    _loaded = report;
+    _records = [for (final row in report.buckets) _plotRecord(row)];
+    for (final record in _records) {
+      _colorIndices.putIfAbsent(record.modelKey, () => _colorIndices.length);
+    }
     _cachedData = null;
     _cachedSpend = null;
     _cachedRate = null;
@@ -500,6 +533,37 @@ class _UsageTimelineState extends State<UsageTimeline> {
     _cachedSpeed = null;
     _insightRecords = null;
     _insightCurrencies = null;
+  }
+
+  /// Preserves request weights when drawing averages from an aggregated row.
+  UsageTimelineRecord _plotRecord(core.UsageReportBucket row) {
+    final cost = widget.pricing.costForBucket(row);
+    return UsageTimelineRecord(
+      occurredAt: DateTime.fromMillisecondsSinceEpoch(row.createdAtMs),
+      provider: row.provider,
+      model: row.modelName,
+      inputTokens: row.inputTokens,
+      outputTokens: row.outputTokens,
+      cachedInputTokens: row.cachedInputTokens,
+      cacheWriteTokens: row.billedWrites,
+      cacheWriteSeparateBilling: row.billedWrites > 0,
+      requestCount: row.requestCount,
+      speedOutput: row.speedOutput,
+      outputDurationMs: row.speedDurationMs,
+      stream: row.speedSamples > 0,
+      estimatedCostOverride: cost?.cost,
+      currencyOverride: cost?.currency,
+      pricing: widget.pricing.forModel(row.provider, row.modelName),
+    );
+  }
+
+  void _resetWindow() {
+    _end = _upper;
+    _start = _preset == 0
+        ? _lower
+        : math.max(_lower, _end - _preset! * _minuteMs);
+    _selected = null;
+    _query = null;
   }
 
   void _setWindow(int start, int end) {
@@ -512,14 +576,7 @@ class _UsageTimelineState extends State<UsageTimeline> {
     _end = _start + span;
     _preset = null;
     _selected = null;
-    _cachedData = null;
-    _cachedSpend = null;
-    _cachedRate = null;
-    _cachedAverageInput = null;
-    _cachedSavings = null;
-    _cachedSpeed = null;
-    _insightRecords = null;
-    _insightCurrencies = null;
+    _query = null;
   }
 
   void _zoom(double factor, [double? anchor]) {
@@ -539,7 +596,7 @@ class _UsageTimelineState extends State<UsageTimeline> {
   }
 
   UsageTimelineData get _data => _cachedData ??= UsageTimelineData(
-    records: widget.records,
+    records: _records,
     start: _start,
     end: _end,
     metric: _metric,
@@ -550,7 +607,7 @@ class _UsageTimelineState extends State<UsageTimeline> {
   Widget _buildInsights(BuildContext context) {
     final l10n = context.l10n;
     final colors = Theme.of(context).colorScheme;
-    final inWindow = _insightRecords ??= widget.records.where((record) {
+    final inWindow = _insightRecords ??= _records.where((record) {
       final at = record.occurredAt.millisecondsSinceEpoch;
       return at >= _start && at < _end && !_hidden.contains(record.modelKey);
     }).toList();
@@ -612,7 +669,7 @@ class _UsageTimelineState extends State<UsageTimeline> {
     final hitRate = rate.cacheRateFor(keys);
     final speedKeys = speedData.series.map((series) => series.key);
     final avgSpeed = speedData.speedFor(speedKeys);
-    final medianWait = speedData.medianWaitMs;
+    final medianWait = _loaded!.medians['total'];
     Widget chart({
       required String title,
       required String summary,
@@ -925,6 +982,7 @@ class _UsageTimelineState extends State<UsageTimeline> {
                 onTapDown: (event) => select(event.localPosition),
                 onLongPressMoveUpdate: (event) => select(event.localPosition),
                 onScaleStart: (event) {
+                  _gestureWindow = null;
                   _gestureStart = _start;
                   _gestureEnd = _end;
                   _gestureX = event.localFocalPoint.dx;
@@ -943,7 +1001,12 @@ class _UsageTimelineState extends State<UsageTimeline> {
                   final start =
                       _gestureStart +
                       ((oldSpan - span) * anchor - shift).round();
-                  setState(() => _setWindow(start, start + span));
+                  _gestureWindow = (start, start + span);
+                },
+                onScaleEnd: (_) {
+                  final window = _gestureWindow;
+                  if (window != null)
+                    setState(() => _setWindow(window.$1, window.$2));
                 },
                 child: SizedBox(
                   height: height,
@@ -1025,7 +1088,7 @@ class _UsageTimelineState extends State<UsageTimeline> {
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, constraints) {
       final contentWidth = constraints.maxWidth - 32;
-      // All three plots share buckets; use the narrower companion plot width.
+      // Use the narrower companion plot to size the shared grid.
       final plotWidth = contentWidth >= 1000
           ? (contentWidth - 12) / 2 - 24 - 56
           : contentWidth - 24 - 56;
@@ -1033,13 +1096,29 @@ class _UsageTimelineState extends State<UsageTimeline> {
       if (target != _targetBucketCount) {
         _targetBucketCount = target;
         _selected = null;
-        _cachedData = null;
-        _cachedSpend = null;
-        _cachedRate = null;
-        _cachedAverageInput = null;
-        _cachedSavings = null;
+        _query = null;
       }
-      return _buildContent(context);
+      final interval = UsageTimelineData.intervalFor(
+        _start,
+        _end,
+        target,
+        const Duration(seconds: 5),
+      );
+      return FutureBuilder<core.UsageReport>(
+        future: _query ??= widget.loadWindow(
+          _start,
+          _end,
+          interval,
+          _hidden.toList(),
+        ),
+        builder: (context, result) {
+          if (result.hasError) return Text('${result.error}');
+          if (!result.hasData)
+            return const Center(child: CircularProgressIndicator());
+          _applyWindow(result.requireData);
+          return _buildContent(context);
+        },
+      );
     },
   );
 
@@ -1166,13 +1245,6 @@ class _UsageTimelineState extends State<UsageTimeline> {
                       setState(() {
                         _metric = metric;
                         _cachedData = null;
-                        _cachedSpend = null;
-                        _cachedRate = null;
-                        _cachedAverageInput = null;
-                        _cachedSavings = null;
-                        _cachedSpeed = null;
-                        _insightRecords = null;
-                        _insightCurrencies = null;
                       });
                     },
                   ),
@@ -1432,13 +1504,7 @@ class _UsageTimelineState extends State<UsageTimeline> {
       ),
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
       onSelected: (next) => setState(() {
-        _cachedSpend = null;
-        _cachedRate = null;
-        _cachedAverageInput = null;
-        _cachedSavings = null;
-        _cachedSpeed = null;
-        _insightRecords = null;
-        _insightCurrencies = null;
+        _query = null;
         if (next) {
           _hidden.remove(series.key);
         } else {
@@ -1712,7 +1778,13 @@ class _TimelinePainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(covariant _TimelinePainter oldDelegate) => true;
+  bool shouldRepaint(covariant _TimelinePainter oldDelegate) =>
+      oldDelegate.data != data ||
+      oldDelegate.selected != selected ||
+      oldDelegate.colors != colors ||
+      oldDelegate.labelStyle != labelStyle ||
+      oldDelegate.textDirection != textDirection ||
+      !listEquals(oldDelegate.visible, visible);
 }
 
 Color _seriesColor(int index, ColorScheme colors) {

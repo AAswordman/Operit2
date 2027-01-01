@@ -236,7 +236,7 @@ class _WorkspaceBrowserCompositorSurfaceState
         return ListenableBuilder(
           listenable: _images,
           builder: (context, _) => _images.image == null
-              ? const ColoredBox(color: Colors.black)
+              ? const Center(child: CircularProgressIndicator())
               : RawImage(
                   image: _images.image,
                   fit: BoxFit.fill,
