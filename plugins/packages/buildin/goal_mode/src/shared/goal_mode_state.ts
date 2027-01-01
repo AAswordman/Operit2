@@ -79,13 +79,9 @@ export function restoreGoal(chatId: string, goal: GoalRecord): GoalRecord {
   return cloneGoal(goal);
 }
 
-/** Changes the status of an existing goal. */
-export function setGoalStatus(chatId: string, status: GoalStatus): GoalRecord | null {
-  const goal = goalsByChatId[chatId];
-  if (!goal) {
-    return null;
-  }
-  const now = Date.now();
+/** Computes a status transition without mutating its input snapshot. */
+export function goalWithStatus(current: GoalRecord, status: GoalStatus, now: number): GoalRecord {
+  const goal = cloneGoal(current);
   if (status === "paused" && goal.status === "active") {
     goal.pausedAt = now;
   }
@@ -105,18 +101,16 @@ export function setGoalStatus(chatId: string, status: GoalStatus): GoalRecord | 
   }
   goal.status = status;
   goal.updatedAt = now;
-  return cloneGoal(goal);
+  return goal;
 }
 
-/** Records the assistant message timestamp that the goal reviewer handled. */
-export function markGoalMessageReviewed(chatId: string, timestamp: number): GoalRecord | null {
+/** Changes the status of an existing goal. */
+export function setGoalStatus(chatId: string, status: GoalStatus): GoalRecord | null {
   const goal = goalsByChatId[chatId];
-  if (!goal) {
-    return null;
-  }
-  goal.lastReviewedMessageTimestamp = timestamp;
-  goal.updatedAt = Date.now();
-  return cloneGoal(goal);
+  if (!goal) return null;
+  const next = goalWithStatus(goal, status, Date.now());
+  goalsByChatId[chatId] = next;
+  return cloneGoal(next);
 }
 
 /** Removes a goal from a chat. */

@@ -1,5 +1,5 @@
 import type { Storage } from "../../../../../types/v200/storage";
-import { clearGoal, restoreGoal, type GoalRecord } from "./goal_mode_state.js";
+import { clearGoal, goalWithStatus, restoreGoal, type GoalRecord } from "./goal_mode_state.js";
 
 let database: Promise<Storage.ObjectDatabase> | null = null;
 
@@ -46,15 +46,21 @@ function parsePersistedGoal(parsed: unknown): GoalRecord {
   return value as GoalRecord;
 }
 
-/** Reads the current chat goal and clears memory when its durable record was deleted. */
-export async function readPersistedGoal(chatId: string): Promise<GoalRecord | null> {
+/** Captures the exact durable version associated with a review request. */
+export async function readGoalReviewSnapshot(chatId: string): Promise<{ goal: GoalRecord; version: string } | null> {
   const entry = await (await openGoalDatabase()).collection("goals").get(chatId);
-  if (entry === null) { clearGoal(chatId); return null; }
-  return restoreGoal(chatId, parsePersistedGoal(entry.value));
+  return entry === null ? null : { goal: parsePersistedGoal(entry.value), version: entry.version };
 }
 
-/** Saves a goal as plain structured data with absent optional properties omitted. */
-export async function writePersistedGoal(chatId: string, goal: GoalRecord): Promise<GoalRecord> {
+/** Reads the current chat goal and clears memory when its durable record was deleted. */
+export async function readPersistedGoal(chatId: string): Promise<GoalRecord | null> {
+  const snapshot = await readGoalReviewSnapshot(chatId);
+  if (snapshot === null) { clearGoal(chatId); return null; }
+  return restoreGoal(chatId, snapshot.goal);
+}
+
+/** Encodes a goal as plain structured data with absent optional properties omitted. */
+function encodeGoal(goal: GoalRecord): Record<string, Storage.Value> {
   const value: Record<string, Storage.Value> = {
     objective: goal.objective, status: goal.status, updatedAt: goal.updatedAt,
     startedAt: goal.startedAt, pausedDurationMs: goal.pausedDurationMs,
@@ -62,8 +68,33 @@ export async function writePersistedGoal(chatId: string, goal: GoalRecord): Prom
   if (goal.pausedAt !== undefined) value.pausedAt = goal.pausedAt;
   if (goal.completedAt !== undefined) value.completedAt = goal.completedAt;
   if (goal.lastReviewedMessageTimestamp !== undefined) value.lastReviewedMessageTimestamp = goal.lastReviewedMessageTimestamp;
-  await (await openGoalDatabase()).collection("goals").put(chatId, value);
+  return value;
+}
+
+/** Saves a goal as plain structured data. */
+export async function writePersistedGoal(chatId: string, goal: GoalRecord): Promise<GoalRecord> {
+  await (await openGoalDatabase()).collection("goals").put(chatId, encodeGoal(goal));
   return restoreGoal(chatId, goal);
+}
+
+/** Commits the review checkpoint and completion together, only against the reviewed goal version. */
+export async function commitGoalReview(chatId: string, version: string, timestamp: number, completed: boolean): Promise<string | null> {
+  const snapshot = await readGoalReviewSnapshot(chatId);
+  if (snapshot === null || snapshot.version !== version || snapshot.goal.status !== "active") return null;
+  if (snapshot.goal.lastReviewedMessageTimestamp !== undefined && timestamp <= snapshot.goal.lastReviewedMessageTimestamp) return null;
+
+  const now = Date.now();
+  const goal = completed ? goalWithStatus(snapshot.goal, "completed", now) : { ...snapshot.goal, updatedAt: now };
+  goal.lastReviewedMessageTimestamp = timestamp;
+  try {
+    const receipt = await (await openGoalDatabase()).collection("goals").put(chatId, encodeGoal(goal), { expectedVersion: version });
+    return receipt.version;
+  } catch (error) {
+    // A concurrent write (including synchronized peer changes) invalidates this review.
+    // Do not retry it against the new record, and do not hide unrelated storage failures.
+    if (String(error).includes("Storage version conflict: goals/" + chatId)) return null;
+    throw error;
+  }
 }
 
 /** Removes the chat goal from plugin storage and runtime memory. */

@@ -3,7 +3,6 @@ import {
   removeTrackedChatView,
   setGoal,
   setGoalStatus,
-  markGoalMessageReviewed,
   isGoalRuntime,
   upsertTrackedChatView,
   type GoalRecord,
@@ -12,7 +11,7 @@ import {
   type GoalTrackedChatView,
 } from "./goal_mode_state.js";
 import {
-  deletePersistedGoal, readPersistedGoal, writePersistedGoal,
+  deletePersistedGoal, readPersistedGoal, writePersistedGoal, readGoalReviewSnapshot, commitGoalReview,
   isGoalInputSlotEnabled, setGoalInputSlotEnabled, watchPersistedGoal,
 } from "./goal_mode_persistence.js";
 
@@ -87,12 +86,15 @@ export class GoalService {
     const goal = setGoalStatus(chatId, status);
     return goal ? writePersistedGoal(chatId, goal) : null;
   }
-  /** Saves the assistant message review checkpoint. */
+  /** Captures the version of the durable goal used to construct the reviewer prompt. */
   @ToolPkg.route({ binding: 0 })
-  static async reviewed(chatId: string, timestamp: number): Promise<GoalRecord | null> {
-    await readPersistedGoal(chatId);
-    const goal = markGoalMessageReviewed(chatId, timestamp);
-    return goal ? writePersistedGoal(chatId, goal) : null;
+  static async reviewSnapshot(chatId: string): Promise<{ goal: GoalRecord; version: string } | null> {
+    return readGoalReviewSnapshot(chatId);
+  }
+  /** Atomically saves a review only if its original goal version is still current. */
+  @ToolPkg.route({ binding: 0 })
+  static async commitReview(chatId: string, version: string, timestamp: number, completed: boolean): Promise<string | null> {
+    return commitGoalReview(chatId, version, timestamp, completed);
   }
   /** Deletes the durable goal. */
   @ToolPkg.route({ binding: 0 })

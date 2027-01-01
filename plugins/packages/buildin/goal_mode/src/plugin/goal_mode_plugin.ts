@@ -82,15 +82,13 @@ function parseGoalReviewResult(text: string): GoalReviewResult {
 }
 
 /** Completes the goal or sends a follow-up with the automatic-trigger placeholder without blocking the persisted-message hook. */
-async function applyGoalReviewDecision(chatId: string, review: GoalReviewResult): Promise<void> {
-  const goal = await GoalService.read(chatId);
-  if (!goal || goal.status !== "active") {
-    return;
-  }
-  if (review.decision === "completed") {
-    await GoalService.status(chatId, "completed");
-    return;
-  }
+async function applyGoalReviewDecision(chatId: string, version: string, timestamp: number, review: GoalReviewResult): Promise<void> {
+  const committedVersion = await GoalService.commitReview(chatId, version, timestamp, review.decision === "completed");
+  if (committedVersion === null || review.decision === "completed") return;
+
+  // A user or peer may have changed the goal while the durable checkpoint was being written.
+  const current = await GoalService.reviewSnapshot(chatId);
+  if (current === null || current.version !== committedVersion || current.goal.status !== "active") return;
   const message = review.decision === "incomplete"
     ? `请继续完成当前 Goal。复核结果：${review.reason}\n仍缺少：${review.missing}`
     : "请重新对照当前 Goal，逐项检查你刚才的结果是否真正完成目标。只补充实际缺失内容，并在最后明确说明仍未完成的部分。";
@@ -118,10 +116,11 @@ export async function onChatMessagePersisted(event: ToolPkg.ChatMessageHookEvent
   if (!response) {
     return;
   }
-  const goal = await GoalService.read(payload.chatId);
-  if (!goal || goal.status !== "active") {
+  const snapshot = await GoalService.reviewSnapshot(payload.chatId);
+  if (snapshot === null || snapshot.goal.status !== "active") {
     return;
   }
+  const { goal, version } = snapshot;
   const reviewKey = `${payload.chatId}:${payload.timestamp}`;
   if (
     (goal.lastReviewedMessageTimestamp !== undefined && payload.timestamp <= goal.lastReviewedMessageTimestamp) ||
@@ -144,8 +143,7 @@ export async function onChatMessagePersisted(event: ToolPkg.ChatMessageHookEvent
       enableThinking: false,
     });
     const review = parseGoalReviewResult(result.text);
-    await applyGoalReviewDecision(payload.chatId, review);
-    await GoalService.reviewed(payload.chatId, payload.timestamp);
+    await applyGoalReviewDecision(payload.chatId, version, payload.timestamp, review);
   } finally {
     reviewedMessageTimestamps.delete(reviewKey);
   }
