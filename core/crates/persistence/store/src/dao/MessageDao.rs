@@ -52,8 +52,10 @@ impl MessageDao {
         sql: &str,
         params: Vec<SqliteValue>,
     ) -> Result<MessageSnapshot, SqliteStoreError> {
-        self.store.transaction(|transaction| {
-            Self::getSnapshotInTransaction(transaction, chatId, sql, params)
+        let chatId = chatId.to_owned();
+        let sql = sql.to_owned();
+        self.store.readTransaction(move |transaction| {
+            Self::getSnapshotInTransaction(transaction, &chatId, &sql, params)
         }).await
     }
 

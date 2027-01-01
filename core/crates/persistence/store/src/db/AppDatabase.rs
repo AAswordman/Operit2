@@ -110,7 +110,7 @@ impl AppDatabase {
         let entry = match existing {
             Some(entry) => entry,
             None => {
-                let mut store = SqliteStore::withConnection(sqliteHost, &databasePath, None);
+                let mut store = SqliteStore::chatDatabase(sqliteHost, &databasePath);
                 store.path = paths.sqlite_database_path();
                 let candidate = Arc::new(DatabaseEntry {
                     database: Arc::new(Self { store }),
