@@ -308,6 +308,9 @@ class _ChatAreaState extends State<ChatArea>
     // A sidebar width animation changes constraints, not message data. Reuse
     // this viewport so LayoutBuilder does not recreate the scroll view's delegate and
     // rebuild all visible rows on every animation frame.
+    // Compact tail rows occupy very little space before Markdown is ready.
+    final compactTail = _layoutAnchorAtBottom &&
+        themeSnapshot.aiChatStyle != UserPreferencesManager.CHAT_STYLE_BUBBLE;
     final viewport = Stack(
       key: _viewportKey,
       children: <Widget>[
@@ -331,7 +334,7 @@ class _ChatAreaState extends State<ChatArea>
                   // Prepare one screen on either side before bubbles become visible,
                   // with a cap so tall desktop windows do not mount whole histories.
                   cacheExtent: math.min(
-                    MediaQuery.sizeOf(context).height,
+                    MediaQuery.sizeOf(context).height * (compactTail ? 0.5 : 1),
                     1200,
                   ),
                   // Chat history should stop hard at its boundaries. The
@@ -550,6 +553,9 @@ class _ChatAreaState extends State<ChatArea>
     if (notification.depth != 0) {
       return false;
     }
+    if (notification is ScrollStartNotification && notification.dragDetails == null) {
+      _historyLoadDirection = ScrollDirection.idle;
+    }
     // A completed remote request may leave the same rows on screen. Deduplicate
     // within a drag, but let the next drag request that boundary again.
     if (notification is ScrollStartNotification &&
@@ -588,7 +594,10 @@ class _ChatAreaState extends State<ChatArea>
 
     if (notification is ScrollUpdateNotification) {
       final delta = notification.scrollDelta;
-      if (_userScrollSessionActive && delta != null && delta != 0) {
+      if ((notification.dragDetails != null ||
+              _userScrollDirection != ScrollDirection.idle) &&
+          delta != null &&
+          delta != 0) {
         _scheduleHistoryLoad(
           delta < 0 ? ScrollDirection.forward : ScrollDirection.reverse,
         );
@@ -949,7 +958,7 @@ class _ChatAreaState extends State<ChatArea>
       await widget.onShowLatestDisplayWindow();
     }
     if (!mounted || generation != _messageNavigationGeneration) return;
-    if (_pendingScrollToBottom) _applyPendingNavigation();
+    if (_pendingScrollToBottom) setState(_applyPendingNavigation);
   }
 
   /// Reveals a timestamp and ignores completions superseded by user navigation.
@@ -1005,6 +1014,15 @@ class _ChatAreaState extends State<ChatArea>
       _pendingScrollToBottom = false;
       _pendingJumpToMessageTimestamp = null;
       widget.onAutoScrollToBottomChanged(true);
+      // Avoid laying out every intervening row when the tail is far away.
+      final scroll = widget.scrollController;
+      if (!_layoutAnchorAtBottom && scroll.positions.length == 1 &&
+          scroll.position.hasContentDimensions &&
+          scroll.position.extentAfter > scroll.position.viewportDimension * 2) {
+        _layoutAnchorTimestamp = widget.messages.last.timestamp;
+        _layoutAnchorAtBottom = true;
+        _lastScrollMaxExtent = null;
+      }
       _layoutScrollController.alignBottom();
       _scheduleMessageAnchorCollection();
       return;
@@ -1608,7 +1626,7 @@ class _ChatLayoutScrollPosition extends ScrollPositionWithSingleContext {
   void alignBottom() {
     _bottomAlignmentRequested = true;
     goIdle();
-    forcePixels(maxScrollExtent);
+    forcePixels(hasBottomLayoutOrigin() ? 0 : maxScrollExtent);
   }
 
   /// Requests a new layout pass with the measured bottom before any painting.

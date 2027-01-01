@@ -208,7 +208,7 @@ class _StreamingStructuredMessageRendererState
     // An unfinished window placeholder does not end the active response.
     if (!widget.isComplete &&
         widget.contentStream == null &&
-        widget.parts.isEmpty &&
+        (widget.parts.isEmpty || !_done) &&
         _source != null) {
       return;
     }
