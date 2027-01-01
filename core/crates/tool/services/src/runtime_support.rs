@@ -565,6 +565,9 @@ pub trait ToolRuntimeSupport: Send + Sync {
         chatId: &'a str,
     ) -> ToolRuntimeSupportFuture<'a, Result<(), String>>;
 
+    /// Deletes a conversation through the main runtime so its selection follows the deletion.
+    fn deleteMainChat<'a>(&'a self, chatId: &'a str) -> ToolRuntimeSupportFuture<'a, Result<bool, String>>;
+
     /// Creates a workspace conversation with explicit source and opaque creation input.
     #[allow(non_snake_case)]
     fn createChatRuntime<'a>(

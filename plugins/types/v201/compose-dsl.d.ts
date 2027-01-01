@@ -3879,7 +3879,7 @@ export interface SliderProps extends ComposeCommonProps {
    */
   enabled?: boolean;
   /**
-   * Receives each local value change.
+   * Receives the latest drag value, coalescing intermediate positions while a change is pending.
    */
   onValueChange: (arg0: number) => void;
   /**

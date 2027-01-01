@@ -30,8 +30,8 @@ use operit_util::AppLogger::AppLogger;
 use operit_util::ChainLogger::{self, MESSAGE_STORE_CHAIN};
 use serde_json::Value;
 use std::collections::BTreeMap;
-use std::collections::HashMap;
-use arc_swap::ArcSwap;
+use std::collections::{HashMap, HashSet};
+use arc_swap::{ArcSwap, ArcSwapOption};
 use std::sync::Arc;
 
 use crate::services::core::snapshotEntry;
@@ -78,6 +78,25 @@ impl CurrentChatWindowController {
         self.hasNewerDisplayHistory = false;
         self.isLoadingDisplayWindow = false;
     }
+}
+
+/// Ranks surviving conversations by sidebar relationship, then by activity distance.
+fn chatAfterDeletion(
+    deleted: &ChatHistoryListItem,
+    histories: &[ChatHistoryListItem],
+    related: &HashSet<String>,
+) -> Option<String> {
+    let timestamp = deleted.updatedAt.parse::<i64>().expect("Chat timestamps are epoch milliseconds");
+    histories.iter().filter(|chat| chat.id != deleted.id).min_by_key(|chat| {
+        let sameWorkspace = chat.workspaceId == deleted.workspaceId;
+        let direct = chat.parentChatId.as_ref() == Some(&deleted.id)
+            || deleted.parentChatId.as_ref() == Some(&chat.id);
+        let sibling = deleted.parentChatId.is_some() && chat.parentChatId == deleted.parentChatId;
+        let sameOwner = related.contains(&chat.id);
+        let sameGroup = (sameWorkspace || sameOwner) && chat.group == deleted.group;
+        let updated = chat.updatedAt.parse::<i64>().expect("Chat timestamps are epoch milliseconds");
+        (!direct, !sibling, !sameOwner, !sameGroup, !sameWorkspace, timestamp.abs_diff(updated), std::cmp::Reverse(updated))
+    }).map(|chat| chat.id.clone())
 }
 
 /// Builds a compact message summary for chat-flow diagnostics.
@@ -212,6 +231,8 @@ pub struct ChatHistoryDelegate {
     pub chatHistoriesFlow: StateFlow<Vec<ChatHistory>>,
     pub chatHistoryListItemsFlow: StateFlow<Vec<ChatHistoryListItem>>,
     pub currentChatIdFlow: MutableStateFlow<Option<String>>,
+    // Sync can remove the selected row before this runtime receives the deletion.
+    selectedChatMetadata: Arc<ArcSwapOption<ChatHistoryListItem>>,
     pub chatConfigurationsFlow: MutableStateFlow<HashMap<String, ChatConfigurationDisplayResult>>,
     summaryPreviews: MutableStateFlow<HashMap<String, SummaryPreview>>,
     pub isInitialized: bool,
@@ -261,11 +282,17 @@ impl ChatHistoryDelegate {
         let chatHistoriesFlow = chatHistoryManager
             .chatHistoriesFlow()
             .expect("ChatHistoryManager.chatHistoriesFlow must succeed");
-        let chatHistoryListItemsFlow = chatHistoriesFlow.map(|histories| {
-            histories
-                .iter()
-                .map(ChatHistoryListItem::fromChatHistory)
-                .collect::<Vec<_>>()
+        let selectedChatMetadata = Arc::new(ArcSwapOption::<ChatHistoryListItem>::empty());
+        let selected = selectedChatMetadata.clone();
+        let chatHistoryListItemsFlow = chatHistoriesFlow.map(move |histories| {
+            let items = histories.iter().map(ChatHistoryListItem::fromChatHistory).collect::<Vec<_>>();
+            let previous = selected.load();
+            if let Some(current) = previous.as_ref() {
+                if let Some(item) = items.iter().find(|item| item.id == current.id && *item != current.as_ref()) {
+                    selected.compare_and_swap(&previous, Some(Arc::new(item.clone())));
+                }
+            }
+            items
         });
         let chatMessageFlowsByChatId = Arc::new(ArcSwap::from_pointee(HashMap::new()));
         let displayWindowStateFlow = mutableStateFlow(ChatDisplayWindowState::default());
@@ -285,6 +312,7 @@ impl ChatHistoryDelegate {
             chatHistoriesFlow,
             chatHistoryListItemsFlow,
             currentChatIdFlow,
+            selectedChatMetadata,
             chatConfigurationsFlow: mutableStateFlow(HashMap::new()),
             summaryPreviews: mutableStateFlow(HashMap::new()),
             isInitialized: false,
@@ -318,6 +346,7 @@ impl ChatHistoryDelegate {
             chatHistoriesFlow: self.chatHistoriesFlow.clone(),
             chatHistoryListItemsFlow: self.chatHistoryListItemsFlow.clone(),
             currentChatIdFlow: self.currentChatIdFlow.clone(),
+            selectedChatMetadata: self.selectedChatMetadata.clone(),
             chatConfigurationsFlow: self.chatConfigurationsFlow.clone(),
             summaryPreviews: self.summaryPreviews.clone(),
             isInitialized: self.sharedInitialized.load(std::sync::atomic::Ordering::Acquire),
@@ -1288,7 +1317,9 @@ impl ChatHistoryDelegate {
         syncToGlobal: bool,
         resetConfiguration: bool,
     ) -> Result<(), String> {
-        self.requireChatExists(&chatId).await?;
+        let selected = self.chatHistoryManager.loadChatHistoriesByIds(std::slice::from_ref(&chatId)).await
+            .map_err(|error| error.to_string())?.pop()
+            .ok_or_else(|| format!("Chat does not exist: {chatId}"))?;
         let previousMessages = self
             .openedChatMessageFlowSnapshot(&chatId)
             .unwrap_or_default();
@@ -1328,6 +1359,7 @@ impl ChatHistoryDelegate {
                 chatId, currentSummary, loadedSummary
             ),
         );
+        self.selectedChatMetadata.store(Some(Arc::new(ChatHistoryListItem::fromChatHistory(&selected))));
         self.currentChatIdFlow.set_value(Some(chatId.clone()));
         self.setCurrentChatMessagesInMemory(messages, Some(hasOlder), Some(false)).await;
         self.emitDisplayWindowState();
@@ -1752,7 +1784,7 @@ impl ChatHistoryDelegate {
         }
         let api = ChatConfigurationApi::ready(&service.tool_handler).await;
         self.prepareChatForDestructiveMutation(chatId.clone());
-        api.deleteConfiguration(&chatId).await?;
+        let related = api.deleteConfiguration(&chatId).await?;
         let deleted = self
             .chatHistoryManager
             .deleteChatHistory(chatId.clone()).await
@@ -1760,13 +1792,17 @@ impl ChatHistoryDelegate {
         if !deleted {
             return Err(format!("Core conversation deletion failed: {chatId}"));
         }
-        self.clearDeletedChatState(chatId).await?;
+        self.finishChatDeletion(chatId, related).await?;
         Ok(true)
     }
 
-    /// Clears a committed deletion, leaving the affected window without a selection.
+    /// Reconciles a deletion already committed by synchronization or restore.
     pub(crate) async fn clearDeletedChatState(&mut self, chatId: String) -> Result<(), String> {
-        let wasCurrentChat = self.currentChatIdFlow.value().as_ref() == Some(&chatId);
+        self.finishChatDeletion(chatId, HashSet::new()).await
+    }
+
+    /// Clears a committed deletion and reopens the closest surviving chat in the affected window.
+    async fn finishChatDeletion(&mut self, chatId: String, related: HashSet<String>) -> Result<(), String> {
         if self.chatHistoryManager.currentChatIdFlow()
             .map_err(|error| error.to_string())?
             .as_ref() == Some(&chatId)
@@ -1774,15 +1810,24 @@ impl ChatHistoryDelegate {
             self.chatHistoryManager.clearCurrentChatId().await
                 .map_err(|error| error.to_string())?;
         }
-        if wasCurrentChat {
+        let deleted = if self.currentChatIdFlow.value().as_ref() == Some(&chatId) {
+            let selected = self.selectedChatMetadata.swap(None);
             self.currentChatIdFlow.set_value(None);
             self.clearCurrentChatHistoryInMemory();
-        }
+            selected
+        } else {
+            None
+        };
         self.chatConfigurationsFlow.update(|configurations| {
             configurations.remove(&chatId);
         });
         self.clearChatFlow(&chatId);
         self.finishDestructiveHistoryMutation(chatId);
+        if let Some(deleted) = deleted {
+            if let Some(next) = chatAfterDeletion(&deleted, &self.chatHistoryListItemsFlow.value(), &related) {
+                self.openChatHistory(next, true).await?;
+            }
+        }
         Ok(())
     }
 
@@ -2639,6 +2684,37 @@ mod tests {
     use operit_model::MessagePart::MessagePart;
     use operit_util::MarkdownRenderStream::MarkdownStreamEvent;
     use std::sync::Arc;
+
+    /// Verifies each sidebar scope and absolute time distance across unrelated workspaces.
+    #[test]
+    fn chat_deletion_prefers_related_chats_then_nearest_activity() {
+        use operit_model::ChatEntity::ChatEntity;
+        let item = |id: &str, time, workspace: &str, group: &str, parent: Option<&str>| {
+            let mut chat = ChatEntity::new(id.into(), id.into(), time);
+            chat.workspaceId = Some(workspace.into());
+            chat.group = Some(group.into());
+            chat.parentChatId = parent.map(str::to_owned);
+            ChatHistoryListItem::fromChatHistory(&chat.toChatHistory(Vec::new()))
+        };
+        let deleted = item("active", 100, "project", "notes", Some("parent"));
+        let candidates = [
+            item("parent", 10, "project", "notes", None),
+            item("sibling", 20, "project", "notes", Some("parent")),
+            item("group", 30, "project", "notes", None),
+            item("workspace", 90, "project", "other", None),
+            item("earlier", 99, "another", "other", None),
+            item("later", 103, "elsewhere", "notes", None),
+            item("latest", 500, "another", "notes", None),
+        ];
+        let unrelated = HashSet::new();
+        for index in 0..candidates.len() {
+            let selected = chatAfterDeletion(&deleted, &candidates[index..], &unrelated);
+            assert_eq!(selected.as_deref(), Some(candidates[index].id.as_str()));
+        }
+        let related = HashSet::from(["later".into(), "latest".into()]);
+        assert_eq!(chatAfterDeletion(&deleted, &candidates[2..], &related).as_deref(), Some("later"));
+        assert_eq!(chatAfterDeletion(&deleted, std::slice::from_ref(&deleted), &unrelated), None);
+    }
 
     /// Verifies that a persistence refresh keeps the active stream projection intact.
     #[test]

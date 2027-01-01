@@ -3026,8 +3026,8 @@ impl ChatServiceCore {
         let manager = self.pluginPageManager();
         async move {
             let mut plugins = Vec::new();
-            for plugin in manager.getToolPkgContainerRuntimes() {
-                if plugin.packageName.len() > 108 || !manager.isPackageEnabled(&plugin.packageName).await {
+            for plugin in manager.getEnabledToolPkgContainerRuntimes() {
+                if plugin.packageName.len() > 108 {
                     continue;
                 }
                 let matches = match category.as_deref() {
@@ -3056,19 +3056,14 @@ impl ChatServiceCore {
         let _ = chatId;
         let manager = self.pluginPageManager();
         async move {
-            let plugin = manager.getToolPkgContainerRuntimes().into_iter()
+            let plugin = manager.getEnabledToolPkgContainerRuntimes().into_iter()
                 .find(|p| p.packageName == packageName && p.packageName.len() <= 108);
             let plugin = match plugin {
-                Some(plugin) if manager.isPackageEnabled(&plugin.packageName).await => plugin,
+                Some(plugin) => plugin,
                 _ => return ChatPluginDetails { error: "插件已关闭或不可用".into(), ..Default::default() },
             };
-            let mut tools = Vec::new();
-            for sub in &plugin.subpackages {
-                if !manager.isPackageEnabled(&sub.packageName).await { continue; }
-                if let Some(package) = manager.getEffectivePackageTools(&sub.packageName).await {
-                    tools.extend(package.tools.into_iter().map(|tool| pluginDisplayText(&tool.name, 64)));
-                }
-            }
+            let mut tools = manager.enabledSubpackageToolNames(&plugin).into_iter()
+                .map(|name| pluginDisplayText(&name, 64)).collect::<Vec<_>>();
             tools.sort(); tools.dedup();
             let total = tools.len().min(u32::MAX as usize) as u32;
             let offset = toolOffset.min(total.saturating_sub(1) / 3 * 3);
@@ -4018,6 +4013,13 @@ mod chat_deletion_tests {
         let filesystem = VisualFileSystem::fromStorage(Arc::new(PosixFileSystemHost::new()), host).unwrap();
         let mut core = ChatServiceCore::new(ChatSelectionMode::FOLLOW_GLOBAL, Arc::new(filesystem), operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(), operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost()).await;
         core.chatHistoryDelegate.openChatHistory("deleted-chat".into(), true).await.unwrap();
+        // The selected chat moved after it was opened. Its new group beats a closer timestamp.
+        let mut moved = database.chatDao().getChatById("deleted-chat").await.unwrap().unwrap();
+        moved.group = Some("project".into());
+        let mut live = database.chatDao().getChatById("live-chat").await.unwrap().unwrap();
+        live.group = moved.group.clone();
+        moved.updatedAt = 11;
+        database.chatDao().updateChats(vec![moved, live]).await.unwrap();
         let deletedFlow = core.chatHistoryDelegate.chatMessageFlowForChat("deleted-chat".into()).await;
         core.chatHistoryDelegate.chatMessageFlowsByChatId.load()["deleted-chat"].set_value(vec![
             ChatMessage::new_with_markdown_timestamp("ai".into(), "partial output".into(), 123)
@@ -4075,12 +4077,12 @@ mod chat_deletion_tests {
         assert!(streams[1].try_emit(operit_model::AiResponseStream::AiResponseEvent::text("still live")));
         assert!(!streams[0].try_emit(operit_model::AiResponseStream::AiResponseEvent::text("must be closed")));
         assert!(deletedFlow.value().is_empty());
-        assert!(core.chatHistoryDelegate.currentChatIdFlow.value().is_none());
-        assert!(core.chatHistoryDelegate.chatHistoryManager.currentChatIdFlow().unwrap().is_none());
+        assert_eq!(core.chatHistoryDelegate.currentChatIdFlow.value().as_deref(), Some("live-chat"));
+        assert_eq!(core.chatHistoryDelegate.chatHistoryManager.currentChatIdFlow().unwrap().as_deref(), Some("live-chat"));
         assert!(!core.pendingQueueStateFlow().value().contains_key("deleted-chat"));
         assert!(core.pendingQueueStateFlow().value().contains_key("live-chat"));
         assert!(!core.chatHistoryDelegate.chatConfigurationsFlow.value().contains_key("deleted-chat"));
-        assert!(core.chatHistoryDelegate.chatConfigurationsFlow.value().contains_key("live-chat"));
+        assert!(!core.chatHistoryDelegate.chatConfigurationsFlow.value().contains_key("live-chat"));
         assert!(core.chatHistoryDelegate.chatHistoryManager.loadChatHistory("deleted-chat".into()).await.unwrap().is_none());
         drop(runtimes);
 
@@ -4103,7 +4105,7 @@ mod chat_deletion_tests {
         assert!(!observer.isChatProcessing("missing-chat"));
         assert_eq!(observer.chatRuntimes.load().len(), runtimeCount);
 
-        // A local selection clears on deletion without changing the main selection.
+        // A local selection follows deletion without changing the main selection.
         database.chatDao().insertChat(ChatEntity::new("local-next".into(), "Local successor".into(), 15)).await.unwrap();
         core.chatHistoryDelegate.openChatHistory("older-chat".into(), true).await.unwrap();
         let mut local = ChatHistoryDelegate::withManager(ChatSelectionMode::LOCAL_ONLY, operit_store::repository::ChatHistoryManager::ChatHistoryManager::getInstanceWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(), operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost(), operit_store::RuntimeStorePaths::RuntimeStorePaths::default()).await.unwrap());
@@ -4111,14 +4113,14 @@ mod chat_deletion_tests {
         assert!(SqlChatSyncStore::newWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(), operit_store::RuntimeStorePaths::RuntimeStorePaths::default(), &operit_store::db::AppDatabase::AppDatabase::getDatabaseWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost(), operit_store::RuntimeStorePaths::RuntimeStorePaths::default()).await.unwrap()).await.unwrap().deleteChat("live-chat").await.unwrap());
         local.clearDeletedChatState("live-chat".into()).await.unwrap();
         core.applySynchronizedChatDeletion("live-chat".into()).await.unwrap();
-        assert!(local.currentChatIdFlow.value().is_none());
+        assert_eq!(local.currentChatIdFlow.value().as_deref(), Some("local-next"));
         assert_eq!(core.chatHistoryDelegate.currentChatIdFlow.value().as_deref(), Some("older-chat"));
         assert_eq!(core.chatHistoryDelegate.chatHistoryManager.currentChatIdFlow().unwrap().as_deref(), Some("older-chat"));
 
         assert!(SqlChatSyncStore::newWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(), operit_store::RuntimeStorePaths::RuntimeStorePaths::default(), &operit_store::db::AppDatabase::AppDatabase::getDatabaseWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost(), operit_store::RuntimeStorePaths::RuntimeStorePaths::default()).await.unwrap()).await.unwrap().deleteChat("local-next").await.unwrap());
         local.clearDeletedChatState("local-next".into()).await.unwrap();
         core.applySynchronizedChatDeletion("local-next".into()).await.unwrap();
-        assert!(local.currentChatIdFlow.value().is_none());
+        assert_eq!(local.currentChatIdFlow.value().as_deref(), Some("older-chat"));
         assert_eq!(core.chatHistoryDelegate.currentChatIdFlow.value().as_deref(), Some("older-chat"));
 
         // Removing the final chat leaves an empty selection in both runtimes.

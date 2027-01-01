@@ -76,7 +76,7 @@ async fn list_mcp_servers(context: HostManager, output: &mut CoreCommandOutput) 
     output.push_stdout_line(format!("MCP servers: {}", servers.len()));
     for (serverId, serverConfig) in servers {
         let runtime = MCPBridge::getInstance(&context).getServiceInfo(&serverId).unwrap_or_default();
-        let enabled = server.isServerEnabled(&serverId).await;
+        let enabled = !serverConfig.disabled;
         let name = metadata.get(&serverId).map(|item| item.name.clone());
         let toolCount = status
             .get(&serverId)
@@ -121,7 +121,7 @@ async fn show_mcp_server(
     let serverConfig = server
         .getMCPServer(id).await
         .ok_or_else(|| format!("MCP server not found: {id}"))?;
-    let enabled = server.isServerEnabled(id).await;
+    let enabled = !serverConfig.disabled;
     let headerKeys = serverConfig.headers.keys().cloned().collect::<Vec<_>>();
     let envKeys = serverConfig.env.keys().cloned().collect::<Vec<_>>();
     let metadata = server.getPluginMetadata(id).await;

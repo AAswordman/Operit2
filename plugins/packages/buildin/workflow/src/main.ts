@@ -1,7 +1,7 @@
 import { getAll, create, get, updateWorkflow, patchWorkflow, setEnabled, deleteWorkflow, triggerWorkflow } from "./public-api";
 export { getAll, create, get, updateWorkflow, patchWorkflow, setEnabled, deleteWorkflow, triggerWorkflow } from "./public-api";
-import screen from "./ui/web";
-import { dispatch, receive, replaceManifestTemplates, trigger } from "./service";
+import screen from "./ui/screen";
+import { receive, replaceManifestTemplates, trigger } from "./service";
 import { parseWorkflow } from "./validation";
 import type { ManifestWorkflowTemplate } from "./model";
 
@@ -10,7 +10,6 @@ export const EVENT_TOPICS: ToolPkg.BroadcastTopic[] = ["app.lifecycle.resumed", 
 
 // Main-runtime IPC loads this module without invoking the metadata registration function.
 ToolPkg.ipc.on("workflow.service", receive);
-ToolPkg.ipc.on("workflow.web", (request, meta) => receive(request as import("./service").Request, meta));
 
 /** Registers the plugin UI, public service and host-owned trigger sources. */
 export function registerToolPkg(): boolean {

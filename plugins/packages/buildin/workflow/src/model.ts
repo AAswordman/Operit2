@@ -59,12 +59,8 @@ export interface Snapshot {
   manifestTemplates: ManifestWorkflowTemplate[];
   tools?: ToolDefinition[];
 }
-export const STYLES: Record<NodeKind, { label: string; color: string; tint: string; border: string }> = {
-  trigger: { label: "触发", color: "#4CAF50", tint: "#E8F5E9", border: "#81C784" },
-  execute: { label: "执行", color: "#2196F3", tint: "#E3F2FD", border: "#64B5F6" },
-  condition: { label: "条件", color: "#FF9800", tint: "#FFF3E0", border: "#FFB74D" },
-  logic: { label: "逻辑", color: "#7E57C2", tint: "#F3E5F5", border: "#B39DDB" },
-  extract: { label: "运算", color: "#009688", tint: "#E0F2F1", border: "#4DB6AC" },
+const defaultNames: Record<NodeKind, string> = {
+  trigger: "触发", execute: "执行", condition: "条件", logic: "逻辑", extract: "运算",
 };
 
 /** Creates a collision-resistant identifier within a plugin runtime. */
@@ -77,7 +73,7 @@ export function copy<T>(value: T): T { return JSON.parse(JSON.stringify(value)) 
 
 /** Creates the explicit initial configuration for each supported node type. */
 export function newNode(type: NodeKind, x = 40, y = 40): WorkflowNode {
-  const base = { id: id("node"), name: STYLES[type].label, description: "", position: { x, y } };
+  const base = { id: id("node"), name: defaultNames[type], description: "", position: { x, y } };
   switch (type) {
     case "trigger": return { ...base, type, triggerType: "manual", triggerConfig: {} };
     case "execute": return { ...base, type, actionType: "", actionConfig: {}, jsCode: null };

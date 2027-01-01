@@ -6,9 +6,15 @@ import type { Settings } from "../api.js";
 import { emotionNames, format, list, text } from "../lang.js";
 
 type Tab = "chatMode" | "stickers" | "selfie";
+const delays = {
+  "merge-delay": { min: 500, max: 10000, step: 500, tick: 1000, title: "mergeSending" },
+  "typing-delay": { min: 200, max: 1000, step: 50, tick: 100, title: "typingSpeed" },
+} as const;
+type DelayKey = keyof typeof delays;
 interface Editor {
   target: ModeEntry;
   mode: Mode;
+  invalidDelays: Partial<Record<DelayKey, string>>;
   tab: Tab;
   category: string;
   imageUrl: string;
@@ -46,7 +52,7 @@ export default function screen(ctx: ComposeDslContext): ComposeNode {
   function open(target: ModeEntry): Promise<void> {
     return run(async () => {
       const mode = await callAdmin({ action: "mode.read", selection: target.selection });
-      patch({ editor: { target, mode, tab: "chatMode", category: "happy", imageUrl: "", previews: {} } });
+      patch({ editor: { target, mode, invalidDelays: {}, tab: "chatMode", category: "happy", imageUrl: "", previews: {} } });
     });
   }
   /** Updates the matching row with the saved switch and reply mode. */
@@ -69,7 +75,9 @@ export default function screen(ctx: ComposeDslContext): ComposeNode {
         onCheckedChange: value => run(async () => saved(selection, await callAdmin({ action: "mode.enable", selection, enabled: value }))) }),
     ], () => open(target), enabled);
   }
-  const error = view.error ? [UI.Text({ text: view.error, color: colors.error, fontSize: 12, paddingBottom: 8 })] : [];
+  const delayError = view.editor && invalidDelay(view.editor);
+  const message = delayError ? format("delayRange", text(delayError.title), delayError.min, delayError.max) : view.error;
+  const error = message ? [UI.Text({ text: message, color: colors.error, fontSize: 12, paddingBottom: 8 })] : [];
   const home: ComposeNode[] = view.editor ? [] : [...error];
   if (view.entries) {
     for (const kind of ["card", "group", "model"] as const) {
@@ -88,12 +96,33 @@ export default function screen(ctx: ComposeDslContext): ComposeNode {
     const mode = { ...editor.mode, ...changes, settings: { ...editor.mode.settings, ...settings } };
     patch({ editor: { ...editor, mode }, error: "" });
   }
+  /** Keeps partial input visible without passing invalid numbers to the slider or storage. */
+  function editDelay(key: DelayKey, input: string): void {
+    const editor = live.current.editor;
+    if (!editor || live.current.busy) return;
+    const { min, max } = delays[key], value = Number(input);
+    const invalidDelays = { ...editor.invalidDelays };
+    let mode = editor.mode;
+    if (/^[0-9]+$/.test(input) && value >= min && value <= max) {
+      delete invalidDelays[key];
+      mode = key === "merge-delay" ? { ...mode, mergeDelayMs: value }
+        : { ...mode, settings: { ...mode.settings, charDelayMs: value } };
+    } else invalidDelays[key] = input;
+    patch({ editor: { ...editor, mode, invalidDelays }, error: "" });
+  }
+  /** Checks the live draft even when save follows the last keystroke in the same frame. */
+  function invalidDelay(editor: Editor) {
+    if (editor.mode.mergeSend && editor.invalidDelays["merge-delay"] !== undefined) return delays["merge-delay"];
+    if (editor.invalidDelays["typing-delay"] !== undefined) return delays["typing-delay"];
+    return null;
+  }
   /** Closes the editor without publishing unsaved settings. */
   function close(): void {
     if (!live.current.busy) patch({ editor: null, error: "" });
   }
   /** Saves all three tabs together under the ID captured when opening the editor. */
-  function save(): Promise<void> {
+  async function save(): Promise<void> {
+    if (!live.current.editor || invalidDelay(live.current.editor)) return;
     return run(async () => {
       const { target: { selection }, mode } = live.current.editor!;
       saved(selection, await callAdmin({ action: "mode.set", selection, mode }));
@@ -112,7 +141,7 @@ export default function screen(ctx: ComposeDslContext): ComposeNode {
   function editorDialog(editor: Editor): ComposeNode {
     const { target, tab, mode } = editor;
     const shape = { cornerRadius: 20 };
-    const body = tab === "chatMode" ? chatForm(mode) : tab === "stickers" ? stickersForm(editor) : selfieForm(mode.settings);
+    const body = tab === "chatMode" ? chatForm(editor) : tab === "stickers" ? stickersForm(editor) : selfieForm(mode.settings);
     return UI.Dialog({ key: `editor-${target.selection}`, closeOnDismissRequest: false, onDismissRequest: close,
       containerColor: colors.surface.copy({ alpha: 0 }), properties: { fullscreen: true, usePlatformDefaultWidth: false, dismissOnClickOutside: false } },
       UI.Surface({ width: 560, height: 570, color: surface, shape, modifier: ctx.Modifier.padding(16, 20).border(1, outline, shape) },
@@ -127,14 +156,18 @@ export default function screen(ctx: ComposeDslContext): ComposeNode {
           ...error, divider(),
           UI.Row({ fillMaxWidth: true, paddingHorizontal: 16, paddingTop: 10, paddingBottom: 12, horizontalArrangement: "end", spacing: 8 }, [
             UI.TextButton({ text: text("close"), enabled: !view.busy, onClick: close }),
-            UI.Button({ key: "save-role", text: text("save"), enabled: !view.busy, onClick: save }),
+            UI.Button({ key: "save-role", text: text("save"), enabled: !view.busy && !delayError, onClick: save }),
           ]),
         ])));
   }
 
   /** Selects how replies are split while keeping one shared set of chat options. */
-  function chatForm(mode: Mode): ComposeNode[] {
+  function chatForm({ mode, invalidDelays }: Editor): ComposeNode[] {
     const settings = mode.settings;
+    /** Binds both input methods to the same role and delay scale. */
+    function delay(key: DelayKey, label: string, value: number): ComposeNode {
+      return satinSlider(ctx, key, label, value, delays[key], invalidDelays[key], !view.busy, input => editDelay(key, input));
+    }
     return [
       section("waifu", text("waifuMode"), "Face", [], [
         toggle("waifu-enabled", text("enableWaifu"), mode.enabled, enabled => update({ enabled }), text("enableWaifuDescription"), "ChatBubbleOutline"),
@@ -145,13 +178,12 @@ export default function screen(ctx: ComposeDslContext): ComposeNode {
       ]),
       section("merge", text("mergeSending"), "Forum", [], [
         toggle("merge-enabled", text("mergeConsecutive"), mode.mergeSend, mergeSend => update({ mergeSend }), text("mergeConsecutiveDescription"), "ChatBubbleOutline"),
-        ...(mode.mergeSend ? [satinSlider(ctx, "merge-delay", format("mergeWait", (mode.mergeDelayMs / 1000).toFixed(1)), "Schedule",
-          mode.mergeDelayMs, 500, 10000, 95, mergeDelayMs => update({ mergeDelayMs }))] : []),
+        ...(mode.mergeSend ? [delay("merge-delay", format("mergeWait", mode.mergeDelayMs / 1000), mode.mergeDelayMs)] : []),
       ]),
       section("typing", text("typingSpeed"), "Speed", [], [
         UI.Row({ fillMaxWidth: true, verticalAlignment: "center", spacing: 8 }, [
-          note(text("fast")), UI.Box({ weight: 1 }, satinSlider(ctx, "typing-delay", format("typingRate", (1000 / settings.charDelayMs).toFixed(1)),
-            "Schedule", settings.charDelayMs, 200, 1000, 40, charDelayMs => update({}, { charDelayMs }))), note(text("slow")),
+          note(text("fast")), UI.Box({ weight: 1 }, delay("typing-delay", format("typingRate", Math.round(10000 / settings.charDelayMs) / 10),
+            settings.charDelayMs)), note(text("slow")),
         ]), note(format("charDelayDetail", settings.charDelayMs)),
       ]),
       section("prompt", text("customPrompt"), "EditNote", [], [

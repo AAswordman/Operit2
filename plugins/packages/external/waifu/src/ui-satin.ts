@@ -1,9 +1,11 @@
 import type { ComposeCanvasCommand, ComposeDslContext, ComposeNode } from "../../../../types/v201/compose-dsl";
 
-/** Paints the SatinScrubCapsule track while retaining native slider input and step rounding. */
-export function satinSlider(ctx: ComposeDslContext, key: string, label: string, icon: string,
-    value: number, min: number, max: number, divisions: number, change: (value: number) => void): ComposeNode {
-  const colors = ctx.MaterialTheme.colorScheme;
+/** Draws the delay scale and keeps the numeric field outside the drag target. */
+export function satinSlider(ctx: ComposeDslContext, key: string, label: string, value: number,
+    scale: { min: number; max: number; step: number; tick: number }, invalid: string | undefined,
+    enabled: boolean, change: (input: string) => void): ComposeNode {
+  const { UI } = ctx, colors = ctx.MaterialTheme.colorScheme;
+  const { min, max, step, tick } = scale;
   const dark = ctx.Theme.getCurrent().brightness === "dark";
   const height = 34, shape = { cornerRadius: 9 };
   const fraction = (value - min) / (max - min);
@@ -11,34 +13,35 @@ export function satinSlider(ctx: ComposeDslContext, key: string, label: string, 
   const commands: ComposeCanvasCommand[] = [
     { type: "Rect", x: 0, y: 0, width: progress, height, color: colors.primary.copy({ alpha: 0.15 }) },
   ];
-  for (let i = 1; i < 10; i++) {
-    const x = { unit: "fraction" as const, value: i / 10 };
+  for (let mark = (Math.floor(min / tick) + 1) * tick; mark < max; mark += tick) {
+    const x = { unit: "fraction" as const, value: (mark - min) / (max - min) };
     commands.push({ type: "Line", x1: x, x2: x, y1: height - 3.5, y2: height,
-      color: x.value <= fraction ? colors.primary.copy({ alpha: 0.42 }) : colors.onSurface.copy({ alpha: 0.14 }) });
+      color: mark <= value ? colors.primary.copy({ alpha: 0.42 }) : colors.onSurface.copy({ alpha: 0.14 }) });
   }
   if (fraction > 0.015) {
     commands.push({ type: "Line", x1: progress, x2: progress, y1: (height - 13) / 2, y2: (height + 13) / 2,
       strokeWidth: 1.8, color: colors.primary.copy({ alpha: 0.48 }) });
   }
-  const badgeShape = { cornerRadius: 5 };
-  const badgeFill = (dark ? colors.surfaceContainerHigh : colors.surface).copy({ alpha: 0.72 });
-  const badgeBorder = dark ? colors.onSurface.copy({ alpha: 0.08 }) : colors.outlineVariant.copy({ alpha: 0.44 });
-  const badge = ctx.UI.Box({ paddingHorizontal: 6, paddingVertical: 2, background: badgeFill, backgroundShape: badgeShape,
-        modifier: ctx.Modifier.border(0.7, badgeBorder, badgeShape) },
-        ctx.UI.Text({ text: `${value} ms`, fontSize: 10.5, fontWeight: "500", color: colors.onSurface }));
-  return ctx.UI.Box({ key: key + "-row", fillMaxWidth: true, height, contentAlignment: "end",
-    background: dark ? colors.surfaceContainerLowest : colors.surfaceContainerHighest.copy({ alpha: 0.52 }),
-    backgroundShape: shape, modifier: ctx.Modifier.border(0.8, colors.outlineVariant.copy({ alpha: dark ? 0.34 : 0.52 }), shape).clip(shape) }, [
-    ctx.UI.Canvas({ fillMaxWidth: true, height, commands }),
-    ctx.UI.Row({ fillMaxWidth: true, paddingHorizontal: 9, verticalAlignment: "center", spacing: 5 }, [
-      ctx.UI.Icon({ name: icon, size: 13.5, tint: colors.onSurfaceVariant }),
-      ctx.UI.Text({ text: label, weight: 1, maxLines: 1, overflow: "ellipsis", fontSize: 11.5, fontWeight: "500",
-        color: colors.onSurface.copy({ alpha: 0.88 }) }),
-      badge,
+  const track = dark ? colors.surfaceContainerLowest : colors.surfaceContainerHighest.copy({ alpha: 0.52 });
+  const outline = colors.outlineVariant.copy({ alpha: dark ? 0.34 : 0.52 });
+  return UI.Row({ key: key + "-row", fillMaxWidth: true, verticalAlignment: "center", spacing: 6 }, [
+    UI.Box({ weight: 1, height, background: track, backgroundShape: shape,
+      modifier: ctx.Modifier.border(0.8, outline, shape).clip(shape) }, [
+      UI.Canvas({ fillMaxWidth: true, height, commands }),
+      UI.Row({ fillMaxWidth: true, height, paddingHorizontal: 9, verticalAlignment: "center", spacing: 5 }, [
+        UI.Icon({ name: "Schedule", size: 13.5, tint: colors.onSurfaceVariant }),
+        UI.Text({ text: label, weight: 1, maxLines: 1, overflow: "ellipsis", fontSize: 11.5, fontWeight: "500",
+          color: colors.onSurface.copy({ alpha: 0.88 }) }),
+      ]),
+      UI.Slider({ key, enabled, fillMaxWidth: true, height, min, max, divisions: (max - min) / step, value,
+        label: `${value} ms`, modifier: ctx.Modifier.alpha(0), onValueChange: next => change(String(Math.round(next))) }),
     ]),
-    // Keep native drag gestures, keyboard stepping and the original step size.
-    ctx.UI.Slider({ key, fillMaxWidth: true, height, min, max, divisions, value, label: `${value} ms`,
-      modifier: ctx.Modifier.alpha(0), onValueChange: next => change(Math.round(next)) }),
+    UI.TextField({ key: key + "-input", width: 72, singleLine: true, keyboardType: "number", imeAction: "done",
+      readOnly: !enabled, value: invalid === undefined ? String(value) : invalid, onValueChange: change,
+      style: { fontSize: 12, fontWeight: "500" }, isError: invalid !== undefined,
+      suffix: UI.Text({ text: "ms", fontSize: 11, color: colors.onSurfaceVariant }),
+      decoration: { isDense: true, filled: true, fillColor: track, cornerRadius: 9, contentPadding: { horizontal: 7, vertical: 8 },
+        borderColor: invalid === undefined ? outline : colors.error, focusedBorderColor: invalid === undefined ? colors.primary : colors.error } }),
   ]);
 }
 

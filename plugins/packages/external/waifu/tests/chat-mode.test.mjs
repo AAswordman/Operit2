@@ -312,6 +312,45 @@ function context() {
 /** Flattens the real native node tree for UI interaction assertions. */
 function nodes(tree) { return [tree, ...tree.children.flatMap(nodes)]; }
 
+test("delay sliders use whole time marks and accept precise integer milliseconds", async () => {
+  const r = runtime(), ctx = context();
+  const view = () => nodes(r.handlers.screen(ctx));
+  const control = key => view().find(node => node.props.key === key).props;
+  await r.handlers.screen(ctx).props.onLoad();
+  await control("role-card:bob").onClick();
+  control("merge-enabled").onCheckedChange(true);
+  for (const [key, step, tick] of [["merge-delay", 500, 1000], ["typing-delay", 50, 100]]) {
+    const { min, max, divisions } = control(key);
+    assert.equal((max - min) / divisions, step);
+    const row = view().find(node => node.props.key === `${key}-row`);
+    const { commands } = nodes(row).find(node => node.type === "Canvas").props;
+    const marks = commands.filter(c => c.type === "Line" && c.y2 === row.children[0].props.height);
+    assert.equal(marks.length, max / tick - 1 - Math.floor(min / tick));
+    for (const mark of marks) assert.equal(Math.round(min + mark.x1.value * (max - min)) % tick, 0);
+    assert.equal(control(`${key}-input`).keyboardType, "number");
+    control(key).onValueChange(min + step);
+    assert.equal(control(`${key}-input`).value, String(min + step));
+  }
+  const save = control("save-role").onClick;
+  control("merge-delay-input").onValueChange("");
+  assert.equal(control("merge-delay-input").value, "");
+  assert.equal(control("merge-delay").value, 1000);
+  control("typing-delay-input").onValueChange("250.5");
+  control("merge-delay-input").onValueChange("10001");
+  assert.equal(control("merge-delay-input").isError, true);
+  control("merge-delay-input").onValueChange("4321");
+  assert.equal(control("merge-delay").value, 4321);
+  assert.equal(control("save-role").enabled, false);
+  await save();
+  assert.deepEqual(Object.keys(r.configs.get("mode").bindings), []);
+  control("typing-delay-input").onValueChange("275");
+  assert.equal(control("save-role").enabled, true);
+  await save();
+  await control("edit-card:bob").onClick();
+  assert.equal(control("merge-delay-input").value, "4321");
+  assert.equal(control("typing-delay").value, 275);
+});
+
 test("role picker pins the active card and saves only the selected role across all three tabs", async () => {
   const r = runtime(), ctx = context();
   const view = () => nodes(r.handlers.screen(ctx));

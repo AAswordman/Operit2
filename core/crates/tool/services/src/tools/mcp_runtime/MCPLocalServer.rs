@@ -1,4 +1,4 @@
-use operit_store::ExtensionStore::ExtensionStore;
+use operit_store::ExtensionStore::{ExtensionRecord, ExtensionStore};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -330,10 +330,16 @@ impl MCPLocalServer {
         storagePathString(&self.storePaths.mcp_plugins_dir())
     }
 
+    /// Decodes the server selected by the extension store without scanning other installations.
+    pub(crate) fn serverConfigFromRecord(record: &ExtensionRecord) -> Result<ServerConfig, String> {
+        ServerConfig::deserialize(&record.settings["server"]).map_err(|e| e.to_string())
+    }
+
     /// Returns one MCP server config by id.
     #[allow(non_snake_case)]
     pub async fn getMCPServer(&self, serverId: &str) -> Option<ServerConfig> {
-        self.readMCPConfig().await.ok()?.mcpServers.get(serverId).cloned()
+        let record = self.extensionStore().record("mcp", serverId).await.ok()?;
+        Self::serverConfigFromRecord(&record).ok()
     }
 
     /// Reads definitions without treating corrupted data as a request to remove every server.
@@ -373,11 +379,8 @@ impl MCPLocalServer {
     /// Returns display metadata for one MCP plugin.
     #[allow(non_snake_case)]
     pub async fn getPluginMetadata(&self, pluginId: &str) -> Option<PluginMetadata> {
-        self.readMCPConfig().await
-            .ok()?
-            .pluginMetadata
-            .get(pluginId)
-            .cloned()
+        let record = self.extensionStore().record("mcp", pluginId).await.ok()?;
+        PluginMetadata::deserialize(&record.settings["metadata"]).ok()
     }
 
     /// Returns all MCP plugin metadata keyed by plugin id.
@@ -705,11 +708,9 @@ impl MCPLocalServer {
     async fn readMCPConfig(&self) -> Result<MCPConfig, String> {
         let mut config = MCPConfig::default();
         for record in self.extensionStore().activeRecords("mcp").await? {
-            let server = serde_json::from_value(record.settings["server"].clone())
-                .map_err(|e| e.to_string())?;
+            let server = Self::serverConfigFromRecord(&record)?;
             config.mcpServers.insert(record.id.clone(), server);
-            let metadata = serde_json::from_value(record.settings["metadata"].clone())
-                .map_err(|e| e.to_string())?;
+            let metadata = PluginMetadata::deserialize(&record.settings["metadata"]).map_err(|e| e.to_string())?;
             config.pluginMetadata.insert(record.id, metadata);
         }
         Ok(config)
@@ -759,6 +760,7 @@ impl MCPLocalServer {
                 store.delete("mcp", &record.id, self.sqliteHost.clone()).await?;
             }
         }
+        crate::tools::mcp::MCPManager::MCPManager::publishServerVisibility(&self.storageHost, &config.mcpServers);
         Ok(())
     }
 

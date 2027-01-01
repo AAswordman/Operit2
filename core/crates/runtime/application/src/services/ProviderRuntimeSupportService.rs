@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -254,8 +255,25 @@ impl ChatConfigurationApi {
             .await
     }
 
-    pub async fn deleteConfiguration(&self, chatId: &str) -> Result<(), String> {
-        self.updateBinding(chatId, "chat.configuration.delete", "deleted").await
+    /// Releases the binding and accepts related conversation IDs from its owner.
+    pub async fn deleteConfiguration(&self, chatId: &str) -> Result<HashSet<String>, String> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Deletion {
+            deleted: bool,
+            #[serde(default)]
+            relatedChatIds: HashSet<String>,
+        }
+        requireChatId(chatId)?;
+        let Some(plugin) = &self.plugin else { return Ok(HashSet::new()); };
+        let value = plugin.manager.invokeToolPkgPublicApi(
+            &plugin.owner, "chat.configuration.delete", serde_json::json!({"chatId": chatId}),
+        ).await?;
+        let result: Deletion = serde_json::from_value(value).map_err(|error| error.to_string())?;
+        if !result.deleted {
+            return Err(format!("Plugin {} did not acknowledge chat.configuration.delete", plugin.owner));
+        }
+        Ok(result.relatedChatIds)
     }
 
     /// Mutations retain their transaction semantics; only resolution is allowed to degrade.

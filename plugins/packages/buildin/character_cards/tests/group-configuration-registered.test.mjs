@@ -157,7 +157,11 @@ test("registered configuration: generic deletion checks its owner, acknowledges 
   assert.equal(registered.function, plugin.main.chatConfigurationDeleteApi);
   await assert.rejects(() => registered.function({ callerPackage: "other-owner", payload: { chatId: "unpersisted-creation-draft" } }), /host caller/);
   assert.equal((await plugin.api("chat.configuration.binding.read", { chatId: "unpersisted-creation-draft" })).selection, selection);
-  assert.deepEqual(plain(await plugin.api("chat.configuration.delete", { chatId: "unpersisted-creation-draft" })), { deleted: true });
+  await committedConfiguration(plugin, selection, null, "same-card");
+  const other = await plugin.api("character.create", { values: { name: "Other speaker" } });
+  await committedConfiguration(plugin, "card:" + other.id, null, "other-card");
+  assert.deepEqual(plain(await plugin.api("chat.configuration.delete", { chatId: "unpersisted-creation-draft" })),
+    { deleted: true, relatedChatIds: ["same-card"] });
   await assert.rejects(() => plugin.api("chat.configuration.binding.read", { chatId: "unpersisted-creation-draft" }));
   await assert.rejects(() => plugin.api("chat.configuration.resolve", request("execution", selection, card.id)), /Invalid model-only execution participant/);
   assert.deepEqual(plain(await plugin.api("chat.configuration.delete", { chatId: "unpersisted-creation-draft" })), { deleted: true });

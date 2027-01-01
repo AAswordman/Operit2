@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { screen } from './runtime.mjs';
+import { message, screen } from './runtime.mjs';
 
 const binding = {
   workspaceId: 'w-1', workspacePath: '/workspace',
@@ -216,6 +216,29 @@ test('full-file display reads lazily, compact gaps are inert and toggling off di
   assert.ok(page.nodes().some(node => node.type === 'CodeText' && node.props.text === 'first'));
   await page.click(control(page, '仅显示改动附近的行 (收起未更改区域)')); await page.settle();
   assert.ok(!page.nodes().some(node => node.type === 'CodeText' && node.props.text === 'first'));
+});
+
+test('late chat history leaves the open Git view intact', async () => {
+  const native = host();
+  const page = await screen('../src/ui/workspace.ui.ts', { ...binding, input: {}, messages: [] }, { tools: native.tools });
+  await page.settle();
+  await page.update({ input: {}, messages: [message()] }); await page.settle();
+  assert.ok(page.nodes().some(node => node.props.key === 'diff-viewport:git:same.ts'));
+  assert.ok(page.nodes().some(node => node.type === 'CodeText' && node.props.text === 'repo-a'));
+});
+
+test('chat updates preserve the Git source and file chosen in the workspace', async () => {
+  const native = host();
+  const page = await screen('../src/ui/workspace.ui.ts', { ...binding, input: {}, messages: [message()] }, { tools: native.tools });
+  await page.settle();
+  assert.ok(page.nodes().some(node => node.props.key === 'diff-viewport:lastTurn:src/a.ts'));
+  const sourceMenu = page.nodes().find(node => node.type === 'MenuAnchor' && node.props.tooltip === '切换变更对比源');
+  await dispatch(page, sourceMenu, 'onSelect', 0);
+  await page.click(page.nodes().find(node => node.props.key === JSON.stringify(['/workspace/b', 'same.ts'])));
+  await page.settle();
+  await page.update({ input: {}, messages: [message(), { ...message(), timestamp: 124 }] }); await page.settle();
+  assert.ok(page.nodes().some(node => node.props.key === 'diff-viewport:git:same.ts'));
+  assert.ok(page.nodes().some(node => node.type === 'CodeText' && node.props.text === 'repo-b'));
 });
 
 test('new review input switches the source without resetting layout choices', async () => {

@@ -50,9 +50,13 @@ impl A2ARepository {
 
     /// Reads and validates the connection configuration for one installation.
     pub async fn config(&self, id: &str) -> Result<A2AConfig, String> {
-        let record = self.store.record("a2a", id).await?;
+        Self::config_from_record(&self.store.record("a2a", id).await?)
+    }
+
+    /// Validates a selected installation without reading its descriptor a second time.
+    pub fn config_from_record(record: &ExtensionRecord) -> Result<A2AConfig, String> {
         let config: A2AConfig =
-            serde_json::from_value(record.settings["agent"].clone()).map_err(|e| e.to_string())?;
+            A2AConfig::deserialize(&record.settings["agent"]).map_err(|e| e.to_string())?;
         validate_config(&config)?;
         Ok(config)
     }
@@ -104,7 +108,7 @@ impl A2ARepository {
                 if record.settings["marketEntryId"].as_str() != Some(entry_id) {
                     return Err(format!("A2A {id} already belongs to another installation"));
                 }
-                let old = self.config(id).await?;
+                let old = Self::config_from_record(record)?;
                 config.disabled = old.disabled;
                 // Only carry credentials over when the service origin has not changed.
                 if http_url(&old.url)?.origin() == http_url(&config.url)?.origin() {
