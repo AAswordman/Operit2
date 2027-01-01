@@ -270,6 +270,9 @@ fn management_request(socket: &Path, request: ControlRequest, connector: &Gatewa
                 let mut response = String::new();
                 tokio::io::BufReader::new(stream).take(65536).read_line(&mut response).await
                     .map_err(|error| error.to_string())?;
+                if response.is_empty() {
+                    return Err("Gateway closed the control channel without a response".to_string());
+                }
                 serde_json::from_str(&response).map_err(|error| error.to_string())
             };
             let deadline = if request.op == "attach" { Duration::from_secs(60) } else { CONTROL_CONNECT_TIMEOUT };

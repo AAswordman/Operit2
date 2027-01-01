@@ -193,6 +193,7 @@ impl Journal {
 
     /// Mark durable owner references before sweeping historical blobs; transfers hold renewable leases.
     pub(crate) fn collect_blobs(&mut self, host: &dyn RuntimeStorageHost, root: &str, now: i64, sql_paths: Option<&[String]>) -> Result<(), Error> {
+        super::sql_snapshot::prune_staging(host, root)?;
         let inventory = format!("{root}/workspace_inventory.json");
         let mut workspace = BTreeSet::new();
         if host.exists(&inventory)? {
@@ -208,22 +209,22 @@ impl Journal {
             }
             hashes(&serde_json::from_slice(&host.readBytes(&inventory)?)?, &mut workspace);
         }
-        if let Some(paths) = sql_paths {
-            let before = now.saturating_sub(86_400_000).saturating_mul(1000);
-            super::sql_snapshot::prune_staging(host, root, before)?;
-            // Virtual directories have no timestamps. A live transfer lease protects its entire prefix.
-            'uploads: for entry in host.list(&format!("{root}/partial"))?.into_iter().filter(|e| e.isDirectory) {
-                let Some((hash, _)) = entry.path.rsplit('/').next().and_then(|name| name.split_once('-')) else { continue };
-                if crate::SyncBlobIo::validateContentHash(hash).is_err() { continue; }
-                if !self.0.query("SELECT 1 FROM sync_blob_leases WHERE hash=?1 AND expires_ms>?2",
-                    vec![text(hash), SqliteValue::Integer(now)])?.is_empty() { continue; }
-                for block in host.list(&entry.path)? {
-                    if block.isDirectory || host.modifiedAt(&block.path)? >= before {
-                        continue 'uploads;
-                    }
+        // Keep the resume window for partial uploads even after the last peer disconnects.
+        let before = now.saturating_sub(86_400_000).saturating_mul(1000);
+        // Virtual directories have no timestamps. A live transfer lease protects its entire prefix.
+        'uploads: for entry in host.list(&format!("{root}/partial"))?.into_iter().filter(|e| e.isDirectory) {
+            let Some((hash, _)) = entry.path.rsplit('/').next().and_then(|name| name.split_once('-')) else { continue };
+            if crate::SyncBlobIo::validateContentHash(hash).is_err() { continue; }
+            if !self.0.query("SELECT 1 FROM sync_blob_leases WHERE hash=?1 AND expires_ms>?2",
+                vec![text(hash), SqliteValue::Integer(now)])?.is_empty() { continue; }
+            for block in host.list(&entry.path)? {
+                if block.isDirectory || host.modifiedAt(&block.path)? >= before {
+                    continue 'uploads;
                 }
-                host.delete(&entry.path, true)?;
             }
+            host.delete(&entry.path, true)?;
+        }
+        if let Some(paths) = sql_paths {
             let mut roots = Vec::new();
             for path in paths {
                 if !host.exists(path)? { continue; }

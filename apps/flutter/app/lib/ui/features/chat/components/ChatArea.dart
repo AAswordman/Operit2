@@ -550,6 +550,15 @@ class _ChatAreaState extends State<ChatArea>
     if (notification.depth != 0) {
       return false;
     }
+    // A completed remote request may leave the same rows on screen. Deduplicate
+    // within a drag, but let the next drag request that boundary again.
+    if (notification is ScrollStartNotification &&
+        notification.dragDetails != null &&
+        _historyLoadRequest == null &&
+        !widget.isLoadingDisplayWindow) {
+      _requestedOlderBoundary = null;
+      _requestedNewerBoundary = null;
+    }
     if (notification is UserScrollNotification) {
       if (notification.direction != ScrollDirection.idle) {
         _scheduleHistoryLoad(notification.direction);

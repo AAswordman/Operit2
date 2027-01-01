@@ -173,7 +173,8 @@ impl CoreApplication {
         startSpaceSync: bool,
     ) -> Result<Self, String> {
         let nodeRuntime = localClient.coreNodeLocalRuntime();
-        let nodeRouter = Arc::new(CoreNodeRouter::new(nodeRuntime.clone()).await?);
+        // Keep membership and device initialization state off the gateway startup stack.
+        let nodeRouter = Arc::new(Box::pin(CoreNodeRouter::new(nodeRuntime.clone())).await?);
         nodeRouter.bindDeviceToolService(localClient.deviceToolService())?;
         // Reduced/test hosts may omit task scheduling. Device calls then fail
         // explicitly, while Core startup and synchronous local tools remain available.
@@ -189,7 +190,7 @@ impl CoreApplication {
             (*accessServices).clone(), nodeRuntime.clone(), (*nodeRouter).clone(),
         ));
         localClient.bindCoreLinkCommandHandler(linkCommands.handler())?;
-        let deviceInfo = accessServices.initializeDeviceInfo(deviceInfo).await?;
+        let deviceInfo = Box::pin(accessServices.initializeDeviceInfo(deviceInfo)).await?;
         let routeChangeServices = Arc::downgrade(&accessServices);
         localClient.bindCoreRouteChangeHandler(Arc::new(
             move |chatId, targetNodeId, resumeContext| {

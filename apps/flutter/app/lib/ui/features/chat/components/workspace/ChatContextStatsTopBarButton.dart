@@ -154,6 +154,38 @@ class _ChatContextStatsTopBarButtonState
     super.dispose();
   }
 
+  /// Keep the row in place across short gaps between consecutive files.
+  Stream<core_proxy.WorkspaceSyncActivity?> _watchFileActivity() {
+    final source = widget.viewModel.clients.server.runtimeRemoteLinkService
+        .workspaceSyncActivityFlow();
+    return Stream<core_proxy.WorkspaceSyncActivity?>.multi((events) {
+      Timer? idle;
+      final subscription = source.listen(
+        (activity) {
+          if (activity == null) {
+            idle ??= Timer(const Duration(milliseconds: 800), () {
+              events.add(null);
+            });
+          } else {
+            idle?.cancel();
+            idle = null;
+            events.add(activity);
+          }
+        },
+        onError: events.addError,
+        onDone: () {
+          idle?.cancel();
+          events.add(null);
+          events.close();
+        },
+      );
+      events.onCancel = () {
+        idle?.cancel();
+        return subscription.cancel();
+      };
+    });
+  }
+
   /// Shares the local progress watch with other Space surfaces.
   void _attachSpace() {
     _fileActivity = null;
@@ -599,12 +631,7 @@ class _ChatContextStatsTopBarButtonState
                         switchingDeviceId: _switchingDeviceId,
                         switchError: _switchError,
                         ownerDeviceId: _ownerDeviceId,
-                        fileActivity: _fileActivity ??= widget
-                            .viewModel
-                            .clients
-                            .server
-                            .runtimeRemoteLinkService
-                            .workspaceSyncActivityFlow(),
+                        fileActivity: _fileActivity ??= _watchFileActivity(),
                         localSync: _space.syncProgress.toList(),
                         observedSync: _observedSync,
                         displayMode: _nodeDisplayMode,

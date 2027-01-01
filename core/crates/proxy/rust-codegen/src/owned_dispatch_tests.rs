@@ -79,6 +79,31 @@ fn storage_constructors_use_the_dispatch_owners_host() {
     }
 }
 
+/// A synchronous storage factory can expose an async flow and its initial snapshot.
+#[test]
+fn sync_storage_factory_dispatches_async_watches() {
+    let mut object = fixture_object();
+    object.access = ObjectAccess::RuntimeStorageConstruct;
+    object.methods.truncate(2);
+    let factory = &mut object.methods[0];
+    factory.name = "withStorage".into();
+    factory.is_async = false;
+    factory.returns_owned_future = false;
+    factory.protocol = MethodProtocol::Unsupported("associated factory".into());
+    let watch = &mut object.methods[1];
+    watch.name = "functionModelBindingFlow".into();
+    watch.returns_owned_future = false;
+    watch.protocol = MethodProtocol::Watch(WatchProtocol {
+        snapshot_type: Some("String".into()), item_type: "String".into(),
+        stream: WatchStreamProtocol::JsonState { fallible: true },
+    });
+    let constructors = [(&object, render_object_constructor(&object, &[]))];
+    let stream = render_async_constructor_watches(&constructors, DispatchMode::Watch);
+    let snapshot = render_async_constructor_watches(&constructors, DispatchMode::WatchSnapshot);
+    assert!(stream.contains("generated_dispatch_test_watch_async(&mut object, request, proxy.streamAttachmentAdopter()).await"));
+    assert!(snapshot.contains("generated_dispatch_test_watch_snapshot_async(&mut object, &request).await"));
+}
+
 /// Refuses implicit object snapshots before producing unsafe or unexpectedly expensive dispatch.
 #[test]
 #[should_panic(expected = "must return impl Future<Output = T> + 'static")]

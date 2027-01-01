@@ -423,6 +423,11 @@ async fn workspace_sync_activity_tracks_scan_and_apply() {
     inventory.apply(path, "delete", serde_json::Value::Null).await.unwrap();
     assert!(seen.lock().unwrap().contains(&WorkspaceFileActivity::Applying(path.into())));
     assert!(activity.value().is_none());
+    seen.lock().unwrap().clear();
+    inventory.apply("workspaces/remote/notes.md", "delete", serde_json::Value::Null).await.unwrap();
+    inventory.materializeDeferred().await.unwrap();
+    assert!(!seen.lock().unwrap().iter().any(|event| matches!(event,
+        WorkspaceFileActivity::Applying(path) if path == "workspaces/remote/notes.md")));
     activity.unsubscribe(subscription);
 }
 

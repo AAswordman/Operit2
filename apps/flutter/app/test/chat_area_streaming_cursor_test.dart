@@ -2197,9 +2197,19 @@ void main() {
         await tester.pumpAndSettle();
         expect(requests, 1);
         expect(find.textContaining('Loading...'), findsNothing);
+        if (!mouseWheel) {
+          await tester.drag(find.byType(CustomScrollView), const Offset(0, 120));
+          await tester.pumpAndSettle();
+          expect(requests, 1, reason: 'The first request is still pending');
+        }
         loaded.complete();
         await tester.pumpAndSettle();
         expect(requests, 1);
+        if (!mouseWheel) {
+          await tester.drag(find.byType(CustomScrollView), const Offset(0, 120));
+          await tester.pumpAndSettle();
+          expect(requests, 2, reason: 'A new drag can request unchanged rows');
+        }
         expect(tester.takeException(), isNull);
         await tester.pumpWidget(const SizedBox());
       },

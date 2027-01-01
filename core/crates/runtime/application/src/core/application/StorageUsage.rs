@@ -11,6 +11,12 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
+/// Run both independent staging sweeps on the existing storage worker.
+pub(super) fn cleanupStaging(storage: &dyn RuntimeStorageHost) -> operit_host_api::HostResult<()> {
+    operit_vfs::StorageCleanup::cleanupStaging(storage)
+        .and(operit_store::Transaction::sql_snapshot::cleanup_staging(storage))
+}
+
 /// Live scan metadata never includes file names or a guessed percentage.
 #[derive(Clone, Default, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StorageScanProgress {
@@ -101,7 +107,7 @@ impl StorageAction {
             Self::Inspect => {}
             Self::Resize(limit) => pool.setLimitMiB(limit)?,
             Self::ClearCache => pool.clear()?,
-            Self::ClearStaging => operit_vfs::StorageCleanup::cleanupStaging(storage.as_ref()).map_err(|e| e.message)?,
+            Self::ClearStaging => cleanupStaging(storage.as_ref()).map_err(|e| e.message)?,
         }
         let mut groups = BTreeMap::new();
         let (mut count, mut bytes) = (0i64, 0i64);

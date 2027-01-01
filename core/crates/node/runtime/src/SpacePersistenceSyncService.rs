@@ -404,7 +404,7 @@ impl SpacePersistenceSyncService {
                     // preparation and retention boundary without scheduling a peer exchange.
                     let now = currentTimeMillis();
                     if now >= nextRetention {
-                        nextRetention = now.saturating_add(3_600_000);
+                        nextRetention = now.saturating_add(10 * 60_000);
                         if let Err(error) = service.callLocal::<Value>("syncClock", Value::Null).await {
                             operit_util::AppLogger::AppLogger::w("SpacePersistenceSyncService",
                                 &format!("Transaction maintenance failed: {error}"));
@@ -1505,11 +1505,16 @@ impl SpacePersistenceSyncService {
                 continue;
             }
             let Some(reference) = RuntimeFileSyncStore::requiredBlob(value)? else { continue };
-            if value.isSqlInitialization() && !self.prepareInitialization(
-                targetNodeId, localExported.contains(&value.opId), value, &reference).await? {
-                continue;
+            if value.isSqlInitialization() {
+                // Reuse the sealed V1 chat blob across peers and retries. New edits travel as
+                // separate operations, so no per-peer frozen database or delta is needed.
+                let chat = value.domain == "chat";
+                if !(chat && value.schemaVersion == 1) && !self.prepareInitialization(
+                    targetNodeId, localExported.contains(&value.opId), value, &reference).await? {
+                    continue;
+                }
+                baseline |= chat;
             }
-            baseline |= value.domain == "chat" && value.isSqlInitialization();
             let ids = sources.entry(reference.contentHash.clone()).or_default();
             if ids.len() < 2 { ids.push(value.opId.clone()); }
             references.push(reference);

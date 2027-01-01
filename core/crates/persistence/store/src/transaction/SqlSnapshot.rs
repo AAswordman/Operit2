@@ -152,14 +152,20 @@ pub(super) struct StateIndex {
 
 static ACTIVE_SNAPSHOTS: std::sync::LazyLock<InFlight> = std::sync::LazyLock::new(InFlight::default);
 
-/// Reclaim abandoned private databases, including snapshots whose final deletion failed.
-pub(super) fn prune_staging(host: &dyn RuntimeStorageHost, root: &str, before: i64) -> HostResult<()> {
-    for (entry, modified) in host.listForScan(&format!("{root}/staging"))? {
-        let Some(id) = entry.path.rsplit('/').next().and_then(|name| name.strip_suffix(".sqlite")) else { continue };
-        if entry.isDirectory || id.len() != 36 || uuid::Uuid::parse_str(id).is_err() { continue; }
-        if !ACTIVE_SNAPSHOTS.contains(&entry.path) && modified? < before {
-            host.delete(&entry.path, false)?;
-        }
+/// Private SQL scratch files have no resume data. Each live owner claims its UUID before creation.
+pub fn cleanup_staging(host: &dyn RuntimeStorageHost) -> HostResult<()> {
+    prune_staging(host, operit_util::RuntimeStorageLayout::RUNTIME_SYNC_DIR_PATH)
+}
+
+/// A cleanup claim excludes both active snapshots and concurrent sweeps of the same file.
+pub(super) fn prune_staging(host: &dyn RuntimeStorageHost, root: &str) -> HostResult<()> {
+    let directory = format!("{root}/staging");
+    for entry in host.list(&directory)? {
+        let Some((parent, name)) = entry.path.rsplit_once('/') else { continue };
+        let Some(id) = name.strip_suffix(".sqlite") else { continue };
+        if entry.isDirectory || parent != directory || id.len() != 36 || uuid::Uuid::parse_str(id).is_err() { continue; }
+        let Ok(_claim) = ACTIVE_SNAPSHOTS.claim(&entry.path) else { continue };
+        host.delete(&entry.path, false)?;
     }
     Ok(())
 }

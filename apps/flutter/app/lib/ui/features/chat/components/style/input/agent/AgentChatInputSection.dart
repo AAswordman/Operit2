@@ -752,7 +752,8 @@ class _AgentChatInputSectionState extends State<AgentChatInputSection>
         Theme.of(context).textTheme.bodyMedium?.copyWith(height: 20 / 14) ??
         const TextStyle(fontSize: 14, height: 20 / 14);
     final hasDraftText = widget.controller.text.trim().isNotEmpty;
-    final canSendMessage = hasDraftText || widget.attachments.isNotEmpty;
+    final canSendMessage =
+        widget.currentChatId != null && (hasDraftText || widget.attachments.isNotEmpty);
     final showCancelAction = processing && !canSendMessage;
     final showQueueAction = processing && canSendMessage;
 
@@ -843,6 +844,7 @@ class _AgentChatInputSectionState extends State<AgentChatInputSection>
                       },
                       showCancelAction: showCancelAction,
                       showQueueAction: showQueueAction,
+                      sendDisabled: widget.currentChatId == null,
                       hostMissing: widget.hostMissing,
                       onSendMessage: widget.onSendMessage,
                       onQueueMessage: widget.onQueueMessage,
@@ -945,6 +947,7 @@ class _InputBody extends StatelessWidget {
     required this.onSendQueueHead,
     required this.showCancelAction,
     required this.showQueueAction,
+    required this.sendDisabled,
     required this.hostMissing,
     required this.onSendMessage,
     required this.onQueueMessage,
@@ -991,6 +994,7 @@ class _InputBody extends StatelessWidget {
   final VoidCallback onSendQueueHead;
   final bool showCancelAction;
   final bool showQueueAction;
+  final bool sendDisabled;
   final bool hostMissing;
   final VoidCallback onSendMessage;
   final VoidCallback onQueueMessage;
@@ -1166,14 +1170,14 @@ class _InputBody extends StatelessWidget {
             select: inputProcessingProgress,
             builder: (context, progress) => _ActionButton(
               key: const ValueKey<String>('chat.send'),
-              imageAsset: showMissingHost
+              imageAsset: sendDisabled || showMissingHost
                   ? null
                   : resolveThemeInputActionAsset(
                       OperitTheme.of(context).themePreferenceSnapshot,
                       isStop: showCancelAction,
                       isSend: showQueueAction || canSendMessage,
                     ),
-              imageSize: showMissingHost
+              imageSize: sendDisabled || showMissingHost
                   ? null
                   : resolveThemeInputActionAssetSize(
                       OperitTheme.of(context).themePreferenceSnapshot,
@@ -1194,21 +1198,25 @@ class _InputBody extends StatelessWidget {
                 showQueueAction: showQueueAction,
                 canSend: canSendMessage,
               ),
-              icon: showMissingHost
+              icon: sendDisabled
+                  ? Icons.block
+                  : showMissingHost
                   ? Icons.device_unknown
                   : _actionIcon(
                       showCancelAction: showCancelAction,
                       showQueueAction: showQueueAction,
                       canSend: canSendMessage,
                     ),
-              tooltip: showCancelAction
+              tooltip: sendDisabled
+                  ? l10n.chatPleaseCreateNewChat
+                  : showCancelAction
                   ? l10n.cancel
                   : showQueueAction
                   ? l10n.chatQueueAddMessage
                   : showMissingHost
                   ? l10n.chatRouteClaimHostPrompt
                   : (canSendMessage ? l10n.send : ''),
-              onPressed: () {
+              onPressed: sendDisabled ? null : () {
                 if (showCancelAction) {
                   onCancelMessage();
                 } else if (showQueueAction) {

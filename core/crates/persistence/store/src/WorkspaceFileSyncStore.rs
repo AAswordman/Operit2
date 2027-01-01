@@ -1102,10 +1102,16 @@ impl WorkspaceInventory {
         batch: &mut WorkspacePolicyBatch) -> Result<(), String> {
         let files = self.files();
         let mut settled = Vec::new();
-        for (path, next) in state.deferred.clone() {
+        if state.deferred.is_empty() { return Ok(()); }
+        // Seek straight to subscribed roots without copying or dispatching remote-only entries.
+        let roots = self.storageRead("read workspace subscriptions", WorkspaceFileSyncStore::subscribedRoots).await??;
+        let paths = roots.iter().flat_map(|root| state.deferred.range(format!("{root}/")..format!("{root}0")))
+            .map(|(path, _)| path.clone()).collect::<Vec<_>>();
+        batch.subscriptions = Some(roots);
+        for path in paths {
             if !FileUtils::isPortableFilePath(&path) || isSkipped(&path, dirty) { continue; }
             if self.lock.revision.load(Ordering::Acquire) != revision { return Ok(()); }
-            let _activity = self.activeFile(|| WorkspaceFileActivity::Applying(path.clone()));
+            let next = state.deferred[&path].clone();
             if let Some(destination) = self.inspectPendingDestination(state, &path, next.as_ref(), batch, skipped).await?? {
                 let content = match &next {
                     Some(snapshot) => {
@@ -1121,6 +1127,7 @@ impl WorkspaceInventory {
                     }
                     None => None,
                 };
+                let _activity = self.activeFile(|| WorkspaceFileActivity::Applying(path.clone()));
                 state.deferred.remove(&path);
                 state.pending = Some((path.clone(), next));
                 self.lock.recovered.store(false, Ordering::Release);
@@ -1394,6 +1401,10 @@ impl WorkspaceInventory {
     /// Checks policy and destination in order while keeping scan errors distinct from queue failures.
     async fn inspectPendingDestination(&self, state: &mut ScanState, path: &str, next: Option<&RuntimeFileSnapshot>,
         batch: &mut WorkspacePolicyBatch, skipped: &mut ScanSkips) -> Result<Result<Option<bool>, String>, String> {
+        // The first inspection loads subscriptions for the page on the Host queue.
+        if let Some(roots) = &batch.subscriptions {
+            if !roots.contains(&managedDirectory(path)?) { return Ok(Ok(None)); }
+        }
         let owned = std::mem::take(state);
         let mut policy = std::mem::take(batch);
         let mut skips = std::mem::take(skipped);
@@ -1418,7 +1429,6 @@ impl WorkspaceInventory {
         batch: &mut WorkspacePolicyBatch, mut page: Option<&mut BatchCheckpoint>) -> Result<(), String> {
         let checkpoint = page.is_none();
         if !FileUtils::isPortableFilePath(path) { return Ok(()); }
-        let _activity = self.activeFile(|| WorkspaceFileActivity::Applying(path.to_owned()));
         let next: Option<RuntimeFileSnapshot> = match operation {
             "upsert" => Some(RuntimeFileSnapshot::deserialize(payload).map_err(|e| e.to_string())?),
             "delete" => None,
@@ -1445,6 +1455,7 @@ impl WorkspaceInventory {
             }
             None => None,
         };
+        let _activity = self.activeFile(|| WorkspaceFileActivity::Applying(path.to_owned()));
         // Persist the original page before touching a file or removing empty directories.
         if let Some(page) = page {
             if !page.durable {

@@ -96,6 +96,11 @@ void main() {
           'sync-in-progress.png',
         );
 
+        bridge.fileEvents.add(null);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 500));
+        expect(find.byTooltip(document), findsOneWidget);
+
         const mb = 1024 * 1024;
         final transfer = _syncProgress('relay').toJson()
           ..addAll({
@@ -145,6 +150,8 @@ void main() {
           'sync-transfer.png',
         );
         bridge.fileEvents.add(null);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 800));
         transfer['status'] = SpaceSyncStatus.waiting.value;
         transfer['retryAt'] = 300;
         bridge.syncEvents.add([SpaceSyncProgress.fromJson(transfer)]);

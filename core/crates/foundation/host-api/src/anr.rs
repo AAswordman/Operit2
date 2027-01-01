@@ -195,8 +195,9 @@ impl Scope {
 pub fn observe<T>(label: &str, future: impl Future<Output = T>) -> impl Future<Output = T> {
     let scope = Operation::start(label, None);
     let profile = crate::profile::Span::new("core", label, None);
+    // Pin before capture so nested ANR and profiling scopes only embed a pointer.
+    let mut future = Box::pin(future);
     profile.track(async move {
-        let mut future = std::pin::pin!(future);
         poll_fn(|cx| {
             let _entered = scope.enter();
             future.as_mut().poll(cx)
