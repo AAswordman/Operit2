@@ -5446,15 +5446,8 @@
   "chatCompactionNoContent": "No usable summary was generated.",
   "@chatCompactionEmpty": {"placeholders": {"model": {"type": "String"}}},
   "uiChatContextStatsTopBarButtonTriggerCompaction": "There are no new messages to summarize.",
-  "uiChatContextStatsTopBarButtonSwitchExecutionDevice": "Switch failed: {error}",
-  "@uiChatContextStatsTopBarButtonSwitchExecutionDevice": {
-    "description": "UI copy in ui/features/chat/components/workspace/ChatContextStatsTopBarButton.dart",
-    "placeholders": {
-      "error": {
-        "type": "String"
-      }
-    }
-  },
+  "chatDeviceSwitchBusy": "You can switch devices once the task finishes.",
+  "uiChatContextStatsTopBarButtonSwitchExecutionDevice": "Could not switch devices. Please try again later.",
   "uiContextUsagePanelChildren": "Context Usage",
   "uiContextUsagePanelMessage": "Manually compact current conversation history into a summary checkpoint",
   "uiContextUsagePanelMessage2": "No context window available to compact",

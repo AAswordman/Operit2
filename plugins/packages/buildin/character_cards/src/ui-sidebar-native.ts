@@ -120,11 +120,15 @@ export function renderSidebarScreen(ctx: ComposeDslContext): ComposeNode {
     return group;
   }
   /** Creates through the native lifecycle and persists native folder membership before activation. */
-  async function createChat(selection: string, groupId: string | null): Promise<{ type: string; chatId: string } | null> {
+  async function createChat(selection: string | null, groupId: string | null): Promise<{ type: string; chatId: string } | null> {
     assertCurrent(); if (latest.current.busy) return null;
     update({ busy: true, error: "" });
     try {
-      const created = await Tools.Chat.createNew({ setAsCurrentChat: false, input: selection === "" ? null : createChatInput(selection) });
+      const created = await Tools.Chat.createNew({
+        setAsCurrentChat: false,
+        sourceChatId: selection === null ? current.current.chatSidebar.currentChatId : null,
+        input: selection === null || selection === "" ? null : createChatInput(selection),
+      });
       await Tools.Chat.updateGroup([created.chatId], groupId === null ? null : readGroup(groupId).name);
       return { type: "toolpkg.chat.activate", chatId: created.chatId };
     } catch (failure) { update({ error: uiFeedback(failure) }); return null; }
@@ -379,10 +383,7 @@ export function renderSidebarScreen(ctx: ComposeDslContext): ComposeNode {
       containerColor: colors.primaryContainer, contentColor: colors.onPrimaryContainer, shape: { cornerRadius: 17 } },
       ctx.UI.Row({ fillMaxSize: true, verticalAlignment: "center" }, [
       ctx.UI.Row({ key: "sidebar-new-chat", weight: 1, height: 34, verticalAlignment: "center", horizontalArrangement: "center",
-        onClick: async () => {
-          const active = await callMainDomain("activePrompt.get", {});
-          return createChat(encodeSelection(active), null);
-        }, spacing: 6 }, [ctx.UI.Icon({ name: "AddRounded", size: 17, tint: colors.onPrimaryContainer }),
+        onClick: () => createChat(null, null), spacing: 6 }, [ctx.UI.Icon({ name: "AddRounded", size: 17, tint: colors.onPrimaryContainer }),
         ctx.UI.Text({ text: text("newConversation"), fontSize: 13, fontWeight: "600", color: colors.onPrimaryContainer, ...{ letterSpacing: -0.1 } })]),
       ctx.UI.Box({ width: 1, height: 16, background: colors.onPrimaryContainer.copy({ alpha: 0.16 }) }),
       ctx.UI.Row({ key: "sidebar-new-group", width: 38, height: 34, verticalAlignment: "center", horizontalArrangement: "center",

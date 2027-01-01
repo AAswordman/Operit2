@@ -450,10 +450,8 @@ class _ChatContextStatsTopBarButtonState
   Future<void> _switchExecutionDevice(
     core_proxy.RuntimeDeviceSpaceDevice device,
   ) async {
-    final chatId = widget.currentChatId;
-    if (chatId == null || chatId.trim().isEmpty || _switchingDeviceId != null) {
-      return;
-    }
+    if (!_canSelectDevice(device)) return;
+    final chatId = widget.currentChatId!;
     final epoch = _requestEpoch;
     _routeBannerTimer?.cancel();
     setState(() {
@@ -484,14 +482,12 @@ class _ChatContextStatsTopBarButtonState
         setState(() => _recentSwitchedDeviceName = null);
       });
       _bindContext();
-    } catch (error) {
+    } catch (_) {
       if (!mounted || epoch != _requestEpoch) return;
-      setState(
-        () => _switchError = context.l10n
-            .uiChatContextStatsTopBarButtonSwitchExecutionDevice(
-              (error).toString(),
-            ),
-      );
+      setState(() {
+        _switchError = context.l10n
+            .uiChatContextStatsTopBarButtonSwitchExecutionDevice;
+      });
     } finally {
       if (mounted && epoch == _requestEpoch) {
         setState(() => _switchingDeviceId = null);
@@ -506,7 +502,9 @@ class _ChatContextStatsTopBarButtonState
   bool _canSelectDevice(core_proxy.RuntimeDeviceSpaceDevice device) {
     final chatId = widget.currentChatId;
     if (chatId == null || chatId.trim().isEmpty) return false;
-    if (_switchingDeviceId != null) return false;
+    if (_switchingDeviceId != null || isChatExecutionActive(_processingState)) {
+      return false;
+    }
     if (device.deviceId == _ownerDeviceId) return false;
     if (!device.online) return false;
     return device.deviceId == _topology?.currentDeviceId ||

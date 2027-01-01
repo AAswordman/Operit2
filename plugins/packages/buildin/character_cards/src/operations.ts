@@ -648,6 +648,8 @@ export async function dispatch(
         { chatId: request.chatId },
         host,
       );
+    // Batch assignment changes ownership without activating global theme or voice settings.
+    case "assignChatBinding":
     case "writeChatBinding":
       return executeDomain(
         "chat.configuration.binding.write",

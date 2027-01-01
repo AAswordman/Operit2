@@ -702,6 +702,20 @@ test('live metadata refresh retains rows, menus, search and collapse without a l
   release(); await refreshing;
 });
 
+test('new chat inherits the displayed conversation without selecting the global character', async () => {
+  const chats = [summary('c1'), summary('c2')], requests = [];
+  const screen = mount(context(chats), catalog(chats), { chat: {
+    createNew: async request => { requests.push(request); return { chatId: 'new' }; },
+    updateGroup: async () => {},
+  } });
+  await screen.load();
+  const { tree } = await screen.update(context(chats, { currentChatId: 'c2' }));
+  const result = await screen.dispatch(keyedNode(tree, 'sidebar-new-chat').props.onClick);
+  assert.equal(result.actionResult.chatId, 'new');
+  assert.equal(requests[0].sourceChatId, 'c2');
+  assert.equal(requests[0].input, null);
+});
+
 // The toolbar and history controls use the same independently themed sidebar material.
 test('new-chat toolbar uses the sidebar material with explicit centered spacing', async () => {
   const chats = [summary('c1')], screen = mount(context(chats), catalog(chats));

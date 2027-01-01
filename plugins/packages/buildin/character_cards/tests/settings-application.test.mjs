@@ -150,6 +150,16 @@ test("registered null-reference selections do not read or mutate independent Set
 });
 
 /** Deleted references reject before any published selection, native namespace write or preference application. */
+test("batch assignment persists a chat binding without applying a deleted theme", async t => {
+  const { runtime, settings, card } = await environment(t);
+  settings.themes.delete(themeId);
+  settings.clearCalls();
+  const selection = "card:" + card.id;
+  await runtime.web({ action: "assignChatBinding", chatId: "selector-chat", selection });
+  assert.equal((await runtime.binding("selector-chat")).selection, selection);
+  assert.equal(settings.calls.length, 0);
+});
+
 test("deleted Theme or TTS IDs reject registered active, binding and native selector operations with zero selection writes", async t => {
   for (const missing of ["theme", "tts"]) {
     for (const entry of ["active", "binding", "selector"]) {

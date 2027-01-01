@@ -283,6 +283,7 @@ export type Request =
   | { action: "listBindableChats" }
   | { action: "readChatBinding"; chatId: string }
   | { action: "writeChatBinding"; chatId: string; selection: string }
+  | { action: "assignChatBinding"; chatId: string; selection: string }
   | { action: "deleteChatBinding"; chatId: string }
   | { action: "listGroups" }
   | { action: "getGroup"; id: string }
@@ -493,6 +494,7 @@ export interface RequestResults {
   listBindableChats: BindableChat[];
   readChatBinding: import("./api").ChatBindingRecord;
   writeChatBinding: import("./api").ChatBindingRecord;
+  assignChatBinding: import("./api").ChatBindingRecord;
   deleteChatBinding: { chatId: string; deleted: boolean; };
   listGroups: Group[];
   getGroup: Group;
