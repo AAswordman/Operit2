@@ -521,3 +521,41 @@ async fn malformed_tool_arguments_do_not_emit_a_partial_batch() {
     assert_eq!(collect_chunks(&mut stream).await, vec!["Checking files."]);
     assert!(stream.terminal_failure().unwrap().starts_with("request failed: Plugin returned invalid tool arguments:"));
 }
+
+/// Dropping a subscriber must not let another plugin generation bypass the model budget.
+#[tokio::test]
+async fn dropped_observer_keeps_plugin_concurrency_slot_until_cancelled() {
+    use operit_providers::chat::llmprovider::{
+        RateLimitedAIService::RateLimitedAIService,
+        RequestConcurrencyRegistry::RequestSemaphore,
+    };
+    scheduler::install();
+    let first_support = HookSupport::new(HookBehavior::StreamThenHang);
+    let second_support = HookSupport::new(HookBehavior::CompleteText("next answer".into()));
+    let budget = Arc::new(RequestSemaphore::new(1));
+    let mut first = RateLimitedAIService::new(
+        Box::new(service(first_support.clone(), false)),
+        None,
+        Some(budget.clone()),
+    );
+    let mut second = RateLimitedAIService::new(
+        Box::new(service(second_support.clone(), false)),
+        None,
+        Some(budget),
+    );
+
+    let response = first.send_message(send_request(Vec::new())).await.unwrap();
+    first_support.wait_started().await;
+    drop(response);
+    let mut waiting = second.send_message(send_request(Vec::new()));
+    assert!(futures_util::poll!(&mut waiting).is_pending());
+    assert!(!second_support.started.load(Ordering::SeqCst));
+
+    first.cancel_streaming();
+    let mut response = tokio::time::timeout(Duration::from_secs(5), waiting)
+        .await
+        .expect("plugin cancellation must release its request slot")
+        .unwrap();
+    assert_eq!(collect_chunks(&mut response).await, vec!["next answer"]);
+    assert!(response.terminal_failure().is_none());
+}

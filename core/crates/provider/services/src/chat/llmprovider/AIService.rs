@@ -372,6 +372,18 @@ pub trait AIService: Send + Sync {
     /// Returns whether this concrete provider uses a model-authored text tool protocol.
     fn uses_text_tool_protocol(&self) -> bool { false }
 
+    /// Exposes an immutable admission policy, if this service is rate limited.
+    fn request_limits(&self) -> Option<Arc<super::RateLimitedAIService::RequestLimits>> { None }
+
+    /// Accepts a request whose admission was obtained before taking a shared service lock.
+    async fn send_admitted_message(
+        &mut self,
+        request: SendMessageRequest,
+        _admission: Option<super::RateLimitedAIService::RequestAdmission>,
+    ) -> Result<Box<dyn AiResponseStream>, AiServiceError> {
+        self.send_message(request).await
+    }
+
     /// Sends a request and normalizes model-authored tool markup only inside AIService.
     async fn send_message(&mut self, mut request: SendMessageRequest) -> Result<Box<dyn AiResponseStream>, AiServiceError> {
         super::ProviderResponse::prepare_history(&mut request.chat_history);

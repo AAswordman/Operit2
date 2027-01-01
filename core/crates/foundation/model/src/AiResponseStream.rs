@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, Weak};
 
 use operit_util::stream::HotStream::{JournalEdit, SharedStreamTail, StreamJournal};
 pub use operit_util::stream::RevisableTextStream::{
@@ -237,16 +237,49 @@ impl AiResponseEvent {
     }
 }
 
+/// Tracks background response production independently of the consumer.
+#[derive(Clone)]
+pub struct ResponseProducerLifetime {
+    guards: Weak<ProducerGuards>,
+}
+
+type ProducerGuards = Mutex<Option<Vec<Arc<dyn Send + Sync>>>>;
+
+impl std::fmt::Debug for ResponseProducerLifetime {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("ResponseProducerLifetime").finish_non_exhaustive()
+    }
+}
+
+impl ResponseProducerLifetime {
+    /// Retains a resource until the producer closes or all publishers disappear.
+    /// Adapters hold only a weak reference and cannot keep an abandoned producer alive.
+    pub fn retain(&self, guard: Arc<dyn Send + Sync>) {
+        if let Some(state) = self.guards.upgrade() {
+            if let Some(guards) = state.lock().unwrap().as_mut() {
+                guards.push(guard);
+            }
+        }
+    }
+}
+
 /// Provider output contract shared by streaming and buffered implementations.
 pub trait AiResponseStream: Stream<Item = AiResponseEvent> {
     /// Returns the terminal producer failure independently from normal channel closure.
     fn terminal_failure(&self) -> Option<String>;
+
+    /// A background producer may outlive its consumer; cold streams return None.
+    fn producer_lifetime(&self) -> Option<ResponseProducerLifetime> { None }
 }
 
 impl<T: AiResponseStream + ?Sized> AiResponseStream for Box<T> {
     /// Preserves terminal errors through trait-object erasure.
     fn terminal_failure(&self) -> Option<String> {
         (**self).terminal_failure()
+    }
+
+    fn producer_lifetime(&self) -> Option<ResponseProducerLifetime> {
+        (**self).producer_lifetime()
     }
 }
 
@@ -255,6 +288,31 @@ impl<T: AiResponseStream + ?Sized> AiResponseStream for Box<T> {
 pub struct SharedAiResponseStream {
     events: StreamJournal<AiResponseEvent, SharedResponseState>,
     timed: bool,
+    lifetime: ProducerLifetimeOwner,
+}
+
+#[derive(Clone)]
+struct ProducerLifetimeOwner(Arc<ProducerGuards>);
+
+impl std::fmt::Debug for ProducerLifetimeOwner {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("ProducerLifetimeOwner").finish_non_exhaustive()
+    }
+}
+
+impl ProducerLifetimeOwner {
+    fn new() -> Self {
+        Self(Arc::new(Mutex::new(Some(Vec::new()))))
+    }
+
+    fn finish(&self) {
+        let guards = self.0.lock().unwrap().take();
+        drop(guards);
+    }
+
+    fn handle(&self) -> ResponseProducerLifetime {
+        ResponseProducerLifetime { guards: Arc::downgrade(&self.0) }
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -269,6 +327,7 @@ impl Default for SharedAiResponseStream {
         Self {
             events: StreamJournal::new(SharedResponseState::default(), usize::MAX),
             timed: false,
+            lifetime: ProducerLifetimeOwner::new(),
         }
     }
 }
@@ -368,6 +427,7 @@ impl SharedAiResponseStream {
     pub fn close(&self) {
         let atMs = self.timed.then(operit_host_api::TimeUtils::currentTimeMillis);
         self.events.update(|current, closed| ((), (!closed).then(|| Self::finish(current.clone(), atMs))));
+        self.lifetime.finish();
     }
 
     /// Records the producer failure so incomplete content cannot be committed as success.
@@ -406,18 +466,29 @@ impl AiResponseStream for SharedAiResponseStream {
     fn terminal_failure(&self) -> Option<String> {
         SharedAiResponseStream::terminal_failure(self)
     }
+
+    fn producer_lifetime(&self) -> Option<ResponseProducerLifetime> {
+        Some(self.lifetime.handle())
+    }
 }
 
 /// Owns a cold semantic producer and its failure state.
 pub struct ColdAiResponseStream<S> {
     source: S,
     failure: TerminalFailureState,
+    upstream_lifetime: Option<ResponseProducerLifetime>,
 }
 
 impl<S: Stream<Item = AiResponseEvent>> ColdAiResponseStream<S> {
     /// Wraps a single semantic producer without creating parallel text or revision channels.
     pub fn new(source: S, failure: TerminalFailureState) -> Self {
-        Self { source, failure }
+        Self { source, failure, upstream_lifetime: None }
+    }
+
+    /// Preserves a wrapped background producer's lifecycle through a cold adapter.
+    pub fn with_upstream_lifetime(mut self, lifetime: Option<ResponseProducerLifetime>) -> Self {
+        self.upstream_lifetime = lifetime;
+        self
     }
 }
 
@@ -436,6 +507,10 @@ impl<S: Stream<Item = AiResponseEvent>> AiResponseStream for ColdAiResponseStrea
     /// Preserves terminal failures from the cold producer.
     fn terminal_failure(&self) -> Option<String> {
         self.failure.get()
+    }
+
+    fn producer_lifetime(&self) -> Option<ResponseProducerLifetime> {
+        self.upstream_lifetime.clone()
     }
 }
 
