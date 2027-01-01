@@ -27,6 +27,27 @@ void main() {
     );
   }
 
+  test('switching to system code font removes the device name', () async {
+    final bridge = _SharedThemeBridge();
+    addTearDown(bridge.close);
+    final preferences = UserPreferencesManager(
+      clients: GeneratedCoreProxyClients(bridge),
+    );
+    await preferences.saveThemeSettings(
+      codeFontType: UserPreferencesManager.FONT_TYPE_DEVICE,
+      codeFontSystemName: 'Test Mono',
+      codeFontPath: 'runtime/data/user_assets/theme/mono.ttf',
+    );
+    expect(bridge.preferences['code_font_system_name'], 'Test Mono');
+    await preferences.saveThemeSettings(
+      codeFontType: UserPreferencesManager.FONT_TYPE_SYSTEM,
+      codeFontSystemName: null,
+      codeFontPath: '',
+    );
+    expect(bridge.preferences['code_font_type'], 'system');
+    expect(bridge.preferences, isNot(contains('code_font_system_name')));
+  });
+
   test('slider previews preserve the configured code font', () {
     final bridge = _SharedThemeBridge();
     final theme = controller(bridge);
