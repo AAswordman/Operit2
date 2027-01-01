@@ -12,7 +12,6 @@ import type { CharacterRepository } from "./canonical";
 import type { Card, Group, GroupValues, Memory, MemoryOwner, MemorySearchOptions, MemorySettings, MemorySearchConfig, Request, RequestOutput, Snapshot, Store, StoreValues, Tag, TagChanges, TagEdit, TagValues, MemoryLink } from "./model";
 import { assertBoolean, assertGroup, assertGroupValues, assertMemory, assertMemorySettings, assertObject, assertSearchConfig, assertSearchOptions, assertString, assertStrings, assertTag, assertTagValues, normalizeNames, requireId, requireName, assertNumber } from "./validation";
 import { decodeCharacterImport, decodeGroupImport, encodeCharacterExport } from "./serialization";
-import { readThemeChoices } from "./selection-application";
 import { independentConfigurations } from "./selection-settings";
 import { uuid } from "./identity";
 import { avatarSource, prepareAvatar } from "./character-avatar";
@@ -616,7 +615,7 @@ export async function dispatch(
       await requireOwner(request.ownerKey, host);
       return host.readMemoryLink(request.ownerKey, request.linkId);
     case "listThemeChoices":
-      return readThemeChoices(independentConfigurations);
+      return independentConfigurations.readThemeChoices();
     case "listCharacters":
       return host.listCharacters();
     case "getCharacter":
@@ -649,7 +648,6 @@ export async function dispatch(
         host,
       );
     // Batch assignment changes ownership without activating global theme or voice settings.
-    case "assignChatBinding":
     case "writeChatBinding":
       return executeDomain(
         "chat.configuration.binding.write",

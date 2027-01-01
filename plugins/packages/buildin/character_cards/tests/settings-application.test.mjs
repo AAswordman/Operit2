@@ -10,7 +10,7 @@ import { importedCallCount, loadModule, plain } from "./runtime.mjs";
 
 const { createChatInput } = loadModule("src/chat-lifecycle.ts");
 const themeId = "independent-theme-two", speechId = "tts-two";
-const cardCalls = ["Theme.listConfigs", "Tts.listConfigs", "Theme.applyConfig", "Tts.setCurrentConfigId", "Tts.getCurrentConfigId"];
+const cardCalls = ["Theme.applyConfig", "Tts.setCurrentConfigId"];
 
 /** Audits genuine host writes without supplying any role, selection or persistence implementation. */
 function writes(runtime) {
@@ -38,21 +38,6 @@ async function environment(t) {
   return { runtime, settings, card, group };
 }
 
-/** Asserts every directory validation observes the exact pre-selection file and namespace before any real mutation. */
-async function auditPrevalidation(runtime) {
-  const before = await stateBytes(runtime), extension = plain((await runtime.binding("selector-chat")));
-  for (const method of ["Theme.listConfigs", "Tts.listConfigs"]) {
-    const [namespace, name] = method.split(".");
-    const original = runtime.tools[namespace][name];
-    /** Inspects actual native and file state at the SDK read boundary, not a plugin-provided success flag. */
-    runtime.tools[namespace][name] = async (...args) => {
-      assert.equal(Buffer.compare(await stateBytes(runtime), before), 0, method + " must precede file publication");
-      assert.deepEqual((await runtime.binding("selector-chat")), extension, method + " must precede native selection writes");
-      return original(...args);
-    };
-  }
-}
-
 /** Requires the exact formal SDK call sequence and independently confirmed requested IDs. */
 function assertCardApplication(settings) {
   assert.deepEqual(settings.calls.map(
@@ -62,7 +47,7 @@ function assertCardApplication(settings) {
   assert.deepEqual(settings.calls.map(
     /** Preserves complete actual argument lists, including parameterless reads. */
     call => call.args,
-  ), [[], [], [themeId], [speechId], []]);
+  ), [[themeId], [speechId]]);
   assert.deepEqual(settings.current, { theme: themeId, tts: speechId });
 }
 
@@ -85,7 +70,7 @@ test("registered card selection APIs share the main Settings adapter and await e
   for (const operation of ["character.setActive", "activePrompt.setCard", "activePrompt.activateForChat", "chat.configuration.binding.write"]) {
     /** Tests a distinct actual registered provider with fresh native namespaces and real files. */
     await t.test(operation, async s => {
-      const { runtime, settings, card } = await environment(s); await auditPrevalidation(runtime);
+      const { runtime, settings, card } = await environment(s);
       const payload = operation === "activePrompt.activateForChat" ? { characterCardName: card.name, characterGroupId: null }
         : operation === "chat.configuration.binding.write" ? { chatId: "selector-chat", selection: "card:" + card.id } : { id: card.id };
       await runtime.api(operation, payload); assertCardApplication(settings);
@@ -106,12 +91,12 @@ test("registered group selection aliases use only the group own Theme and never 
   for (const operation of ["group.setActive", "activePrompt.setGroup", "activePrompt.activateForChat", "chat.configuration.binding.write"]) {
     /** Runs the real group provider with a participant that deliberately has explicit independent speech. */
     await t.test(operation, async s => {
-      const { runtime, settings, group } = await environment(s); await auditPrevalidation(runtime);
+      const { runtime, settings, group } = await environment(s);
       const payload = operation === "activePrompt.activateForChat" ? { characterCardName: null, characterGroupId: group.id }
         : operation === "chat.configuration.binding.write" ? { chatId: "selector-chat", selection: "group:" + group.id } : { id: group.id };
       await runtime.api(operation, payload);
       assert.notEqual(group.themeConfigId, settings.themes.get(themeId).id);
-      assert.deepEqual(settings.calls, [{ method: "Theme.listConfigs", args: [] }, { method: "Theme.applyConfig", args: [group.themeConfigId] }]);
+      assert.deepEqual(settings.calls, [{ method: "Theme.applyConfig", args: [group.themeConfigId] }]);
       assert.deepEqual(settings.current, { theme: group.themeConfigId, tts: "tts-one" });
       if (operation === "chat.configuration.binding.write") assert.equal((await runtime.binding("selector-chat")).selection, "group:" + group.id);
       else assert.deepEqual(JSON.parse((await stateBytes(runtime)).toString("utf8")).active, { CharacterGroup: { id: group.id } });
@@ -119,24 +104,12 @@ test("registered group selection aliases use only the group own Theme and never 
   }
 });
 
-/** Preserves the Web management and sidebar IPC entrypoints on the same real adapter, not a second config-apply path. */
-test("real Web activate and writeChatBinding IPC requests await the same central Settings application", async t => {
-  for (const action of ["activate", "writeChatBinding"]) {
-    /** Calls the existing main-runtime request channel rather than a browser presentation fixture. */
-    await t.test(action, async s => {
-      const { runtime, settings, card } = await environment(s);
-      const request = action === "activate" ? { action, type: "card", id: card.id } : { action, chatId: "selector-chat", selection: "card:" + card.id };
-      await runtime.web(request);
-      const expected = action === "activate" ? ["Theme.listConfigs", "Tts.listConfigs", "Tts.listConfigs", "Theme.applyConfig", "Tts.setCurrentConfigId", "Tts.getCurrentConfigId"] : cardCalls;
-      assert.deepEqual(settings.calls.map(
-        /** Includes the management snapshot's genuine TTS directory read instead of hiding it from the audit. */
-        call => call.method,
-      ), expected);
-      assert.deepEqual(settings.current, { theme: themeId, tts: speechId });
-      if (action === "activate") assert.deepEqual(JSON.parse((await stateBytes(runtime)).toString("utf8")).active, { CharacterCard: { id: card.id } });
-      else { assert.equal(writes(runtime).length, 1); assert.equal((await runtime.binding("selector-chat")).selection, "card:" + card.id); }
-    });
-  }
+test("editor activation applies preferences after loading the editor snapshot", async t => {
+  const { runtime, settings, card } = await environment(t);
+  await runtime.web({ action: "activate", type: "card", id: card.id });
+  assert.deepEqual(settings.calls.map(call => call.method), ["Tts.listConfigs", ...cardCalls]);
+  assert.deepEqual(settings.current, { theme: themeId, tts: speechId });
+  assert.deepEqual(JSON.parse((await stateBytes(runtime)).toString("utf8")).active, { CharacterCard: { id: card.id } });
 });
 
 /** Null means no configuration-change request, including groups whose participants have explicit speech or Theme references. */
@@ -149,67 +122,43 @@ test("registered null-reference selections do not read or mutate independent Set
   assert.equal((await runtime.binding("selector-chat")).selection, "group:" + group.id);
 });
 
-/** Deleted references reject before any published selection, native namespace write or preference application. */
 test("batch assignment persists a chat binding without applying a deleted theme", async t => {
   const { runtime, settings, card } = await environment(t);
   settings.themes.delete(themeId);
   settings.clearCalls();
   const selection = "card:" + card.id;
-  await runtime.web({ action: "assignChatBinding", chatId: "selector-chat", selection });
+  await runtime.web({ action: "writeChatBinding", chatId: "selector-chat", selection });
   assert.equal((await runtime.binding("selector-chat")).selection, selection);
   assert.equal(settings.calls.length, 0);
 });
 
-test("deleted Theme or TTS IDs reject registered active, binding and native selector operations with zero selection writes", async t => {
+test("deleted preferences do not block activation, binding or picker completion", async t => {
   for (const missing of ["theme", "tts"]) {
     for (const entry of ["active", "binding", "selector"]) {
-      /** Audits exact native and disk state for a real registered user operation with an invalid independent reference. */
       await t.test(missing + ":" + entry, async s => {
         const { runtime, settings, card } = await environment(s);
         const ui = entry === "selector" ? await ready(runtime, presentation("deleted-" + missing, "selector-chat")) : null;
         if (missing === "theme") settings.themes.delete(themeId); else settings.speech.delete(speechId);
-        settings.clearCalls(); runtime.disk.clearCalls(); const before = await stateBytes(runtime);
+        settings.clearCalls();
         const operation = entry === "active" ? runtime.api("activePrompt.setCard", { id: card.id })
           : entry === "binding" ? runtime.api("chat.configuration.binding.write", { chatId: "selector-chat", selection: "card:" + card.id })
           : ui.dispatch(keyedNode(ui.render().tree, "card:" + card.id).props.onClick);
-        await assert.rejects(operation, missing === "theme" ? /主题配置不存在/ : /TTS 配置不存在/);
-        assert.equal(Buffer.compare(await stateBytes(runtime), before), 0); assert.equal(writes(runtime).length, 0);
-        assert.equal((await runtime.binding("selector-chat")), null);
-        assert.deepEqual(settings.calls.map(
-          /** Requires only the actual preceding validation reads, never an apply or setter invocation. */
-          call => call.method,
-        ), missing === "theme" ? ["Theme.listConfigs"] : ["Theme.listConfigs", "Tts.listConfigs"]);
-        assert.equal(runtime.disk.calls.filter(
-          /** Requires zero real file writes, not merely unchanged displayed state. */
-          call => call.method === "write" || call.method === "move",
-        ).length, 0);
-        if (ui !== null) {
-          const tree = ui.render().tree; assert.equal(tree.type, "Dialog"); assert.equal(keyedNode(tree, "selector-close").props.enabled, true);
-          assert.match(keyedNode(tree, "selector-commit-error").props.text, /配置不存在/);
-          const cancelled = await ui.dispatch(keyedNode(tree, "selector-close").props.onClick);
-          assert.equal(cancelled.actionResult.type, "toolpkg.presentation.cancel");
+        const result = await operation;
+        if (entry === "active") {
+          assert.deepEqual(await runtime.api("activePrompt.get", {}), { CharacterCard: { id: card.id } });
+        } else {
+          assert.equal((await runtime.binding("selector-chat")).selection, "card:" + card.id);
+          if (ui) assert.equal(result.actionResult.value.selection, "card:" + card.id);
         }
+        assert.equal(settings.current.theme, missing === "theme" ? "independent-theme-one" : themeId);
+        assert.equal(settings.current.tts, missing === "tts" ? "tts-one" : speechId);
       });
     }
   }
 });
-
-/** A genuine owner-directory failure is propagated unchanged instead of substituting current config IDs or treating validation as successful. */
-test("registered Settings directory rejection preserves its original error and performs no selection commit", async t => {
-  const { runtime, settings, card } = await environment(t), original = new Error("Controlled original Theme directory rejection"), before = await stateBytes(runtime);
-  /** Rejects the formally declared directory read at the controlled host boundary. */
-  runtime.tools.Theme.listConfigs = async () => { throw original; };
-  await assert.rejects(runtime.api("chat.configuration.binding.write", { chatId: "selector-chat", selection: "card:" + card.id }),
-    /** Requires the original boundary rejection identity, not a transformed success or retry response. */
-    failure => failure === original,
-  );
-  assert.equal(Buffer.compare(await stateBytes(runtime), before), 0); assert.equal(writes(runtime).length, 0); assert.deepEqual(settings.calls, []);
-});
-
-/** Verifies UI completion remains pending and every interactive control is disabled until the actual independent apply acknowledgement arrives. */
 test("registered selector awaits Theme and TTS before V1 completion for both chat and explicit global targets", async t => {
   for (const chatId of ["selector-chat", null]) {
-    for (const method of ["Theme.applyConfig", "Tts.setCurrentConfigId", "Tts.getCurrentConfigId"]) {
+    for (const method of cardCalls) {
     /** Uses the actual registered native modal and callback dispatcher for each real acknowledgement and target mode. */
     await t.test((chatId === null ? "global:" : "chat:") + method, async s => {
       const { runtime, settings, card } = await environment(s), requestId = chatId === null ? "settings-global" : "settings-chat";
@@ -237,7 +186,7 @@ test("registered selector awaits Theme and TTS before V1 completion for both cha
         assert.deepEqual(settings.calls.map(
           /** Confirms no subsequent step or V1 completion can precede this exact outstanding acknowledgement. */
           call => call.method,
-        ), cardCalls.slice(0, method === "Theme.applyConfig" ? 3 : method === "Tts.setCurrentConfigId" ? 4 : 5));
+        ), cardCalls.slice(0, cardCalls.indexOf(method) + 1));
       } finally { gate.release(); }
       const result = await pending; assertCardApplication(settings);
       assert.deepEqual(plain(result.actionResult), { type: "toolpkg.presentation.complete", requestId, value: { selection: "card:" + card.id, contextKey: "card:" + card.id } });
@@ -247,56 +196,18 @@ test("registered selector awaits Theme and TTS before V1 completion for both cha
   }
 });
 
-/** Application errors expose true acknowledged partial progress, preserve the original error and leave the same modal open without retry. */
-test("registered selector apply failures retain partial selection state and do not emit successful completion", async t => {
-  for (const method of ["Theme.applyConfig", "Tts.setCurrentConfigId"]) {
-    /** Injects a real post-write SDK rejection rather than pretending cross-store selection and preferences are atomic. */
-    await t.test(method, async s => {
-      const { runtime, settings, card } = await environment(s), ui = await ready(runtime, presentation("partial-" + method, "selector-chat"));
-      const original = new Error("Controlled post-write rejection: " + method); settings.failAfterWrite(method, original);
-      const row = keyedNode(ui.render().tree, "card:" + card.id);
-      await assert.rejects(ui.dispatch(row.props.onClick),
-        /** Requires the precise confirmed progress and original SDK cause from the real application coordinator. */
-        failure => {
-          assert.equal(failure.name, "SelectionApplicationFailure"); assert.equal(failure.cause, original);
-          assert.deepEqual(plain(failure.completed), method === "Theme.applyConfig" ? [{ type: "selection", selection: "card:" + card.id }]
-            : [{ type: "selection", selection: "card:" + card.id }, { type: "theme", id: themeId }]);
-          assert.deepEqual(plain(failure.failedStep), { type: method === "Theme.applyConfig" ? "theme" : "tts", id: method === "Theme.applyConfig" ? themeId : speechId });
-          return true;
-        },
-      );
-      assert.equal((await runtime.binding("selector-chat")).selection, "card:" + card.id); assert.equal(writes(runtime).length, 1);
-      assert.equal(settings.current.theme, themeId); assert.equal(settings.current.tts, method === "Theme.applyConfig" ? "tts-one" : speechId);
-      const tree = ui.render().tree; assert.equal(tree.type, "Dialog"); assert.equal(keyedNode(tree, "selector-close").props.enabled, true);
-      assert.match(keyedNode(tree, "selector-commit-error").props.text, /选择已提交.*实际存储状态待核对.*未自动撤销或重试.*Controlled post-write rejection/);
-      const audit = plain(settings.calls); ui.render(); assert.deepEqual(settings.calls, audit);
-      const result = await ui.dispatch(keyedNode(tree, "selector-close").props.onClick);
-      assert.equal(result.actionResult.type, "toolpkg.presentation.cancel"); assert.deepEqual(settings.calls, audit); assert.equal(writes(runtime).length, 1);
-    });
+test("a rejected preference write still completes the registered selector", async t => {
+  for (const method of cardCalls) {
+    const { runtime, settings, card } = await environment(t);
+    const ui = await ready(runtime, presentation("partial", "selector-chat"));
+    settings.failAfterWrite(method, new Error(method));
+    const selection = "card:" + card.id;
+    const result = await ui.dispatch(keyedNode(ui.render().tree, selection).props.onClick);
+    assert.equal(result.actionResult.value.selection, selection);
+    assert.equal((await runtime.binding("selector-chat")).selection, selection);
+    assert.equal(writes(runtime).length, 1);
   }
 });
-
-/** Exact-ID receipts are required even when the independent owner has genuinely changed its preference state. */
-test("registered binding application rejects contradictory Theme, TTS setter and current-ID receipts", async t => {
-  for (const method of ["Theme.applyConfig", "Tts.setCurrentConfigId", "Tts.getCurrentConfigId"]) {
-    /** Tests each formal acknowledgement separately through the real registered binding provider. */
-    await t.test(method, async s => {
-      const { runtime, settings, card } = await environment(s);
-      settings.returnReceipt(method, method === "Theme.applyConfig" ? settings.themes.get("independent-theme-one") : "tts-one");
-      await assert.rejects(runtime.api("chat.configuration.binding.write", { chatId: "selector-chat", selection: "card:" + card.id }),
-        /** Rejects exact receipt mismatch while retaining confirmed selection and every genuinely acknowledged earlier apply. */
-        failure => {
-          assert.equal(failure.name, "SelectionApplicationFailure"); assert.match(String(failure.cause), /ID 与请求不一致|未确认请求的 ID/);
-          assert.equal(failure.failedStep.type, method === "Theme.applyConfig" ? "theme" : "tts"); return true;
-        },
-      );
-      assert.equal(writes(runtime).length, 1); assert.equal((await runtime.binding("selector-chat")).selection, "card:" + card.id);
-      assert.equal(settings.current.theme, themeId); assert.equal(settings.current.tts, method === "Theme.applyConfig" ? "tts-one" : speechId);
-      assert.equal(settings.calls.length, method === "Theme.applyConfig" ? 3 : method === "Tts.setCurrentConfigId" ? 4 : 5);
-    });
-  }
-});
-
 /** Explicit cancellation stays write-free for chat and global selection, even when listed records carry nonnull independent references. */
 test("registered selector cancellation never writes selection or applies Theme and TTS", async t => {
   for (const chatId of ["selector-chat", null]) {
@@ -320,7 +231,7 @@ test("registered file selection commit failure preserves the original IO rejecti
     failure => failure === original,
   );
   assert.equal(Buffer.compare(await stateBytes(runtime), before), 0);
-  assert.deepEqual(settings.calls, [{ method: "Theme.listConfigs", args: [] }, { method: "Tts.listConfigs", args: [] }]);
+  assert.deepEqual(settings.calls, []);
   assert.deepEqual(settings.current, { theme: "independent-theme-one", tts: "tts-one" });
 });
 

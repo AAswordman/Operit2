@@ -90,7 +90,7 @@ export function renderManagement(ctx: ComposeDslContext, view: "characters" | "m
       update({ panel: { type: "binding", draft: next } });
       for (const chatId of ids) {
         try {
-          const result = await uiRequest({ action: "assignChatBinding", chatId, selection });
+          const result = await uiRequest({ action: "writeChatBinding", chatId, selection });
           if (result.chatId !== chatId || result.selection !== selection) throw new Error("绑定结果与请求不一致");
           next.chats.find(chat => chat.id === chatId)!.selection = selection;
           next.selected = next.selected.filter(id => id !== chatId);

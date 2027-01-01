@@ -86,17 +86,16 @@ test("opening a group chat applies its own theme and an unbound role theme perfo
   assert.deepEqual(settings.calls, []);
 });
 
-/** Preserves explicit failures from deleted references and real owner rejections. */
-test("opening a chat propagates missing themes and owner failures without changing its binding", async t => {
-  const { runtime, settings } = await environment(t), binding = await runtime.binding("second-chat");
-  const before = await runtime.api("activePrompt.get", {});
+test("opening a chat keeps its role active when a theme is unavailable", async t => {
+  const { runtime, settings, first, second } = await environment(t);
+  const binding = await runtime.binding("second-chat");
   settings.themes.delete("independent-theme-two");
-  await assert.rejects(view(runtime, "view_opened", "second-chat"), /主题配置不存在/);
-  assert.deepEqual(settings.calls, [{ method: "Theme.listConfigs", args: [] }]);
-  assert.deepEqual(await runtime.api("activePrompt.get", {}), before);
-  const failure = new Error("Theme owner write rejected");
-  settings.failAfterWrite("Theme.applyConfig", failure);
-  await assert.rejects(view(runtime, "view_opened", "first-chat"), /Theme owner write rejected/);
+  await view(runtime, "view_opened", "second-chat");
+  assert.deepEqual(await runtime.api("activePrompt.get", {}), { CharacterCard: { id: second.id } });
+  assert.equal(settings.current.tts, "tts-two");
+  settings.failAfterWrite("Theme.applyConfig", new Error("Theme owner write rejected"));
+  await view(runtime, "view_opened", "first-chat");
+  assert.deepEqual(await runtime.api("activePrompt.get", {}), { CharacterCard: { id: first.id } });
   assert.deepEqual(await runtime.binding("second-chat"), binding);
 });
 
@@ -115,7 +114,7 @@ test("view theme application waits for acknowledgement and serializes with expli
   );
   assert.equal(opened, false);
   assert.equal(selected, false);
-  assert.deepEqual(settings.calls, [{ method: "Theme.listConfigs", args: [] }, { method: "Tts.listConfigs", args: [] }, { method: "Theme.applyConfig", args: ["independent-theme-two"] }]);
+  assert.deepEqual(settings.calls, [{ method: "Theme.applyConfig", args: ["independent-theme-two"] }]);
   gate.release();
   await Promise.all([opening, selecting]);
   assert.equal(opened, true);
@@ -123,10 +122,8 @@ test("view theme application waits for acknowledgement and serializes with expli
   assert.equal(settings.current.theme, "independent-theme-one");
   assert.deepEqual(await runtime.api("activePrompt.get", {}), { CharacterCard: { id: first.id } });
   assert.deepEqual(settings.calls, [
-    { method: "Theme.listConfigs", args: [] }, { method: "Tts.listConfigs", args: [] },
     { method: "Theme.applyConfig", args: ["independent-theme-two"] }, { method: "Tts.setCurrentConfigId", args: ["tts-two"] },
-    { method: "Tts.getCurrentConfigId", args: [] },
-    { method: "Theme.listConfigs", args: [] }, { method: "Theme.applyConfig", args: ["independent-theme-one"] },
+    { method: "Theme.applyConfig", args: ["independent-theme-one"] },
   ]);
 });
 

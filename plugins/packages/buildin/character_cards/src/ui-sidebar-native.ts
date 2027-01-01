@@ -119,15 +119,17 @@ export function renderSidebarScreen(ctx: ComposeDslContext): ComposeNode {
     if (group === undefined) throw new Error("The native folder no longer exists");
     return group;
   }
+  type ChatSource = { sourceChatId: string | null } | { selection: string | null };
+
   /** Creates through the native lifecycle and persists native folder membership before activation. */
-  async function createChat(selection: string | null, groupId: string | null): Promise<{ type: string; chatId: string } | null> {
+  async function createChat(source: ChatSource, groupId: string | null): Promise<{ type: string; chatId: string } | null> {
     assertCurrent(); if (latest.current.busy) return null;
     update({ busy: true, error: "" });
     try {
       const created = await Tools.Chat.createNew({
         setAsCurrentChat: false,
-        sourceChatId: selection === null ? current.current.chatSidebar.currentChatId : null,
-        input: selection === null || selection === "" ? null : createChatInput(selection),
+        sourceChatId: "sourceChatId" in source ? source.sourceChatId : null,
+        input: "selection" in source && source.selection !== null ? createChatInput(source.selection) : null,
       });
       await Tools.Chat.updateGroup([created.chatId], groupId === null ? null : readGroup(groupId).name);
       return { type: "toolpkg.chat.activate", chatId: created.chatId };
@@ -283,7 +285,7 @@ export function renderSidebarScreen(ctx: ComposeDslContext): ComposeNode {
           {label:pinned ? (text("unpin")) : (text("pin")),icon:pinned ? "PushPinOutlined" : "PushPinRounded"},
           {label: text("delete"),icon:"DeleteOutlineRounded",danger:true,dividerBefore:true}],
         onSelected: async (index: number) => {
-          if (index === 0) return createChat(scope.ownerSelection ?? "", null);
+          if (index === 0) return createChat({ selection: scope.ownerSelection }, null);
           if (index === 1) dialog("renameUngrouped", id, text("ungrouped"));
           if (index === 2) await run(async () => {
             for (const chat of scope.ungrouped) await Tools.Chat.updatePinned(chat.id, !pinned);
@@ -306,7 +308,7 @@ export function renderSidebarScreen(ctx: ComposeDslContext): ComposeNode {
       onSelected: async (index: number) => {
         if (index === 0) {
           const owner = scopeFor(id).ownerSelection;
-          return createChat(owner ?? "", id);
+          return createChat({ selection: owner }, id);
         } else if (index === 1) dialog("rename", id, group.name);
         else if (index === 2) await run(async () => {
           for (const chat of group.chats) await Tools.Chat.updatePinned(chat.id, !group.pinned); await refresh();
@@ -383,7 +385,7 @@ export function renderSidebarScreen(ctx: ComposeDslContext): ComposeNode {
       containerColor: colors.primaryContainer, contentColor: colors.onPrimaryContainer, shape: { cornerRadius: 17 } },
       ctx.UI.Row({ fillMaxSize: true, verticalAlignment: "center" }, [
       ctx.UI.Row({ key: "sidebar-new-chat", weight: 1, height: 34, verticalAlignment: "center", horizontalArrangement: "center",
-        onClick: () => createChat(null, null), spacing: 6 }, [ctx.UI.Icon({ name: "AddRounded", size: 17, tint: colors.onPrimaryContainer }),
+        onClick: () => createChat({ sourceChatId: current.current.chatSidebar.currentChatId }, null), spacing: 6 }, [ctx.UI.Icon({ name: "AddRounded", size: 17, tint: colors.onPrimaryContainer }),
         ctx.UI.Text({ text: text("newConversation"), fontSize: 13, fontWeight: "600", color: colors.onPrimaryContainer, ...{ letterSpacing: -0.1 } })]),
       ctx.UI.Box({ width: 1, height: 16, background: colors.onPrimaryContainer.copy({ alpha: 0.16 }) }),
       ctx.UI.Row({ key: "sidebar-new-group", width: 38, height: 34, verticalAlignment: "center", horizontalArrangement: "center",

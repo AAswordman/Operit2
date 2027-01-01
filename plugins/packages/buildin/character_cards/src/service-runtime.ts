@@ -3,14 +3,14 @@ import { executeDomain, isRepositoryDomainOperation, dispatch as executeRequest,
 import type { ChatConfigurationService } from "./domain";
 import { parseDomainPayload, resolveChatConfiguration } from "./domain";
 import { listBindableChats } from "./chat-binding-catalog";
-import { parseChatSelection } from "./chat-bindings";
+import { parseChatSelection, selectionForActive } from "./chat-bindings";
 import { MemoryJobRunner } from "./memory-jobs/scheduler";
 import { listMemoryChats, pruneMissingMemoryChats } from "./memory-jobs/chat";
 import type { CharacterRepositoryOwner } from "./canonical";
 import type { Request, RequestOutput, Snapshot } from "./model";
 import { requireId } from "./validation";
 import type { IndependentConfigurationAccess } from "./selection-application";
-import { createSelectionApplication, readSelectionReferences, readThemeChoices, domainSelection, editorSelection, isSelectionOperation, isSelectionRequest } from "./selection-application";
+import { createSelectionApplication, readSelectionReferences, isSelectionOperation } from "./selection-application";
 import { independentConfigurations } from "./selection-settings";
 import { getRepository, recoverRepository } from "./repository-runtime";
 import type { InitializationRecoverySource } from "./storage/initialization";
@@ -51,14 +51,14 @@ export function createCharacterCardsService(
   const jobs = new MemoryJobRunner(owner),
     application = createSelectionApplication(configurations);
   const conversationUserPreferences = new Map<string, Promise<string>>();
-  /** Validates refs before any selection mutation and applies configs only after actual file/native acknowledgement. */
+  /** Applies actor settings only for explicit activation in the editor. */
   function dispatchRequest<R extends Request>(
     request: R,
   ): Promise<RequestOutput<R>>;
   /** Executes the discriminated editor request while preserving its complete result union. */
   function dispatchRequest(request: Request): Promise<RequestOutput> {
     if (request.action === "listThemeChoices")
-      return readThemeChoices(configurations);
+      return configurations.readThemeChoices();
     switch (request.action) {
       case "snapshot":
         return owner.readConfigurationSnapshot();
@@ -79,27 +79,14 @@ export function createCharacterCardsService(
       case "readUser":
         return owner.readUser(request.ownerKey);
     }
-    if (!isSelectionRequest(request))
-      return owner.run(
-        /** Executes ordinary editor operations against this same serialized snapshot. */
-        (repository) => executeRequest(request, repository),
-      );
-    return application.commit(
-      /** Publishes the actual selection once; independent preference writes are not included in this file publication. */
-      (validate) =>
-        owner.run(
-          /** Prevalidates the chosen complete record inside the same immutable snapshot used by its actual mutation. */
-          async (repository) => {
-            const references = await validate(
-              await readSelectionReferences(
-                repository,
-                editorSelection(request),
-              ),
-            );
-            return { references, value: await executeRequest(request, repository) };
-          },
-        ),
-    );
+    if (request.action !== "activate") {
+      return owner.run(repository => executeRequest(request, repository));
+    }
+    return application.commit(() => owner.run(async repository => {
+      const selection = `${request.type}:${request.id}`;
+      const references = await readSelectionReferences(repository, selection);
+      return { references, value: await executeRequest(request, repository) };
+    }));
   }
   const service: CharacterCardsService = {
     groupAvatar: groupAvatarUri,
@@ -231,27 +218,14 @@ export function createCharacterCardsService(
           /** Runs non-selection APIs without touching independent current configurations. */
           (repository) => executeDomain(operation, input, repository),
         );
-      return application.commit(
-        /** Returns a confirmed owner write before applying any independent preferences. */
-        (validate) =>
-          owner.run(
-            /** Validates the actual domain request and all record references before writing the selected actor. */
-            async (repository) => {
-              const selection = await domainSelection(
-                operation,
-                input,
-                repository,
-              );
-              const references = await validate(
-                await readSelectionReferences(repository, selection),
-              );
-              return {
-                references,
-                value: await executeDomain(operation, input, repository),
-              };
-            },
-          ),
-      );
+      return application.commit(() => owner.run(async repository => {
+        const value = await executeDomain(operation, input, repository);
+        const selection = operation === "chat.configuration.binding.write"
+          ? parseDomainPayload(operation, input).selection
+          : selectionForActive(await repository.readActive());
+        const references = await readSelectionReferences(repository, selection);
+        return { references, value };
+      }));
     },
   };
   return service;
