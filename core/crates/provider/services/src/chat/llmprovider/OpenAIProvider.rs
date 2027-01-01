@@ -949,7 +949,7 @@ impl OpenAIProvider {
         let stream_started_at = currentTimeMillis();
         let mut received_first_byte = false;
         let mut received_byte_count = 0usize;
-        let mut response_stream = response.bytes_stream();
+        let mut response_stream = response.bytes_stream(&self.http_options);
         let mut decoder = SseDecoder::default();
         let observed_generation = self.state.load().cancelGeneration;
         let cancelled = self.waitForCancellation(observed_generation);

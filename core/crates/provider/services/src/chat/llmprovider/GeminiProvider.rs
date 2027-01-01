@@ -629,7 +629,7 @@ impl GeminiProvider {
         first_output: &FirstOutputDeadline,
     ) -> Result<(), AiServiceError> {
         let mut decoder = SseDecoder::default();
-        let mut bytes_stream = response.bytes_stream();
+        let mut bytes_stream = response.bytes_stream(&self.http_options);
         let cancelled = self.clone().waitUntilCancelled();
         tokio::pin!(cancelled);
         loop {

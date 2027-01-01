@@ -14,6 +14,9 @@ use operit_host_api::{
     HttpResponseHead, HttpStreamChunkCallback, HttpStreamClosedCallback, HttpStreamHost,
     HttpStreamOpenedCallback, HttpStreamResponseCallback,
 };
+use operit_model::AiResponseStream::collect_response_parts;
+use operit_model::MessagePart::MessagePartKind;
+use operit_model::ModelConfigData::ProviderHttpOptions;
 use operit_providers::chat::llmprovider::{
     AIService::{collect_response_text, AIService, AiServiceError, SendMessageRequest},
     ClaudeProvider::ClaudeProvider,
@@ -347,7 +350,7 @@ async fn retries_after_first_output_timeout(
     http.cancelled.lock().unwrap().clear();
     let errors = Arc::new(Mutex::new(Vec::new()));
     let mut provider = protocol.provider();
-    provider.set_http_options(operit_model::ModelConfigData::ProviderHttpOptions {
+    provider.set_http_options(ProviderHttpOptions {
         firstOutputTimeoutSeconds: timeout_seconds,
         ..Default::default()
     });
@@ -381,7 +384,7 @@ async fn retries_after_first_output_timeout(
             [format!("AI 首字等待超过 {seconds} 秒，正在进行第 1 次重试...")]
         );
         retry.expired.send(()).unwrap();
-        let deadline = timers.recv().await.unwrap();
+        let mut deadline = timers.recv().await.unwrap();
         assert_eq!(deadline.delay_ms, u64::from(seconds) * 1000);
         let second = requests.recv().await.unwrap();
         second.headers(stream);
@@ -391,6 +394,8 @@ async fn retries_after_first_output_timeout(
             second.bytes(protocol.json());
         }
         (second.closed)(Ok(()));
+        // Keep the sender alive until the provider consumes the response on its own thread.
+        deadline.expired.closed().await;
     };
     let ((text, failure), ()) = futures_util::future::join(collect, drive).await;
     assert_eq!(failure, None, "{protocol:?} stream={stream}");
@@ -407,6 +412,10 @@ async fn output_disarms_deadline(harness: &mut Harness, protocol: Protocol, kind
     } = harness;
     http.cancelled.lock().unwrap().clear();
     let mut provider = protocol.provider();
+    provider.set_http_options(ProviderHttpOptions {
+        streamIdleTimeoutSeconds: Some(600),
+        ..Default::default()
+    });
     let mut output = provider
         .send_message(request(true, true, Arc::default()))
         .await
@@ -422,7 +431,7 @@ async fn output_disarms_deadline(harness: &mut Harness, protocol: Protocol, kind
         first.bytes(protocol.output(kind));
         deadline.expired.closed().await;
         let mut idle = timers.recv().await.unwrap();
-        assert_eq!(idle.delay_ms, 90_000);
+        assert_eq!(idle.delay_ms, 600_000);
         provider.cancel_streaming();
         idle.expired.closed().await;
     };
@@ -510,20 +519,95 @@ async fn retries_discard_partial_output(harness: &mut Harness, protocol: Protoco
         let retry = harness.timers.recv().await.unwrap();
         assert_eq!(retry.delay_ms, 1000);
         retry.expired.send(()).unwrap();
-        let _deadline = harness.timers.recv().await.unwrap();
+        let mut deadline = harness.timers.recv().await.unwrap();
         let second = harness.requests.recv().await.unwrap();
         second.headers(true);
         second.bytes(&format!("{}{}", protocol.output(0), protocol.completion()));
-        (second.closed)(Ok(()));
+        if matches!(protocol, Protocol::Responses) {
+            // Responses reads until EOF. Observe its final idle wait before closing the
+            // socket so this timer cannot leak into the next protocol's fixture.
+            let mut final_idle = harness.timers.recv().await.unwrap();
+            assert_eq!(final_idle.delay_ms, 90_000);
+            (second.closed)(Ok(()));
+            final_idle.expired.closed().await;
+        } else {
+            (second.closed)(Ok(()));
+        }
+        deadline.expired.closed().await;
     };
     let (text, ()) = futures_util::future::join(collect, drive).await;
     assert_eq!(text.unwrap().trim(), "ok", "{protocol:?} kind={kind}");
+    assert!(harness.timers.try_recv().is_err());
+}
+
+/// Gemini reasoning releases the short first-output deadline before a 101-second pause.
+async fn gemini_thinking_gap(harness: &mut Harness, idle_seconds: Option<u32>) {
+    let protocol = Protocol::Gemini;
+    let mut provider = protocol.provider();
+    provider.set_http_options(ProviderHttpOptions {
+        firstOutputTimeoutSeconds: Some(17),
+        streamIdleTimeoutSeconds: idle_seconds,
+        ..Default::default()
+    });
+    let output = provider
+        .send_message(request(true, true, Arc::default()))
+        .await
+        .unwrap();
+    let drive = async {
+        let mut deadline = harness.timers.recv().await.unwrap();
+        assert_eq!(deadline.delay_ms, 17_000);
+        let first = harness.requests.recv().await.unwrap();
+        first.headers(true);
+        first.bytes(protocol.output(1));
+        deadline.expired.closed().await;
+
+        // Advance the manual Host clock to the next data event, firing any earlier timer.
+        let idle = harness.timers.recv().await.unwrap();
+        assert_eq!(idle.delay_ms, u64::from(idle_seconds.unwrap_or(90)) * 1000);
+        let (active, mut pending) = if idle.delay_ms <= 101_000 {
+            idle.expired.send(()).unwrap();
+            let retry = harness.timers.recv().await.unwrap();
+            assert_eq!(retry.delay_ms, 1000);
+            retry.expired.send(()).unwrap();
+            let next_deadline = harness.timers.recv().await.unwrap();
+            assert_eq!(next_deadline.delay_ms, 17_000);
+            let second = harness.requests.recv().await.unwrap();
+            second.headers(true);
+            (second, next_deadline)
+        } else {
+            (first, idle)
+        };
+        active.bytes(&format!("{}{}", protocol.output(0), protocol.completion()));
+        (active.closed)(Ok(()));
+        pending.expired.closed().await;
+    };
+    let (parts, ()) = futures_util::future::join(collect_response_parts(output), drive).await;
+    let parts = parts.unwrap();
+    assert_eq!(
+        parts
+            .iter()
+            .any(|part| part.kind == MessagePartKind::Thinking && part.content == "thinking"),
+        idle_seconds.is_some()
+    );
+    assert!(parts
+        .iter()
+        .any(|part| part.kind == MessagePartKind::Markdown && part.content == "ok"));
+    assert!(harness.requests.try_recv().is_err());
+    assert!(harness.timers.try_recv().is_err());
 }
 
 /// Renews the idle window on heartbeat bytes and retries after the renewed window expires.
-async fn retries_after_stream_idle(harness: &mut Harness, protocol: Protocol) {
+async fn retries_after_stream_idle(
+    harness: &mut Harness,
+    protocol: Protocol,
+    idle_seconds: Option<u32>,
+) {
     harness.http.cancelled.lock().unwrap().clear();
     let mut provider = protocol.provider();
+    provider.set_http_options(ProviderHttpOptions {
+        streamIdleTimeoutSeconds: idle_seconds,
+        ..Default::default()
+    });
     let output = provider.send_message(request(true, true, Arc::default())).await.unwrap();
     let drive = async {
         let mut first_output = harness.timers.recv().await.unwrap();
@@ -532,7 +616,7 @@ async fn retries_after_stream_idle(harness: &mut Harness, protocol: Protocol) {
         first.bytes(&protocol.output(0).replace("\"ok\"", "\"partial\""));
         first_output.expired.closed().await;
         let mut idle = harness.timers.recv().await.unwrap();
-        assert_eq!(idle.delay_ms, 90_000);
+        assert_eq!(idle.delay_ms, u64::from(idle_seconds.unwrap_or(90)) * 1000);
         first.bytes(": heartbeat\n\n");
         idle.expired.closed().await;
         let renewed = harness.timers.recv().await.unwrap();
@@ -543,11 +627,12 @@ async fn retries_after_stream_idle(harness: &mut Harness, protocol: Protocol) {
         assert_eq!(retry.delay_ms, 1000);
         assert_eq!(*harness.http.cancelled.lock().unwrap(), [first.id]);
         retry.expired.send(()).unwrap();
-        let _deadline = harness.timers.recv().await.unwrap();
+        let mut deadline = harness.timers.recv().await.unwrap();
         let second = harness.requests.recv().await.unwrap();
         second.headers(true);
         second.bytes(&format!("{}{}", protocol.output(0), protocol.completion()));
         (second.closed)(Ok(()));
+        deadline.expired.closed().await;
     };
     let (text, ()) = futures_util::future::join(collect_response_text(output), drive).await;
     assert_eq!(text.unwrap().trim(), "ok", "{protocol:?}");
@@ -630,8 +715,11 @@ async fn model_first_output_deadline_covers_missing_headers_and_retries() {
             terminal_cases(&mut harness, protocol, false, false).await;
             terminal_cases(&mut harness, protocol, true, false).await;
             terminal_cases(&mut harness, protocol, true, true).await;
-            retries_after_stream_idle(&mut harness, protocol).await;
+            retries_after_stream_idle(&mut harness, protocol, None).await;
+            retries_after_stream_idle(&mut harness, protocol, Some(600)).await;
         }
+        gemini_thinking_gap(&mut harness, Some(600)).await;
+        gemini_thinking_gap(&mut harness, None).await;
         for protocol in [Protocol::Deepseek, Protocol::Responses] {
             for kind in 0..3 {
                 retries_discard_partial_output(&mut harness, protocol, kind).await;
