@@ -384,7 +384,7 @@ async fn retries_after_first_output_timeout(
             [format!("AI 首字等待超过 {seconds} 秒，正在进行第 1 次重试...")]
         );
         retry.expired.send(()).unwrap();
-        let deadline = timers.recv().await.unwrap();
+        let mut deadline = timers.recv().await.unwrap();
         assert_eq!(deadline.delay_ms, u64::from(seconds) * 1000);
         let second = requests.recv().await.unwrap();
         second.headers(stream);
@@ -394,6 +394,8 @@ async fn retries_after_first_output_timeout(
             second.bytes(protocol.json());
         }
         (second.closed)(Ok(()));
+        // Keep the sender alive until the provider consumes the response on its own thread.
+        deadline.expired.closed().await;
     };
     let ((text, failure), ()) = futures_util::future::join(collect, drive).await;
     assert_eq!(failure, None, "{protocol:?} stream={stream}");
@@ -517,14 +519,25 @@ async fn retries_discard_partial_output(harness: &mut Harness, protocol: Protoco
         let retry = harness.timers.recv().await.unwrap();
         assert_eq!(retry.delay_ms, 1000);
         retry.expired.send(()).unwrap();
-        let _deadline = harness.timers.recv().await.unwrap();
+        let mut deadline = harness.timers.recv().await.unwrap();
         let second = harness.requests.recv().await.unwrap();
         second.headers(true);
         second.bytes(&format!("{}{}", protocol.output(0), protocol.completion()));
-        (second.closed)(Ok(()));
+        if matches!(protocol, Protocol::Responses) {
+            // Responses reads until EOF. Observe its final idle wait before closing the
+            // socket so this timer cannot leak into the next protocol's fixture.
+            let mut final_idle = harness.timers.recv().await.unwrap();
+            assert_eq!(final_idle.delay_ms, 90_000);
+            (second.closed)(Ok(()));
+            final_idle.expired.closed().await;
+        } else {
+            (second.closed)(Ok(()));
+        }
+        deadline.expired.closed().await;
     };
     let (text, ()) = futures_util::future::join(collect, drive).await;
     assert_eq!(text.unwrap().trim(), "ok", "{protocol:?} kind={kind}");
+    assert!(harness.timers.try_recv().is_err());
 }
 
 /// Gemini reasoning releases the short first-output deadline before a 101-second pause.
@@ -614,11 +627,12 @@ async fn retries_after_stream_idle(
         assert_eq!(retry.delay_ms, 1000);
         assert_eq!(*harness.http.cancelled.lock().unwrap(), [first.id]);
         retry.expired.send(()).unwrap();
-        let _deadline = harness.timers.recv().await.unwrap();
+        let mut deadline = harness.timers.recv().await.unwrap();
         let second = harness.requests.recv().await.unwrap();
         second.headers(true);
         second.bytes(&format!("{}{}", protocol.output(0), protocol.completion()));
         (second.closed)(Ok(()));
+        deadline.expired.closed().await;
     };
     let (text, ()) = futures_util::future::join(collect_response_text(output), drive).await;
     assert_eq!(text.unwrap().trim(), "ok", "{protocol:?}");
