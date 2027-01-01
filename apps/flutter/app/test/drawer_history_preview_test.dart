@@ -314,6 +314,26 @@ void main() {
     expect(_workspaceIds(tester), isNot(contains('A-6')));
   });
 
+  testWidgets('unread and failed children do not retain preview roots', (tester) async {
+    final bridge = _DrawerBridge();
+    bridge._preferencesFor('chat_replies.preferences.json')['reply:A-6'] = '100:1';
+    await _pumpDrawer(
+      tester,
+      bridge,
+      [
+        ..._histories('A', 6),
+        _history('A', 6, parentChatId: 'A-4'),
+        _history('A', 7, parentChatId: 'A-5'),
+      ],
+      attention: {'A-7': DrawerAttention.failed},
+    );
+    expect(_workspaceIds(tester), ['A-0', 'A-1', 'A-2', 'A-3']);
+    expect(find.text('展开更多 2'), findsOneWidget);
+    await tester.tap(_limitButton('A'));
+    await _pumpSidebar(tester);
+    expect(_workspaceIds(tester), containsAll(['A-4', 'A-5']));
+  });
+
   testWidgets(
     'workspace preview retains parents of active descendants and counts roots',
     (tester) async {

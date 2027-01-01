@@ -19,6 +19,22 @@ import 'TopBarCapsuleModels.dart';
 import 'TopBarDynamicCapsule.dart' show paintRoutingFiberPulse;
 import 'TopologyDisclosureRow.dart';
 
+/// Whether the current turn is using the execution device.
+bool isChatExecutionActive(core_proxy.InputProcessingState state) {
+  return switch (state.tag) {
+    'ExecutingTool' ||
+    'ToolProgress' ||
+    'ProcessingToolResult' ||
+    'Receiving' ||
+    'Connecting' ||
+    'Retrying' ||
+    'Processing' ||
+    'ExecutingPlan' ||
+    'Summarizing' => true,
+    _ => false,
+  };
+}
+
 /// Unified decentralized node and curved optical-fiber routing topology panel.
 ///
 /// Merges device selection, online connectivity, relay prism state, and live
@@ -95,22 +111,7 @@ class _DecentralizedFiberTopologyPanelState
         status.activeNodeId != status.ownerNodeId) {
       return true;
     }
-    return _isExecutingCall(widget.processingState);
-  }
-
-  bool _isExecutingCall(core_proxy.InputProcessingState state) {
-    return switch (state.tag) {
-      'ExecutingTool' ||
-      'ToolProgress' ||
-      'ProcessingToolResult' ||
-      'Receiving' ||
-      'Connecting' ||
-      'Retrying' ||
-      'Processing' ||
-      'ExecutingPlan' ||
-      'Summarizing' => true,
-      _ => false,
-    };
+    return isChatExecutionActive(widget.processingState);
   }
 
   @override
@@ -159,7 +160,7 @@ class _DecentralizedFiberTopologyPanelState
     final shouldCycle =
         widget.displayMode == NodeLabelDisplayMode.auto &&
         widget.ownerDeviceId != null &&
-        _isExecutingCall(widget.processingState);
+        isChatExecutionActive(widget.processingState);
     if (shouldCycle) {
       _tickerTimer ??= Timer.periodic(const Duration(milliseconds: 2600), (_) {
         if (!mounted) return;
@@ -344,7 +345,15 @@ class _DecentralizedFiberTopologyPanelState
             style: theme.textTheme.bodySmall?.copyWith(color: colors.error),
           ),
         ],
-        if (widget.switchError case final error?) ...<Widget>[
+        if (isChatExecutionActive(widget.processingState)) ...<Widget>[
+          const SizedBox(height: 6),
+          Text(
+            context.l10n.chatDeviceSwitchBusy,
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: colors.onSurfaceVariant,
+            ),
+          ),
+        ] else if (widget.switchError case final error?) ...<Widget>[
           const SizedBox(height: 6),
           Tooltip(
             message: error,
@@ -793,7 +802,7 @@ class _DecentralizedFiberTopologyPanelState
       state = FiberLinkState.broken;
     } else if (isSwitchingTo || isRouteHandoff) {
       state = FiberLinkState.handoff;
-    } else if (isExec && _isExecutingCall(widget.processingState)) {
+    } else if (isExec && isChatExecutionActive(widget.processingState)) {
       state = FiberLinkState.bidirectional;
     } else if (isHovered) {
       state = FiberLinkState.preview;
@@ -939,7 +948,7 @@ class _DecentralizedFiberTopologyPanelState
 
     final onlineColor = _onlineColor(colors);
     final isHovered = _hoveredDeviceId == device.deviceId && canSelect;
-    final activeCall = _isExecutingCall(widget.processingState);
+    final activeCall = isChatExecutionActive(widget.processingState);
     final isOfflineIdle = !online && !isExecuting;
     final isBrokenExec = !online && isExecuting;
     final isActiveExec = online && (isExecuting || isSwitching);

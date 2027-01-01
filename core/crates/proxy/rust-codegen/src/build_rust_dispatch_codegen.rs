@@ -556,11 +556,13 @@ fn render_constructor_dispatch(object: &SourceObject, constructor: &ObjectConstr
     )
 }
 
-/// Opens watches for asynchronous constructors from the asynchronous entry points.
+/// Use async dispatch when constructing the object or opening a watch requires awaiting.
 fn render_async_constructor_watches(constructors: &[(&SourceObject, ObjectConstructor)], mode: DispatchMode) -> String {
     let mut output = String::new();
-    for (object, constructor) in constructors.iter().filter(|(_, constructor)| constructor.is_async) {
-        if !object.methods.iter().any(|method| method.watch_protocol().is_some()) {
+    for (object, constructor) in constructors {
+        if !object.methods.iter().any(|method| {
+            method.watch_protocol().is_some() && (constructor.is_async || method.is_async)
+        }) {
             continue;
         }
         let name = &object.dispatch_name;

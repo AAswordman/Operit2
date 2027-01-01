@@ -614,6 +614,9 @@ pub struct TurnCancellationSnapshot {
     pub partialParts: Vec<MessagePart>,
     pub turnOptions: ChatTurnOptions,
     pub tokenSnapshot: TurnTokenSnapshot,
+    pub requestSentAt: i64,
+    pub requestStartElapsed: i64,
+    pub firstResponseElapsed: Option<i64>,
 }
 
 impl TurnCancellationSnapshot {
@@ -633,8 +636,13 @@ impl TurnCancellationSnapshot {
         if let Some(presentation) = aiMessage.pluginExtensions.get_mut(PRESENTATION_EXTENSION) {
             presentation["pending"] = serde_json::Value::Bool(false);
         }
-        aiMessage.completedAt = messageTimingNow().startedAtMs as i64;
-        Some(aiMessage)
+        Some(MessageProcessingDelegate::withTurnMetrics(
+            aiMessage,
+            self.requestSentAt,
+            self.requestStartElapsed,
+            self.firstResponseElapsed,
+            messageTimingNow().startedAtMs as i64,
+        ))
     }
 }
 
@@ -1712,6 +1720,9 @@ impl MessageProcessingDelegate {
                 .unwrap_or_default(),
             turnOptions: runtime.currentTurnOptions.clone(),
             tokenSnapshot: runtime.tokenUsage.snapshot(),
+            requestSentAt: runtime.requestSentAt,
+            requestStartElapsed: runtime.requestStartElapsed,
+            firstResponseElapsed: runtime.firstResponseElapsed,
         })
     }
 
@@ -2488,8 +2499,14 @@ impl MessageProcessingDelegate {
                                     continue;
                                 }
                                 let snapshot = responseState.parts();
-                                if firstOutput {
-                                    firstResponseElapsed.get_or_insert_with(|| messageTimingNow().startedAtMs as i64);
+                                if firstOutput && firstResponseElapsed.is_none() {
+                                    let first = messageTimingNow().startedAtMs as i64;
+                                    firstResponseElapsed = Some(first);
+                                    persistMessageProcessingDelegate.withExistingRuntime(Some(persistChatId.clone()), |runtime| {
+                                        if runtime.activeTurnId == persistTurnId && !runtime.isCancelling {
+                                            runtime.firstResponseElapsed = Some(first);
+                                        }
+                                    });
                                 }
                                 if let Some(observer) = &chunkOutputObserver { observer.snapshot(chunkMessageTimestamp, &snapshot); }
                                 if let Some(session) = &presentationSession { session.snapshot(&snapshot); }
@@ -3385,12 +3402,18 @@ mod tests {
             aiMessage: Some(message),
             partialParts: vec![MessagePart::markdown("reply".into(), 0, "partial reply".into())],
             turnOptions: Default::default(),
+            requestSentAt: 1000,
+            requestStartElapsed: 1000,
+            firstResponseElapsed: Some(1250),
             tokenSnapshot: super::TurnTokenSnapshot { inputTokens: 200, outputTokens: 37, cachedInputTokens: 80 },
         };
         let partial = snapshot.intoPartialMessage().unwrap();
         assert_eq!(partial.displayText(), "partial reply");
         assert!(partial.contentStream.is_none());
         let saved = serde_json::to_value(&partial).unwrap();
+        assert_eq!(saved["sentAt"], 1000);
+        assert_eq!(saved["waitDurationMs"], 250);
+        assert_eq!(saved["outputDurationMs"], partial.completedAt - 1250);
         assert_eq!(saved["inputTokens"], 200);
         assert_eq!(saved["outputTokens"], 37);
         assert_eq!(saved["cachedInputTokens"], 80);
@@ -3421,6 +3444,9 @@ mod tests {
                     aiMessage: Some(message),
                     partialParts: vec![MessagePart { incomplete: true, ..MessagePart::new("reply".into(), 0, MessagePartKind::ToolCall, source[..end].into()) }],
                     turnOptions: Default::default(),
+                    requestSentAt: 1000,
+                    requestStartElapsed: 1000,
+                    firstResponseElapsed: None,
                     tokenSnapshot: super::TurnTokenSnapshot {
                         inputTokens: 200, outputTokens: 37, cachedInputTokens: 80,
                     },

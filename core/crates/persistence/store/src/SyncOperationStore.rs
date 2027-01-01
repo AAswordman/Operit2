@@ -2284,6 +2284,12 @@ impl SyncOperationStore {
         self.sharedState.chatMaintenance.store(Some(Arc::new(store.chat_maintenance())));
     }
 
+    /// Avoid repeating full SQL inventory scans on frequent clock requests.
+    #[cfg(feature = "full")]
+    pub fn fullBlobSweepDue(&self, now: i64) -> bool {
+        self.sharedState.lastBlobCollection[1].load_full().is_none_or(|at| now.saturating_sub(*at) >= 10 * 60_000)
+    }
+
     /// Collection is amortized across writers; a failed deletion remains queued for retry.
     #[cfg(feature = "full")]
     pub async fn collectBlobs(&self, sql_paths: Option<&[String]>) {

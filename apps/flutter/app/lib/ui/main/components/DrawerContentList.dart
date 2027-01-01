@@ -244,8 +244,7 @@ extension _LazyWorkspaceContent on _DrawerContentState {
             (chat) =>
                 chat.pinned ||
                 chat.id == widget.currentChatId ||
-                widget.attention.containsKey(chat.id) ||
-                _unreadChatIds.contains(chat.id) ||
+                widget.attention[chat.id] == DrawerAttention.approval ||
                 widget.activeStreamingChatIds.contains(chat.id),
           );
     if (section.workspaceId != null) {
@@ -349,7 +348,12 @@ extension _LazyWorkspaceContent on _DrawerContentState {
     }
 
     for (final (index, chat) in roots.indexed) {
-      if (!searching && index >= initialLimit && !retained.contains(chat.id)) {
+      // Only the root's own unread or failure badge keeps it in the preview.
+      if (!searching &&
+          index >= initialLimit &&
+          !retained.contains(chat.id) &&
+          !_unreadChatIds.contains(chat.id) &&
+          widget.attention[chat.id] != DrawerAttention.failed) {
         optional++;
         if (optional > extra) continue;
       }

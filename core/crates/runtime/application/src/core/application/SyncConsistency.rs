@@ -283,6 +283,21 @@ impl OperitApplication {
         Ok(())
     }
 
+    /// Include all current SQL owners, including single-blob V1 initializers and disabled plugins.
+    pub(super) async fn collectSyncBlobs(&self, journal: &operit_store::SyncOperationStore::SyncOperationStore) {
+        let datasets = match self.pluginSqliteHost() {
+            Ok(host) => PluginStorage::blobDatasetPaths(host).await.map_err(|e|e.to_string()),
+            Err(error) => Err(error),
+        };
+        match datasets {
+            Ok(mut sql) => {
+                sql.push(operit_util::RuntimeStorageLayout::SQLITE_DATABASE_PATH.into());
+                journal.collectBlobs(Some(&sql)).await;
+            },
+            Err(error) => { operit_util::AppLogger::AppLogger::w("TransactionSync", &format!("sync_blobs.inventory: {error}")); },
+        }
+    }
+
     /// Compares current owner manifests at the captured receipt boundary.
     pub(super) async fn consistencyManifest(&self) -> Result<Value,String> {
         let journal = self.runtimeSyncOperationStore()?;
@@ -299,17 +314,7 @@ impl OperitApplication {
             if let Ok(path) = registry.target(&operation) { skipped.entry(path).or_default().insert(operation.opId); }
         }
         if errors.is_empty() {
-            let datasets = match self.pluginSqliteHost() {
-                Ok(host) => PluginStorage::blobDatasetPaths(host).await.map_err(|e|e.to_string()),
-                Err(error) => Err(error),
-            };
-            match datasets {
-                Ok(mut sql) => {
-                    sql.push(operit_util::RuntimeStorageLayout::SQLITE_DATABASE_PATH.into());
-                    journal.collectBlobs(Some(&sql)).await;
-                },
-                Err(error) => { operit_util::AppLogger::AppLogger::w("TransactionSync", &format!("sync_blobs.inventory: {error}")); },
-            }
+            self.collectSyncBlobs(&journal).await;
         }
         let result = json!({"manifests":manifests,"pendingOwners":pending,"skipped":skipped,"errors":errors,"boundary":operit_store::Transaction::digest(&receipt)?});
         Ok(result)

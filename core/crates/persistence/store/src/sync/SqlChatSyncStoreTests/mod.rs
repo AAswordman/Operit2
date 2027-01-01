@@ -170,6 +170,50 @@ async fn transaction_retention_chat_reclaim_after_reopen() {
     assert_eq!(db.messagePartDao().getPartsForMessage("saved", 100, 0).await.unwrap()[0].content, "value");
 }
 
+/// A new peer can finish the same V1 blob while the sender records newer conversations.
+#[tokio::test]
+async fn v1_chat_baseline_stays_sealed_during_new_writes() {
+    let _guard = DATABASE_MUTEX.lock().await;
+    let (_, db, source) = openTestStore("v1-source").await;
+    let storage = crate::RuntimeStorageHost::defaultRuntimeStorageHost();
+    let block = crate::RuntimeFileSyncStore::SYNC_BLOB_CHUNK_BYTES as i64;
+    insertChatMessage(&db, "baseline", 100, &"a".repeat(3 * block as usize)).await;
+    source.recordChatSnapshot("baseline").await.unwrap();
+    let snapshot = source.dataset().snapshot().await.unwrap();
+    let wire = crate::Transaction::compaction::Initialization::from_snapshot(&snapshot)
+        .operation("chat", false).await.unwrap();
+    assert_eq!(wire.schemaVersion, 1);
+    source.store.transaction(|tx| crate::Transaction::compaction::save_initialization(
+        tx, &wire, &snapshot.covered, &snapshot.data)).await.unwrap();
+    drop(snapshot);
+    let reference = RuntimeFileSyncStore::requiredBlob(&wire).unwrap().unwrap();
+    let (_, _, peer) = openTestStore("v1-peer").await;
+    let receiver = crate::RuntimeStorageHost::defaultRuntimeStorageHost();
+    let directory = peer.files.partialBlobDirectory(&reference).unwrap();
+    let prefix = format!("{directory}/first.part");
+    for round in 0..3 {
+        let offset = peer.files.blobResumeOffset(&reference).unwrap();
+        assert_eq!(offset, round * block);
+        let chunk = source.files.readBlobChunk(&reference.contentHash, offset, block).await.unwrap();
+        receiver.appendBytes(&prefix, &chunk).unwrap();
+        let id = format!("later-{round}");
+        insertChatMessage(&db, &id, 200 + round, "new").await;
+        source.recordChatSnapshot(&id).await.unwrap();
+        let page = source.operationsSince(&SyncClock::empty(), &[], 100).await.unwrap();
+        assert_eq!(page.iter().find(|op| op.isSqlInitialization()), Some(&wire));
+        assert_eq!(receiver.list(&directory).unwrap().len(), 1);
+        assert!(storage.list("runtime/sync/staging").unwrap().is_empty());
+    }
+    let offset = peer.files.blobResumeOffset(&reference).unwrap();
+    assert_eq!(offset, 3 * block);
+    let mut bytes = receiver.readBytes(&prefix).unwrap();
+    bytes.extend(source.files.readBlobChunk(&reference.contentHash, offset, reference.size - offset).await.unwrap());
+    peer.files.writeBlob(&reference, bytes).await.unwrap();
+    let page = source.operationsSince(&SyncClock::empty(), &[], 100).await.unwrap();
+    peer.applyOperations(&page).await.unwrap();
+    assert_eq!(peer.store.queryScalar::<i64>("SELECT COUNT(*) FROM chats WHERE id='baseline' OR id LIKE 'later-%'", vec![]).await.unwrap(), 4);
+}
+
 /// Expired chat payloads become an initialization; unsent edits from an offline peer survive it.
 #[tokio::test]
 async fn transaction_retention_chat_initialization_keeps_offline_edits() {

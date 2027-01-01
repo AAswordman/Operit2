@@ -84,8 +84,20 @@ void main() {
       await tester.pumpWidget(fixture.screen(style));
       await tester.pump();
       final send = find.byKey(const ValueKey('chat.send'));
-      expect(tester.widget<FilledButton>(send).enabled, isFalse);
-      expect(find.byType(TextField), findsNothing);
+      expect(find.byType(TextField), findsOneWidget);
+      for (final draft in ['', 'draft']) {
+        fixture.controller.text = draft;
+        await tester.pump();
+        final button = tester.widget<ThemeComposerActionButton>(
+          find.descendant(
+            of: send,
+            matching: find.byType(ThemeComposerActionButton),
+          ),
+        );
+        expect(button.onPressed, isNull);
+        expect(button.icon, Icons.block);
+        expect(button.imageAsset, isNull);
+      }
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox.shrink());
     });

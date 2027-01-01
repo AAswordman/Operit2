@@ -141,3 +141,14 @@ String usageStatusLabel(AppLocalizations l10n, core.UsageRequestStatus status) {
     core.UsageRequestStatus.failed => l10n.settingsUsageStatusFailed,
   };
 }
+
+/// Combines only eligible streamed output and duration from the database.
+double? usageBucketSpeed(Iterable<core.UsageReportBucket> buckets) {
+  var output = 0;
+  var duration = 0;
+  for (final bucket in buckets) {
+    output += bucket.speedOutput;
+    duration += bucket.speedDurationMs;
+  }
+  return duration == 0 ? null : output * 1000 / duration;
+}

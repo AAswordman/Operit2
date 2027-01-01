@@ -34,6 +34,36 @@ void main() {
     sessions.events.close();
   });
 
+  test('reopening a disconnected tab subscribes to new frames', () async {
+    final tab = store.currentTab!;
+    tab.markSurfaceStreamReady();
+    sessions.events.addError(StateError('disconnected'));
+    await Future<void>.delayed(Duration.zero);
+    expect(tab.surfaceStreamReady, isFalse);
+    expect(tab.errorText, contains('disconnected'));
+    expect(sessions.events.hasListener, isFalse);
+
+    store.selectSession(tab.id);
+    expect(tab.errorText, isNull);
+    expect(tab.surfaceStreamReady, isFalse);
+    sessions.events.add(
+      RuntimeBrowserStreamEvent(
+        sequence: 0,
+        sessionId: tab.id,
+        eventType: 'surfaceReady',
+        session: null,
+        resultJson: '',
+        frameData: Uint8List(0),
+        frameId: null,
+        frameCodec: null,
+        frameWidth: null,
+        frameHeight: null,
+        error: null,
+      ),
+    );
+    expect(tab.surfaceStreamReady, isTrue);
+  });
+
   testWidgets(
     'remote surface waits for its watch and stops while retained offscreen',
     (tester) async {
@@ -69,6 +99,7 @@ void main() {
         sessions.interactions.where((item) => item['type'] == 'surfaceStart'),
         isEmpty,
       );
+      expect(find.byType(CircularProgressIndicator), findsOneWidget);
       tab.markSurfaceStreamReady();
       await tester.pump();
       await tester.pump();

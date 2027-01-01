@@ -96,6 +96,11 @@ void main() {
           'sync-in-progress.png',
         );
 
+        bridge.fileEvents.add(null);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 500));
+        expect(find.byTooltip(document), findsOneWidget);
+
         const mb = 1024 * 1024;
         final transfer = _syncProgress('relay').toJson()
           ..addAll({
@@ -145,6 +150,8 @@ void main() {
           'sync-transfer.png',
         );
         bridge.fileEvents.add(null);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 800));
         transfer['status'] = SpaceSyncStatus.waiting.value;
         transfer['retryAt'] = 300;
         bridge.syncEvents.add([SpaceSyncProgress.fromJson(transfer)]);
@@ -470,6 +477,35 @@ void main() {
     },
   );
 
+  testWidgets('device switching resumes when the running turn ends', (
+    tester,
+  ) async {
+    final bridge = _DeviceStatsBridge('local');
+    final state = ValueNotifier(InputProcessingState.idle());
+    addTearDown(state.dispose);
+    await tester.pumpWidget(_app(bridge, processingState: state));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(TopBarDynamicCapsule));
+    await tester.pumpAndSettle();
+
+    state.value = InputProcessingState.executingTool(toolName: 'run_command');
+    await tester.pump();
+    await tester.pump();
+    final hint = find.text('任务正在运行，结束后即可切换设备。');
+    expect(hint, findsOneWidget);
+    final target = _deviceSemantics(_devices[2].deviceName, '在线 · 2 跳中继');
+    await tester.tap(target);
+    expect(bridge.switchCalls, isEmpty);
+
+    state.value = InputProcessingState.idle();
+    await tester.pumpAndSettle();
+    expect(hint, findsNothing);
+    await tester.tap(target);
+    await tester.pumpAndSettle();
+    expect(bridge.switchCalls, hasLength(1));
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('a failed switch preserves selection and allows retry', (
     tester,
   ) async {
@@ -482,7 +518,7 @@ void main() {
     await tester.tap(_deviceSemantics(_devices[2].deviceName, '在线 · 2 跳中继'));
     await tester.pumpAndSettle();
     expect(_selectedRow(_devices[1].deviceName), findsOneWidget);
-    expect(find.textContaining('切换失败：'), findsOneWidget);
+    expect(find.text('切换失败：请稍后重试。'), findsOneWidget);
     expect(find.byType(M3LoadingIndicator), findsNothing);
     bridge.switchError = null;
     await tester.tap(_deviceSemantics(_devices[2].deviceName, '在线 · 2 跳中继'));

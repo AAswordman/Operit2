@@ -529,25 +529,15 @@ impl RuntimeBrowserService {
         let _ = targetNodeId;
         let service = self.clone();
         async move {
-            let mut interactionError = None;
             while let Some(command) = commands.recv().await {
-                if interactionError.is_some() {
-                    continue;
-                }
                 if command.action != BROWSER_RUNTIME_INTERACTION_ACTION {
-                    interactionError = Some(
+                    return Err(
                         "browser interaction stream received a non-interaction command".to_string(),
                     );
-                    continue;
                 }
-                if let Err(error) = service.submitBrowserCommand(command, None).await {
-                    interactionError = Some(error);
-                }
+                service.submitBrowserCommand(command, None).await?;
             }
-            match interactionError {
-                Some(error) => Err(error),
-                None => Ok(()),
-            }
+            Ok(())
         }
     }
 

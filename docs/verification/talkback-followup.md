@@ -260,3 +260,27 @@ fvm flutter test --no-pub test/voice_input_settings_section_test.dart \
 ```
 
 模式顺序仍为“详细 → 运行时展开 → 标准 → 最简”，语义调节在两端钳制、不循环；因此不能将 #891 的“最简继续上滑回到详细”写为已实现。#890 的真实 section/action tile 组合焦点问题另行保留，不由本次补参宣称解决。
+
+## 2027-01-01 再次同步 main：无会话发送守卫与语音名称（PR #753）
+
+基于原 PR HEAD `4e722ec0597a3b9f3c1a061259fc921e639b8c99`，合入上游 `e3798673d34882132ae941c39bafff4169dc62ee`（自 `7403290a5` 起新增 5 个提交），继续更新原分支和 PR，不重开、不强推。
+
+本轮仅有两处文本冲突，分别位于 `AgentChatInputSection.dart` 和 `ClassicChatInputSection.dart` 的主操作按钮。上游新增无当前会话时的发送禁用状态，原 PR 在相邻位置补充空输入时的语音输入名称。解决后同时保留：
+
+- 上游 `currentChatId` 发送条件、禁用图标及“请先创建新会话”提示；`sendDisabled` 时 `onPressed` 仍为 `null`。
+- 有会话且无草稿时的本地化“语音输入”名称，以及原发送、排队、取消、缺少 host 等分支和业务回调。
+- 原 PR 的模型、设置、附件弹层名称；不修改上游按钮布局、尺寸、颜色、动画或手势。
+
+在现有 `chat_priority_semantics_test.dart` 的 Agent／Classic 主按钮用例中追加无会话场景：有草稿但 `currentChatId == null` 时，按钮具名、禁用且没有语义点击动作；原语音、发送、排队和取消断言保留。
+
+本轮实际检查：
+
+- 针对两份冲突源码执行同一条最小还原断言，未解决冲突时按预期失败；解决后通过。逐一保留各文件原有的 6 处 PR 语义增量，仅移除这些增量后，两份完整文件均与本次上游逐字节一致，证明没有顺带改变上游业务或视觉代码。此为源码不变性检查，不是 Dart 编译或 Flutter 测试。
+- Git 无未合并路径，完整合并的 `git diff --cached --check` 通过；除两份冲突源码、对应既有回归测试及本记录外，没有改动 Git 自动合并的结果。实际提交和远端 PR 状态见本轮交付回执。
+- 当前环境无 FVM／Flutter／Dart，因此未运行以下回归命令，也未执行 analyze、Dart 格式化、原生构建或 TalkBack／天坦真机验收，不把新增测试断言记作运行通过。
+
+```sh
+cd apps/flutter/app
+fvm flutter test --no-pub test/chat_priority_semantics_test.dart \
+  --plain-name 'main action name follows its real branch'
+```

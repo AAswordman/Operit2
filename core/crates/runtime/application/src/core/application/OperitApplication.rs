@@ -335,7 +335,7 @@ impl OperitApplication {
         if let Some(scheduler) = &self.hostManager.hostRuntimeTaskSchedulerHost {
             let files = cacheStorage.clone();
             let cleanup: operit_host_api::HostRuntimeAsyncTask = Box::new(move || Box::pin(async move {
-                if let Err(error) = operit_vfs::StorageCleanup::cleanupStaging(files.as_ref()) {
+                if let Err(error) = super::StorageUsage::cleanupStaging(files.as_ref()) {
                     AppLogger::w("OperitApplication", &format!("Staging cleanup failed: {error}"));
                 }
             }));
@@ -1195,6 +1195,9 @@ impl OperitApplication {
                     Ok(None) => {}
                     Err(error) => errors.push(format!("pending blob op={}: {error}", operation.opId)),
                 }
+            }
+            if errors.is_empty() && store.fullBlobSweepDue(started) {
+                app.collectSyncBlobs(&store).await;
             }
             let planned = currentTimeMillis();
             let blobCount = blobs.len();

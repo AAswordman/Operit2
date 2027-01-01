@@ -214,7 +214,7 @@ async fn upgrade_preserves_legacy_blobs_when_live_files_cannot_replace_them() {
     }
 }
 
-/// A full sweep removes only expired, unowned staging files.
+/// Reclaim private scratch databases without aging out live owners or recent upload fragments.
 #[tokio::test]
 async fn blob_sweep_prunes_abandoned_snapshots_and_private_writes() {
     use operit_host_api::RuntimeStorageWriteHost;
@@ -242,9 +242,22 @@ async fn blob_sweep_prunes_abandoned_snapshots_and_private_writes() {
     let now = operit_host_api::TimeUtils::tryCurrentTimeMillis().unwrap();
     let sweep = async |time| files.syncOperationStore.withJournal(|journal|
         journal.collect_blobs(host.as_ref(), ROOT, time, Some(&[]))).await.unwrap();
+    for _ in 0..10 {
+        host.writeBytes(&format!("{staging}/{}.sqlite", uuid::Uuid::new_v4()), b"aborted").unwrap();
+    }
+    crate::Transaction::sql_snapshot::cleanup_staging(host.as_ref()).unwrap();
+    assert_eq!(host.list(&staging).unwrap().len(), 2);
+    assert!(host.exists(&active).unwrap() && host.exists(&other).unwrap());
+    host.writeBytes(&recent, b"aborted again").unwrap();
+    // The last peer may have been removed before any complete inventory was exchanged.
+    files.syncOperationStore.withJournal(|journal|
+        journal.collect_blobs(host.as_ref(), ROOT, now, None)).await.unwrap();
+    assert!(!host.exists(&stale).unwrap());
+    assert!(!host.exists(&recent).unwrap());
+    assert!(host.exists(&active).unwrap());
     sweep(now).await;
     for path in [&stale, &partial] { assert!(!host.exists(path).unwrap()); }
-    for path in [&recent, &fresh, &other] { assert!(host.exists(path).unwrap()); }
+    for path in [&fresh, &other] { assert!(host.exists(path).unwrap()); }
     sweep(now + 90_000_000).await;
     assert!(host.exists(&active).unwrap());
     session.commit().unwrap();
@@ -261,7 +274,7 @@ async fn partial_blob_sweep_uses_file_times_and_transfer_leases() {
     let files = RuntimeFileSyncStore::new(host.clone(), ROOT);
     let now = operit_host_api::TimeUtils::tryCurrentTimeMillis().unwrap();
     let sweep = async |time| files.syncOperationStore.withJournal(|journal|
-        journal.collect_blobs(host.as_ref(), ROOT, time, Some(&[]))).await.unwrap();
+        journal.collect_blobs(host.as_ref(), ROOT, time, None)).await.unwrap();
     let reference = RuntimeFileSyncReference { contentHash: contentHash(b"large"), size: 3 * 1024 * 1024 };
     let directory = files.partialBlobDirectory(&reference).unwrap();
     let first = format!("{directory}/0");
@@ -292,9 +305,11 @@ async fn blob_sweep_keeps_sql_roots_and_active_transfers_then_reclaims_replaced_
     let current = files.storeJsonBlob(serde_json::json!({"initialize":"current"})).await.unwrap();
     let history = files.storeJsonBlob(serde_json::json!({"operation":"retained"})).await.unwrap();
     let orphan = files.storeJsonBlob(serde_json::json!({"snapshot":"obsolete"})).await.unwrap();
-    for (table, reference) in [("_operit_transaction_initialization", &current),("_operit_log", &history)] {
-        database.execute(&format!("INSERT INTO {table} VALUES(?1)"), vec![operit_host_api::SqliteValue::Text(serde_json::to_string(reference).unwrap())]).unwrap();
-    }
+    let v1 = serde_json::json!({"schemaVersion":1,"payload":{"transactionBlob":&current}});
+    database.execute("INSERT INTO _operit_transaction_initialization VALUES(?1)",
+        vec![operit_host_api::SqliteValue::Text(v1.to_string())]).unwrap();
+    database.execute("INSERT INTO _operit_log VALUES(?1)",
+        vec![operit_host_api::SqliteValue::Text(serde_json::to_string(&history).unwrap())]).unwrap();
     let sweep = async |now| files.syncOperationStore.withJournal(|journal|
         journal.collect_blobs(host.as_ref(), ROOT, now, Some(std::slice::from_ref(&path)))).await.unwrap();
     let blob = |reference: &RuntimeFileSyncReference| format!("{ROOT}/blobs/{}", reference.contentHash);

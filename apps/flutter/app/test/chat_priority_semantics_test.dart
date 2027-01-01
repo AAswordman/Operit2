@@ -63,6 +63,7 @@ void main() {
         var loading = false;
         var hostMissing = false;
         var attachments = <AttachmentInfo>[];
+        String? currentChatId = 'semantic-test';
         final core = FakeChatVoiceInputCore();
         addTearDown(core.partials.close);
         final voice = ChatVoiceInputSession(
@@ -89,7 +90,7 @@ void main() {
                     attachments: attachments,
                     inputState: inputState,
                     viewModel: viewModel,
-                    currentChatId: 'semantic-test',
+                    currentChatId: currentChatId,
                     onSendMessage: () => sends++,
                     onCancelMessage: () => cancels++,
                     onQueueMessage: () => queues++,
@@ -104,7 +105,7 @@ void main() {
                   attachments: attachments,
                   inputState: inputState,
                   viewModel: viewModel,
-                  currentChatId: 'semantic-test',
+                  currentChatId: currentChatId,
                   onSendMessage: () => sends++,
                   onCancelMessage: () => cancels++,
                   onQueueMessage: () => queues++,
@@ -200,6 +201,25 @@ void main() {
         await tester.pump();
         expect(voiceStarts, 1);
         expect(sends, 3);
+
+        controller.text = 'Draft without a chat';
+        refresh(() => currentChatId = null);
+        await tester.pump();
+        final disabledAction = find.bySemanticsLabel(
+          l10n.chatPleaseCreateNewChat,
+        );
+        expect(disabledAction, findsOneWidget);
+        expect(
+          tester.getSemantics(disabledAction),
+          matchesSemantics(
+            label: l10n.chatPleaseCreateNewChat,
+            isButton: true,
+            hasEnabledState: true,
+            isEnabled: false,
+            hasTapAction: false,
+          ),
+        );
+        expect(tester.getSemantics(disabledAction).childrenCount, 0);
         await tester.pumpWidget(const SizedBox.shrink());
         semantics.dispose();
       },
