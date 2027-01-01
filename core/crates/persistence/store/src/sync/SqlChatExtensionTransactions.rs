@@ -332,10 +332,11 @@ impl SqlChatSyncStore {
         write: impl FnOnce(
             &mut dyn FnMut(ChatSyncPayload) -> Result<(), SqliteStoreError>,
         ) -> Result<(), SqliteStoreError>,
-    ) -> Result<(), SqlChatSyncStoreError> {
+    ) -> Result<bool, SqlChatSyncStoreError> {
         crate::PluginExtensions::validatePluginExtensions(&chat.pluginExtensions)?;
         let createdAt = currentTimeMillis()?;
-        self.store.transaction(|transaction| {
+        let created = self.store.transaction(|transaction| {
+            let created = !replace || transaction.queryOne("SELECT 1 FROM chats WHERE id=?1", sqliteParams![chat.id])?.is_none();
             if replace {
                 replaceImportedChat(transaction, chat)?;
             } else {
@@ -356,15 +357,11 @@ impl SqlChatSyncStore {
                 // Each batch can replay independently even when its peers arrive out of order.
                 payload.chatRows.push(chat.clone());
                 recordInTransaction(transaction, &self.syncOperationStore.sqlOrigin(), payload, createdAt)
-            })
+            })?;
+            Ok(created)
         }).await?;
-        if let Err(error) = self.store.notifyInvalidated().await {
-            operit_util::AppLogger::AppLogger::e(
-                "SqlChatSyncStore", &format!("Imported chat committed, but invalidation failed: {error}"),
-            );
-        }
         publishSyncMutation();
-        Ok(())
+        Ok(created)
     }
 
     /// Imports complete chat and independent revision records in one transaction without a metadata side table.

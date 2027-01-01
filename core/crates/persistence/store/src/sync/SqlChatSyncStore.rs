@@ -401,6 +401,15 @@ impl SqlChatSyncStore {
         ).await?.is_some())
     }
 
+    /// Probe the lifecycle index only for the supplied chat IDs, using one bound array.
+    pub(crate) async fn deletedChatIds(&self, ids: &[&str]) -> Result<BTreeSet<String>, SqlChatSyncStoreError> {
+        let rows = self.store.queryRows(
+            "SELECT chatId FROM sync_sql_versions WHERE kind='delete:chats' AND chatId IN (SELECT value FROM json_each(?1))",
+            sqliteParams![serde_json::to_string(ids)?],
+        ).await?;
+        Ok(rows.iter().map(|row| row.get(0)).collect::<Result<_, SqliteStoreError>>()?)
+    }
+
     /// Atomically deletes an unlocked chat and journals its terminal lifecycle, including safe retries.
     pub async fn deleteChat(&self, chatId: &str) -> Result<bool, SqlChatSyncStoreError> {
         let payload = ChatSyncPayload {

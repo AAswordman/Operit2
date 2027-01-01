@@ -668,7 +668,8 @@ fn verifySourceProjection(version: i32, expectedPinned: bool) {
     assert_eq!(archive.workspaces.len(), 1);
     let chat = &archive.chats[0];
     let schema = prepareOperit1RoomImport(&mut connection).unwrap();
-    let mut room = Operit1Room { connection: Box::new(connection), schema, messageKeys: HashMap::new() };
+    let mut room = Operit1Room { connection: Box::new(connection), schema, messageKeys: HashMap::new(),
+        chatTargets: HashMap::from([(chat.id.clone(), "restored-chat".into())]) };
     let message = &chat.messages[0].baseMessage;
     let revisions = room.memoryRevisions(&chat.id, false).unwrap();
     assert_eq!(revisions, vec![(message.timestamp, i64::from(message.selectedVariantIndex), message.sender.clone())]);
@@ -684,6 +685,7 @@ fn verifySourceProjection(version: i32, expectedPinned: bool) {
     room.resolveMemoryCandidates(BTreeMap::from([(chat.id.clone(), pending)]), true, &mut records, &mut issues).unwrap();
     assert!(issues.is_empty());
     assert_eq!(records.len(), 2);
+    assert_eq!(records[0].2["record"]["chatId"], "restored-chat");
     assert_eq!(records[0].2["record"]["triggerVariantIndex"], message.selectedVariantIndex);
     assert_eq!(room.messageKeys[&chat.id], vec![("message-1".into(), message.timestamp)]);
     assert_eq!(chat.id, "source-chat");
@@ -1720,21 +1722,47 @@ async fn chat_bindings_are_published_before_staging_the_next_batch() {
     let (manager, host) = snapshotImportManager(&root).await;
     let fixture = completeSnapshotFixture(21);
     TestSqliteConnection::open(&fixture.databasePath).executeBatch(
-        "DELETE FROM messages; DELETE FROM chats;
+        "UPDATE messages SET chatId='chat-1'; DELETE FROM chats;
          WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<66)
          INSERT INTO chats(id,title,createdAt,updatedAt,inputTokens,outputTokens,currentWindowSize,displayOrder,locked)
-         SELECT 'chat-'||i,'chat',1720000000000,1720000000001,0,0,0,i,0 FROM n;"
+         SELECT 'chat-'||i,'chat',1720000000000,1720000000001,0,0,0,i,0 FROM n;
+         UPDATE chats SET parentChatId='chat-66' WHERE id='chat-1';"
     );
     let snapshot = snapshotReplacingEntry(ENTRY_DATABASE, &std::fs::read(&fixture.databasePath).unwrap());
+    let history = ChatHistoryManager::getInstanceWithStorage(host.clone(), host.clone(), manager.paths.clone()).await.unwrap();
+    let db = operit_store::db::AppDatabase::AppDatabase::getDatabaseWithStorage(host.clone(), manager.paths.clone()).await.unwrap();
     let writer = CharacterPluginWriter::open(host.clone(), host).await.unwrap();
     writer.stageChatDrafts(vec![("chat-65".into(), serde_json::json!({"selection":"card:other"}))]).await.unwrap();
-    let result = manager.importSnapshotSource(snapshot, vec!["chats".into()]).await.unwrap();
+    let result = manager.importSnapshotSource(snapshot.clone(), vec!["chats".into()]).await.unwrap();
     assert_eq!(result.importedChats, 65, "{:?}", result.issues);
     assert!(result.issues.iter().any(|issue| issue.contains("chat_drafts/chat-65")));
     assert_eq!(writer.list("chat_bindings").await.unwrap().len(), 65);
     assert!(writer.get("chat_bindings", "chat-66").await.unwrap().is_some());
     assert_eq!(writer.list("chat_drafts").await.unwrap().len(), 1);
     assert!(writer.get("chat_bindings", "chat-65").await.unwrap().is_none());
+
+    // The parent arrives in a later batch. Retrying must update the same restored pair.
+    for id in ["chat-1", "chat-66"] { assert!(history.deleteChatHistory(id.into()).await.unwrap()); }
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let refreshes = Arc::new(AtomicUsize::new(0));
+    let counter = refreshes.clone();
+    db.store().addInvalidationObserver(async move |_| { counter.fetch_add(1, Ordering::Relaxed); Ok(()) }).unwrap();
+    for _ in 0..2 {
+        let restored = manager.importSnapshotSource(snapshot.clone(), vec!["chats".into()]).await.unwrap();
+        assert_eq!((restored.importedChats, restored.importedMessages), (65, 1), "{:?}", restored.issues);
+        assert_eq!(restored.issues, result.issues);
+        assert_eq!(refreshes.swap(0, Ordering::Relaxed), 1);
+        let chats = history.chatHistoriesFlow().unwrap().value();
+        assert_eq!(chats.len(), 65);
+        let child = chats.iter().find(|chat| chat.parentChatId.is_some()).unwrap();
+        let parent = child.parentChatId.as_ref().unwrap();
+        assert!(chats.iter().any(|chat| &chat.id == parent && parent != "chat-66"));
+        assert_ne!(child.id, "chat-1");
+        assert!(history.chatIsDeleted("chat-1").await.unwrap());
+        assert!(writer.get("chat_bindings", &child.id).await.unwrap().is_some());
+        let messages = history.loadChatMessagesRange(child.id.clone(), "asc".into(), 0, 0).await.unwrap();
+        assert_eq!(messages[0].displayText(), "Preserved user history");
+    }
 }
 
 /// A trigger that ends the transaction must not let the next row escape into autocommit.

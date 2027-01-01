@@ -806,11 +806,22 @@ impl ChatHistoryManager {
     ) -> Result<String, String> {
         let chat = ChatEntity::create(title);
         self.writeMessageStream(&chat, false, read).await?;
+        self.finishChatImport().await;
         Ok(chat.id)
     }
 
-    /// Restore Room order and original chat metadata while streaming messages from a separate database.
+    /// Import a standalone conversation and refresh observers after its commit.
     pub async fn importArchivedChatStream(
+        &self, metadata: &OperitArchivedChat,
+        read: impl FnOnce(&mut dyn FnMut(OperitArchivedMessage) -> Result<(), String>) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let result = self.appendArchivedChatStream(metadata, read).await;
+        self.finishChatImport().await;
+        result
+    }
+
+    /// Stream one archive entry. The importer calls finishChatImport after all independent commits.
+    pub async fn appendArchivedChatStream(
         &self,
         metadata: &OperitArchivedChat,
         read: impl FnOnce(&mut dyn FnMut(OperitArchivedMessage) -> Result<(), String>) -> Result<(), String>,
@@ -819,21 +830,26 @@ impl ChatHistoryManager {
             return Err("Streamed import requires metadata without message bodies".into());
         }
         let chat = ChatEntity::fromChatHistory(&metadata.toChatHistory()?);
-        let exists = self.chatExists(chat.id.clone()).await.map_err(|error| error.to_string())?;
-        self.writeMessageStream(&chat, true, read).await?;
-        if !exists {
+        if self.writeMessageStream(&chat, true, read).await? {
             self.createBinding(&chat.id).await.map_err(|error| error.to_string())?;
         }
         Ok(())
     }
 
-    /// Flush full batches without retaining previous messages or rereading the completed chat.
+    /// Refresh the sidebar and grouped counts once for the completed import, including partial success.
+    pub async fn finishChatImport(&self) {
+        if let Err(error) = self.database.store().notifyInvalidated().await {
+            operit_util::AppLogger::AppLogger::e("ChatHistoryManager", &format!("Failed to refresh imported chats: {error}"));
+        }
+    }
+
+    /// Flush message batches and report whether the transaction created the chat.
     async fn writeMessageStream(
         &self,
         chat: &ChatEntity,
         restore: bool,
         read: impl FnOnce(&mut dyn FnMut(OperitArchivedMessage) -> Result<(), String>) -> Result<(), String>,
-    ) -> Result<(), String> {
+    ) -> Result<bool, String> {
         let binding = if restore { None } else { Some(self.bindingStore.prepareLocalCreation(&chat.id).await?) };
         self.syncStore.commitImportedChatMessageBatches(chat, restore, |writeBatch| {
             let mut batch = ChatSyncPayload::default();
@@ -1635,6 +1651,11 @@ impl ChatHistoryManager {
         Ok(self.syncStore.chatIsDeleted(chatId).await?)
     }
 
+    /// Selects only terminal identities from the current import batch.
+    pub async fn deletedChatIds(&self, ids: &[&str]) -> ChatHistoryManagerResult<std::collections::BTreeSet<String>> {
+        Ok(self.syncStore.deletedChatIds(ids).await?)
+    }
+
     /// Returns whether chat deletion is currently allowed.
     pub async fn canDeleteChatHistory(&self, chatId: String) -> ChatHistoryManagerResult<bool> {
         match self.chatDao.getChatById(&chatId).await? {
@@ -1646,7 +1667,7 @@ impl ChatHistoryManager {
     /// Deletes a chat when deletion policy allows it.
     pub async fn deleteChatHistory(&self, chatId: String) -> ChatHistoryManagerResult<bool> {
         // Freeze child bindings before removing the row from which they inherit.
-        for child in self.chatDao.getAllChatsDirectly().await?.iter().filter(|chat| chat.parentChatId.as_deref() == Some(&chatId)) {
+        for child in self.chatDao.getBranchesByParentId(&chatId).await? {
             self.ensureOutputDirectory(&child.id).await?;
         }
         if !self.syncStore.deleteChat(&chatId).await? {

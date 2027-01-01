@@ -202,7 +202,9 @@ impl AppDatabase {
             let currentVersion = self.store.getUserVersion().await?;
             if currentVersion == DATABASE_VERSION {
                 // The UNIQUE constraint already indexes the same four columns in the same order.
-                self.store.executeBatch("DROP INDEX IF EXISTS index_message_parts_chatId_messageTimestamp;").await?;
+                self.store.executeBatch("DROP INDEX IF EXISTS index_message_parts_chatId_messageTimestamp;
+                    CREATE INDEX IF NOT EXISTS index_chats_branches ON chats(parentChatId, pinned DESC, displayOrder)
+                    WHERE parentChatId IS NOT NULL;").await?;
                 return Ok(());
             }
             if currentVersion > DATABASE_VERSION {
@@ -215,7 +217,7 @@ impl AppDatabase {
                 self.store.executeBatch("PRAGMA auto_vacuum=INCREMENTAL;").await?;
                 self.createAllTables().await?;
                 self.store.setUserVersion(DATABASE_VERSION).await?;
-                return Ok(());
+                continue;
             }
 
             match currentVersion {

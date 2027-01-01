@@ -149,7 +149,12 @@ impl Operit1SnapshotImportManager {
         }
         if !candidates.is_empty() && parsed.archive.hasEntry(ENTRY_DATABASE) {
             match room.get() {
-                Ok(db) => db.resolveMemoryCandidates(candidates, importChats, &mut data.records, issues)?,
+                Ok(db) => {
+                    if importChats {
+                        self.prepareChatImport(candidates.keys(), &mut db.chatTargets).await?;
+                    }
+                    db.resolveMemoryCandidates(candidates, importChats, &mut data.records, issues)?;
+                }
                 Err(error) => issues.push(format!("characters/chat_references: {error}")),
             }
         }
@@ -191,6 +196,7 @@ impl Operit1Room {
                 }
             };
             for (owner, mut candidate) in pending {
+                if importChats { candidate["chatId"] = Value::String(self.chatTargets[&chat].clone()); }
                 match migrateCandidateTrigger(&mut candidate, &revisions)? {
                     CandidateSourceState::Migrated => records.push(ownerRecord("candidates", &owner, candidate)?),
                     CandidateSourceState::Unresolvable => dropped += 1,
@@ -236,23 +242,14 @@ async fn resolveOperit1ArchiveBindings(
     use super::CharacterPluginMigration::{LEGACY_BINDING_NAMESPACE, PLUGIN_ID, resolveBinding};
     let mut drafts = Vec::new();
     for chat in chats {
-        let old = chat
-            .pluginExtensions
-            .remove(LEGACY_BINDING_NAMESPACE)
+        let old = chat.pluginExtensions.remove(LEGACY_BINDING_NAMESPACE)
             .ok_or("Operit1 archive is missing its staged character binding")?;
-        if let Some(binding) = resolveBinding(cards, groups, &old)? {
-            drafts.push((chat.id.clone(), binding));
-            if chat
-                .pluginExtensions
-                .insert(
-                    PLUGIN_ID.into(),
-                    serde_json::json!({"recordId":chat.id,"schemaVersion":1}),
-                )
-                .is_some()
-            {
-                return Err("Operit1 archive already has a character namespace".into());
-            }
+        let Some(binding) = resolveBinding(cards, groups, &old)? else { continue };
+        let reference = serde_json::json!({"recordId":chat.id,"schemaVersion":1});
+        if chat.pluginExtensions.insert(PLUGIN_ID.into(), reference).is_some() {
+            return Err("Operit1 archive already has a character namespace".into());
         }
+        drafts.push((chat.id.clone(), binding));
     }
     writer.stageChatDrafts(drafts).await
 }
