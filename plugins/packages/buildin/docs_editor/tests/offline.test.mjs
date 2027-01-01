@@ -1,16 +1,26 @@
 import assert from 'node:assert/strict';
+import { createHash, randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { runInNewContext } from 'node:vm';
+import { createContext, runInContext, runInNewContext } from 'node:vm';
+import { readSdkScript, wrapComposeScript } from '../../../../tools/compose_scripts.mjs';
+import { composeStreamFixture } from '../../../../../tools/tests/support/compose_stream_fixture.mjs';
 import { unzipSync, strFromU8 } from 'fflate';
 
 const dependencies = process.env.OFFICE_TEST_NODE_MODULES;
 const require = dependencies ? createRequire(join(dependencies, 'office-test.cjs')) : null;
 const root = new URL('../dist/web/', import.meta.url);
 const files = new Map([['/', ['index.html', 'text/html']], ['/app.js', ['app.js', 'application/javascript']], ['/app.css', ['app.css', 'text/css']], ['/pdfium.wasm', ['pdfium.wasm', 'application/wasm']]]);
+/** Resolves exactly the format-specific resource served by the editor bridge. */
+function asset(name, format) { return name.replace(/^app\./, `${format}.`); }
+const CryptoJS = { binary: {
+  md5: encoded => createHash('md5').update(Buffer.from(encoded, 'base64')).digest('hex'),
+  randomHex: length => randomBytes(length).toString('hex'),
+} };
+const routeSource = await readFile(new URL('../../../../../core/crates/plugin/sdk/src/js_sdk/toolpkg_route_runtime.js', import.meta.url), 'utf8');
 const paragraph = 'Replace this exact sentence.';
 
 async function fixtures() {
@@ -43,7 +53,7 @@ test('bundled Office tool metadata and registered resources', async () => {
   const metadata = strFromU8(archive['dist/tools.js']).match(/\/\* METADATA\s*([\s\S]*?)\*\//);
   const tools = JSON.parse(metadata[1]);
   assert.equal(tools.enabled_by_default, true);
-  assert.deepEqual(tools.tools.map(t => t.name), ['list', 'read', 'edit', 'script', 'save']);
+  assert.deepEqual(tools.tools.map(t => t.name), ['list', 'read', 'replace', 'edit', 'script', 'save']);
   const load = (file, globals = {}) => {
     const module = { exports: {} };
     runInNewContext(strFromU8(archive[file]), { module, ...globals });
@@ -58,78 +68,197 @@ test('bundled Office tool metadata and registered resources', async () => {
   } });
   const screen = load('dist/screen.ui.js');
   const navigation = [];
+  let compose, intercept, registry;
   const main = load('dist/main.js', {
     require: path => {
       assert.equal(path, './screen.ui.js');
       return screen;
     },
     ToolPkg: {
-      ipc: { on() {} },
+      ipc: {
+        on(name, handler) { if (name === 'office.registry') registry = handler; },
+        call: (name, request) => { assert.equal(name, 'office.registry'); return registry(request); },
+      }, route: () => method => method,
+      registerSystemPromptComposeHook: hook => { compose = hook.function; },
+      registerToolLifecycleHook: hook => { intercept = hook.function; },
       registerUiRoute: route => assert.equal(route.screen, screen.default),
       registerNavigationEntry: entry => navigation.push(entry),
     },
   });
   assert.equal(typeof screen.default, 'function');
   assert.equal(main.registerToolPkg(), true);
-  assert.equal(navigation[0].surface, 'workspace_file');
-  assert.equal(navigation[0].params.maxBytes, 128 * 1024 * 1024);
+  const prompt = chatId => compose({ eventPayload: { stage: 'after_compose_system_prompt', promptFunctionType: 'CHAT', systemPrompt: 'Base', chatId } });
+  assert.equal(await prompt('chat'), null);
+  const info = { chatId: 'chat', id: 'office-1', name: 'report.docx', path: '/workspace/report.docx', relativePath: 'report.docx', format: 'docx' };
+  await registry({ kind: 'register', info }, { callerContextKey: 'editor' });
+  const { systemPrompt } = await prompt('chat');
+  assert.match(systemPrompt, /Base[\s\S]*office-1[\s\S]*office:read[\s\S]*selection[\s\S]*office:replace/);
+  assert.equal(await prompt('different'), null);
+  const tryTool = (toolName, path, chatId = 'chat') => intercept({ eventName: 'tool_call_intercept',
+    eventPayload: { toolName, parameters: { path }, runtimeContext: { chatId } } });
+  assert.equal((await tryTool('write_file', './report.docx')).action, 'block');
+  assert.match((await tryTool('edit_file', info.path)).reason, /office-1/);
+  assert.equal(await tryTool('write_file', '/other/report.docx'), undefined);
+  assert.equal(await tryTool('write_file', info.path, 'different'), undefined);
+  assert.equal(await tryTool('read_file', info.path), undefined);
+  await registry({ kind: 'unregister', id: info.id }, { callerContextKey: 'editor' });
+  assert.equal(await tryTool('write_file', info.path), undefined);
+  assert.deepEqual(navigation.map(entry => entry.surface), ['workspace_file', 'toolbox', 'chat_attachments', 'workspace']);
+  assert.equal(navigation[0].params.maxBytes, 256 * 1024 * 1024);
   assert.deepEqual([...navigation[0].params.extensions], ['docx', 'pptx', 'pdf']);
 });
 
-test('Office refuses oversized files before opening and before overwriting', async () => {
+test('the chat picker browses remote storage and the tab saves only on its owner', async () => {
+  const source = await readFile(new URL('../dist/screen.ui.js', import.meta.url), 'utf8');
+  const owner = 'core-pc://virtual/report.DOCX';
+  const transfers = [], copies = new Map([[owner, 'AQ==']]);
+  const remote = {
+    list: async path => ({ entries: path === '/' ? [{ name: 'virtual', isDirectory: true }] : [
+      { name: 'report.DOCX', isDirectory: false, size: 1 }, { name: 'notes.txt', isDirectory: false, size: 1 },
+    ] }),
+  };
+  const Tools = {
+    device(id) { assert.equal(id, 'core-pc'); return { Files: remote }; },
+    Files: {
+      async info(address) {
+        assert.equal(address, owner);
+        return { exists: true, size: 1, fileType: 'file' };
+      },
+      async copy(source, destination) {
+        assert.ok(copies.has(source));
+        transfers.push([source, destination]);
+        copies.set(destination, copies.get(source));
+        return { successful: true };
+      },
+      async range(path) {
+        assert.match(path, /^\/temp\/clean_on_exit\/office-[^/]+\.docx$/);
+        return { totalSize: 1, contentBase64: copies.get(path) };
+      },
+      async writeBinary(path, data) {
+        assert.match(path, /-save\.docx$/);
+        copies.set(path, data);
+        return { successful: true };
+      },
+    },
+  };
+  const context = createContext({ module: { exports: {} }, getLang: () => 'en', Tools,
+    toolCall: async name => {
+      assert.equal(name, 'list_core_nodes');
+      return JSON.stringify({ currentNodeId: 'core-phone', nodes: [
+        { nodeId: 'core-pc', displayName: 'Laptop', reachable: true },
+        { nodeId: 'core-off', displayName: 'Offline', reachable: false },
+      ] });
+    },
+  });
+  runInContext(readSdkScript('ToolPkgComposeDslBridge.rs'), context);
+  runInContext(wrapComposeScript(source), context);
+  const fixture = composeStreamFixture(context);
+  fixture.adapt();
+  /** Flushes the asynchronous listing, then reads the published UI actions. */
+  async function rows() {
+    await new Promise(resolve => setImmediate(resolve));
+    await context.__operit_render_compose_dsl({ executionContextKey: 'picker' });
+    return fixture.latest.tree.children.find(node => node.type === 'LazyColumn').children;
+  }
+  /** Selects a real rendered storage row. */
+  const click = node => context.__operit_dispatch_compose_dsl_action({ actionId: node.props.onClick.__actionId });
+  await context.__operit_render_compose_dsl({ executionContextKey: 'picker', theme: { brightness: 'light', colors: {} }, state: { chatId: 'chat-a', presentation: { requestId: 'r' } } });
+  const devices = await rows();
+  assert.equal(devices.find(row => row.props.key === 'core-off').props.onClick?.__actionId, undefined);
+  await click(devices.find(row => row.props.key === 'core-pc'));
+  await click((await rows()).find(row => row.props.key === '/virtual'));
+  const files = await rows();
+  assert.equal(files.length, 1);
+  const [navigation] = (await click(files[0])).navigationCommands;
+  const input = navigation.args;
+  assert.equal(input.chatId, 'chat-a');
+  assert.equal(input.path, owner);
+  assert.equal(input.workspaceTabId, JSON.stringify(['chat-a', input.path]));
+  const location = { address: owner, remote: true, identity: owner };
+  const host = await officeBridge(input, Tools, undefined, undefined, location);
+  assert.equal((await host.bootstrap()).info.format, 'docx');
+  assert.equal(await host.readPart([0]), 'AQ==');
+  host.beginSave([4]); await host.appendSave(['Ag==']);
+  assert.equal(await host.commitSave(), true);
+  const temp = transfers[0][1];
+  assert.deepEqual(transfers, [[owner, temp], [owner, temp], [temp.replace('.docx', '-save.docx'), owner]]);
+  assert.equal(copies.get(owner), 'Ag==');
+  copies.set(owner, 'Aw==');
+  host.beginSave([4]); await host.appendSave(['BA==']);
+  await assert.rejects(host.commitSave(), /changed outside/);
+  assert.equal(copies.get(owner), 'Aw==');
+  assert.equal(transfers.length, 4);
+  const second = await officeBridge(input, Tools, undefined, undefined, location);
+  await second.bootstrap();
+  assert.notEqual(transfers.at(-1)[1], temp);
+});
+
+/** Captures the actual Office bridge for a selected document. */
+async function officeBridge(input, Tools, saveFile, device, location = { address: input.path, remote: false, identity: input.path }) {
   const module = { exports: {} };
-  let size = 400 * 1024 * 1024;
-  let reads = 0;
   let host;
   runInNewContext(await readFile(new URL('../dist/screen.ui.js', import.meta.url), 'utf8'), {
-    module, getLang: () => 'en',
-    ToolPkg: { ipc: { on() {} }, readResource: async () => '/asset' },
-    Tools: { Files: {
-      info: async () => ({ size, exists: true, fileType: 'file' }),
-      readBinary: async () => { reads++; return { size, contentBase64: 'AQ==' }; },
-    } },
+    module, getLang: () => 'en', Tools, CryptoJS,
+    toolCall: (name, args) => {
+      if (name === '__fs_resolve') {
+        assert.equal(args.path, input.path);
+        return location;
+      }
+      if (name === '__fs_read_chunk') return Tools.Files.range(args.source_path, args.offset, args.length);
+      assert.equal(name, 'list_core_nodes');
+      return device.list(name);
+    },
+    OPERIT_CLEAN_ON_EXIT_DIR: '/temp/clean_on_exit',
+    ToolPkg: { ipc: device?.ipc ?? { on() {} }, readResource: async () => '/asset' },
   });
   const initialize = module.exports.default({
-    useState: (key, initial) => [key === 'input' ? { path: '/workspace/a.docx', name: 'a.docx' } : initial, () => {}],
-    useRef: (_, current) => ({ current }), useEffect() {},
-    createWebViewController: () => ({ addJavascriptInterface(_, methods) { host = methods; } }),
+    useState: (key, value) => [key === 'input' ? input : value, () => {}], saveFile,
+    useRef: (_, current) => ({ current }), useEffect(_, setup) { if (device) device.close = setup(); },
+    reportError: reason => { throw reason; },
+    createWebViewController: () => ({ removeJavascriptInterface: async () => {}, evaluateJavascript: device?.evaluate, addJavascriptInterface(_, methods) { host = methods; } }),
     UI: { Box: props => props.onLoad, Text() {} },
   });
   await initialize();
-  await assert.rejects(host.bootstrap(), /128 MiB/);
+  return host;
+}
+
+test('picker imports export through Save As and cancellation never overwrites the temporary file', async () => {
+  const input = { path: '/temp/report.pdf', name: 'report.pdf', saveAs: true };
+  const host = await officeBridge(input, { Files: {
+    info: async () => ({ exists: true, size: 1, fileType: 'file' }),
+  } }, async options => {
+    assert.equal(options.suggestedName, 'report.pdf');
+    assert.equal(options.mimeType, 'application/pdf');
+    assert.equal(options.contentBase64, 'Ag==');
+    return { cancelled: true };
+  });
+  await host.bootstrap();
+  host.beginSave([4]); await host.appendSave(['Ag==']);
+  assert.equal(await host.commitSave(), false);
+});
+
+test('Office refuses oversized files before opening and before overwriting', async () => {
+  let size = 400 * 1024 * 1024;
+  let reads = 0;
+  const host = await officeBridge({ path: '/workspace/a.docx', name: 'a.docx' }, { Files: {
+    info: async () => ({ size, exists: true, fileType: 'file' }),
+    range: async () => { reads++; return { totalSize: size, contentBase64: 'AQ==' }; },
+    writeBinary: async () => ({ successful: true }),
+  } });
+  await assert.rejects(host.bootstrap(), /256 MiB/);
   assert.equal(reads, 0);
   size = 1;
   await host.bootstrap();
+  await host.readPart([0]);
   host.beginSave([4]);
-  host.appendSave(['Ag==']);
-  size = 128 * 1024 * 1024 + 1;
-  await assert.rejects(host.commitSave(), /128 MiB/);
+  await host.appendSave(['Ag==']);
+  size = 256 * 1024 * 1024 + 1;
+  await assert.rejects(host.commitSave(), /256 MiB/);
   assert.equal(reads, 1);
 });
 
 test('Office bridge ignores empty quotes and returns the exact selected text', async () => {
-  const archive = unzipSync(await readFile(new URL('../dist/docs_editor.toolpkg', import.meta.url)));
-  const module = { exports: {} };
-  runInNewContext(strFromU8(archive['dist/screen.ui.js']), {
-    module,
-    getLang: () => 'en',
-    ToolPkg: { ipc: { on() {} }, readResource: async () => '/asset' },
-  });
-  let quote;
-  const state = { input: { path: '/workspace/test.docx', name: 'test.docx' } };
-  const initialize = module.exports.default({
-    useState: (key, fallback) => [state[key] ?? fallback, () => {}],
-    useRef: (_, current) => ({ current }),
-    useEffect() {},
-    createWebViewController: () => ({
-      addJavascriptInterface(name, methods) {
-        assert.equal(name, 'OfficeHost');
-        quote = methods.quote;
-      },
-    }),
-    UI: { Box: props => props.onLoad, Text() {} },
-  });
-  await initialize();
+  const { quote } = await officeBridge({ path: '/workspace/test.docx', name: 'test.docx' }, { Files: {} });
   assert.equal(quote(), null);
   assert.equal(quote([' \r\n\t']), null);
   const text = '  Selected <text> & punctuation.\nNext line  ';
@@ -143,15 +272,17 @@ test('offline DOCX, PPTX and PDF editor/tool round trips', { skip: !require && '
   const data = await fixtures();
   const { chromium, webkit } = require('playwright');
   const browser = await (process.env.OFFICE_WEBKIT ? webkit : chromium).launch({ executablePath: process.env.OFFICE_CHROME });
+  let selected;
   const server = createServer(async (request, response) => {
     const file = files.get(request.url);
     if (!file) return response.writeHead(404).end();
-    response.writeHead(200, { 'Content-Type': file[1] }).end(await readFile(new URL(file[0], root)));
+    response.writeHead(200, { 'Content-Type': file[1] }).end(await readFile(new URL(asset(file[0], selected), root)));
   });
   try {
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
     const origin = `http://127.0.0.1:${server.address().port}`;
     for (const [format, file] of Object.entries(data)) {
+      selected = format;
       const page = await browser.newPage({ viewport: { width: 900, height: 760 } });
       const external = [];
       const errors = [];
@@ -327,40 +458,27 @@ test('offline DOCX, PPTX and PDF editor/tool round trips', { skip: !require && '
   }
 });
 
-test('Office opens documents over 24 MiB and reports read failures separately from size limits', async () => {
-  const archive = unzipSync(await readFile(new URL('../dist/docs_editor.toolpkg', import.meta.url)));
-  const module = { exports: {} };
-  let file;
-  let host;
-  runInNewContext(strFromU8(archive['dist/screen.ui.js']), {
-    module,
-    getLang: () => 'en',
-    Tools: { Files: {
-      info: async () => ({ exists: true, fileType: 'file', size: 25 * 1024 * 1024 }),
-      readBinary: async () => file,
-    } },
-    ToolPkg: { ipc: { on() {} }, readResource: async () => '/asset' },
-  });
-  const state = { input: { path: '/workspace/large.docx', name: 'large.docx' } };
-  const initialize = module.exports.default({
-    useState: (key, fallback) => [state[key] ?? fallback, () => {}],
-    useRef: (_, current) => ({ current }),
-    useEffect() {},
-    createWebViewController: () => ({ addJavascriptInterface: (_, methods) => { host = methods; } }),
-    UI: { Box: props => props.onLoad, Text() {} },
-  });
-  await initialize();
-  const size = 25 * 1024 * 1024;
-  file = { size, contentBase64: Buffer.alloc(size).toString('base64') };
+test('Office reads 200 MiB documents in bounded ranges and reports incomplete reads', async () => {
+  let size = 200 * 1024 * 1024;
+  let fail = false;
+  let position = 0;
+  const host = await officeBridge({ path: '/workspace/large.docx', name: 'large.docx' }, { Files: {
+    info: async () => ({ exists: true, fileType: 'file', size }),
+    range: async (_, offset, length) => {
+      if (fail) return { details: 'File not found' };
+      assert.equal(offset, position);
+      assert.ok(length <= 512 * 1024);
+      position += length;
+      return { totalSize: size, contentBase64: Buffer.alloc(length).toString('base64') };
+    },
+  } });
   const info = await host.bootstrap();
-  assert.equal(info.length, file.contentBase64.length);
   assert.equal(info.byteLength, size);
-  assert.equal(host.readPart([0]).length, info.chunkSize);
-  file = { size: 129 * 1024 * 1024, contentBase64: 'AA==' };
-  await assert.rejects(host.bootstrap(), /129\.0 MiB and exceeds the 128 MiB limit/);
-  file = { successful: false, details: 'File not found' };
-  await assert.rejects(host.bootstrap(), /Could not read large.docx: File not found/);
-  file = { size: 0, contentBase64: '' };
+  for (let offset = 0; offset < info.length; offset += info.chunkSize) await host.readPart([offset]);
+  assert.equal(position, size);
+  fail = true;
+  await assert.rejects(host.readPart([0]), /Could not read large.docx: File not found/);
+  size = 0;
   await assert.rejects(host.bootstrap(), /document is empty/);
 });
 
@@ -505,3 +623,288 @@ async function testEmptyQuote(page, quote, format) {
   assert.equal(await page.evaluate(() => window.lastOfficeQuote), undefined, format);
   assert.equal(await page.locator('#error').isVisible(), false, format);
 }
+
+const nodes = ['desktop', 'phone'].map((nodeId, i) => ({ nodeId, userName: i ? 'Bo' : 'Ada', displayName: nodeId, reachable: true, canExecute: true }));
+
+/** Runs the packaged main script and SDK decorator on each device with an in-memory Link. */
+async function officeRuntimes(deliver) {
+  const runtimes = new Map();
+  const main = await readFile(new URL('../dist/main.js', import.meta.url), 'utf8');
+  for (const { nodeId } of nodes) {
+    const handlers = new Map();
+    const ipc = {
+      on: (key, fn) => handlers.set(key, fn),
+      call: async (key, payload, options) => {
+        assert.equal(options.targetContextKey, nodeId);
+        return deliver(nodeId, key, structuredClone(payload));
+      },
+    };
+    const context = createContext({ module: { exports: {} }, require: () => ({}), ToolPkg: { ipc }, CryptoJS,
+      __operitNativeAsyncMethodKind: () => 'function',
+      __operitInvokeHostAsync: (fn, args) => fn(...args),
+      __operitNativeCallCoreRoute: async (entry, methodName, args) => {
+        assert.equal(entry, 'callToolPkgOnNode');
+        const target = runtimes.get(args.targetNodeId);
+        return structuredClone(await target.context.__operitInvokeToolPkgRouteLocal({ op: 'call', methodName, ...structuredClone(args) }));
+      },
+    });
+    runInContext(routeSource + '\n__operitInstallToolPkgRouteApi();', context);
+    runInContext(main, context);
+    runtimes.set(nodeId, { handlers, context });
+  }
+  return runtimes;
+}
+
+test('Office refuses a failed host lookup and grants only one save after reconnection', async t => {
+  const runtimes = await officeRuntimes(() => true);
+  const roster = nodes.map(node => node.nodeId);
+  /** Sends an IPC request from one document tab. */
+  const rooms = (node, request) => runtimes.get(node).handlers.get('office.rooms')(request, { callerContextKey: node });
+  /** Opens the same file on the selected device. */
+  const open = node => rooms(node, { kind: 'open', member: { node, session: node }, key: 'file', version: 'v1', nodes: roster });
+  /** Requests a save lease against the same revision. */
+  const save = node => rooms(node, { kind: 'send', session: node, frame: { type: 'save', version: 'v1' }, nodes: roster });
+  assert.equal((await open('desktop')).length, 0);
+  t.mock.method(runtimes.get('desktop').context, '__operitInvokeToolPkgRouteLocal', async request => {
+    assert.match(request.methodName, /\.locate$/);
+    throw new Error('lookup interrupted');
+  }, { times: 1 });
+  await assert.rejects(open('phone'), /lookup interrupted/);
+  assert.deepEqual(structuredClone(await open('phone')), [{ node: 'desktop', session: 'desktop' }]);
+  const grants = await Promise.all(roster.map(save));
+  assert.equal(grants.filter(Boolean).length, 1);
+});
+
+test('Office join timeout stops heartbeats and leaves the room', { timeout: 5000 }, async () => {
+  const events = [];
+  const runtimes = await officeRuntimes((_node, _key, event) => events.push(event));
+  const device = {
+    list: async () => JSON.stringify({ currentNodeId: 'phone', nodes }),
+    ipc: {
+      on: () => () => {},
+      /** Keeps the first editor silent so the phone never receives its initial state. */
+      async call(key, request) {
+        if (request.kind === 'open') await runtimes.get('desktop').handlers.get(key)(
+          { ...request, member: { node: 'desktop', session: 'first' } }, { callerContextKey: 'desktop' });
+        return runtimes.get('phone').handlers.get(key)(request, { callerContextKey: 'phone' });
+      },
+    },
+  };
+  const bridge = await officeBridge({ name: 'a.docx', path: '/virtual/a.docx' }, {}, undefined, device);
+  const host = { connect: (...args) => bridge.connect(args), disconnect: bridge.disconnect, send: frame => bridge.send([frame]) };
+  const { build } = await import('esbuild');
+  const { outputFiles } = await build({ entryPoints: ['web/collaboration.ts'], bundle: true, write: false, globalName: 'session' });
+  const window = new EventTarget();
+  const intervals = new Set();
+  const { collaborate } = runInNewContext(outputFiles[0].text + '\nsession', {
+    window, crypto, TextEncoder, TextDecoder, document: { querySelector: () => ({ parentElement: {} }) },
+    setTimeout: fn => queueMicrotask(fn), clearTimeout,
+    setInterval: fn => { intervals.add(fn); return fn; }, clearInterval: fn => intervals.delete(fn),
+  });
+  await assert.rejects(collaborate(host, { id: 'second' }, 'file', new Uint8Array([1]), 4, {}, () => false, () => {}, assert.fail), /Timed out joining/);
+  assert.equal(intervals.size, 0);
+  assert.equal(window.OfficePeer, undefined);
+  assert.deepEqual(events.map(event => event.type), ['joined', 'left']);
+  assert.equal(events[1].session, events[0].peer.session);
+});
+
+/** Opens two actual editors and their packaged bridges with the device channel supplied in memory. */
+for (const format of ['docx', 'pptx', 'pdf']) test(`shared ${format} joins on open and exchanges edits and identities`, { skip: !require, timeout: 55000 }, async () => {
+  const browser = await require('playwright').chromium.launch({ executablePath: process.env.OFFICE_CHROME });
+  const clients = new Map();
+  const errors = [];
+  const path = `${format === 'docx' ? '/virtual' : '/operitapp/workspaces/demo'}/report.${format}`;
+  let stored = (await fixtures())[format].toString('base64');
+  let held;
+  let locked = false;
+  const runtimes = await officeRuntimes((nodeId, key, payload) => {
+    if (key === 'office.editor') return clients.get(nodeId).editor(payload);
+    /** Delivers the frame once the simulated Link releases it. */
+    const deliver = () => clients.get(nodeId).peer(payload);
+    if (held && payload.type === 'data') { held.push(deliver); return true; }
+    return deliver();
+  });
+  /** Runs the packaged WebView bridge and connects its IPC to the matching Office instance. */
+  async function open(node) {
+    const page = await browser.newPage({ viewport: node === 'phone' ? { width: 390, height: 810 } : { width: 1200, height: 840 } });
+    page.setDefaultTimeout(9000);
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('console', msg => { if (msg.type() === 'error') errors.push(msg.text().slice(0, 250)); });
+    const remote = node === 'phone' && format === 'docx';
+    const temporary = new Map();
+    const Files = {
+      info: async () => ({ size: Buffer.from(stored, 'base64').length, fileType: 'file', exists: true }),
+      range: async (name, offset, length) => {
+        const data = Buffer.from(name === path ? stored : temporary.get(name), 'base64');
+        return { totalSize: data.length, contentBase64: data.subarray(offset, offset + length).toString('base64') };
+      },
+      writeBinary: async (name, data, append) => { temporary.set(name, (append ? temporary.get(name) : '') + data); return { successful: true }; },
+      copy: async (source, destination) => {
+        if (locked && destination === path) return { successful: false, details: 'File in use' };
+        if (source.startsWith('desktop:/')) temporary.set(destination, stored); else stored = temporary.get(source);
+        return { successful: true };
+      },
+    };
+    const client = { list: async () => JSON.stringify({ currentNodeId: node, nodes }), evaluate: code => page.evaluate(code), ipc: {
+      on: (key, fn) => { if (key === 'office.peer') client.peer = fn; if (key === 'office.editor') client.editor = fn; return () => {}; },
+      call: async (key, payload) => runtimes.get(node).handlers.get(key)(structuredClone(payload), { callerContextKey: node }),
+    } };
+    clients.set(node, client);
+    const module = { exports: {} };
+    runInNewContext(await readFile(new URL('../dist/tools.js', import.meta.url), 'utf8'), {
+      module, getChatId: () => node, ToolPkg: { ipc: client.ipc },
+    });
+    client.tools = module.exports;
+    const address = remote ? `desktop:/${path}` : path;
+    const identity = format === 'docx' ? `desktop:/${path}` : path;
+    const host = await officeBridge({ name: `report.${format}`, path: address, chatId: node },
+      { Files, System: { sleep: ms => new Promise(resolve => setTimeout(resolve, ms)) } }, undefined, client, { address, remote, identity });
+    await page.exposeFunction('officeCall', (name, args) => host[name](args));
+    await page.addInitScript(() => { window.OfficeHost = new Proxy({}, { get: (_, key) => (...args) => window.officeCall(key, args) }); });
+    await page.route('https://office.operit.local/**', route => route.fulfill({ path: `dist/web/${asset(new URL(route.request().url()).pathname.slice(1) || 'index.html', format)}` }));
+    await page.goto('https://office.operit.local/');
+    await page.waitForFunction(() => document.querySelector('#loading').hidden || document.querySelector('#error').textContent, undefined, { timeout: 16000 });
+    assert.equal(await page.locator('#error').textContent(), '');
+    return page;
+  }
+  /** Uses the editor's public command surface with a fresh revision. */
+  async function run(page, command) {
+    assert.equal(await page.evaluate(command => window.OfficeEditor.submit('test', command), command), true);
+    const reply = JSON.parse(await (await page.waitForFunction(() => window.OfficeEditor.result('test') || false)).jsonValue());
+    assert.equal(reply.ok, true, reply.error);
+    return reply.value;
+  }
+  try {
+    const a = await open('desktop');
+    if (format === 'docx') await run(a, { kind: 'edit', revision: 0, change: { op: 'replace', expected: paragraph, text: 'Already edited' } });
+    const b = await open('phone');
+    for (const page of [a, b]) {
+      assert.equal(await page.locator('#document-bar').count(), 0);
+      const toolbar = format === 'docx' ? '#toolbar' : format === 'pdf' ? '[data-epdf-i="main-toolbar"]' : '.topbar.compact';
+      const bar = await page.locator(toolbar).boundingBox();
+      for (const action of ['#quote', '#save']) {
+        const box = await page.locator(action).boundingBox();
+        assert.ok(box && box.x >= 0 && box.x + box.width <= page.viewportSize().width, `${format} ${action} fits`);
+        const middle = box.y + box.height / 2;
+        assert.ok(middle >= bar.y && middle <= bar.y + bar.height, `${format} ${action} shares the native toolbar`);
+      }
+    }
+    assert.match(await b.locator('#participants').textContent(), /Ada · desktop/);
+    if (format === 'docx') {
+      const line = page => page.getByText('Already edited', { exact: true }).first();
+      await line(b).click();
+      await b.keyboard.press('End');
+      await a.locator('.presentation-editor__remote-label').filter({ hasText: 'Bo' }).first().waitFor();
+      await line(a).click();
+      await a.keyboard.press('Home');
+      held = [];
+      await Promise.all([a.keyboard.insertText('Alpha '), b.keyboard.insertText(' Beta')]);
+      const delivery = held;
+      held = undefined;
+      delivery.forEach(send => send());
+      for (const page of [a, b]) {
+        await page.getByText('Alpha Already edited Beta', { exact: true }).first().waitFor();
+        assert.match((await run(page, { kind: 'read' })).data.text, /Alpha Already edited Beta/);
+      }
+      const tools = clients.get('desktop').tools;
+      const [{ id }] = await tools.list();
+      /** Reads a tracked range through the packaged chat tools. */
+      const selectLine = async text => {
+        await a.locator('.superdoc-page').getByText(text, { exact: true }).first().click();
+        await a.keyboard.press('Home');
+        await a.keyboard.press('Shift+End');
+        const { data } = await tools.read({ id, section: 'selection' });
+        assert.equal(data.text, text);
+        assert.ok(data.selection, JSON.stringify(data));
+        return data.selection;
+      };
+      const original = stored;
+      const selection = await selectLine('Alpha Already edited Beta');
+      await a.locator('.superdoc-page').getByText('Test title', { exact: true }).first().click();
+      await a.keyboard.press('End');
+      await a.keyboard.insertText(' A');
+      const edited = await tools.replace({ id, selection, text: 'Updated together' });
+      assert.equal(edited.dirty, true);
+      for (const page of [a, b]) {
+        const line = page.locator('.superdoc-page').getByText('Updated together', { exact: true }).first();
+        await line.waitFor();
+        const range = page.locator('.office-ai-range').first();
+        await range.waitFor();
+        assert.match(await range.textContent(), page === a ? /^AI$/ : /^AI · Ada/);
+        const mark = await range.boundingBox(), target = await line.boundingBox();
+        assert.ok(Math.abs(mark.x - target.x) < 4 && Math.abs(mark.width - target.width) < 5 &&
+          mark.y < target.y + target.height && mark.y + mark.height > target.y,
+          `AI highlight ${JSON.stringify(mark)} should cover ${JSON.stringify(target)}`);
+      }
+      await a.keyboard.insertText('B');
+      assert.match((await tools.read({ id })).data.text, /Test title AB/);
+      assert.equal(stored, original, 'live AI edits do not write the file');
+      const stale = await selectLine('Updated together');
+      await a.keyboard.insertText('Manual replacement');
+      await assert.rejects(tools.replace({ id, selection: stale, text: 'Do not overwrite' }), /changed|Stale/);
+      const manual = await tools.read({ id });
+      assert.match(manual.data.text, /Manual replacement/);
+      const scripted = await tools.script({ id, revision: manual.revision, code: `
+        const match = await doc.query.match({ select: { type: 'text', pattern: 'Test title AB', caseSensitive: true }, require: 'exactlyOne' });
+        return (await doc.replace({ target: match.items[0].target, text: 'Edited heading' })).success;
+      ` });
+      assert.equal(scripted.data, true);
+      await b.locator('.superdoc-page').getByText('Edited heading', { exact: true }).first().waitFor();
+      await b.locator('.office-ai-range').filter({ hasText: 'AI · Ada' }).waitFor();
+      const far = await tools.replace({ id, revision: scripted.revision, expected: 'Fixture page 40.', text: 'Reviewed on page forty.' });
+      const jump = a.getByRole('button', { name: 'Show AI edit' });
+      await jump.waitFor();
+      assert.equal(await a.locator('#editor').evaluate(root => root.scrollTop), 0, 'the AI did not scroll away from the user');
+      await jump.click();
+      await a.locator('.superdoc-page').getByText('Reviewed on page forty.', { exact: true }).first().waitFor();
+      await a.locator('.office-ai-range').first().waitFor();
+      locked = true;
+      await assert.rejects(tools.save({ id, revision: far.revision }), /File in use/);
+      assert.match(await a.locator('#error').textContent(), /File in use/);
+      assert.equal((await tools.read({ id })).dirty, true);
+      assert.equal(stored, original);
+      locked = false;
+    } else if (format === 'pptx') {
+      const shapes = await run(a, { kind: 'read', section: 'shapes:0' });
+      const shape = JSON.parse(shapes.data.text)[0].shape;
+      await run(a, { kind: 'edit', revision: shapes.revision, change: { op: 'pptx', name: 'setShapeText', input: { shape, value: 'Shared slide' } } });
+      await b.locator('#status').filter({ hasText: 'Unsaved' }).waitFor();
+      assert.match((await run(b, { kind: 'read', section: 'shapes:0' })).data.text, /Shared slide/);
+      await b.locator('.stage').hover();
+      await a.locator('.office-pointer').filter({ hasText: 'Bo' }).first().waitFor();
+    } else {
+      await run(a, { kind: 'edit', revision: 0, change: { op: 'note', page: 1, text: 'Shared note' } });
+      const field = a.getByRole('textbox', { name: 'reviewer' });
+      await field.click();
+      await field.pressSequentially('Ada');
+      await a.locator('#status').click();
+      await b.waitForFunction(() => [...document.querySelector('#editor').firstElementChild.shadowRoot.querySelectorAll('input,textarea')].some(field => field.value === 'Ada'), undefined, { timeout: 8000 });
+      await b.getByRole('textbox', { name: 'reviewer' }).hover();
+      await a.locator('.office-pointer').filter({ hasText: 'Bo' }).first().waitFor();
+    }
+    if (format !== 'docx') {
+      await a.locator('.office-ai-range').filter({ hasText: /^AI$/ }).waitFor();
+      await b.locator('.office-ai-range').filter({ hasText: 'AI · Ada' }).waitFor();
+    }
+    const before = await run(b, { kind: 'read' });
+    assert.ok(before.dirty);
+    await b.locator('#save').click();
+    await a.waitForFunction(() => document.querySelector('#status').textContent === 'Saved');
+    if (format === 'docx') {
+      assert.equal(await a.locator('#error').isVisible(), false);
+      assert.match(strFromU8(unzipSync(Buffer.from(stored, 'base64'))['word/document.xml']), /Reviewed on page forty/);
+    }
+    if (format === 'pdf') {
+      const { PDFDocument, PDFName } = require('pdf-lib');
+      const pdf = await PDFDocument.load(Buffer.from(stored, 'base64'));
+      const notes = pdf.getPage(0).node.Annots().asArray().map(ref => pdf.context.lookup(ref));
+      assert.ok(notes.some(note => note.get(PDFName.of('Contents'))?.decodeText() === 'Shared note'));
+    }
+    await clients.get('phone').close();
+    await a.waitForFunction(() => !document.querySelector('#participants').textContent);
+    assert.equal(await a.locator('.office-pointer,.presentation-editor__remote-label').count(), 0);
+  } catch (reason) {
+    for (const page of browser.contexts().flatMap(ctx => ctx.pages())) errors.push(await page.locator('#error').textContent());
+    throw new Error(errors.join('\n'), { cause: reason });
+  } finally { await browser.close(); }
+});

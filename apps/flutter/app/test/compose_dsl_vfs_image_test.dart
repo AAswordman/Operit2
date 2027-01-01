@@ -11,7 +11,8 @@ import 'package:operit2/core/logging/ClientLogger.dart';
 import 'package:operit2/core/proxy/generated/CoreProxyClients.g.dart';
 import 'package:operit2/ui/common/markdown/MarkdownImageRenderer.dart';
 import 'package:operit2/ui/common/markdown/MarkdownRemoteImage.dart';
-import 'package:operit2/ui/features/packages/screens/ComposeDslImageSource.dart';
+import 'package:operit2/core/runtime/RuntimeFileBytes.dart';
+import 'package:operit2/ui/common/ImageSource.dart';
 import 'package:operit2/ui/features/packages/screens/ToolPkgComposeDslWebView.dart';
 import 'package:operit2/ui/features/packages/screens/ToolPkgUiLauncherScreen.dart';
 
@@ -27,7 +28,7 @@ void main() {
     await ClientLogger.initialize();
     await ClientLogger.clear();
     const path = '/operitapp/config/avatars/corrupt.image';
-    final provider = ComposeDslVfsImage(
+    final provider = VfsImageProvider(
       path: path,
       owner: Object(),
       readBytes: (_) async => Uint8List.fromList([1, 2, 3, 4]),
@@ -48,24 +49,24 @@ void main() {
   });
   test('both VFS image roots pass through without native fallback', () {
     expect(
-      composeDslVfsImagePath('/app/data/image.png'),
+      vfsImagePath('/app/data/image.png'),
       '/app/data/image.png',
     );
     expect(
-      composeDslVfsImagePath('/mnt/macos/image.png'),
+      vfsImagePath('/mnt/macos/image.png'),
       '/mnt/macos/image.png',
     );
     expect(
-      composeDslVfsImagePath('file:///app/data/image.png'),
+      vfsImagePath('file:///app/data/image.png'),
       '/app/data/image.png',
     );
-    expect(composeDslVfsImagePath('/application/image.png'), isNull);
-    expect(composeDslVfsImagePath('/mnt-other/image.png'), isNull);
+    expect(vfsImagePath('/application/image.png'), isNull);
+    expect(vfsImagePath('/mnt-other/image.png'), isNull);
     for (final path in [
       'core-mac://virtual/local/folders/mount/image.png',
       'core-mac:/virtual/local/folders/mount/image.png',
     ]) {
-      expect(composeDslVfsImagePath(path), path);
+      expect(vfsImagePath(path), path);
     }
   });
   testWidgets(
@@ -108,7 +109,7 @@ void main() {
 
       await render();
       expect(tester.widget<RawImage>(find.byType(RawImage)).image, isNotNull);
-      expect(bridge.calls.single.methodName, 'readFileBytes');
+      expect(bridge.calls.single.methodName, 'readMessageImage');
       expect((bridge.calls.single.args as Map)['path'], path);
       await render();
       expect(bridge.calls, hasLength(1));
@@ -134,7 +135,7 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.byIcon(Icons.broken_image_outlined), findsOneWidget);
-    expect(bridge.calls.single.methodName, 'readFileBytes');
+    expect(bridge.calls.single.methodName, 'readMessageImage');
     expect(tester.takeException(), isNull);
   });
 
@@ -149,7 +150,7 @@ void main() {
         'contentBase64': base64Encode(png),
         'size': png.length,
       });
-      final bytes = await readComposeDslVfsBytes(
+      final bytes = await readRuntimeFileBytes(
         GeneratedCoreProxyClients(bridge),
         path,
       );
@@ -169,7 +170,7 @@ void main() {
         error: 'VFS access denied',
       );
       await expectLater(
-        readComposeDslVfsBytes(
+        readRuntimeFileBytes(
           GeneratedCoreProxyClients(rejected),
           '/operitapp/denied.png',
         ),
@@ -183,7 +184,7 @@ void main() {
       );
       final wrongType = _VfsFileBridge(result);
       await expectLater(
-        readComposeDslVfsBytes(
+        readRuntimeFileBytes(
           GeneratedCoreProxyClients(wrongType),
           '/operitapp/wrong.png',
         ),
@@ -215,7 +216,7 @@ void main() {
       };
       for (final entry in cases.entries) {
         final reads = <String>[];
-        final provider = await resolveComposeDslImage(
+        final provider = await resolveImageProvider(
           entry.key,
           readVfsBytes: (path) async {
             reads.add(path);
@@ -227,8 +228,8 @@ void main() {
           isEmpty,
           reason: 'Reads begin only when an image is displayed',
         );
-        expect(provider, isA<ComposeDslVfsImage>());
-        expect((provider as ComposeDslVfsImage).path, entry.value);
+        expect(provider, isA<VfsImageProvider>());
+        expect((provider as VfsImageProvider).path, entry.value);
         expect(await provider.readBytes(provider.path), same(png));
         expect(reads, [entry.value]);
       }
@@ -238,28 +239,28 @@ void main() {
     Future<Uint8List> noVfs(String path) async =>
         throw StateError('Unexpected VFS: $path');
     expect(
-      await resolveComposeDslImage(
+      await resolveImageProvider(
         'data:image/png;base64,${base64Encode(png)}',
         readVfsBytes: noVfs,
       ),
       isA<MemoryImage>(),
     );
     expect(
-      await resolveComposeDslImage(
+      await resolveImageProvider(
         'https://example.test/avatar.png',
         readVfsBytes: noVfs,
       ),
       isA<NetworkImage>(),
     );
     expect(
-      await resolveComposeDslImage(
+      await resolveImageProvider(
         '/Users/test/avatar.png',
         readVfsBytes: noVfs,
       ),
       isA<FileImage>(),
     );
     expect(
-      await resolveComposeDslImage(
+      await resolveImageProvider(
         'file:///Users/test/avatar.png',
         readVfsBytes: noVfs,
       ),
@@ -273,7 +274,7 @@ void main() {
       final providers = await Future.wait(
         List.generate(
           20,
-          (_) => resolveComposeDslImage(
+          (_) => resolveImageProvider(
             source,
             readVfsBytes: (_) async => throw StateError('Unexpected VFS'),
           ),
@@ -293,16 +294,16 @@ void main() {
       final first = 'data:image/png;base64,${base64Encode(png)}';
       final second = 'data:image/png;base64,${base64Encode([...png, 1])}';
       final third = 'data:image/png;base64,${base64Encode([...png, 2])}';
-      final cache = ComposeDslDataImageCache(maximumEntries: 2);
+      final cache = DataImageCache(maximumEntries: 2);
       final a = cache.resolve(first), b = cache.resolve(second);
       expect(cache.resolve(first), same(a)); // Make A recent, so C evicts B.
       cache.resolve(third);
       expect(cache.resolve(first), same(a));
       expect(cache.resolve(second), isNot(same(b)));
-      final tiny = ComposeDslDataImageCache(maximumBytes: 1);
+      final tiny = DataImageCache(maximumBytes: 1);
       expect(tiny.resolve(first), isNot(same(tiny.resolve(first))));
       final budget = first.length * 2 + png.length;
-      final one = ComposeDslDataImageCache(maximumBytes: budget);
+      final one = DataImageCache(maximumBytes: budget);
       final retained = one.resolve(first);
       one.resolve(second); // Larger than budget, so does not evict retained A.
       expect(one.resolve(first), same(retained));
@@ -341,7 +342,7 @@ void main() {
       expect(reads, ['/operitapp/data/cache/avatar.png']);
       expect(tester.takeException(), isNull);
       final first = tester.widget<Image>(find.byType(Image)).image;
-      expect(first, isA<ComposeDslVfsImage>());
+      expect(first, isA<VfsImageProvider>());
       await tester.pumpWidget(render('/operitapp/data/cache/avatar.png'));
       await tester.pumpAndSettle();
       expect(reads, hasLength(1));
@@ -481,7 +482,7 @@ void main() {
       final providers = await Future.wait(
         List.generate(
           20,
-          (_) => resolveComposeDslImage(
+          (_) => resolveImageProvider(
             path,
             readVfsBytes: read,
             vfsOwner: 'shared-test',
@@ -514,7 +515,7 @@ void main() {
       pending.complete(png);
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
-      final otherOwner = await resolveComposeDslImage(
+      final otherOwner = await resolveImageProvider(
         path,
         readVfsBytes: read,
         vfsOwner: 'other-session',

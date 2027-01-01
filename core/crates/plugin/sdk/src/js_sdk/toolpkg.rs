@@ -3771,7 +3771,7 @@ pub struct ToolPkgRegistry {
 }
 /// Requires the host to implement every registry methods operation.
 pub trait ToolPkgRegistryMethods: Send + Sync {
-    /// Routes an implemented async method or generator through the existing Binding mechanism.
+    /// Routes an async method by Binding or Space device. Streams require a Binding.
     fn route(&self, options: ToolPkgRouteOptions) -> super::JsMethodDecorator;
     /// Publishes an exported handler for dependent packages.
     fn registerApi<TPayload, TResult>(
@@ -3910,10 +3910,24 @@ pub trait ToolPkgRegistryMethods: Send + Sync {
     /// Returns shared plugin data independent of installation scope during registration and runtime.
     fn getSpaceDataDir(&self) -> String;
 }
-/// Declares the argument that selects the Binding for an implemented plugin method.
-pub struct ToolPkgRouteOptions {
+/// Selects the method argument that addresses an existing Binding or an explicit device.
+pub enum ToolPkgRouteOptions {
+    Variant1(ToolPkgBindingRoute),
+    Variant2(ToolPkgDeviceRoute),
+}
+/// Routes calls and streams to the owner of a Binding.
+pub struct ToolPkgBindingRoute {
     /// Zero-based position of the method's Binding key argument.
     pub binding: usize,
+    /// Excludes explicit device addressing.
+    pub target: Option<super::JsNever>,
+}
+/// Calls an async method in this Space package's main runtime on a specific device.
+pub struct ToolPkgDeviceRoute {
+    /// Zero-based position of the target node ID argument.
+    pub target: usize,
+    /// Excludes Binding-based routing.
+    pub binding: Option<super::JsNever>,
 }
 
 /// Names the message persistence boundary; display uses native program preparation.

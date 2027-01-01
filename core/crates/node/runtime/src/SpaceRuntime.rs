@@ -1,6 +1,5 @@
 use operit_link::{CoreCallRequest, CoreCallResponse, CoreEvent, CoreEventKind, CoreEventStream, CoreLinkError, CoreStreamAttachment, CoreStreamSource, CoreValue, CoreWatchRequest, CORE_STREAM_TARGET};
 use operit_runtime::core::chat::ChatRuntimeHolder::ChatRuntimeHolder;
-use operit_runtime::core::chat::ChatRuntimeSlot::ChatRuntimeSlot;
 use serde::de::DeserializeOwned;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -63,16 +62,9 @@ impl SpaceRuntime {
         let (result, attachments) = operit_link::withCoreStreamCapture(operit_host_api::anr::observe(&operation, {
             let holder = self.chatRuntimeHolder.clone();
             async move {
-                if matches!(request.methodName.as_str(), "callToolPkgRoute" | "watchToolPkgRoute" | "pushToolPkgRoute") {
-                    let handler = {
-                        let mut holder = operit_host_api::tracked_lock!("chatRuntimeHolder", holder);
-                        holder.getCore(ChatRuntimeSlot::MAIN).toolPkgRouteHost()
-                    };
-                    return operit_tools::tools::packTool::ToolPkgRouteRuntime::dispatch(handler, &request.methodName, request.args).await;
-                }
                 let pending = {
                     let mut holder = operit_host_api::tracked_lock!("chatRuntimeHolder", holder);
-                    crate::generated_space_capture_call(holder.getCore(ChatRuntimeSlot::MAIN), request)
+                    crate::generated_space_capture_call(&mut holder, request)
                 };
                 pending.await
             }
@@ -104,8 +96,7 @@ impl SpaceRuntime {
             async move {
                 let pending = {
                     let mut holder = operit_host_api::tracked_lock!("chatRuntimeHolder", holder);
-                    let core = holder.getCore(ChatRuntimeSlot::MAIN);
-                    crate::generated_space_watch_snapshot_on_chat_core(core, &request)
+                    crate::generated_space_watch_snapshot(&mut holder, &request)
                 };
                 pending.await
             }
@@ -134,8 +125,7 @@ impl SpaceRuntime {
         };
         let pending = {
             let mut holder = operit_host_api::tracked_lock!("chatRuntimeHolder", self.chatRuntimeHolder);
-            let core = holder.getCore(ChatRuntimeSlot::MAIN);
-            crate::generated_space_watch_on_chat_core(core, request, self.streamAttachmentAdopter())
+            crate::generated_space_watch(&mut holder, request, self.streamAttachmentAdopter())
         };
         pending.await
     }
@@ -213,37 +203,13 @@ impl operit_link::CoreLinkSharedClient for SpaceRuntime {
         SpaceRuntime::watch(self, request).await
     }
 
-    /// Opens an annotated plugin consumer after the router has authorized its Binding.
+    /// Opens an annotated input consumer after the router has authorized the route.
     async fn openPush(
         &self,
         request: operit_link::CorePushRequest,
-    ) -> Result<Box<dyn operit_link::CoreLinkPushSession>, operit_link::CoreLinkError> {
-        let route = crate::generated_space_push_route(&request)
+    ) -> Result<Box<dyn operit_link::CoreLinkPushSession>, CoreLinkError> {
+        crate::generated_space_push_route(&request)
             .ok_or_else(|| CoreLinkError::methodNotFound(&format!("{}::{}", request.target, request.methodName)))?;
-        if route.methodName != "pushToolPkgRoute" {
-            return crate::generated_space_push_on_chat_core(self.chatRuntimeHolder.clone(), request);
-        }
-        let args = operit_tools::tools::packTool::ToolPkgRouteRuntime::decode(request.args)?;
-        let handler = {
-            let mut holder = operit_host_api::tracked_lock!("chatRuntimeHolder", self.chatRuntimeHolder);
-            holder.getCore(ChatRuntimeSlot::MAIN).toolPkgRouteHost()
-        };
-        operit_tools::tools::packTool::ToolPkgRouteRuntime::requireSpacePackage(&handler, &args.package_name).await.map_err(CoreLinkError::internal)?;
-        let input = args.input_index.ok_or_else(|| CoreLinkError::new("INVALID_ARGS", "Push input index is required"))?;
-        let (sender, values) = operit_rslink_runtime::core_reverse_stream_channel::<serde_json::Value>();
-        let (mut completion, result) = tokio::sync::oneshot::channel();
-        let payload = serde_json::json!({ "op":"pushOpen", "bindingKey":args.binding_key, "methodName":args.method_name, "arguments":args.arguments, "inputIndex":input });
-        operit_host_api::HostRuntimeTaskSchedulerHost::scheduleHostRuntimeAsyncTask(
-            operit_host_api::HostManager::defaultHostRuntimeTaskSchedulerHost().as_ref(),
-            "operit-plugin-reverse-stream", Box::new(move || Box::pin(async move {
-                let outcome = tokio::select! {
-                    biased;
-                    _ = completion.closed() => return,
-                    outcome = operit_tools::tools::packTool::ToolPkgRouteRuntime::consume(handler, args.package_name, payload, values) => outcome.map_err(CoreLinkError::internal),
-                };
-                let _ = completion.send(outcome);
-            })),
-        ).map_err(|error| CoreLinkError::internal(error.to_string()))?;
-        Ok(Box::new(operit_rslink_runtime::CoreReverseStreamSession::new(sender, result)))
+        crate::generated_space_push(self.chatRuntimeHolder.clone(), request)
     }
 }

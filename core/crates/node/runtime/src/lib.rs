@@ -179,11 +179,11 @@ mod tests {
     }
 
     #[test]
-    fn route_catalog_contains_no_chat_execution_functions() {
+    fn route_catalog_contains_no_space_dispatch_functions() {
         let catalog = include_str!(concat!(env!("OUT_DIR"), "/generated_route_catalog.rs"));
-        assert!(!catalog.contains("generated_space_call_on_chat_core"));
-        assert!(!catalog.contains("generated_space_watch_on_chat_core"));
-        assert!(!catalog.contains("generated_space_watch_snapshot_on_chat_core"));
+        assert!(!catalog.contains("generated_space_capture_call"));
+        assert!(!catalog.contains("generated_space_watch("));
+        assert!(!catalog.contains("generated_space_watch_snapshot"));
     }
 
     #[test]

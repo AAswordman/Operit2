@@ -14,7 +14,7 @@ import 'package:operit2/core/proxy/ToolArguments.dart';
 import 'package:operit2/l10n/AppLocalization.dart';
 import '../../../../common/interactions/ChainedScrollController.dart';
 import '../../../../common/markdown/StreamMarkdownRenderer.dart';
-import '../style/input/common/ChatAttachmentImagePreview.dart';
+import '../../../../common/markdown/MarkdownRemoteImage.dart';
 import 'ChatActivityDisclosure.dart';
 import 'ChatActivityRowStyle.dart';
 import 'FileDiffDisplay.dart';
@@ -625,11 +625,11 @@ class _ToolCallRowState extends State<ToolCallRow>
                           alignment: Alignment.centerLeft,
                           child: ConstrainedBox(
                             constraints: const BoxConstraints(maxHeight: 240),
-                            child: ChatAttachmentImagePreview(
-                              attachmentPath: image.id,
-                              mediaPoolType: 'image',
-                              fileName: image.path,
-                              fit: BoxFit.contain,
+                            child: MarkdownRemoteImage(
+                              url: image.path,
+                              imageId: image.id,
+                              alt: image.path,
+                              enablePreview: false,
                             ),
                           ),
                         ),

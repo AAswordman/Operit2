@@ -270,6 +270,21 @@ fn formatSpaceMembers(state: &RuntimeCoreNodeRouteState) -> String {
 }
 
 impl RuntimeCoreNodeRouteState {
+    /// Pins a file operation to the resolved device while sharing identity across managed copies.
+    #[allow(non_snake_case)]
+    pub(crate) fn resolveFileLocation(&self, address: &str) -> Result<serde_json::Value, String> {
+        use operit_vfs::VfsPath;
+        let (owner, path) = match self.resolveQualifiedVfsPath(address)? {
+            QualifiedVfsResolution::LocalPath(path) => (&self.currentNodeId, path),
+            QualifiedVfsResolution::RemoteTarget { node, innerPath, .. } => (&node.nodeId, innerPath),
+        };
+        let path = VfsPath::normalizeVfsPath(path)?;
+        let identity = VfsPath::fileIdentity(owner, &path)?;
+        let remote = owner != &self.currentNodeId;
+        let address = if remote { VfsPath::nodePath(owner, &path) } else { path };
+        Ok(serde_json::json!({ "address": address, "remote": remote, "identity": identity }))
+    }
+
     /// Resolves one path argument against live route state.
     ///
     /// A prefix matching this device short-circuits to its inner local path.
@@ -854,6 +869,24 @@ mod tests {
             state.resolveQualifiedVfsPath("/operitapp/workspaces/chat-a").unwrap(),
             QualifiedVfsResolution::LocalPath("/operitapp/workspaces/chat-a")
         );
+    }
+
+    /// Replicas share a key while physical copies keep their owner, even through aliases.
+    #[test]
+    fn file_location_keeps_identity_separate_from_the_transfer_address() {
+        let state = state(vec![
+            status("core-2-local", "desk", "local", true),
+            status("core-1-cas", "cas", "peer", true),
+        ]);
+        let local = state.resolveFileLocation("/operitapp/workspaces/w/a.pdf").unwrap();
+        let remote = state.resolveFileLocation("cas:/app/workspaces/w/a.pdf").unwrap();
+        assert_eq!(local["identity"], remote["identity"]);
+        assert_eq!(remote["address"], "core-1-cas://app/workspaces/w/a.pdf");
+        assert_eq!(remote["remote"], true);
+        let physical = state.resolveFileLocation("desk://mnt/demo/a.pdf").unwrap();
+        assert_eq!(physical["remote"], false);
+        assert_eq!(physical["identity"], "core-2-local://virtual/demo/a.pdf");
+        assert_ne!(physical["identity"], state.resolveFileLocation("cas://virtual/demo/a.pdf").unwrap()["identity"]);
     }
 
     /// Unknown and ambiguous path prefixes fail with candidate lists.

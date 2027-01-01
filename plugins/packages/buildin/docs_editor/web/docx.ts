@@ -1,8 +1,8 @@
 import { SuperDoc } from 'superdoc';
 import 'superdoc/style.css';
 import { strFromU8, unzipSync } from 'fflate';
-import { natural, text } from '../src/protocol';
-import { base64, pageText, type Editor, type EditorOptions } from './editor';
+import { mimeTypes, natural, text } from '../src/protocol';
+import { base64, pageText, type Editor, type EditorOptions, type ZoomFocus } from './editor';
 import { runDocumentScript } from './document-script';
 
 const imageEntry = /^word\/media\/[^/]+$/;
@@ -12,17 +12,52 @@ const w = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
 /** Mounts the paginated Word editor and exposes view and editing controls. */
 export async function mountDocx(options: EditorOptions): Promise<Editor> {
   options.toolbar.parentElement!.hidden = false;
+  const { assistant, collaboration: room } = options;
+  let marked: { from: number; to: number } | undefined;
+  const listeners = new Set<(...args: unknown[]) => void>();
+  const shared = room && { ydoc: room.ydoc, provider: {
+    ...room.provider,
+    /** Reports the already integrated snapshot to the document and comment bindings. */
+    on(event: string, listener: (...args: unknown[]) => void) {
+      if (event !== 'synced' && event !== 'sync') return;
+      listeners.add(listener);
+      queueMicrotask(() => { if (listeners.delete(listener)) listener(true); });
+    },
+    /** Cancels a deferred sync notification when SuperDoc detaches. */
+    off(_event: string, listener: (...args: unknown[]) => void) { listeners.delete(listener); },
+  } };
+  let attached = room?.joining;
   let live = false;
   let instance!: SuperDoc;
   await new Promise<void>((resolve, reject) => {
     instance = new SuperDoc({
       selector: options.root,
-      documents: [{ id: options.info.id, type: 'docx', data: new File([options.bytes], options.info.name, { type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' }) }],
+      documents: [{ id: options.info.id, type: mimeTypes.docx, data: new File([options.bytes], options.info.name, { type: mimeTypes.docx }) }],
       documentMode: 'editing', contained: true, telemetry: { enabled: false },
       zoom: { mode: 'fit-width', fitWidth: { min: 10, max: 100, padding: 26 } },
-      user: { name: 'Operit', email: 'workspace@operit.local' },
-      modules: { toolbar: { selector: '#toolbar', responsiveToContainer: true } },
+      user: room ? room.user : { name: 'Operit', email: 'workspace@operit.local' },
+      modules: { collaboration: attached ? shared : undefined, toolbar: { selector: '#toolbar', responsiveToContainer: true } },
       onReady: () => resolve(),
+      /** Derives the range from the transaction applied on this replica, including merged Yjs edits. */
+      onTransaction: ({ transaction, surface }) => {
+        if (!live || !transaction.docChanged || surface !== 'body') return;
+        if (assistant.author) {
+          const before = transaction.before.content, after = transaction.doc.content;
+          const start = before.findDiffStart(after), end = before.findDiffEnd(after);
+          if (start == null || !end) return;
+          marked = { from: start, to: Math.max(start, end.b + Math.max(0, start - end.a)) };
+          assistant.show(assistant.author, markedRects, () => {
+            if (marked) void presentation.scrollToPositionAsync(marked.from, { block: 'center', suppressSelectionSyncScroll: true });
+          });
+        } else if (marked) {
+          const from = transaction.mapping.mapResult(marked.from, 1);
+          const to = transaction.mapping.mapResult(marked.to, -1);
+          if (from.deleted || to.deleted || from.pos > to.pos) {
+            marked = undefined;
+            assistant.clear();
+          } else marked = { from: from.pos, to: to.pos };
+        }
+      },
       onEditorUpdate: () => { if (live) options.changed(); },
       onException: event => { if (!live) reject(event.error ?? new Error('DOCX failed to open')); },
     });
@@ -34,10 +69,24 @@ export async function mountDocx(options: EditorOptions): Promise<Editor> {
     return doc;
   };
   const snapshot = async () => new Uint8Array(await (await instance.export({ triggerDownload: false })).arrayBuffer());
-  const presentation = instance.activeEditor!.presentationEditor!;
+  const body = instance.activeEditor!;
+  // SuperDoc 1.47 releases bookmarks through a detached dispatch callback.
+  body.dispatch = body.dispatch.bind(body);
+  const presentation = body.presentationEditor!;
+  presentation.on('layoutUpdated', assistant.refresh);
+  presentation.on('zoomChange', assistant.refresh);
   const selectionOverlay = presentation.overlayElement!;
   const viewport = options.root.querySelector<HTMLElement>('.presentation-editor__viewport')!;
   let anchor: { point: { x: number; y: number }; x: number; y: number } | undefined;
+
+  /** Places SuperDoc's editor-relative page coordinates inside the centered viewport. */
+  function markedRects() {
+    if (!marked) return [];
+    const bounds = viewport.getBoundingClientRect();
+    return presentation.getBodyRangeRects(marked.from, marked.to, presentation.element).map(rect => ({
+      left: bounds.left + rect.left, top: bounds.top + rect.top, width: rect.width, height: rect.height,
+    }));
+  }
 
   /** Restores the document coordinate under the gesture at the current zoom. */
   function restoreAnchor() {
@@ -60,10 +109,10 @@ export async function mountDocx(options: EditorOptions): Promise<Editor> {
   }
 
   /** Keeps the point under the gesture stationary as the page scales. */
-  function setZoom(percent: number, focus?: { x: number; y: number }) {
+  function setZoom(percent: number, focus?: ZoomFocus) {
     if (percent === instance.getZoom()) return;
     if (focus) {
-      const bounds = viewport.getBoundingClientRect();
+      const { bounds } = focus;
       anchor = {
         point: focus,
         x: (focus.x - bounds.left) / presentation.zoom,
@@ -82,11 +131,55 @@ export async function mountDocx(options: EditorOptions): Promise<Editor> {
     clearAnchor();
     instance.setZoomMode('fit-width');
   }
+  type Handle = ReturnType<typeof presentation.captureCurrentSelectionHandle>;
+  let tracked: { handle: Handle; token: string; preview: string; revision: string } | undefined;
+
+  /** Expires the previous selection whenever the model reads a fresh one. */
+  function releaseSelection() {
+    if (tracked) presentation.releaseSelectionHandle(tracked.handle);
+    tracked = undefined;
+  }
+
+  /** Captures a mapped bookmark so later typing or cursor movement cannot retarget the request. */
+  function readSelection(offset: number) {
+    releaseSelection();
+    const current = api().selection.current({ includeText: true });
+    const page = pageText(current.text ?? '', offset);
+    if (current.empty || !page.text.trim() || offset || page.nextOffset !== null) return page;
+    if (presentation.getActiveEditor() !== body) return page;
+    const handle = presentation.captureCurrentSelectionHandle();
+    const range = presentation.resolveSelectionHandle(handle)?.range;
+    if (!range?.handle.coversFullTarget || !handle.wasNonEmpty || handle.surface !== 'body') {
+      presentation.releaseSelectionHandle(handle);
+      return page;
+    }
+    const token = crypto.randomUUID();
+    tracked = { handle, token, preview: range.preview.text, revision: range.evaluatedRevision };
+    return { ...page, selection: token };
+  }
+
+  /** Rejects failed SuperDoc mutation receipts before reporting the edit to chat. */
+  function checked(receipt: unknown) {
+    if (receipt && typeof receipt === 'object' && 'success' in receipt && receipt.success === false) throw new Error(`DOCX edit rejected: ${JSON.stringify(receipt)}`);
+    return receipt;
+  }
+
+  /** Reads the user's selection for the quote button without expiring the pending tool target. */
   async function selection() {
     return (await api().selection.current({ includeText: true })).text ?? '';
   }
   return {
+    /** Seeds exactly once from the live document, including unsaved edits. */
+    async share() {
+      if (!shared || attached) return;
+      live = false;
+      try {
+        await instance.upgradeToCollaboration(shared);
+        attached = true;
+      } finally { live = true; }
+    },
     zoom: {
+      surface: () => viewport,
       get: () => instance.getZoom(),
       set: setZoom,
       fit: fitWidth,
@@ -94,7 +187,7 @@ export async function mountDocx(options: EditorOptions): Promise<Editor> {
     selection, snapshot,
     async read(section, offset) {
       if (section === 'body') return pageText(await api().getText({}), offset);
-      if (section === 'selection') return pageText(await selection(), offset);
+      if (section === 'selection') return readSelection(offset);
       if (section === 'headers') {
         const parts = unzipSync(await snapshot(), { filter: file => headerEntry.test(file.name) && file.originalSize <= 2 * 1024 * 1024 });
         const value = Object.entries(parts).map(([entry, bytes]) => {
@@ -121,6 +214,19 @@ export async function mountDocx(options: EditorOptions): Promise<Editor> {
       }
       throw new Error(`Unknown DOCX section: ${section}`);
     },
+    /** Resolves the original selection and checks its current contents before applying the edit. */
+    async replaceSelection(token, replacement) {
+      if (!tracked || tracked.token !== token) throw new Error('Stale selection. Read section selection again.');
+      try {
+        const context = presentation.resolveSelectionHandle(tracked.handle);
+        if (!context || !context.range.handle.coversFullTarget || context.range.preview.text !== tracked.preview ||
+            (context.range.preview.truncated && context.range.evaluatedRevision !== tracked.revision)) {
+          throw new Error('Selected text changed. Read section selection again.');
+        }
+        const { target, evaluatedRevision } = context.range;
+        return checked(assistant.run(() => context.doc.replace({ target, text: replacement }, { expectedRevision: evaluatedRevision })));
+      } finally { releaseSelection(); }
+    },
     async edit(change, assertRevision) {
       const doc = api();
       const expected = text(change.expected, 'expected text', 4000);
@@ -135,7 +241,7 @@ export async function mountDocx(options: EditorOptions): Promise<Editor> {
       assertRevision();
       let receipt: unknown;
       if (change.op === 'replace') {
-        receipt = await doc.replace({ target: item.target, text: text(change.text, 'replacement') }, { expectedRevision: match.evaluatedRevision });
+        receipt = assistant.run(() => doc.replace({ target: item.target, text: text(change.text, 'replacement') }, { expectedRevision: match.evaluatedRevision }));
       } else if (change.op === 'format') {
         const { bold, italic, underline, align } = change;
         const inline: { bold?: boolean; italic?: boolean; underline?: boolean } = {};
@@ -150,16 +256,15 @@ export async function mountDocx(options: EditorOptions): Promise<Editor> {
           if (item.blocks.length !== 1) throw new Error('Alignment requires text in one paragraph');
           const { nodeType } = item.address;
           if (nodeType !== 'paragraph' && nodeType !== 'heading' && nodeType !== 'listItem') throw new Error('Not a paragraph');
-          receipt = await doc.format.paragraph.setAlignment({ target: { ...item.address, nodeType }, alignment: align }, { expectedRevision: match.evaluatedRevision });
+          receipt = assistant.run(() => doc.format.paragraph.setAlignment({ target: { ...item.address, nodeType }, alignment: align }, { expectedRevision: match.evaluatedRevision }));
         } else {
           if (!Object.keys(inline).length) throw new Error('Specify bold, italic, underline or align');
-          receipt = await doc.format.apply({ target: item.target, inline }, { expectedRevision: match.evaluatedRevision });
+          receipt = assistant.run(() => doc.format.apply({ target: item.target, inline }, { expectedRevision: match.evaluatedRevision }));
         }
       } else {
         throw new Error('Unsupported DOCX edit');
       }
-      if (receipt && typeof receipt === 'object' && 'success' in receipt && receipt.success === false) throw new Error(`DOCX edit rejected: ${JSON.stringify(receipt)}`);
-      return receipt;
+      return checked(receipt);
     },
     /** Routes script calls through the current editor's document operations. */
     script(code, invoke) {
@@ -170,7 +275,7 @@ export async function mountDocx(options: EditorOptions): Promise<Editor> {
         if (!Object.hasOwn(operations, name) || !operations[name].available) {
           throw new Error(`Unavailable Word operation: ${operationId}. Use doc.capabilities.get() to discover operations.`);
         }
-        return doc.invoke({ operationId: name, input, options });
+        return assistant.run(() => doc.invoke({ operationId: name, input, options }));
       }));
     },
   };

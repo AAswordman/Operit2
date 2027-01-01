@@ -528,6 +528,34 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('file activity resumes after switching to a remote chat', (
+    tester,
+  ) async {
+    final bridge = _DeviceStatsBridge('local');
+    addTearDown(bridge.fileEvents.close);
+    await tester.pumpWidget(_app(bridge));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(TopBarDynamicCapsule));
+    await tester.pumpAndSettle();
+    expect(bridge.fileEvents.hasListener, isTrue);
+
+    bridge.owner = 'relay';
+    bridge.topologyGate = Completer<void>();
+    await tester.pumpWidget(_app(bridge, chatId: 'remote-chat'));
+    await tester.pumpAndSettle();
+    expect(bridge.fileEvents.hasListener, isFalse);
+
+    bridge.topologyGate!.complete();
+    await tester.pumpAndSettle();
+    expect(_selectedRow(_devices[2].deviceName), findsOneWidget);
+    const path = 'workspaces/remote/notes.md';
+    bridge.fileEvents.add(WorkspaceSyncActivity(path: path, applying: true));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip(path), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+    expect(bridge.fileEvents.hasListener, isFalse);
+  });
+
   testWidgets('a completed switch cannot update a different chat', (
     tester,
   ) async {
@@ -1072,9 +1100,7 @@ class _DeviceStatsBridge extends OperitRuntimeBridge {
   Stream<CoreEvent> watchStream(CoreWatchRequest request) =>
       switch (request.propertyName) {
         'chatContextRevisionFlow' => _revisions(request),
-        'workspaceSyncActivityFlow' => fileEvents.stream.map(
-          (item) => _event(request, item?.toJson()),
-        ),
+        'workspaceSyncActivityFlow' => _fileActivity(request),
         'spaceSyncProgressFlow' => syncEvents.stream.map(
           (items) =>
               _event(request, items.map((item) => item.toJson()).toList()),
@@ -1082,6 +1108,11 @@ class _DeviceStatsBridge extends OperitRuntimeBridge {
         'deviceSpaceSnapshotFlow' => _spaceSnapshots(request),
         _ => Stream.value(_event(request, status.toJson())),
       };
+
+  /// Matches the single-subscription stream returned by each Core watch.
+  Stream<CoreEvent> _fileActivity(CoreWatchRequest request) async* {
+    yield* fileEvents.stream.map((item) => _event(request, item?.toJson()));
+  }
 
   /// Replays the current revision and forwards live changes.
   Stream<CoreEvent> _revisions(CoreWatchRequest request) async* {

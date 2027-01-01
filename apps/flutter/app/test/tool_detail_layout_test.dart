@@ -5,7 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:operit2/ui/features/chat/components/part/ChatActivityDisclosure.dart';
 import 'package:operit2/ui/features/chat/components/part/ToolDisplayComponents.dart';
-import 'package:operit2/ui/features/chat/components/style/input/common/ChatAttachmentImagePreview.dart';
+import 'package:operit2/ui/common/markdown/MarkdownRemoteImage.dart';
 
 const _directoryDisplay = ToolDisplayDeclaration(
   labels: {'en': 'List'},
@@ -94,11 +94,12 @@ void main() {
     );
     await tester.tap(find.text('read_file'));
     await tester.pump();
-    final preview = tester.widget<ChatAttachmentImagePreview>(
-      find.byType(ChatAttachmentImagePreview),
+    final preview = tester.widget<MarkdownRemoteImage>(
+      find.byType(MarkdownRemoteImage),
     );
-    expect(preview.attachmentPath, 'pool-13');
-    expect(preview.mediaPoolType, 'image');
+    expect(preview.imageId, 'pool-13');
+    expect(preview.url, 'photo.jpg');
+    expect(find.byType(LinearProgressIndicator), findsOneWidget);
     final detail = tester.widget<ToolInlineDetailSurface>(
       find.byType(ToolInlineDetailSurface),
     );

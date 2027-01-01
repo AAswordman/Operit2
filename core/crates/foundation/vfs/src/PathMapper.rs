@@ -188,6 +188,16 @@ impl PathMapper {
         Self::joinVfsPath(&root, &relative.join("/"))
     }
 
+    /// Uses one public spelling for equivalent file roots without changing displayed paths.
+    pub(crate) fn fileIdentityPath(path: &str) -> Result<String, String> {
+        let canonical = Self::canonicalizeVfsPath(path)?;
+        Ok(match pathSegments(&canonical).as_slice() {
+            [ROOT_APP, rest @ ..] => joinNormalizedSegments(&[ROOT_OPERITAPP], rest),
+            [ROOT_MNT, rest @ ..] => joinNormalizedSegments(&[ROOT_VIRTUAL], rest),
+            _ => canonical,
+        })
+    }
+
     /// Normalizes a user-selected workspace binding path.
     #[allow(non_snake_case)]
     pub fn normalizeWorkspaceBindingPath(path: &str) -> Result<String, String> {

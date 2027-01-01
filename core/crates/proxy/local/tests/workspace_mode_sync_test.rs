@@ -22,6 +22,19 @@ use serde_json::{json, Value};
 
 const MODES: [&str; 2] = ["com.operit.plan_mode_bundle", "com.operit.goal_mode_bundle"];
 
+/// Reads the prepared plugin assets using the same resource keys as the application.
+struct TestResources;
+
+impl operit_host_api::BundledResourceHost::BundledResourceHost for TestResources {
+    /// Maps the application resource prefix to this test's source asset directory.
+    fn read(&self, key: &str) -> HostResult<Vec<u8>> {
+        operit_host_api::BundledResourceHost::validateResourceKey(key)?;
+        let relative = key.strip_prefix("assets/operit/").ok_or_else(|| operit_host_api::HostError::new("Invalid test asset"))?;
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../runtime/application/assets");
+        Ok(std::fs::read(root.join(relative))?)
+    }
+}
+
 /// Supplies a deterministic locale and rejects unrelated system side effects.
 struct TestSystemLocale;
 
@@ -217,14 +230,9 @@ async fn verify_decorated_goal_routes(
 /// Installs the actual TypeScript decorator fixture as an isolated Space package.
 async fn write_route_fixture(storage: Arc<NativeRuntimeStorageHost>) {
     use std::io::Write;
-    let directory = operit_store::RuntimeStorePaths::RuntimeStorePaths::default()
-        .runtime_storage_path(
-            &operit_store::ExtensionStore::ExtensionStore::root("package", "space").unwrap(),
-        );
-    std::fs::create_dir_all(&directory).unwrap();
-    let mut archive = zip::ZipWriter::new(
-        std::fs::File::create(directory.join("route_fixture.toolpkg")).unwrap(),
-    );
+    use operit_host_api::RuntimeStorageHost;
+    let directory = operit_store::ExtensionStore::ExtensionStore::root("package", "space").unwrap();
+    let mut archive = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
     let fixture = include_str!("../../../../../tools/tests/fixtures/compiled/toolpkg_route.js");
     let main = format!("{}\nexports.registerToolPkg=function(){{}};", fixture);
     let manifest=json!({"toolpkg_id":"route.fixture","version":"1.0.0","api_version":"2.0.0","main":"main.js","installation_scope":"space","enabled_by_default":true}).to_string();
@@ -234,7 +242,8 @@ async fn write_route_fixture(storage: Arc<NativeRuntimeStorageHost>) {
             .unwrap();
         archive.write_all(contents.as_bytes()).unwrap();
     }
-    archive.finish().unwrap();
+    let bytes = archive.finish().unwrap().into_inner();
+    storage.writeBytes(&format!("{directory}/route_fixture.toolpkg"), &bytes).unwrap();
     operit_store::ExtensionStore::ExtensionStore::new(storage)
         .registerInScope("package", "route.fixture", "route_fixture.toolpkg", json!({
             "members": ["route.fixture"], "enabledNames": ["route.fixture"], "disabledNames": [],
@@ -328,6 +337,7 @@ async fn space_modes_survive_plugin_reload_without_workspace_state() {
                 )),
                 ..HostManager::default()
             };
+            operit_host_api::HostManager::setDefaultBundledResourceHost(Arc::new(TestResources));
             write_route_fixture(storage.clone()).await;
             let app = OperitApplication::newWithContext(host.clone()).await;
             let packages = app.packageManager();
@@ -369,6 +379,18 @@ async fn space_modes_survive_plugin_reload_without_workspace_state() {
             let watch_router = operit_node_runtime::CoreNodeRouter::CoreNodeRouter::new(
                 proxy.coreNodeLocalRuntime(),
             ).await.unwrap();
+            // A package can target this device before a chat or Binding exists.
+            let node = router.localNodeId();
+            let request = operit_link::CoreCallRequest::new(
+                "plugin-device-call", operit_link::CORE_INTERNAL_TARGET, "callToolPkgOnNode",
+                operit_link::toCoreValue(json!({
+                    "targetNodeId": node, "packageName": "route.fixture",
+                    "methodName": "ExampleService.echo", "arguments": ["hello", node],
+                })).unwrap(),
+            );
+            let result = tokio::time::timeout(std::time::Duration::from_secs(10), router.callSpace(request))
+                .await.unwrap().result.unwrap();
+            assert_eq!(operit_link::fromCoreValue::<Value>(result).unwrap(), json!({"node": node, "value": "hello"}));
             verify_decorated_goal_routes(&router, &watch_router, &chat_id).await;
             verify_decorated_reverse_stream(&router, &chat_id).await;
             assert_mode_state(&snapshot(), &chat_id, false).await;

@@ -4,7 +4,8 @@ import 'package:flutter/material.dart';
 
 import '../../core/bridge/ProxyCoreRuntimeBridge.dart';
 import '../../core/proxy/generated/CoreProxyClients.g.dart';
-import '../features/packages/screens/ComposeDslImageSource.dart';
+import 'package:operit2/core/runtime/RuntimeFileBytes.dart';
+import 'package:operit2/ui/common/ImageSource.dart';
 import '../features/settings/model/ProviderLogo.dart';
 
 class ChatAvatarImage extends StatefulWidget {
@@ -55,9 +56,9 @@ class _ChatAvatarImageState extends State<ChatAvatarImage> {
       return;
     }
     final clients = widget.clients;
-    _provider = resolveComposeDslImage(
+    _provider = resolveImageProvider(
       path,
-      readVfsBytes: (path) => readComposeDslVfsBytes(clients, path),
+      readVfsBytes: (path) => readRuntimeFileBytes(clients, path),
       vfsOwner: clients.bridge,
     );
   }

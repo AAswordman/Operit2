@@ -73,25 +73,33 @@ function __operitInstallToolPkgRouteApi() {
     }
     /** Resolves routing outside the realm before invoking the selected implementation. */
     async function call(route, receiver, args, binding) {
-        if (!(await invoke(__operitNativeShouldRouteToolPkg, [binding, false]))) {
+        if (!route.targeted && !(await invoke(__operitNativeShouldRouteToolPkg, [binding, false]))) {
             return route.implementation.apply(receiver, args);
         }
         var inputs = [];
         args.forEach(/** Finds async input streams by their standard protocol. */ function (value, index) {
             if (value !== null && value !== undefined && typeof value[Symbol.asyncIterator] === "function") inputs.push(index);
         });
+        if (route.targeted) {
+            if (inputs.length) throw new TypeError("Device routes require ordinary arguments");
+            return invoke(__operitNativeCallCoreRoute, ["callToolPkgOnNode", route.name, { targetNodeId: binding, arguments: args }]);
+        }
         if (inputs.length > 1) throw new TypeError("A routed method supports one async input stream");
         if (inputs.length === 1) return push(route, args, binding, inputs[0]);
         return invoke(__operitNativeCallCoreRoute, ["callToolPkgRoute", route.name, { bindingKey: binding, arguments: args }]);
     }
     /** Retains the actual local method and derives its remote identity from its declaring service. */
     api.route = function (options) {
-        if (!options || !Number.isInteger(options.binding) || options.binding < 0) throw new TypeError("Route binding must be an argument index");
+        if (!options || (options.binding === undefined) === (options.target === undefined)) throw new TypeError("Specify exactly one route binding or target");
+        var targeted = options.target !== undefined;
+        var index = targeted ? options.target : options.binding;
+        if (!Number.isInteger(index) || index < 0) throw new TypeError("Route address must be an argument index");
         /** Wraps a standard async method or async generator without an explicit proxy declaration. */
         return function (implementation, context) {
             if (!context || context.kind !== "method" || context.private || typeof context.name !== "string") throw new TypeError("Routes require public methods");
             var generator = __operitNativeAsyncMethodKind(Function.prototype.toString.call(implementation)) === "generator";
-            var route = { name: null, implementation: implementation, binding: options.binding, generator: generator, receiver: null };
+            if (targeted && generator) throw new TypeError("Device routes require an async method");
+            var route = { name: null, implementation: implementation, index: index, targeted: targeted, generator: generator, receiver: null };
             context.addInitializer(/** Registers the implemented service on its owning runtime. */ function () {
                 var service = context.static ? this : this.constructor;
                 var name = service.name + "." + context.name;
@@ -105,8 +113,8 @@ function __operitInstallToolPkgRouteApi() {
             return function () {
                 if (route.name === null) throw new Error("Routed service has not been initialized");
                 var args = Array.from(arguments);
-                var binding = args[route.binding];
-                if (typeof binding !== "string" || !binding.trim()) throw new TypeError("Route Binding key must be a nonempty string");
+                var binding = args[route.index];
+                if (typeof binding !== "string" || !binding.trim()) throw new TypeError("Route address must be a nonempty string");
                 if (generator) return watch(route, this, args, binding);
                 return call(route, this, args, binding);
             };
@@ -132,7 +140,11 @@ function __operitInstallToolPkgRouteApi() {
         }
         var route = state.methods.get(payload.methodName);
         if (!route) throw new Error("Plugin route method is not decorated: " + payload.methodName);
-        if (!Array.isArray(payload.arguments) || payload.arguments[route.binding] !== payload.bindingKey) throw new Error("Plugin route Binding does not match its declared argument");
+        var address = route.targeted ? payload.targetNodeId : payload.bindingKey;
+        if (typeof address !== "string" || !address.trim() || !Array.isArray(payload.arguments) || payload.arguments[route.index] !== address) {
+            throw new Error("Plugin route Binding or target does not match its declared argument");
+        }
+        if (route.targeted && payload.op !== "call") throw new Error("Device routes only support calls");
         if (payload.op === "call") {
             if (route.generator) throw new Error("Generator routes require Watch");
             return route.implementation.apply(route.receiver, payload.arguments);
@@ -183,7 +195,7 @@ function __operitInstallToolPkgRouteApi() {
             },
         };
         var args = payload.arguments.slice();
-        if (!Number.isInteger(payload.inputIndex) || payload.inputIndex < 0 || payload.inputIndex >= args.length || payload.inputIndex === route.binding) throw new Error("Invalid Push input argument");
+        if (!Number.isInteger(payload.inputIndex) || payload.inputIndex < 0 || payload.inputIndex >= args.length || payload.inputIndex === route.index) throw new Error("Invalid Push input argument");
         args[payload.inputIndex] = input;
         source.result = Promise.resolve().then(/** Runs the implemented consumer with its normal async iterable. */ function () { return route.implementation.apply(route.receiver, args); });
         source.result.then(/** Ends input after successful consumer completion. */ function () { source.finish(false); }, /** Preserves consumer errors for the producer. */ function (error) { source.finish(true, error); });

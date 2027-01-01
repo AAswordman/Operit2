@@ -67,7 +67,7 @@ void main() {
         ),
       );
       await render(500);
-      await tester.pumpAndSettle();
+      await tester.pump();
       await tester.runAsync(
         () => precacheImage(
           tester.widget<Image>(find.byType(Image)).image,
@@ -196,19 +196,20 @@ class _MediaBridge extends OperitRuntimeBridge {
   Future<Uint8List> callBytes(CoreCallRequest request) async {
     final args = request.args as Map;
     expect(args['directory'], startsWith('/operitapp/outputs'));
-    expect(args['preferLocal'], isTrue);
     final path = args['path'] as String;
     paths.add(path);
     await pendingRead?.future;
     if (path == 'clip.mp4') {
       expect(request.methodName, 'readFileRange');
+      expect(args['preferLocal'], isTrue);
       expect(args['offset'], 0);
       expect(args['length'], lessThanOrEqualTo(512 * 1024));
       return encodeCoreLink({
         'Ok': {'totalSize': _heic.length, 'bytes': _heic},
       });
     }
-    expect(request.methodName, 'readFileBytes');
+    expect(request.methodName, 'readMessageImage');
+    expect(args['fullResolution'], isFalse);
     return encodeCoreLink({'Ok': _heic});
   }
 

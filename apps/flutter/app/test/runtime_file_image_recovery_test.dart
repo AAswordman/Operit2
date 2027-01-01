@@ -44,14 +44,14 @@ Widget _page(List<Widget> children) => MaterialApp(
   ),
 );
 
+/// Deliver the materialization event and rebuild the retry and attachment futures before decoding.
 Future<void> _settleImages(WidgetTester tester) async {
-  await tester.pumpAndSettle();
+  for (var frame = 0; frame < 3; frame++) {
+    await tester.pump();
+  }
   for (final element in find.byType(Image).evaluate()) {
     final image = element.widget as Image;
-    // Failed reads intentionally have no pixels to precache.
-    if (find.byIcon(Icons.broken_image_outlined).evaluate().isEmpty) {
-      await tester.runAsync(() => precacheImage(image.image, element));
-    }
+    await tester.runAsync(() => precacheImage(image.image, element));
   }
   await tester.pumpAndSettle();
   await tester.runAsync(() => Future<void>.delayed(Duration.zero));
@@ -164,10 +164,14 @@ class _FileBridge extends OperitRuntimeBridge {
 
   @override
   Future<Uint8List> callBytes(CoreCallRequest request) async {
-    expect(request.methodName, 'readFileBytes');
     final args = request.args as Map;
-    expect(args['localOnly'], isTrue);
-    expect(args['preferLocal'], isTrue);
+    if (request.methodName == 'readFileBytes') {
+      expect(args['localOnly'], isTrue);
+      expect(args['preferLocal'], isTrue);
+    } else {
+      expect(request.methodName, 'readMessageImage');
+      expect(args['fullResolution'], isFalse);
+    }
     expect(args['sourceNode'], 'origin');
     reads++;
     if (!available) throw StateError('not downloaded');

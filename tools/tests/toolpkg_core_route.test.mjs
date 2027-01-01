@@ -71,6 +71,21 @@ test("ordinary external calls automatically use the selected remote implementati
   assert.equal(f.sandbox.refs, 0);
 });
 
+/** Device methods always use the authenticated Space package and cannot dispatch Binding methods. */
+test("explicit target routes address only the declared device argument", async () => {
+  const f = fixture();
+  const result = f.run("ExampleService.echo('value', 'phone')");
+  await tick();
+  const { id, args } = f.calls[0];
+  assert.deepEqual(structuredClone(args), ["callToolPkgOnNode", "ExampleService.echo", { targetNodeId: "phone", arguments: ["value", "phone"] }]);
+  const payload = { op: "call", methodName: args[1], ...args[2] };
+  f.registry.settle(id, await f.sandbox.__operitInvokeToolPkgRouteLocal(payload), false);
+  assert.deepEqual(structuredClone(await result), { node: "phone", value: "value" });
+  await assert.rejects(f.sandbox.__operitInvokeToolPkgRouteLocal({ ...payload, targetNodeId: "other" }), /target/);
+  await assert.rejects(f.sandbox.__operitInvokeToolPkgRouteLocal({ ...payload, methodName: "ExampleService.read" }), /Binding/);
+  assert.throws(() => f.run("ToolPkg.route({ binding: 0, target: 1 })"), /exactly one/);
+});
+
 /** Invokes the registered original body directly without recursively routing the wrapper. */
 test("authorized destination dispatch preserves local implementations and validates Binding", async () => {
   const f = fixture();

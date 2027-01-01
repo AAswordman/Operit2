@@ -1,12 +1,12 @@
 {
   "schema_version": 1,
   "toolpkg_id": "com.operit.office",
-  "version": "0.1.9",
+  "version": "0.3.0",
   "supported_platforms": ["android", "ios", "ohos", "windows", "macos", "linux", "web"],
   "api_version": "2.0.1",
   "main": "dist/main.js",
   "display_name": { "zh": "Office 文档", "en": "Office documents", "ru": "Офисные документы"},
-  "description": { "zh": "离线打开、编辑及保存 DOCX、PPTX 和 PDF，提供工作区文档操作工具。", "en": "Offline DOCX, PPTX and PDF editing, with live workspace document tools.", "ru": "Локальная работа с DOCX, PPTX и PDF и редактирование документов рабочей области."},
+  "description": { "zh": "打开本机或远程 DOCX、PPTX 和 PDF，在设备空间自动协作编辑并显示带身份的光标。", "en": "Open local or remote DOCX, PPTX and PDF files and edit together automatically with named cursors in your Space.", "ru": "Открывайте локальные и удалённые DOCX, PPTX и PDF и редактируйте их вместе с именными курсорами в пространстве устройств." },
   "logo": "package_logo",
   "enabled_by_default": false,
   "installation_scope": "space",
@@ -14,8 +14,12 @@
   "resources": [
     { "key": "package_logo", "path": "resources/logo.svg", "mime": "image/svg+xml" },
     { "key": "office_html", "path": "dist/web/index.html", "mime": "text/html" },
-    { "key": "office_js", "path": "dist/web/app.js", "mime": "application/javascript" },
-    { "key": "office_css", "path": "dist/web/app.css", "mime": "text/css" },
+    { "key": "office_docx_js", "path": "dist/web/docx.js", "mime": "application/javascript" },
+    { "key": "office_docx_css", "path": "dist/web/docx.css", "mime": "text/css" },
+    { "key": "office_pptx_js", "path": "dist/web/pptx.js", "mime": "application/javascript" },
+    { "key": "office_pptx_css", "path": "dist/web/pptx.css", "mime": "text/css" },
+    { "key": "office_pdf_js", "path": "dist/web/pdf.js", "mime": "application/javascript" },
+    { "key": "office_pdf_css", "path": "dist/web/pdf.css", "mime": "text/css" },
     { "key": "office_pdfium", "path": "dist/web/pdfium.wasm", "mime": "application/wasm" }
   ]
 }

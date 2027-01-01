@@ -36,6 +36,7 @@ const SESSION_TIMEOUT_MS: i64 = 10 * 60 * 1000;
 pub const FS_TRANSFER_BEGIN_TOOL: &str = "__fs_transfer_begin";
 pub const FS_TRANSFER_CHUNK_TOOL: &str = "__fs_transfer_chunk";
 pub const FS_TRANSFER_COMMIT_TOOL: &str = "__fs_transfer_commit";
+pub const FS_RESOLVE_TOOL: &str = "__fs_resolve";
 pub const FS_READ_CHUNK_TOOL: &str = "__fs_read_chunk";
 pub const FS_PUSH_FILE_TOOL: &str = "__fs_push_file";
 
@@ -133,6 +134,7 @@ fn toolData(tool: &AITool, data: ToolResultData) -> ToolResult {
 /// The concrete transfer endpoints served by one device.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FileTransferOperation {
+    Resolve,
     Begin,
     Chunk,
     Commit,
@@ -152,6 +154,7 @@ impl operit_tools::ToolExecutionManager::AsyncToolExecutor for FileTransferExecu
             FileTransferOperation::Begin => &["destination_path", "expected_size"],
             FileTransferOperation::Chunk => &["transfer_id", "offset", "content_base64"],
             FileTransferOperation::Commit => &["transfer_id", "expected_sha256"],
+            FileTransferOperation::Resolve => &["path"],
             FileTransferOperation::ReadChunk => &["source_path", "offset", "length"],
             FileTransferOperation::PushFile => {
                 &["target_node_id", "source_path", "destination_path"]
@@ -175,7 +178,7 @@ impl operit_tools::ToolExecutionManager::AsyncToolExecutor for FileTransferExecu
     fn accessSpec(&self, _tool: &AITool) -> Result<ToolAccessSpec, String> {
         Ok(ToolAccessSpec {
             effect: match self.operation {
-                FileTransferOperation::ReadChunk => ToolEffect::READ,
+                FileTransferOperation::Resolve | FileTransferOperation::ReadChunk => ToolEffect::READ,
                 _ => ToolEffect::WRITE,
             },
             boundary: ToolBoundary::None,
@@ -193,6 +196,7 @@ impl operit_tools::ToolExecutionManager::AsyncToolExecutor for FileTransferExecu
                 FileTransferOperation::Begin => self.tools.fsTransferBegin(tool),
                 FileTransferOperation::Chunk => self.tools.fsTransferChunk(tool),
                 FileTransferOperation::Commit => self.tools.fsTransferCommit(tool),
+                FileTransferOperation::Resolve => self.tools.fsResolve(tool),
                 FileTransferOperation::ReadChunk => self.tools.fsReadChunk(tool),
                 FileTransferOperation::PushFile => self.tools.fsPushFileAsync(tool).await,
             };
@@ -364,6 +368,19 @@ impl StandardFileSystemTools {
                 serde_json::json!({ "path": destination, "size": size, "sha256": actualSha256 }),
             ),
         )
+    }
+
+    /// Resolves a transfer on the caller, retaining both the physical address and replica identity.
+    #[allow(non_snake_case)]
+    fn fsResolve(&self, tool: &AITool) -> ToolResult {
+        let result = self.transferRuntimeSupport().coreNodeRouteState().and_then(|state| {
+            let path = self.transferAddress(&parameterValue(tool, "path"))?;
+            state.resolveFileLocation(&path)
+        });
+        match result {
+            Ok(value) => toolData(tool, jsonResult(value)),
+            Err(error) => toolError(tool, error),
+        }
     }
 
     /// Reads one bounded slice of a local file for pull-based transfers.

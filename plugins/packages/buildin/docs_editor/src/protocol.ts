@@ -1,7 +1,15 @@
-export type Format = "docx" | "pptx" | "pdf";
-export type FileInput = { path: string; relativePath: string; name: string; chatId: string | null };
+export const editorRoute = "toolpkg:com.operit.office:ui:editor";
+export const mimeTypes = {
+  docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  pdf: "application/pdf",
+} as const;
+export type Format = keyof typeof mimeTypes;
+export type FileInput = { path: string; relativePath: string; name: string; chatId: string | null; saveAs?: boolean };
 export type DocumentInfo = FileInput & { format: Format; id: string };
-export type Command = {
+export type Device = { nodeId: string; displayName: string; userName: string; reachable: boolean; canExecute: boolean };
+export type Identity = { session: string; node: string; name: string };
+export type Command = { kind: "replaceSelection"; selection: string; text: string } | {
   kind: "read" | "edit" | "script" | "save";
   section?: string;
   offset?: number;
@@ -10,9 +18,9 @@ export type Command = {
   script?: string;
 };
 export type Reply = { ok: true; value: unknown } | { ok: false; error: string };
-export const channel = { registry: "office.registry", editor: "office.editor" };
-export const maxBytes = 128 * 1024 * 1024;
-export const chunkSize = 256 * 1024;
+export const channel = { registry: "office.registry", editor: "office.editor", rooms: "office.rooms", peer: "office.peer" };
+export const maxBytes = 256 * 1024 * 1024;
+export const chunkSize = 512 * 1024;
 export const maxBase64 = Math.ceil(maxBytes / 3) * 4;
 
 export function formatOf(path: string): Format {

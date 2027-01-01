@@ -9,6 +9,7 @@ import 'package:operit2/core/link/CoreLinkProtocol.dart';
 import 'package:operit2/core/proxy/generated/CoreProxyClients.g.dart';
 import 'package:operit2/ui/common/markdown/MarkdownFileScope.dart';
 import 'package:operit2/ui/common/markdown/MarkdownImagePreview.dart';
+import 'package:operit2/ui/common/markdown/MarkdownImageRenderer.dart';
 import 'package:operit2/ui/common/markdown/MarkdownRemoteImage.dart';
 import 'package:operit2/core/logging/ClientLogger.dart';
 
@@ -34,6 +35,7 @@ void main() {
               body: MarkdownFileScope(
                 basePath: base,
                 nodeId: 'origin',
+                messageTimestamp: 42,
                 clients: clients,
                 child: MarkdownRemoteImage(url: source),
               ),
@@ -58,9 +60,9 @@ void main() {
   }
 
   testWidgets(
-    'automatic output images ask Core for local content without remote fallback',
+    'a failed remote image shows only one caption',
     (tester) async {
-      final bridge = _ScopedImageBridge(missingLocal: true);
+      final bridge = _ScopedImageBridge(offline: true);
       await tester.pumpWidget(
         MaterialApp(
           home: Scaffold(
@@ -68,7 +70,10 @@ void main() {
               basePath: '/operitapp/outputs/family',
               nodeId: 'origin',
               clients: GeneratedCoreProxyClients(bridge),
-              child: const MarkdownRemoteImage(url: 'images/chart.png'),
+              child: const MarkdownImageRenderer(
+                imageMarkdown: '![Corridor](images/chart.png)',
+                textColor: Colors.black,
+              ),
             ),
           ),
         ),
@@ -76,13 +81,14 @@ void main() {
       await tester.pumpAndSettle();
       expect(bridge.sources, ['images/chart.png']);
       expect(find.byIcon(Icons.broken_image_outlined), findsOneWidget);
+      expect(find.text('Corridor'), findsOneWidget);
       expect(tester.takeException(), isNull);
     },
   );
 }
 
 Future<void> _settleImages(WidgetTester tester) async {
-  await tester.pumpAndSettle();
+  await tester.pump();
   for (final element in find.byType(Image).evaluate()) {
     final image = element.widget as Image;
     await tester.runAsync(() => precacheImage(image.image, element));
@@ -91,8 +97,8 @@ Future<void> _settleImages(WidgetTester tester) async {
 }
 
 class _ScopedImageBridge extends OperitRuntimeBridge {
-  _ScopedImageBridge({this.missingLocal = false});
-  final bool missingLocal;
+  _ScopedImageBridge({this.offline = false});
+  final bool offline;
   final sources = <String>[];
   final bytes = base64Decode(
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAAXNSR0IArs4c6QAAAARnQU1BAACxjwv8YQUAAAAJcEhZcwAADsMAAA7DAcdvqGQAAAANSURBVBhXY2Bg+P8fAAMCAf/Jsq3uAAAAAElFTkSuQmCC',
@@ -100,16 +106,16 @@ class _ScopedImageBridge extends OperitRuntimeBridge {
 
   @override
   Future<Uint8List> callBytes(CoreCallRequest request) async {
-    expect(request.methodName, 'readFileBytes');
+    expect(request.methodName, 'readMessageImage');
     final args = request.args as Map;
     final path = args['path'] as String;
     expect(args['directory'], '/operitapp/outputs/family');
     expect(args['sourceNode'], 'origin');
-    expect(args['preferLocal'], isTrue);
-    expect(args['localOnly'], isTrue);
+    expect(args['fullResolution'], sources.isNotEmpty);
+    if (!offline) expect(args['messageTimestamp'], 42);
     sources.add(path);
-    if (missingLocal) {
-      throw StateError('not synchronized');
+    if (offline) {
+      throw StateError('offline');
     }
     return encodeCoreLink({'Ok': bytes});
   }

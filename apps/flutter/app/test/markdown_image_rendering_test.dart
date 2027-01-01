@@ -591,7 +591,7 @@ Future<void> _pumpBubble(
 
 /// Waits for raster decoding and vector compilation before checking the frame.
 Future<void> _settleImages(WidgetTester tester) async {
-  await tester.pumpAndSettle();
+  await tester.pump();
   for (final element in find.byType(Image).evaluate()) {
     final image = element.widget as Image;
     await tester.runAsync(() => precacheImage(image.image, element));
@@ -617,7 +617,7 @@ class _ImageBridge extends OperitRuntimeBridge {
 
   @override
   Future<Uint8List> callBytes(CoreCallRequest request) async {
-    expect(request.methodName, 'readFileBytes');
+    expect(request.methodName, 'readMessageImage');
     final path = (request.args as Map)['path'] as String;
     sources.add(path);
     return encodeCoreLink({'Ok': bytes});

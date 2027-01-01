@@ -10,7 +10,7 @@ import 'package:flutter/material.dart';
 import 'package:operit2/core/bridge/PlatformCoreProxy.dart';
 import 'package:operit2/core/bridge/ProxyCoreRuntimeBridge.dart';
 import 'package:operit2/core/proxy/generated/CoreProxyClients.g.dart';
-import '../../../../../packages/screens/ComposeDslImageSource.dart';
+import 'package:operit2/ui/common/ImageSource.dart';
 
 /// Renders a chat attachment image from client-readable attachment bytes.
 class ChatAttachmentImagePreview extends StatelessWidget {
@@ -51,7 +51,7 @@ class ChatAttachmentImagePreview extends StatelessWidget {
       clients.bridge,
     );
     if (mediaPoolType == null &&
-        composeDslVfsImagePath(attachmentPath) != null) {
+        vfsImagePath(attachmentPath) != null) {
       return RuntimeFileRetry(
         key: ValueKey(identity),
         clients: clients,
@@ -177,7 +177,7 @@ Future<Uint8List> readChatAttachmentFileBytes(
   GeneratedCoreProxyClients? clients,
   bool allowRemote = true,
 }) async {
-  final path = composeDslVfsImagePath(attachmentPath);
+  final path = vfsImagePath(attachmentPath);
   if (path != null) {
     return readRuntimeFileBytes(
       clients ?? _mediaPoolClients,

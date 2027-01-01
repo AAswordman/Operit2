@@ -639,46 +639,6 @@ impl ChatServiceCore {
         }
     }
 
-    /// Clones the plugin execution host before releasing the borrowed chat core.
-    #[operit_route_macros::operit_core_internal]
-    pub fn toolPkgRouteHost(&self) -> AIToolHandler {
-        self.runtimeToolHandler()
-    }
-
-    /// Executes a decorated plugin method through the ordinary Binding route catalog.
-    #[operit_route_macros::operit_core_route(binding = bindingKey, permission = "target:runtime.execute")]
-    #[operit_route_macros::operit_core_internal]
-    pub fn callToolPkgRoute(&self, bindingKey: String, packageName: String, methodName: String, arguments: Vec<serde_json::Value>) -> impl std::future::Future<Output = Result<serde_json::Value, String>> + 'static {
-        let handler = self.runtimeToolHandler();
-        async move {
-            operit_tools::tools::packTool::ToolPkgRouteRuntime::invoke(handler, packageName, serde_json::json!({ "op": "call", "bindingKey": bindingKey, "methodName": methodName, "arguments": arguments })).await
-        }
-    }
-
-    /// Returns a captured Core stream for a decorated plugin async generator.
-    #[operit_route_macros::operit_core_route(binding = bindingKey)]
-    #[operit_route_macros::operit_core_internal]
-    pub fn watchToolPkgRoute(&self, bindingKey: String, packageName: String, methodName: String, arguments: Vec<serde_json::Value>) -> impl std::future::Future<Output = Result<operit_link::CoreStream<serde_json::Value>, String>> + 'static {
-        let handler = self.runtimeToolHandler();
-        async move {
-            operit_tools::tools::packTool::ToolPkgRouteRuntime::requireSpacePackage(&handler, &packageName).await?;
-            Ok(operit_tools::tools::packTool::ToolPkgRouteRuntime::stream(handler, packageName, bindingKey, methodName, arguments))
-        }
-    }
-
-    /// Consumes a typed ReverseStream in the decorated plugin's owning runtime.
-    #[operit_route_macros::operit_core_route(binding = bindingKey, permission = "target:runtime.execute")]
-    #[operit_route_macros::operit_core_internal]
-    pub fn pushToolPkgRoute(&self, bindingKey: String, packageName: String, methodName: String, arguments: Vec<serde_json::Value>, inputIndex: usize, input: operit_util::stream::ReverseStream::ReverseStream<serde_json::Value>) -> impl std::future::Future<Output = Result<(), String>> + 'static {
-        let handler = self.runtimeToolHandler();
-        async move {
-            operit_tools::tools::packTool::ToolPkgRouteRuntime::consume(
-                handler, packageName,
-                serde_json::json!({ "op":"pushOpen", "bindingKey":bindingKey, "methodName":methodName, "arguments":arguments, "inputIndex":inputIndex }), input,
-            ).await
-        }
-    }
-
     /// Returns the persistent AI service instance owned by one chat id.
     fn newEnhancedAiServiceForChat(&self, chatId: &str) -> Option<EnhancedAIService> {
         let baseService = self.enhancedAiService.as_ref()?;
@@ -1152,27 +1112,15 @@ impl ChatServiceCore {
     /// Reserves the current generation under Holder and completes cancellation after releasing it.
     #[operit_route_macros::operit_core_route(binding = chatId)]
     pub fn cancelMessage(&mut self, chatId: String) -> impl std::future::Future<Output = Result<(), String>> + 'static {
-        let turn = self.messageProcessingDelegate.readCurrentTurnCancellationSnapshot(chatId.clone());
         let processing = self.messageProcessingDelegate.clone_for_core();
         let mut history = self.chatHistoryDelegate.clone_for_core();
-        let pending = self.messageProcessingDelegate.cancelMessage(chatId.clone(), move |result| async move {
-            let partialMessage = match result {
-                Ok(message) => message,
-                Err(error) => {
-                    processing.failTurnReceipt(&chatId, error.clone());
-                    return Err(error);
-                }
-            };
-            if let (Some(turn), Some(partial)) = (turn, &partialMessage) {
-                if turn.turnOptions.persistTurn {
-                    if let Err(error) = history.commitAssistantMessageSegment(chatId.clone(), partial.clone(), None).await {
-                        processing.failTurnReceipt(&chatId, error.clone());
-                        return Err(error);
-                    }
-                }
+        let pending = self.messageProcessingDelegate.cancelMessage(chatId.clone(), move |turn, result| async move {
+            let partial = result?;
+            if let Some(message) = &partial {
+                history.commitAssistantMessageSegment(chatId.clone(), message.clone(), None).await?;
+                processing.recordCommittedAssistant(&chatId, turn, message, message.selectedVariantIndex);
             }
-            processing.completeCancelledTurnReceipt(&chatId, partialMessage.as_ref());
-            Ok(partialMessage)
+            Ok(partial)
         });
         async move { pending.await.map(|_| ()) }
     }
@@ -4229,7 +4177,7 @@ mod chat_deletion_tests {
             let cancellationDatabase = database.clone();
             let settled = Arc::new(std::sync::atomic::AtomicBool::new(false));
             let observedSettlement = settled.clone();
-            let pending = core.messageProcessingDelegate.cancelMessage("route-chat".into(), move |result| async move {
+            let pending = core.messageProcessingDelegate.cancelMessage("route-chat".into(), move |_, result| async move {
                 assert!(processing.isChatProcessing("route-chat"));
                 // Dispatch another chat's hook before cancellation publishes its terminal state.
                 assert_eq!(processing.currentTurnToolInvocationCountByChatIdFlow().value()["route-chat"], 1);
@@ -4245,7 +4193,7 @@ mod chat_deletion_tests {
                 assert!(runtime.isCancelling);
                 assert_eq!(runtime.activeTurnId, 21);
             }
-            let duplicate = core.messageProcessingDelegate.cancelMessage("route-chat".into(), |_| async {
+            let duplicate = core.messageProcessingDelegate.cancelMessage("route-chat".into(), |_, _| async {
                 panic!("duplicate cancellation must not settle the active receipt")
             });
             assert!(duplicate.await.unwrap().is_none());
@@ -4276,7 +4224,7 @@ mod chat_deletion_tests {
         });
         let settled = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let observedSettlement = settled.clone();
-        let pending = core.messageProcessingDelegate.cancelMessage("route-chat".into(), move |result| async move {
+        let pending = core.messageProcessingDelegate.cancelMessage("route-chat".into(), move |_, result| async move {
             observedSettlement.store(true, std::sync::atomic::Ordering::SeqCst);
             result
         });

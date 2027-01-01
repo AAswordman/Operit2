@@ -2048,7 +2048,7 @@ impl JsExecutionHost for AIToolHandler {
         let owner = self.authenticatedExtensionOwner.clone();
         let scopes = self.packageScopes.clone();
         Box::pin(async move {
-            if target != "callToolPkgRoute" { return Err("Invalid plugin Call entry point".into()); }
+            if !matches!(target.as_str(), "callToolPkgRoute" | "callToolPkgOnNode") { return Err("Invalid plugin Call entry point".into()); }
             let args = toolPkgRouteArguments(&scopes, owner, method, args)?;
             let runtime = operit_link::coreRouteRuntime().ok_or("Core route runtime is not installed")?;
             let request = CoreCallRequest::new(operit_link::nextCoreRouteRequestId(&target), operit_link::CORE_INTERNAL_TARGET, target, args);

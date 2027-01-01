@@ -4924,7 +4924,7 @@ export namespace ToolPkg {
      */
     wasm: WasmApi;
     /**
-     * Routes an implemented async method or generator through the existing Binding mechanism.
+     * Routes an async method by Binding or Space device. Streams require a Binding.
      */
     route(options: RouteOptions): <TThis, TArgs extends unknown[], TResult>(method: (this: TThis, ...args: TArgs) => TResult, context: ClassMethodDecoratorContext<TThis, (this: TThis, ...args: TArgs) => TResult>) => (this: TThis, ...args: TArgs) => TResult;
     /**
@@ -5268,17 +5268,40 @@ export namespace ToolPkg {
    */
   function registerXmlRenderPlugin(definition: XmlRenderPluginRegistration): void;
   /**
-   * Routes an implemented async method or generator through the existing Binding mechanism.
+   * Routes an async method by Binding or Space device. Streams require a Binding.
    */
   function route(options: RouteOptions): <TThis, TArgs extends unknown[], TResult>(method: (this: TThis, ...args: TArgs) => TResult, context: ClassMethodDecoratorContext<TThis, (this: TThis, ...args: TArgs) => TResult>) => (this: TThis, ...args: TArgs) => TResult;
   /**
-   * Declares the argument that selects the Binding for an implemented plugin method.
+   * Selects the method argument that addresses an existing Binding or an explicit device.
    */
-  export interface RouteOptions {
+  export type RouteOptions = BindingRoute | DeviceRoute;
+
+  /**
+   * Routes calls and streams to the owner of a Binding.
+   */
+  export interface BindingRoute {
     /**
      * Zero-based position of the method's Binding key argument.
      */
     binding: number;
+    /**
+     * Excludes explicit device addressing.
+     */
+    target?: never;
+  }
+
+  /**
+   * Calls an async method in this Space package's main runtime on a specific device.
+   */
+  export interface DeviceRoute {
+    /**
+     * Zero-based position of the target node ID argument.
+     */
+    target: number;
+    /**
+     * Excludes Binding-based routing.
+     */
+    binding?: never;
   }
 
   /**

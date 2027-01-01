@@ -1,15 +1,14 @@
 import './style.css';
-import { createIcons, MessageSquareQuote, Save } from 'lucide';
+import { Assistant } from './assistant';
+import { createIcons, MessageSquareQuote, Save, UsersRound } from 'lucide';
 import { maxBytes, type Command, type DocumentInfo, type Reply } from '../src/protocol';
-import { base64, type Bytes, type Editor } from './editor';
-import { mountDocx } from './docx';
-import { mountPptx } from './pptx';
-import { mountPdf } from './pdf';
+import { base64, type Bytes, type Editor, type EditorOptions } from './editor';
 import { mountZoom } from './zoom';
 
-interface Host {
-  bootstrap(): Promise<{ info: DocumentInfo; locale: string; length: number; byteLength: number; chunkSize: number }>;
-  readPart(offset: number): Promise<string>;
+import { collaborate, type SessionHost } from './collaboration';
+
+interface Host extends SessionHost {
+  bootstrap(): Promise<{ info: DocumentInfo; identity: string; shared: boolean; locale: string; standalone: boolean; length: number; byteLength: number; chunkSize: number }>;
   editorReady(): Promise<boolean>;
   beginSave(length: number): Promise<boolean>;
   appendSave(chunk: string): Promise<boolean>;
@@ -27,15 +26,21 @@ declare global {
 
 const save = document.querySelector<HTMLButtonElement>('#save')!;
 const quote = document.querySelector<HTMLButtonElement>('#quote')!;
-const status = document.querySelector('#status')!;
+const status = document.querySelector<HTMLElement>('#status')!;
 const alert = document.querySelector<HTMLElement>('#error')!;
-const mount = { docx: mountDocx, pptx: mountPptx, pdf: mountPdf };
+const loading = document.querySelector<HTMLElement>('#loading')!;
+const stage = document.querySelector('#stage')!;
+const progress = document.querySelector<HTMLProgressElement>('#progress')!;
+const amount = document.querySelector('#amount')!;
+type Mount = (options: EditorOptions) => Promise<Editor>;
 let host: Host;
 let editor: Editor;
+let room: Awaited<ReturnType<typeof collaborate>> | undefined;
 let info: DocumentInfo;
 let revision = 0;
 let saved = 0;
 let saving = false;
+let saveError = false;
 let running = false;
 let quoting = false;
 let lastDirty = false;
@@ -47,17 +52,29 @@ const results = new Map<string, string>();
 
 const phrase = (en: string, zh: string) => chinese ? zh : en;
 
+/** Shows loading stages without covering editor errors. */
 function showError(error: unknown) {
+  saveError = false;
+  loading.hidden = true;
   alert.hidden = false;
   alert.textContent = error instanceof Error ? error.message : String(error);
 }
 
+/** Updates document state without reflowing the UI for each keystroke. */
 function sync() {
   const dirty = revision !== saved;
+  if (saveError && (!dirty || saving)) {
+    alert.hidden = true;
+    saveError = false;
+  }
   const label = saving ? phrase('Saving…', '保存中…')
     : quoteNoticeTimer !== undefined ? phrase('No text selected', '未选中文本')
     : dirty ? phrase('Unsaved', '未保存') : phrase('Saved', '已保存');
-  if (status.textContent !== label) status.textContent = label;
+  if (status.textContent !== label) {
+    status.title = status.textContent = label;
+    status.classList.toggle('notice', saving || quoteNoticeTimer !== undefined);
+    document.body.dataset.state = saving ? 'saving' : dirty ? 'dirty' : 'clean';
+  }
   save.disabled = !editor || saving || running || !dirty;
   quote.disabled = !editor || quoting;
   if (dirty !== lastDirty) {
@@ -66,11 +83,13 @@ function sync() {
   }
 }
 
+/** Advances the revision for editing and tool conflict checks. */
 function changed() {
   revision++;
   sync();
 }
 
+/** Exports one revision in bounded pieces. */
 async function saveBytes(getBytes: () => Promise<Bytes>) {
   if (saving) throw new Error(phrase('A save is already running', '正在保存'));
   const version = revision;
@@ -78,16 +97,26 @@ async function saveBytes(getBytes: () => Promise<Bytes>) {
   sync();
   try {
     const bytes = await getBytes();
-    if (!bytes.length || bytes.length > maxBytes) throw new Error(phrase('File is empty or exceeds the 128 MiB save limit', '文件为空或超过 128 MiB 保存限制'));
+    if (!bytes.length || bytes.length > maxBytes) throw new Error(phrase('File is empty or exceeds the 256 MiB save limit', '文件为空或超过 256 MiB 保存限制'));
     if (revision !== version) throw new Error(phrase('The file changed while preparing the save. Try again.', '生成保存内容时文档发生了变化，请重试。'));
-    const encodedLength = Math.ceil(bytes.length / 3) * 4;
-    const bytesPerChunk = Math.floor(chunkSize / 4) * 3;
-    await host.beginSave(encodedLength);
-    for (let offset = 0; offset < bytes.length; offset += bytesPerChunk) {
-      await host.appendSave(base64(bytes.subarray(offset, Math.min(offset + bytesPerChunk, bytes.length))));
+    /** Streams one immutable snapshot through the existing storage bridge. */
+    async function write() {
+      if (revision !== version) throw new Error(phrase('Document changed. Retry saving.', '文档已变化，请重新保存。'));
+      const bytesPerChunk = Math.floor(chunkSize / 4) * 3;
+      await host.beginSave(Math.ceil(bytes.length / 3) * 4);
+      for (let offset = 0; offset < bytes.length; offset += bytesPerChunk) {
+        const end = Math.min(offset + bytesPerChunk, bytes.length);
+        await host.appendSave(base64(bytes.subarray(offset, end)));
+        if (bytes.length > bytesPerChunk) status.textContent = `${phrase('Saving', '保存中')} ${Math.floor(end / bytes.length * 100)}%`;
+      }
+      return host.commitSave();
     }
-    if (!await host.commitSave()) throw new Error(phrase('Could not save', '保存失败'));
+    if (!await (room ? room.save(bytes, write) : write())) return;
     saved = version;
+  } catch (error) {
+    showError(error);
+    saveError = true;
+    throw error;
   } finally {
     saving = false;
     sync();
@@ -95,9 +124,10 @@ async function saveBytes(getBytes: () => Promise<Bytes>) {
   }
 }
 
+/** Dispatches operations to the selected format adapter. */
 async function execute(command: Command) {
   /** Checks the live revision before an operation touches the working copy. */
-  const assertRevision = (expected = command.revision) => {
+  const assertRevision = (expected = 'revision' in command ? command.revision : undefined) => {
     if (revision !== expected) throw new Error(`Stale document revision (current: ${revision}). Read the document again.`);
   };
   const version = revision;
@@ -106,6 +136,11 @@ async function execute(command: Command) {
       const data = await editor.read(command.section ?? 'body', command.offset ?? 0);
       if (version !== revision) throw new Error('Document changed while reading; retry');
       return { id: info.id, format: info.format, revision, dirty: revision !== saved, data };
+    }
+    case 'replaceSelection': {
+      if (!editor.replaceSelection) throw new Error('Selection replacement requires an open Word document');
+      const data = await editor.replaceSelection(command.selection, command.text);
+      return { id: info.id, revision, dirty: revision !== saved, data };
     }
     case 'edit': {
       if (!command.change) throw new Error('Missing edit');
@@ -137,11 +172,18 @@ async function execute(command: Command) {
   }
 }
 
-async function bootstrap() {
+/** Formats sizes consistently on wide and narrow headers. */
+function sizeOf(n: number) {
+  return n < 1048576 ? `${Math.ceil(n / 1024)} KiB` : `${(n / 1048576).toFixed(1)} MiB`;
+}
+
+/** Loads one format bundle and decodes aligned ranges directly into the editor's input buffer. */
+async function bootstrap(mount: Mount) {
   // The native bridge may arrive after document-start injection on some WebViews.
   for (let i = 0; !window.OfficeHost && i < 200; i++) await new Promise(resolve => setTimeout(resolve, 50));
-  if (!window.OfficeHost) throw new Error('Office workspace bridge unavailable');
+  if (!window.OfficeHost) throw new Error('Office bridge unavailable');
   host = window.OfficeHost;
+  stage.textContent = phrase('Opening document…', '正在打开文档…');
   const init = await host.bootstrap();
   info = init.info;
   chunkSize = init.chunkSize;
@@ -149,22 +191,46 @@ async function bootstrap() {
   document.documentElement.lang = chinese ? 'zh' : 'en';
   document.body.dataset.format = info.format;
   document.title = info.name;
-  for (const [button, label] of [[save, phrase('Save', '保存')], [quote, phrase('Quote selection in chat', '引用选区到聊天')]] as const) {
+  if (init.standalone) quote.remove();
+  const saveLabel = info.saveAs ? phrase('Save as…', '另存为…') : phrase('Save', '保存');
+  for (const [button, label] of [[save, saveLabel], [quote, phrase('Quote selection in chat', '引用选区到聊天')]] as const) {
     button.title = label;
     button.setAttribute('aria-label', label);
   }
-  createIcons({ icons: { Save, MessageSquareQuote } });
+  createIcons({ icons: { Save, MessageSquareQuote, UsersRound } });
+  stage.textContent = phrase('Reading document', '正在读取文档');
   status.textContent = phrase('Opening…', '正在打开…');
   const bytes = new Uint8Array(init.byteLength);
   let decodedLength = 0;
+  let lastPaint = performance.now();
   for (let offset = 0; offset < init.length; offset += chunkSize) {
     const part = atob(await host.readPart(offset));
     if (decodedLength + part.length > bytes.length) throw new Error('The document transfer exceeded its declared length');
     for (let index = 0; index < part.length; index++) bytes[decodedLength++] = part.charCodeAt(index);
+    if (performance.now() - lastPaint > 50 || decodedLength === bytes.length) {
+      progress.value = decodedLength / bytes.length;
+      amount.textContent = `${sizeOf(decodedLength)} / ${sizeOf(bytes.length)} · ${Math.floor(progress.value * 100)}%`;
+      lastPaint = performance.now();
+    }
   }
   if (decodedLength !== bytes.length) throw new Error('The document transfer ended at an invalid base64 boundary');
-  editor = await mount[info.format]({ bytes, info, chinese, root: document.querySelector('#editor')!, toolbar: document.querySelector('#toolbar')!, actions: document.querySelector('#actions')!, changed,
-    saveBytes: data => saveBytes(() => Promise.resolve(data)).catch(error => { showError(error); throw error; }) });
+  progress.removeAttribute('value');
+  const assistant = new Assistant();
+  window.addEventListener('resize', assistant.refresh);
+  document.addEventListener('scroll', assistant.refresh, true);
+  if (init.shared) {
+    stage.textContent = phrase('Checking shared edits…', '正在同步协作内容…');
+    room = await collaborate(host, info, init.identity, bytes, chunkSize, assistant, () => revision !== saved,
+      () => { saved = revision; sync(); }, showError);
+  }
+  stage.textContent = phrase('Preparing pages…', '正在排版…');
+  amount.textContent = info.name;
+  await new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve, 0)));
+  editor = await mount({ assistant, bytes: room ? room.bytes : bytes, collaboration: room?.options, info, chinese, root: document.querySelector('#editor')!, toolbar: document.querySelector('#toolbar')!,
+    actions: document.querySelector('#actions')!, changed,
+    saveBytes: data => saveBytes(() => Promise.resolve(data)) });
+  if (room?.unsaved) changed();
+  await room?.ready(editor);
   if (editor.zoom) mountZoom(document.querySelector('#editor')!, editor.zoom, info.format !== 'pdf');
   window.OfficeEditor = {
     submit(key, command) {
@@ -184,6 +250,7 @@ async function bootstrap() {
     },
   };
   await host.editorReady();
+  loading.hidden = true;
   quote.disabled = false;
   sync();
 }
@@ -208,8 +275,8 @@ quote.addEventListener('click', () => {
   }).catch(showError).finally(() => { quoting = false; sync(); });
 });
 save.addEventListener('click', () => {
-  alert.hidden = true;
-  void saveBytes(() => editor.snapshot()).catch(showError);
+  // saveBytes reports the same failure to users and chat callers.
+  void saveBytes(() => editor.snapshot()).catch(() => {});
 });
 document.addEventListener('keydown', event => {
   if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's' && info?.format !== 'pptx') {
@@ -217,4 +284,10 @@ document.addEventListener('keydown', event => {
     if (!save.disabled) save.click();
   }
 });
-void bootstrap().catch(showError);
+/** Starts only the adapter selected by the plugin at open time. */
+export function start(mount: Mount) {
+  void bootstrap(mount).catch(async error => {
+    await room?.close().catch(showError);
+    showError(error);
+  });
+}

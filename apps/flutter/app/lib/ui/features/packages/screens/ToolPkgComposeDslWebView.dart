@@ -23,7 +23,7 @@ import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
 import '../../../common/interactions/ChainedScrollController.dart';
 import '../../../main/MainLayoutController.dart';
 import 'ToolPkgComposeDslWebViewResourceLoader.dart';
-import 'ComposeDslImageSource.dart';
+import 'package:operit2/core/runtime/RuntimeFileBytes.dart';
 import 'ComposeWebViewScrollBridge.dart';
 import 'ToolPkgComposeDslWebViewBridgeRuntime.dart';
 
@@ -66,7 +66,7 @@ class ComposeDslWebViewHostContext {
 
   Future<Uint8List> readResourceBytes(String path) =>
       readFileBytes?.call(path) ??
-      readComposeDslVfsBytes(_runtimeClients, path);
+      readRuntimeFileBytes(_runtimeClients, path);
 
   /// Observes action results only after the WebView receives its bridge response.
   final ValueChanged<Object?>? onActionResultDelivered;

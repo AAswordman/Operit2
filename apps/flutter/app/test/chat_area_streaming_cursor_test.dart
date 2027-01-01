@@ -455,8 +455,10 @@ void main() {
     toolName: null,
     attributes: {'file_base_path': ?base},
   );
+  /// Flush the live Markdown batch before waiting for the image progress animations to finish.
   Future<void> settleImages(WidgetTester tester) async {
-    await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 200));
+    await tester.pump();
     for (final element
         in find
             .descendant(
@@ -3687,7 +3689,7 @@ class _ScriptedGeneratedChatBridge extends OperitRuntimeBridge {
           await Future<void>.delayed(messageProjectionDelay);
         }
         return encodeCoreLink({'Ok': (request.args as Map)['messages']});
-      case 'readFileBytes':
+      case 'readMessageImage':
         final args = request.args as Map;
         final path = args['path'] as String;
         final directory = args['directory'];

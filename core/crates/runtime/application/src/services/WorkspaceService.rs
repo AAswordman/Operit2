@@ -14,12 +14,16 @@ use operit_store::db::AppDatabase::AppDatabase;
 use operit_store::repository::WorkspacePreferenceStore::WorkspacePreferenceStore;
 use operit_tools::tools::AIToolHandler::AIToolHandler;
 use operit_tools::tools::defaultTool::ToolGetter::ToolGetter;
+use operit_tools::tools::defaultTool::standard::StandardFileSystemTools::StandardFileSystemTools;
 use operit_tools::tools::ToolResultDataClasses::{FileExistsData, FileEntry, ToolResultData};
 use operit_tools::ToolExecutionManager::{AITool, ToolParameter};
 use operit_tools::files::RemoteFileGateway::{FILE_SOURCE_NODE, FILE_LOCAL_ONLY, FILE_PREFER_LOCAL};
 use operit_util::FileUtils::FileUtils;
 use operit_vfs::VfsPath;
 use operit_vfs::VisualFileSystem::VisualFileSystem;
+
+#[path = "MessageImage.rs"]
+mod MessageImage;
 
 const MAX_MENTION_FILE_SUGGESTIONS: usize = 10;
 
@@ -176,11 +180,14 @@ impl WorkspaceService {
             let parameters = [("path", path.as_str()), (FILE_SOURCE_NODE, sourceNode.as_deref().unwrap_or("")),
                 (FILE_LOCAL_ONLY, if localOnly { "true" } else { "false" }),
                 (FILE_PREFER_LOCAL, if preferLocal { "true" } else { "false" })];
-            let ToolResultData::BinaryFileContentData(bytes) = service.fileTool("read_file_binary", &parameters).await? else {
-                return Err("File service returned invalid binary content".into());
-            };
-            STANDARD.decode(bytes.contentBase64).map(|bytes| operit_link::CoreBuffer(bytes.into())).map_err(|e| e.to_string())
+            Ok(operit_link::CoreBuffer(service.readBinary(&parameters).await?.into()))
         }
+    }
+
+    /// Shares the workspace runtime's file routing and storage hosts across preview operations.
+    fn fileTools(&self) -> Result<StandardFileSystemTools, String> {
+        ToolGetter::getFileSystemTools(&self.toolHandler.getContext(), self.toolHandler.runtimeSupport())
+            .ok_or_else(|| "File system is unavailable".into())
     }
 
     /// Resolves the preview target through the same ownership rules as file reads.
@@ -200,9 +207,7 @@ impl WorkspaceService {
         -> impl std::future::Future<Output = Result<WorkspaceFileInfo, String>> + 'static {
         let service = self.clone();
         async move {
-            let handler = &service.toolHandler;
-            let tools = ToolGetter::getFileSystemTools(&handler.getContext(), handler.runtimeSupport())
-                .ok_or("File system is unavailable")?;
+            let tools = service.fileTools()?;
             let target = Self::fileTarget(VfsPath::normalizeAddress(&path)?, None, false);
             let (owner, inner) = tools.workspaceFileTarget(&target)?;
             let address = match &owner {
@@ -233,12 +238,10 @@ impl WorkspaceService {
     /// Transfers one range so the preview can stop between acknowledged writes.
     pub fn downloadWorkspaceFileChunk(&self, path: String, downloadKey: String, offset: i64, size: i64)
         -> impl std::future::Future<Output = Result<WorkspaceDownloadProgress, String>> + 'static {
-        let handler = self.toolHandler.clone();
+        let service = self.clone();
         async move {
-            let tools = ToolGetter::getFileSystemTools(&handler.getContext(), handler.runtimeSupport())
-                .ok_or("File system is unavailable")?;
             let target = Self::fileTarget(VfsPath::normalizeAddress(&path)?, None, false);
-            let (downloadedBytes, localPath) = tools.pullWorkspaceChunk(&target, &downloadKey, offset, size).await?;
+            let (downloadedBytes, localPath) = service.fileTools()?.pullWorkspaceChunk(&target, &downloadKey, offset, size).await?;
             Ok(WorkspaceDownloadProgress { downloadedBytes, localPath })
         }
     }
@@ -246,12 +249,8 @@ impl WorkspaceService {
     /// Discards a staged download without resolving or mutating the source file.
     pub fn discardWorkspaceDownload(&self, downloadKey: String)
         -> impl std::future::Future<Output = Result<(), String>> + 'static {
-        let handler = self.toolHandler.clone();
-        async move {
-            let tools = ToolGetter::getFileSystemTools(&handler.getContext(), handler.runtimeSupport())
-                .ok_or("File system is unavailable")?;
-            tools.discardWorkspacePart(&downloadKey).await
-        }
+        let service = self.clone();
+        async move { service.fileTools()?.discardWorkspacePart(&downloadKey).await }
     }
 
     /// Stages a remote file in this device's private temporary storage.
@@ -265,23 +264,18 @@ impl WorkspaceService {
 
     /// Keeps host presentation on the requesting device for all UI entry points.
     async fn localFileForOpen(&self, path: String, sourceNode: Option<String>, preferLocal: bool) -> Result<String, String> {
-        let handler = &self.toolHandler;
-        let tools = ToolGetter::getFileSystemTools(&handler.getContext(), handler.runtimeSupport())
-            .ok_or("File system is unavailable")?;
-        tools.localWorkspaceFile(&Self::fileTarget(path, sourceNode, preferLocal)).await
+        self.fileTools()?.localWorkspaceFile(&Self::fileTarget(path, sourceNode, preferLocal)).await
     }
 
     /// Reads a seekable range without passing a complete file through the bridge.
     pub fn readFileRange(&self, path: String, directory: Option<String>, sourceNode: Option<String>,
         preferLocal: bool, offset: i64, length: i64)
         -> impl std::future::Future<Output = Result<WorkspaceFileRange, String>> + 'static {
-        let handler = self.toolHandler.clone();
+        let service = self.clone();
         async move {
             let path = VfsPath::resolveAddress(directory.as_deref(), &path)?;
-            let tools = ToolGetter::getFileSystemTools(&handler.getContext(), handler.runtimeSupport())
-                .ok_or("File system is unavailable")?;
             let tool = Self::fileTarget(path, sourceNode, preferLocal);
-            let (totalSize, bytes) = tools.readFileRange(&tool, offset, length).await?;
+            let (totalSize, bytes) = service.fileTools()?.readFileRange(&tool, offset, length).await?;
             Ok(WorkspaceFileRange { totalSize, bytes: operit_link::CoreBuffer(bytes.into()) })
         }
     }
@@ -296,6 +290,26 @@ impl WorkspaceService {
         }
     }
 
+    /// An explicit file address takes precedence over the stored or live message origin.
+    async fn messageFileSource(&self, address: &str, sourceNode: Option<String>, liveChatId: Option<String>)
+        -> Result<Option<String>, String> {
+        if VfsPath::splitNodePath(address).is_some() { return Ok(None); }
+        match (sourceNode, liveChatId) {
+            (None, Some(chat)) => Ok(Some(operit_store::CoreNodeBindingStore::CoreNodeBindingStore::new(
+                self.runtimeStorageHost.clone(),
+            ).await?.binding(&chat)?.nodeId)),
+            (source, _) => Ok(source),
+        }
+    }
+
+    /// Shares message ownership and the temporary preview cache across Markdown and tool images.
+    pub fn readMessageImage(&self, path: String, directory: Option<String>, sourceNode: Option<String>,
+        liveChatId: Option<String>, imageId: Option<String>, messageTimestamp: Option<i64>, fullResolution: bool)
+        -> impl std::future::Future<Output = Result<operit_link::CoreBuffer, String>> + 'static {
+        MessageImage::read(self.clone(), path, directory, sourceNode, liveChatId, imageId,
+            messageTimestamp, fullResolution)
+    }
+
     /// Resolves a message link on its writing device using the same ownership rules as file reads.
     pub fn resolveFileAddress(&self, path: String, directory: Option<String>, sourceNode: Option<String>,
         liveChatId: Option<String>)
@@ -303,19 +317,10 @@ impl WorkspaceService {
         let service = self.clone();
         async move {
             let address = VfsPath::resolveAddress(directory.as_deref(), &path)?;
-            if VfsPath::splitNodePath(&address).is_some() {
+            let Some(source) = service.messageFileSource(&address, sourceNode, liveChatId).await? else {
                 return Ok(address);
-            }
-            let source = match (sourceNode, liveChatId) {
-                (Some(node), _) => node,
-                (None, Some(chat)) => operit_store::CoreNodeBindingStore::CoreNodeBindingStore::new(
-                    service.runtimeStorageHost.clone(),
-                ).await?.binding(&chat)?.nodeId,
-                (None, None) => return Ok(address),
             };
-            let handler = &service.toolHandler;
-            let tools = ToolGetter::getFileSystemTools(&handler.getContext(), handler.runtimeSupport())
-                .ok_or("File system is unavailable")?;
+            let tools = service.fileTools()?;
             let target = Self::fileTarget(address, Some(source), true);
             let (owner, path) = tools.workspaceFileTarget(&target)?;
             Ok(match owner {
@@ -1007,13 +1012,17 @@ impl WorkspaceService {
         }
     }
 
-    /// Reads UTF-8 content through the same binary transport used by file previews.
-    async fn readText(&self, path: &str) -> Result<String, String> {
-        let ToolResultData::BinaryFileContentData(bytes) = self.fileTool("read_file_binary", &[("path", path)]).await? else {
+    /// Decodes the binary file transport once for text, original files and thumbnails.
+    async fn readBinary(&self, parameters: &[(&str, &str)]) -> Result<Vec<u8>, String> {
+        let ToolResultData::BinaryFileContentData(bytes) = self.fileTool("read_file_binary", parameters).await? else {
             return Err("File tool returned invalid binary content".into());
         };
-        String::from_utf8(STANDARD.decode(bytes.contentBase64).map_err(|error| error.to_string())?)
-            .map_err(|error| error.to_string())
+        STANDARD.decode(bytes.contentBase64).map_err(|error| error.to_string())
+    }
+
+    /// Reads UTF-8 content through the same binary transport used by file previews.
+    async fn readText(&self, path: &str) -> Result<String, String> {
+        String::from_utf8(self.readBinary(&[("path", path)]).await?).map_err(|error| error.to_string())
     }
 
     /// Builds a mention on the mounted folder's addressed node using the preview file service.

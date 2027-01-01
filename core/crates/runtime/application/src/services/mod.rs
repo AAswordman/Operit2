@@ -10,6 +10,8 @@ pub mod ExtensionRuntimeService;
 pub mod PreparedChatDeliveryService;
 #[path = "ChatServiceCore.rs"]
 pub mod ChatServiceCore;
+#[path = "ToolPkgRouteService.rs"]
+pub mod ToolPkgRouteService;
 #[path = "CodexOAuthService.rs"]
 pub mod CodexOAuthService;
 #[path = "GitHubOAuthBrokerService.rs"]

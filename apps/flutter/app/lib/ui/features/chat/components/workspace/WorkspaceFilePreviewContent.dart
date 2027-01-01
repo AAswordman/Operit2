@@ -5,7 +5,7 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import '../../../../common/components/RetainedPage.dart';
-import '../../../packages/screens/ComposeDslImageSource.dart';
+import 'package:operit2/ui/common/ImageSource.dart';
 import '../../../../common/markdown/StreamMarkdownRenderer.dart';
 
 import 'package:operit2/l10n/AppLocalization.dart';

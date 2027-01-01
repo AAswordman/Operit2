@@ -61,8 +61,8 @@ impl<T, S> Snapshot<T, S> {
             .subscribers
             .iter()
             .map(|cursor| cursor.next.load(Ordering::Acquire))
-            .min()
-            .unwrap_or(self.next);
+            // Shared cursors can advance past this snapshot before its CAS.
+            .fold(self.next, usize::min);
         let first = self.next - self.live.len();
         let consumed = firstNeeded.saturating_sub(first);
         if consumed != 0 {
@@ -361,4 +361,16 @@ impl<T> Drop for SharedStreamTail<T> {
     fn drop(&mut self) {
         self.detach();
     }
+}
+
+/// A reader can consume a later publication while an older snapshot is being trimmed.
+#[test]
+fn trim_stays_within_the_published_snapshot() {
+    let journal = StreamJournal::new((), 0);
+    let (_, _, mut reader) = journal.subscribe(false);
+    let mut stale = (**journal.0.0.snapshot.load()).clone();
+    journal.update(|_, _| ((), Some(JournalEdit { events: vec![Arc::new(1)], ..Default::default() })));
+    assert_eq!(reader.try_recv(), Poll::Ready(Some(1)));
+    stale.trim();
+    assert!(stale.live.is_empty());
 }
