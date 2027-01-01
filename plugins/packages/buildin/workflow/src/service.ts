@@ -84,9 +84,14 @@ function find(db: Database, workflowId: string): Workflow {
   return workflow;
 }
 
-/** Rejects changes to a workflow while its saved snapshot is executing. */
+/** Treats both a reserved launch and an executing graph as occupied. */
+function busy(workflowId: string): boolean {
+  return active.has(workflowId) || launching.has(workflowId);
+}
+
+/** Rejects changes while a workflow is reserved or its saved snapshot is executing. */
 function editable(workflowId: string): void {
-  if (active.has(workflowId)) throw new Error("工作流正在执行，结束后才能修改或删除");
+  if (busy(workflowId)) throw new Error("工作流正在执行，结束后才能修改或删除");
 }
 
 /** Formats the actual tool output without hiding execution errors. */
@@ -120,6 +125,7 @@ async function record(db: Database, run: Run): Promise<void> {
 async function runWorkflow(workflowId: string, triggerId: string | null, extras: Record<string, string>, observer?: (run: Run) => Promise<void>, reserved = false): Promise<Run> {
   const db = await load();
   if (!reserved) editable(workflowId);
+  else if (!launching.has(workflowId) || active.has(workflowId)) throw new Error("工作流正在执行，结束后才能再次触发");
   const workflow = copy(find(db, workflowId));
   if (!workflow.enabled) throw new Error("工作流已停用");
   const control = { cancelled: false };
@@ -146,7 +152,7 @@ async function runWorkflow(workflowId: string, triggerId: string | null, extras:
 
 /** Starts a workflow without holding the caller context open for its full execution. */
 async function startWorkflow(workflowId: string, triggerId: string | null, extras: Record<string, string>, observer?: (run: Run) => Promise<void>): Promise<Snapshot> {
-  if (active.has(workflowId) || launching.has(workflowId)) throw new Error("工作流正在执行，结束后才能再次触发");
+  if (busy(workflowId)) throw new Error("工作流正在执行，结束后才能再次触发");
   launching.add(workflowId);
   void runWorkflow(workflowId, triggerId, extras, observer, true)
     .catch(error => console.error(`[workflow] Background execution failed for ${workflowId}: ${errorText(error)}`))
@@ -232,23 +238,44 @@ function scheduleKey(workflow: Workflow, node: Trigger): string {
   return `${workflow.id}:${node.id}:${JSON.stringify(Object.entries(node.triggerConfig).sort(([a], [b]) => a.localeCompare(b)))}`;
 }
 
+/** Reserves the current graph before committing a durable firing receipt. */
+async function runScheduledTrigger(db: Database, workflowId: string, nodeId: string, extras: Record<string, string>): Promise<void> {
+  // An earlier run in this sweep may have allowed edits or deletion of a later workflow.
+  const workflow = db.workflows.find(item => item.id === workflowId);
+  if (!workflow?.enabled || busy(workflowId)) return;
+  const node = workflow.nodes.find(item => item.id === nodeId);
+  if (node?.type !== "trigger" || node.triggerType !== "schedule") return;
+  const key = scheduleKey(workflow, node);
+  const last = Object.prototype.hasOwnProperty.call(db.fired, key) ? db.fired[key] : null;
+  const now = Date.now();
+  if (!isDue(node, last, workflow.createdAt, now)) return;
+
+  // No other run or edit may enter while the receipt write is pending.
+  launching.add(workflowId);
+  try {
+    // Commit the firing before tools run so a restart cannot repeat a side effect.
+    db.fired = { ...db.fired, [key]: now };
+    await persist(db);
+    await runWorkflow(workflowId, nodeId, extras, undefined, true);
+  } finally {
+    launching.delete(workflowId);
+  }
+}
+
 /** Delivers due triggers serially, preventing overlapping runs of one workflow. */
 export async function trigger(kind: "schedule" | "app_open" | "event", topic = "", extras: Record<string, string> = {}): Promise<void> {
   const db = await load();
   for (const workflow of copy(db.workflows)) {
-    if (!workflow.enabled || active.has(workflow.id)) continue;
+    if (!workflow.enabled || busy(workflow.id)) continue;
     for (const node of workflow.nodes) {
       if (node.type !== "trigger" || node.triggerType !== kind) continue;
       try {
         if (kind === "event" && node.triggerConfig.topic !== topic) continue;
         if (kind === "schedule") {
-          const key = scheduleKey(workflow, node);
-          const last = Object.prototype.hasOwnProperty.call(db.fired, key) ? db.fired[key] : null;
-          if (!isDue(node, last, workflow.createdAt, Date.now())) continue;
-          // Commit the firing before tools run so a restart cannot repeat a side effect.
-          db.fired = { ...db.fired, [key]: Date.now() }; await persist(db);
+          await runScheduledTrigger(db, workflow.id, node.id, extras);
+        } else {
+          await runWorkflow(workflow.id, node.id, extras);
         }
-        await runWorkflow(workflow.id, node.id, extras);
       } catch (error) {
         console.error(`[workflow] Trigger failed for ${workflow.id}/${node.id}: ${errorText(error)}`);
         throw error;
