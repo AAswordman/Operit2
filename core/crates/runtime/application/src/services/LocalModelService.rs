@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 use tokio::sync::Mutex;
 
 use super::ServiceSnapshot::ServiceSnapshot;
@@ -105,9 +106,33 @@ struct LocalEngineInstallLockKey {
     target: String,
 }
 
+/// Separates the short engine mutation lock from ongoing model download leases.
+#[derive(Default)]
+struct LocalEngineInstallGate {
+    lock: Mutex<()>,
+    activeInstalls: AtomicUsize,
+}
+
+/// Keeps an engine in use until this model installation finishes or its future is dropped.
+struct LocalEngineInstallLease(Arc<LocalEngineInstallGate>);
+
+impl LocalEngineInstallLease {
+    /// Called while holding the same mutation lock used by engine deletion.
+    fn acquire(gate: Arc<LocalEngineInstallGate>) -> Self {
+        gate.activeInstalls.fetch_add(1, AtomicOrdering::AcqRel);
+        Self(gate)
+    }
+}
+
+impl Drop for LocalEngineInstallLease {
+    fn drop(&mut self) {
+        self.0.activeInstalls.fetch_sub(1, AtomicOrdering::AcqRel);
+    }
+}
+
 static LOCAL_MODEL_INSTALL_OPERATIONS: ServiceSnapshot<BTreeMap<String, LocalModelInstallOperation>> =
     ServiceSnapshot::empty();
-static LOCAL_ENGINE_INSTALL_LOCKS: ServiceSnapshot<BTreeMap<LocalEngineInstallLockKey, Arc<Mutex<()>>>> =
+static LOCAL_ENGINE_INSTALL_LOCKS: ServiceSnapshot<BTreeMap<LocalEngineInstallLockKey, Arc<LocalEngineInstallGate>>> =
     ServiceSnapshot::empty();
 
 #[derive(Clone)]
@@ -303,7 +328,7 @@ impl LocalModelService {
             let manifest = import
             .receive(self.runtimeStorageHost.as_ref(), writers.as_ref(), bytes)
             .await?;
-                let _guard = engineLock.lock().await;
+                let _guard = engineLock.lock.lock().await;
                 let installedAtMs = currentTimeMillis();
                 store
                     .update(|registry| {
@@ -418,8 +443,8 @@ impl LocalModelService {
             &engineManifest.version,
             &target,
         ))?;
-        let (engineControl, modelControl, engineResult) = {
-            let _engineInstallGuard = engineLock.lock().await;
+        let (engineControl, modelControl, engineResult, _engineLease) = {
+            let _engineInstallGuard = engineLock.lock.lock().await;
             let engineInstaller = self.engineInstaller()?;
             let currentRegistry = engineInstaller.readRegistry().map_err(errorString)?;
             let engineInstalled = currentRegistry
@@ -444,6 +469,7 @@ impl LocalModelService {
                 manifest.version.clone(),
                 totalBytes,
             )?;
+            let lease = LocalEngineInstallLease::acquire(engineLock.clone());
             let engineResult = self.installRequiredEngine(
                 engineManifest,
                 target,
@@ -452,7 +478,7 @@ impl LocalModelService {
                 operationId.clone(),
                 engineControl.clone(),
             ).await;
-            (engineControl, modelControl, engineResult)
+            (engineControl, modelControl, engineResult, lease)
         };
         let result = match engineResult {
             Ok((installedEngine, engineDownloadedBytes)) => self.performInstall(
@@ -668,7 +694,10 @@ impl LocalModelService {
             &version,
             &target,
         ))?;
-        let _guard = engineLock.lock().await;
+        let _guard = engineLock.lock.lock().await;
+        if engineLock.activeInstalls.load(AtomicOrdering::Acquire) != 0 {
+            return Err(format!("local engine is required by an active model installation: {engineId}@{version}"));
+        }
         let registry = self.modelInstaller()?.readRegistry().map_err(errorString)?;
         let dependentModels = registry
             .installedModels
@@ -797,10 +826,10 @@ fn errorString(error: impl std::fmt::Display) -> String {
 }
 
 /// Returns the exclusive installation lock assigned to one engine artifact location.
-fn engineInstallLock(key: LocalEngineInstallLockKey) -> Result<Arc<Mutex<()>>, String> {
+fn engineInstallLock(key: LocalEngineInstallLockKey) -> Result<Arc<LocalEngineInstallGate>, String> {
     if let Some(lock) = LOCAL_ENGINE_INSTALL_LOCKS.read().get(&key) { return Ok(lock.clone()); }
     Ok(LOCAL_ENGINE_INSTALL_LOCKS.update(|locks| {
-        locks.entry(key.clone()).or_insert_with(|| Arc::new(Mutex::new(()))).clone()
+        locks.entry(key.clone()).or_insert_with(|| Arc::new(LocalEngineInstallGate::default())).clone()
     }))
 }
 
@@ -1042,6 +1071,97 @@ mod tests {
 
     static TEST_OPERATION_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
+    struct PausedModelDownload {
+        entered: std::sync::mpsc::SyncSender<()>,
+        resume: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+    }
+
+    impl operit_host_api::HttpStreamHost for PausedModelDownload {
+        fn openHttpByteStream(&self, _: String, _: operit_host_api::HttpRequestData,
+            _: operit_host_api::HttpStreamOpenedCallback, _: operit_host_api::HttpStreamChunkCallback,
+            _: operit_host_api::HttpStreamClosedCallback) -> operit_host_api::HostResult<()> {
+            Err(operit_host_api::HostError::new("unexpected HTTP stream"))
+        }
+        fn closeHttpByteStream(&self, _: &str) -> operit_host_api::HostResult<()> { Ok(()) }
+    }
+
+    #[operit_host_api::async_trait]
+    impl HttpHost for PausedModelDownload {
+        fn imageDelivery(&self) -> operit_host_api::HttpImageDelivery { operit_host_api::HttpImageDelivery::Bytes }
+        fn downloadFiles(&self, request: operit_host_api::HttpDownloadRequest,
+            _: HttpDownloadControl, _: operit_host_api::HttpDownloadProgressCallback)
+            -> operit_host_api::HostResult<operit_host_api::HttpDownloadResult> {
+            use operit_host_api::{HostError, HttpDownloadFileResult, HttpDownloadResult};
+            self.entered.send(()).map_err(|e| HostError::new(e.to_string()))?;
+            self.resume.lock().unwrap().recv_timeout(std::time::Duration::from_secs(10)).map_err(|e| HostError::new(e.to_string()))?;
+            let mut files = Vec::new();
+            for file in request.files {
+                let path = std::path::Path::new(&file.targetPath);
+                std::fs::create_dir_all(path.parent().unwrap()).map_err(|e| HostError::new(e.to_string()))?;
+                std::fs::write(path, b"model-fixture").map_err(|e| HostError::new(e.to_string()))?;
+                files.push(HttpDownloadFileResult { fileId: file.fileId, finalUrl: file.url,
+                    targetPath: file.targetPath, downloadedBytes: 13 });
+            }
+            Ok(HttpDownloadResult { downloadId: request.downloadId, files, downloadedBytes: 13 })
+        }
+    }
+
+    /// A model downloading after its engine is prepared must keep that engine registered.
+    #[tokio::test]
+    async fn deleting_engine_during_active_model_download_is_rejected() {
+        use operit_local_models::LocalModelManifest::{LocalEngineRequirement, LocalModelDriver, LocalModelFile,
+            LocalModelInstallSource, LocalModelKind, LocalModelSource};
+        let root = std::env::temp_dir().join(format!("operit-local-engine-use-{}", uuid::Uuid::new_v4()));
+        let storage = Arc::new(operit_host_native_storage::NativeRuntimeStorageHost::new(root.clone(), root.join("workspace")));
+        let (entered, enteredRx) = std::sync::mpsc::sync_channel(0);
+        let (resume, resumeRx) = std::sync::mpsc::channel();
+        let host = Arc::new(PausedModelDownload { entered, resume: std::sync::Mutex::new(resumeRx) });
+        let context = HostManager::withFileSystemHost(Arc::new(operit_host_native_filesystem::PosixFileSystemHost::new()))
+            .withRuntimeStorageHost(storage).withHttpHost(host);
+        let service = LocalModelService::getInstance(&context).unwrap();
+        let target = LocalPlatformTarget::current().unwrap();
+        let engine = LocalEngineCatalog::llamaCpp();
+        let engineId = engine.id.clone();
+        let engineVersion = engine.version.clone();
+        let id = format!("fixture-engine-{}", uuid::Uuid::new_v4());
+        let model = LocalModelManifest {
+            id: id.clone(), version: "v1".into(), displayName: "Fixture".into(), description: "test".into(),
+            kind: LocalModelKind::Chat, engine: LocalEngineKind::LlamaCpp, license: "test".into(),
+            homepage: "https://example.test".into(), languages: vec![], tags: vec![],
+            engineRequirement: Some(LocalEngineRequirement { engineId: engineId.clone(), version: engineVersion.clone() }),
+            driver: Some(LocalModelDriver::LlamaCpp { model: "model.gguf".into() }),
+            sources: vec![LocalModelSource { id: "fixture".into(), kind: LocalModelSourceKind::DirectHttp,
+                repository: "fixture".into(), revision: "v1".into(), baseUrl: "https://example.test/model".into() }],
+            installSource: LocalModelInstallSource::Files,
+            files: vec![LocalModelFile { relativePath: "model.gguf".into(), sha256: String::new(), byteSize: 13, sourceId: "fixture".into() }],
+        };
+        let registry = service.registryStore().unwrap();
+        registry.update(|registry| registry.upsertCustomModel(model.clone())).await.unwrap();
+        let worker = service.clone();
+        let workerId = id.clone();
+        let installing = std::thread::spawn(move || tokio::runtime::Builder::new_current_thread().build().unwrap()
+            .block_on(worker.installModel(workerId, "v1".into())));
+        if let Err(error) = enteredRx.recv_timeout(std::time::Duration::from_secs(10)) {
+            if installing.is_finished() {
+                panic!("model download did not reach host: {error}, install={:?}", installing.join());
+            }
+            panic!("model download did not reach host: {error}");
+        }
+        let before = registry.read().unwrap();
+        assert!(before.getInstalledEngine(&engineId, &engineVersion, &target).is_some());
+        assert!(before.getInstalledModel(&id, "v1").is_none());
+        let deleted = service.deleteEngine(engineId.clone(), engineVersion.clone()).await;
+        resume.send(()).unwrap();
+        let installed = installing.join().unwrap().expect("model install succeeds");
+        assert_eq!(installed.installedModel.manifest.id, id);
+        let after = registry.read().unwrap();
+        assert!(deleted.is_err(), "engine deletion succeeded during an active model download");
+        assert!(after.getInstalledEngine(&engineId, &engineVersion, &target).is_some());
+        assert!(after.getInstalledModel(&id, "v1").is_some());
+        removeTestInstallOperation(&installOperationId(&id, "v1"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     /// Verifies identical engine targets use one exclusive installation lock.
     #[test]
     fn identicalEngineTargetsShareInstallLock() {
@@ -1065,9 +1185,26 @@ mod tests {
 
         assert!(Arc::ptr_eq(&first, &second));
         assert!(!Arc::ptr_eq(&first, &different));
-        let guard = first.try_lock().unwrap();
-        assert!(second.try_lock().is_err());
+        let guard = first.lock.try_lock().unwrap();
+        assert!(second.lock.try_lock().is_err());
         drop(guard);
+    }
+
+    #[test]
+    fn active_model_install_leases_are_independent_of_the_engine_lock() {
+        let gate = Arc::new(LocalEngineInstallGate::default());
+        let other = Arc::new(LocalEngineInstallGate::default());
+        let guard = gate.lock.try_lock().unwrap();
+        let first = LocalEngineInstallLease::acquire(gate.clone());
+        let second = LocalEngineInstallLease::acquire(gate.clone());
+        drop(guard);
+        assert!(gate.lock.try_lock().is_ok());
+        assert_eq!(gate.activeInstalls.load(AtomicOrdering::Acquire), 2);
+        assert_eq!(other.activeInstalls.load(AtomicOrdering::Acquire), 0);
+        drop(first);
+        assert_eq!(gate.activeInstalls.load(AtomicOrdering::Acquire), 1);
+        drop(second);
+        assert_eq!(gate.activeInstalls.load(AtomicOrdering::Acquire), 0);
     }
 
     /// Verifies engine and model callbacks publish monotonic aggregate bytes.
