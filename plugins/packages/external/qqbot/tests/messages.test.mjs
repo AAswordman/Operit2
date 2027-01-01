@@ -40,6 +40,70 @@ test("known internal reply envelopes disappear while ordinary text and readable 
   assert.equal(externalText("普通 [example] 和 https://example.com/reply?id=123"), "普通 [example] 和 https://example.com/reply?id=123");
 });
 
+test("inline <think> chain-of-thought is stripped from a single rendered reply", () => {
+  const { ReplyTextStream } = load("messages"), stream = new ReplyTextStream();
+  const out = stream.push("<think>internal reasoning draft</think>哦哦收到图了 awa", true);
+  assert.equal(out, "哦哦收到图了 awa");
+});
+
+test("<think> blocks split across streamed chunks never leak tag fragments or reasoning text", () => {
+  const { ReplyTextStream } = load("messages"), stream = new ReplyTextStream();
+  const chunks = [stream.push("<th"), stream.push("ink>secret reasoning"), stream.push("</th"), stream.push("ink>可见回复")];
+  assert.deepEqual(plain(chunks), ["", "", "", "可见回复"]);
+  assert.equal(stream.push("", true), "");
+});
+
+test("reasoning emitted in its own streamed chunks stays hidden until the closing tag arrives", () => {
+  const { ReplyTextStream } = load("messages"), stream = new ReplyTextStream();
+  const chunks = [stream.push("<think>第一段思考"), stream.push("第二段思考"), stream.push("</think>")];
+  assert.deepEqual(plain(chunks), ["", "", ""]);
+  const final = stream.push("正式回复内容", true);
+  assert.equal(final, "正式回复内容");
+});
+
+test("every common chain-of-thought tag name is stripped, including attributes and case variants", () => {
+  const { ReplyTextStream } = load("messages");
+  for (const [open, close] of [
+    ["<thinking>", "</thinking>"], ["<reasoning>", "</reasoning>"], ["<Thought>", "</Thought>"],
+    ["<scratchpad>", "</scratchpad>"], ["<REFLECTION>", "</REFLECTION>"],
+    ['<think id="x" mode="deep">', "</think>"], ["<Thinking style='q'>", "</THINKING>"],
+  ]) {
+    const stream = new ReplyTextStream();
+    const out = stream.push(`${open}secret reasoning${close}visible answer`, true);
+    assert.equal(out, "visible answer", `${open}...${close}`);
+  }
+});
+
+test("variant tags split across streamed chunks never leak fragments", () => {
+  const { ReplyTextStream } = load("messages"), stream = new ReplyTextStream();
+  const chunks = [
+    stream.push("<rea"), stream.push("soning>hidden A"), stream.push("</reason"), stream.push("ing>答案一"),
+  ];
+  assert.deepEqual(plain(chunks), ["", "", "", "答案一"]);
+  const chunks2 = [
+    stream.push("<thinking "), stream.push("id=\"x\">思考"), stream.push("</thinking>答案二"),
+  ];
+  assert.deepEqual(plain(chunks2), ["", "", "答案二"]);
+  assert.equal(stream.push("", true), "");
+});
+
+test("a partial tag lookalike that never completes stays visible", () => {
+  const { ReplyTextStream } = load("messages"), stream = new ReplyTextStream();
+  const chunks = [stream.push("温度是 30<"), stream.push("C 且 <thought>省略"), stream.push("</thought>好")];
+  // The envelope scan holds a trailing "<" into the next chunk; visible text is preserved across chunks.
+  assert.deepEqual(plain(chunks), ["温度是 30", "<C 且", "好"]);
+  assert.equal(stream.push("", true), "");
+  assert.equal(plain(chunks).join(""), "温度是 30<C 且好");
+});
+
+test("ordinary angle-bracket text without a think opener passes through unchanged", () => {
+  const { ReplyTextStream } = load("messages"), stream = new ReplyTextStream();
+  const chunks = [stream.push("a < b 且 <reply_to:x>你好"), stream.push("", true)];
+  assert.deepEqual(plain(chunks), ["a < b 且 你好", ""]);
+  const single = new (load("messages").ReplyTextStream)();
+  assert.equal(single.push("普通 <example> 文本", true), "普通 <example> 文本");
+});
+
 test("a reply envelope split across streamed sentences never emits its identifier fragments", () => {
   const { ReplyTextStream } = load("messages"), stream = new ReplyTextStream();
   const chunks = [stream.push("[[reply_"), stream.push("to:ROBOT1.0_"), stream.push("internal]]你好。"), stream.push("[CQ:reply,id="), stream.push("private"), stream.push("", true)];

@@ -561,6 +561,8 @@ class QQBotService {
             delivered++;delivery.delivered++;this.config.deliveries=[...this.config.deliveries!];await PluginConfig.flush(this.config);
           }
         }
+        const tail = rendered.push("", true);
+        if (tail !== "") { await this.api.send(scene, target, { content: tail, msg_id: event.messageId }, () => current() && !timedOut); delivered++;delivery.delivered++;this.config.deliveries=[...this.config.deliveries!];await PluginConfig.flush(this.config); }
       } catch (error) {
         if (timedOut) throw new Error("QQ automatic reply exceeded its AI deadline");
         throw error;
