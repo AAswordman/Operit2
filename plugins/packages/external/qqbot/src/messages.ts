@@ -83,6 +83,29 @@ export function messageAttachments(event: InboundEvent): ChannelAttachment[] {
   return result;
 }
 
+/** Detects @-of-this-bot in full-mode GROUP_MESSAGE_CREATE events, where QQ stops sending GROUP_AT_MESSAGE_CREATE. */
+export function mentionsBot(event: InboundEvent): boolean {
+  return (event.mentions ?? []).some(mention => mention.isYou || mention.scope === "all");
+}
+
+/** Reads the raw nudge object of a message_type=104 poke without trusting its shape. */
+function nudgeOf(event: InboundEvent): JsonObject | null {
+  if (event.rawPayload === undefined) return null;
+  const body = event.rawPayload.d;
+  if (typeof body !== "object" || body === null) return null;
+  const nudge = (body as JsonObject).nudge;
+  return typeof nudge === "object" && nudge !== null && !Array.isArray(nudge) ? nudge as JsonObject : null;
+}
+
+/** True when the poke targets this bot: message_type=104 and the nudge receiver is_you. */
+export function pokesBot(event: InboundEvent): boolean {
+  if (event.messageType !== 104) return false;
+  const nudge = nudgeOf(event);
+  if (nudge === null) return false;
+  const to = nudge.to;
+  return typeof to === "object" && to !== null && !Array.isArray(to) && (to as JsonObject).is_you === true;
+}
+
 /** Removes known internal reply envelopes. Native references are set separately from trusted routing metadata. */
 export function externalText(value: string): string {
   return value
@@ -115,6 +138,13 @@ export function chatText(event: InboundEvent): string {
     }
   };
   visit(event.elements ?? [], 1);
+  const nudge = nudgeOf(event);
+  if (nudge !== null) {
+    const actor = typeof nudge.from === "object" && nudge.from !== null ? (nudge.from as JsonObject).username : undefined;
+    const target = typeof nudge.to === "object" && nudge.to !== null ? (nudge.to as JsonObject).username : undefined;
+    const action = typeof nudge.action === "string" && nudge.action !== "" ? nudge.action : "戳了戳";
+    if (typeof actor === "string" && actor !== "") parts.push(`[${typeof target === "string" && target !== "" ? `${actor} ${action}了 ${target}` : `${actor} ${action}了机器人`}]`);
+  }
   for (const attachment of messageAttachments(event)) if (attachment.transcript) parts.push(`[语音转写] ${externalText(attachment.transcript)}`);
   return parts.join("\n\n");
 }

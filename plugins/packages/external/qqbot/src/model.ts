@@ -51,6 +51,8 @@ export interface InboundEvent {
   attachments?: ChannelMessage["attachments"];
   elements?: ChannelMessage["elements"];
   card?: JsonObject;
+  /** Parsed QQ mentions; isYou marks @ of the current bot in full-mode GROUP_MESSAGE_CREATE events. */
+  mentions?: { id?: string; username?: string; memberOpenId?: string; memberNickname?: string; bot: boolean; isYou: boolean; scope?: string }[];
   referenceIndex?: string;
   referencedMessageIndex?: string;
   rawPayload?: JsonObject;
@@ -146,6 +148,22 @@ export function integer(value: unknown, field: string, minimum: number, maximum:
 /** Formats actual thrown values for persisted runtime diagnostics. */
 export function errorText(error: unknown): string { return error instanceof Error ? error.message : String(error); }
 
+/** Parses bounded QQ mention entries; is_you marks mentions of the current bot in full-mode events. */
+function parseMentions(value: unknown): NonNullable<InboundEvent["mentions"]> {
+  if (!Array.isArray(value)) throw new Error("message.mentions must be an array");
+  if (value.length > 50) throw new Error("message.mentions must contain at most fifty items");
+  return value.map((item, index) => {
+    const mention = object(item, `mentions[${index}]`);
+    return {
+      ...(mention.id === undefined || mention.id === "" ? {} : { id: text(mention.id, "mention.id") }),
+      ...(mention.username === undefined || mention.username === "" ? {} : { username: text(mention.username, "mention.username") }),
+      ...(mention.member_openid === undefined || mention.member_openid === "" ? {} : { memberOpenId: text(mention.member_openid, "mention.member_openid") }),
+      ...(mention.member_nickname === undefined || mention.member_nickname === "" ? {} : { memberNickname: text(mention.member_nickname, "mention.member_nickname") }),
+      bot: mention.bot === true, isYou: mention.is_you === true,
+      ...(mention.scope === undefined || mention.scope === "" ? {} : { scope: text(mention.scope, "mention.scope") }) };
+  });
+}
+
 /** Resolves the exact QQ event schema rather than guessing identifier aliases. */
 export function inbound(payload: JsonObject): InboundEvent {
   const eventType = nonblank(payload.t, "dispatch.t");
@@ -162,6 +180,7 @@ export function inbound(payload: JsonObject): InboundEvent {
     timestamp = text(body.timestamp, "message.timestamp");
   }
   const eventId = payload.id === undefined ? "" : text(payload.id, "dispatch.id");
-  return { scene, eventType, eventId, seq, messageId, content, timestamp, receivedAt: new Date().toISOString(), userOpenId, groupOpenId, rawPayload: payload, ...(scene === "unknown" ? {} : messageDetails(body, userOpenId)),
+  const mentions = scene === "group" && body.mentions !== undefined ? parseMentions(body.mentions) : undefined;
+  return { scene, eventType, eventId, seq, messageId, content, timestamp, receivedAt: new Date().toISOString(), userOpenId, groupOpenId, rawPayload: payload, ...(scene === "unknown" ? {} : messageDetails(body, userOpenId)), ...(mentions === undefined ? {} : { mentions }),
     replyHint: { scene, msg_id: messageId, event_id: eventId, openid: userOpenId, group_openid: groupOpenId } };
 }

@@ -600,6 +600,15 @@ test('direct send records a timed-out request as unknown and never repeats it',a
 function groupMessage(id, sender = "alice", group = "group-a", mentioned = true, content = "群消息") {
   return {op:0,s:3,t:mentioned?"GROUP_AT_MESSAGE_CREATE":"GROUP_MESSAGE_CREATE",id:`event-${id}`,d:{id,content,timestamp:"2026-11-17T00:00:00Z",group_openid:group,author:{member_openid:sender,username:sender}}};
 }
+function pokeMessage(id, sender = "alice", group = "group-a", targetIsBot = true) {
+  return {op:0,s:3,t:"GROUP_MESSAGE_CREATE",id:`event-${id}`,d:{id,content:" ",message_type:104,timestamp:"2026-11-17T00:00:00Z",group_openid:group,
+    author:{member_openid:sender,username:sender},
+    nudge:{from:{id:sender,username:sender,member_openid:sender},to:{id:"bot-openid",username:"机器人",member_openid:"bot-openid",is_you:targetIsBot},action:"戳一戳"}}};
+}
+function fullModeGroupMessage(id, sender = "alice", group = "group-a", mentioned = true, content = "群消息") {
+  const mentions = mentioned ? [{ id: "bot-openid", username: "机器人", member_openid: "bot-openid", bot: true, is_you: true, scope: "single" }] : [];
+  return {op:0,s:3,t:"GROUP_MESSAGE_CREATE",id:`event-${id}`,d:{id,content,timestamp:"2026-11-17T00:00:00Z",group_openid:group,author:{member_openid:sender,username:sender},mentions}};
+}
 test("ordinary group messages are recorded without model turns and mentioned replies read scoped history", async()=>{
   const f=fixture();await f.complete(f.service.receive({action:"start"}));
   await f.complete(f.service.receive({action:"auto_configure",params:{enabled:true}}));
@@ -615,6 +624,65 @@ test("ordinary group messages are recorded without model turns and mentioned rep
   await assert.rejects(f.service.receive({action:"chat_context",chatId:"unrelated"}),/Bot/);
   await f.complete(f.service.receive({action:"stop"}));
 });
+test("a poke targeting the bot triggers mentioned replies while poking someone else stays silent", async()=>{
+  const f=fixture();await f.complete(f.service.receive({action:"start"}));
+  await f.complete(f.service.receive({action:"auto_configure",params:{enabled:true}}));
+  f.socket.frame(pokeMessage("poke-bot","alice","group-a",true));
+  await f.time.advance(700);
+  assert.equal(f.submitted.length,1);
+  assert.match(f.submitted[0].input.text,/戳一戳/);
+  f.socket.frame(pokeMessage("poke-other","alice","group-a",false));
+  await f.time.advance(400);
+  assert.equal(f.submitted.length,1);
+  await f.complete(f.service.receive({action:"stop"}));
+});
+
+test("in ai mode a poke replies directly without a decision turn", async()=>{
+  const f=fixture();await f.complete(f.service.receive({action:"start"}));
+  await f.complete(f.service.receive({action:"auto_configure",params:{enabled:true,group_reply_mode:"ai"}}));
+  f.socket.frame(pokeMessage("ai-poke","alice","group-a",true));
+  await f.time.advance(700);
+  assert.equal(f.submitted.length,1);
+  await f.complete(f.service.receive({action:"stop"}));
+});
+
+test("full-mode GROUP_MESSAGE_CREATE with mentions.is_you triggers mentioned replies", async()=>{
+  const f=fixture();await f.complete(f.service.receive({action:"start"}));
+  await f.complete(f.service.receive({action:"auto_configure",params:{enabled:true}}));
+  f.socket.frame(fullModeGroupMessage("full-mention","alice","group-a",true,"@机器人 帮忙看看"));
+  await f.time.advance(700);
+  assert.equal(f.submitted.length,1);
+  assert.match(f.submitted[0].input.text,/帮忙看看/);
+  f.socket.frame(fullModeGroupMessage("full-plain","alice","group-a",false,"普通群消息"));
+  await f.time.advance(400);
+  assert.equal(f.submitted.length,1);
+  await f.complete(f.service.receive({action:"stop"}));
+});
+
+test("full-mode @-all mentions trigger mentioned replies while plain messages stay silent", async()=>{
+  const f=fixture();await f.complete(f.service.receive({action:"start"}));
+  await f.complete(f.service.receive({action:"auto_configure",params:{enabled:true}}));
+  const mentionAll = fullModeGroupMessage("all-mention","alice","group-a",false,"@全体成员 开会啦");
+  mentionAll.d.mentions=[{id:"all",scope:"all"}];
+  f.socket.frame(mentionAll);
+  await f.time.advance(700);
+  assert.equal(f.submitted.length,1);
+  await f.complete(f.service.receive({action:"stop"}));
+});
+
+test("full-mode AI mode replies directly to is_you mentions without a decision turn", async()=>{
+  const f=fixture();await f.complete(f.service.receive({action:"start"}));
+  await f.complete(f.service.receive({action:"auto_configure",params:{enabled:true,group_reply_mode:"ai"}}));
+  f.socket.frame(fullModeGroupMessage("ai-mention","alice","group-a",true,"@机器人 在吗"));
+  await f.time.advance(700);
+  assert.equal(f.submitted.length,1);
+  assert.match(f.submitted[0].input.text,/在吗/);
+  f.socket.frame(fullModeGroupMessage("ai-plain","alice","group-a",false,"没人叫我"));
+  await f.time.advance(400);
+  assert.equal(f.submitted.length,1);
+  await f.complete(f.service.receive({action:"stop"}));
+});
+
 test("an already bound QQ group chat shows ordinary messages even with auto-reply off", async () => {
   const f = fixture({ initialConfig: { bindings: { "group:group-a": "existing-group-chat" }, channelCapture: true } });
   await f.complete(f.service.receive({ action: "start" }));
