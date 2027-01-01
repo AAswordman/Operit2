@@ -18,9 +18,12 @@ pub(crate) fn run<T>(context: &str, operation: impl FnOnce() -> Result<T, String
         .map_err(|error| format!("{context}: {error}"))
 }
 
-pub(crate) async fn link<T>(context: &str, operation: impl Future<Output = Result<T, CoreLinkError>>) -> Result<T, CoreLinkError> {
-    AssertUnwindSafe(operation).catch_unwind().await
-        .map_err(|payload| CoreLinkError::new("SPACE_OPERATION_PANIC", panicMessage(context, payload)))?
+/// Convert panics into link errors without wrapping the operation in another async state machine.
+pub(crate) fn link<'a, T: 'a>(context: &'a str, operation: impl Future<Output = Result<T, CoreLinkError>> + 'a)
+    -> impl Future<Output = Result<T, CoreLinkError>> + 'a {
+    AssertUnwindSafe(operation).catch_unwind().map(move |result| {
+        result.map_err(|payload| CoreLinkError::new("SPACE_OPERATION_PANIC", panicMessage(context, payload)))?
+    })
 }
 
 pub(crate) async fn operation<T>(context: &str, operation: impl Future<Output = Result<T, String>>) -> Result<T, String> {
@@ -29,15 +32,24 @@ pub(crate) async fn operation<T>(context: &str, operation: impl Future<Output = 
         .map_err(|error| format!("{context}: {error}"))
 }
 
-pub(crate) async fn call(context: &str, requestId: operit_link::CoreRequestId, operation: impl Future<Output = CoreCallResponse>) -> CoreCallResponse {
-    match link(context, async { Ok(operation.await) }).await {
-        Ok(response) => response,
-        Err(error) => CoreCallResponse::err(requestId, error),
-    }
+/// Preserve the request ID when dispatch panics.
+pub(crate) fn call<'a>(context: &'a str, requestId: operit_link::CoreRequestId, operation: impl Future<Output = CoreCallResponse> + 'a)
+    -> impl Future<Output = CoreCallResponse> + 'a {
+    link(context, operation.map(Ok)).map(move |result| result.unwrap_or_else(|error| CoreCallResponse::err(requestId, error)))
 }
 
 #[cfg(test)]
 mod tests {
+    /// A panic in a routed call must still return a correlated error.
+    #[tokio::test]
+    async fn routed_panic_retains_request_id() {
+        let response = super::call("sync", operit_link::CoreRequestId::new("r1"), async { panic!("failed dispatch") }).await;
+        assert_eq!(response.requestId.0, "r1");
+        let error = response.result.unwrap_err();
+        assert_eq!(error.code, "SPACE_OPERATION_PANIC");
+        assert_eq!(error.message, "sync: failed dispatch");
+    }
+
     #[tokio::test]
     async fn a_panicking_operation_does_not_disable_the_next_attempt() {
         let error = super::operation("peer broken snapshot", async { panic!("bad record"); #[allow(unreachable_code)] Ok::<(), String>(()) }).await.unwrap_err();

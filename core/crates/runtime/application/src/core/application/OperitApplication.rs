@@ -1306,18 +1306,62 @@ impl OperitApplication {
     }
 
     /// Explicit execution-device selection authorizes this chat's downloads.
-    /// The pending count is diagnostic; the subscription outlives the handoff.
     #[allow(non_snake_case)]
-    pub fn syncPrepareChatFiles(&self, chatId: String) -> impl std::future::Future<Output = Result<usize, String>> + 'static {
+    pub fn syncPrepareChatFiles(&self, chatId: String) -> impl std::future::Future<Output = Result<(), String>> + 'static {
         let app = self.sharedCoreCommandRuntime();
-        async move { app.workspaceService().await.prepareChatFileSync(chatId).await }
+        async move { app.workspaceService().await.enableChatFileSync(chatId).await }
     }
 
-    /// Capture the chat file receipt without borrowing the proxy receiver across admission.
-    #[allow(non_snake_case)]
-    pub fn syncChatFileBoundary(&self, chatId: String) -> impl std::future::Future<Output = Result<serde_json::Value, String>> + 'static {
+    /// Read a committed conversation independently of the workspace inventory.
+    pub fn syncChatContext(&self, chatId: String) -> impl std::future::Future<Output = Result<Option<String>, String>> + 'static {
         let app = self.sharedCoreCommandRuntime();
-        async move { app.workspaceService().await.chatFileSyncBoundary(chatId).await }
+        async move { app.runtimeChatSyncStore()?.chatContextDigest(chatId).await.map_err(|e| e.to_string()) }
+    }
+
+    /// Read SQL receipts only when the peers have different chat contents.
+    pub fn syncChatReceipt(&self) -> impl std::future::Future<Output = Result<serde_json::Value, String>> + 'static {
+        let app = self.sharedCoreCommandRuntime();
+        async move {
+            let receipt = app.runtimeChatSyncStore()?.receipt().await.map_err(|e| e.to_string())?;
+            serde_json::to_value(receipt).map_err(|e| e.to_string())
+        }
+    }
+
+    /// Export one bounded page of missing chat originals through the normal blob transport.
+    pub fn syncChatOperations(&self, chatId: String, clock: serde_json::Value)
+        -> impl std::future::Future<Output = Result<serde_json::Value, String>> + 'static {
+        let app = self.sharedCoreCommandRuntime();
+        async move {
+            let receipt: SyncReceipt = serde_json::from_value(clock).map_err(|e| e.to_string())?;
+            receipt.validate()?;
+            let planned = app.runtimeChatSyncStore()?.planChatIncrements(&chatId, &receipt).await.map_err(|e| e.to_string())?;
+            let files = app.runtimeFileSyncStore()?;
+            let (page, errors) = operit_store::SyncOperationStore::readPlannedSyncOperations(
+                planned, 8192, operit_store::SyncOperationStore::DEFAULT_SYNC_PAGE_BYTES,
+                async |op| files.prepareTransactionForTransport(op).await).await?;
+            if !errors.is_empty() { return Err(errors.join("; ")); }
+            page.into_iter().map(SyncOperation::intoValue).collect::<Result<Vec<_>, _>>()
+                .map(serde_json::Value::Array).map_err(|e| e.to_string())
+        }
+    }
+
+    /// Apply just the SQL chat page without replaying workspace or preference queues.
+    pub fn syncApplyChatOperations(&self, chatId: String, operations: serde_json::Value)
+        -> impl std::future::Future<Output = Result<(), String>> + 'static {
+        let app = self.sharedCoreCommandRuntime();
+        async move {
+            let files = app.runtimeFileSyncStore()?;
+            let operations: Vec<SyncOperation> = serde_json::from_value(operations).map_err(|e| e.to_string())?;
+            let mut page = Vec::with_capacity(operations.len());
+            for op in operations {
+                page.push(SqlChatSyncStore::hydrateTransaction(&files, op).await?);
+            }
+            let storage = app.hostManager.runtimeStorageHost.clone().ok_or("Runtime storage is unavailable")?;
+            app.runtimeChatSyncStore()?.applyChatIncrements(&chatId, &page).await.map_err(|e| e.to_string())?;
+            app.chatMessageSync.committed(page.iter());
+            operit_store::SyncAppliedChanges::publish(&storage, &page);
+            app.dispatchSynchronizedChatChanges([chatId].into_iter().collect()).await
+        }
     }
 
     /// Exports missing operations while reporting independently unavailable storage engines.
@@ -1328,7 +1372,6 @@ impl OperitApplication {
         let app = self.sharedCoreCommandRuntime();
         async move {
             let include_progress = clock.get("includeProgress").and_then(serde_json::Value::as_bool) == Some(true);
-            let handoff = clock["handoff"] == true;
             let chatBases = app.chatMessageSync.peerBases(&clock);
             let receipt: SyncReceipt = serde_json::from_value(clock).map_err(|e|e.to_string())?;
             receipt.validate()?;
@@ -1344,16 +1387,12 @@ impl OperitApplication {
                 };
                 files.prepareTransactionForTransport(operation).await
             }).await?;
-            let (mut ids, progress_errors) = inventory.unwrap_or_default();
+            let (ids, progress_errors) = inventory.unwrap_or_default();
             let remaining = (include_progress && progress_errors.is_empty() && failures.is_empty())
                 .then_some(ids.len());
-            // A page of the right size can still omit an original when writes race the export.
-            // Compare identities here so the inventory never crosses the link.
-            let covered = handoff && remaining.is_some() && ids.len() == operations.len()
-                && operations.iter().all(|op| ids.remove(&op.opId)) && registry.skipped().await?.is_empty();
             let operations = operations.into_iter().map(SyncOperation::intoValue)
                 .collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?;
-            let mut report = serde_json::json!({"remaining":remaining, "inventoryCovered":covered,
+            let mut report = serde_json::json!({"remaining":remaining,
                 "progressErrors":progress_errors,"errors":failures,"owners":owners});
             report["operations"] = serde_json::Value::Array(operations);
             Ok(report)

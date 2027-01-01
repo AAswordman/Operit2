@@ -46,7 +46,7 @@ pub struct WorkspaceSyncActivity {
 const REMOVAL_NOTICE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 /// Total budget for the whole notice phase; partial delivery stays best-effort.
 const REMOVAL_NOTICES_BUDGET: std::time::Duration = std::time::Duration::from_secs(8);
-/// Bounds the sync exchange and subscription before committing ownership.
+/// Bounds confirmation of the target conversation before committing ownership.
 const CORE_ROUTE_SYNC_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// 已配对设备的展示投影；不暴露底层会话、端点或传输选择。
@@ -1222,15 +1222,16 @@ impl RuntimeRemoteLinkService {
                 ),
                 operit_util::AppLogger::VERBOSE_LEVEL_2,
             );
+            if resumeContext.is_none() { return Ok(()); }
         }
 
         if offlineTakeover {
             operit_util::AppLogger::AppLogger::i("CoreRouteTrace", &format!(
                 "route_change.offline_takeover chatId={chatId} previousOwner={} target={targetNodeId} generation={}",
                 currentBinding.nodeId, currentBinding.generation));
-        } else {
+        } else if currentBinding.nodeId != targetNodeId {
             crate::host_time::timeout(CORE_ROUTE_SYNC_TIMEOUT,
-                Box::pin(self.prepareRouteMetadata(&chatId, &currentBinding.nodeId, &targetNodeId)))
+                Box::pin(self.persistenceSync.prepareChatHandoff(&chatId, &currentBinding.nodeId, &targetNodeId)))
                 .await.map_err(|error| format!(
                     "Core switch aborted before changing chat ownership: route synchronization timed out after {} seconds ({error}).", CORE_ROUTE_SYNC_TIMEOUT.as_secs()))??;
         }
@@ -1260,6 +1261,7 @@ impl RuntimeRemoteLinkService {
             .await?;
 
         let installedAt = currentTimeMillis();
+        self.persistenceSync.scheduleChatFiles(chatId.clone(), targetNodeId.clone());
         operit_util::AppLogger::AppLogger::i("CoreRouteTrace", &format!(
             "route_change.installed chatId={chatId} target={targetNodeId} prepareMs={} metadataMs={} bindingMs={} elapsedMs={}",
             preparedAt - routeChangeStartedAt, metadataReadyAt - preparedAt,
@@ -1304,63 +1306,6 @@ impl RuntimeRemoteLinkService {
             operit_util::AppLogger::VERBOSE_LEVEL_2,
         );
         lifecycleResult
-    }
-
-    /// Require the chat's file metadata, leaving body transfers to the target's subscription.
-    #[allow(non_snake_case)]
-    async fn prepareRouteMetadata(&self, chatId: &str, owner: &str, target: &str) -> Result<(), String> {
-        let local = self.nodeRouter.localNodeId();
-        let args = serde_json::json!({"chatId":chatId});
-        let mut required: operit_store::SyncOperationStore::SyncReceipt = self.callRouteFileSync(
-            &local, PeerSyncMethod::SyncChatFileBoundary, args.clone()).await?;
-        // Receive the owner's edits before forwarding them to a remote target.
-        let sync = self.persistenceSyncService();
-        let mut peers = vec![owner, target];
-        peers.dedup();
-        for peer in peers {
-            if peer == local || !self.networkControlStore.nodeHasCapability(peer, "storage.provide", None)? { continue; }
-            if peer == owner {
-                required.merge(self.callRouteFileSync(owner, PeerSyncMethod::SyncChatFileBoundary, args.clone()).await?);
-            }
-            Box::pin(sync.synchronizeForHandoff(peer)).await?;
-        }
-        let pending: usize = self.callRouteFileSync(target, PeerSyncMethod::SyncPrepareChatFiles, args).await?;
-        if !self.routeSyncClock(target).await?.includes(&required) {
-            return Err("Core switch aborted: target is missing chat file metadata".into());
-        }
-        if pending > 0 {
-            operit_util::AppLogger::AppLogger::trace("CoreRouteTrace", &format!(
-                "route_change.files_deferred chatId={chatId} target={target} count={pending}"));
-        }
-        Ok(())
-    }
-
-    #[allow(non_snake_case)]
-    async fn routeSyncClock(&self, node: &str) -> Result<operit_store::SyncOperationStore::SyncReceipt, String> {
-        let clock: serde_json::Value = self.callRouteFileSync(node, PeerSyncMethod::SyncClock,
-            serde_json::Value::Null).await?;
-        if let Some(errors) = clock.get("errors").and_then(serde_json::Value::as_array).filter(|errors| !errors.is_empty()) {
-            return Err(format!("Core switch aborted: file synchronization on {node} reported {errors:?}"));
-        }
-        let receipt: operit_store::SyncOperationStore::SyncReceipt = serde_json::from_value(clock).map_err(|e|e.to_string())?;
-        receipt.validate()?;
-        Ok(receipt)
-    }
-
-    /// Uses the typed authenticated peer surface and the generated local
-    /// application dispatcher, sharing the same method names and argument shape.
-    #[allow(non_snake_case)]
-    async fn callRouteFileSync<T: serde::de::DeserializeOwned>(&self, node: &str,
-        method: PeerSyncMethod, args: serde_json::Value) -> Result<T, String> {
-        let mut request = method.request(operit_link::nextCoreRouteRequestId("core-route-files"),
-            toCoreValue(args).map_err(|e|e.to_string())?);
-        let response = if node == self.nodeRouter.localNodeId() {
-            request.target = self.nodeRouter.targetForSchema("application").ok_or("Application schema missing")?.into();
-            self.localRuntime.callApplication(request).await
-        } else {
-            self.nodeRouter.callNode(node.to_string(), request).await
-        };
-        fromCoreValue(response.result.map_err(|e|e.to_string())?).map_err(|e|e.to_string())
     }
 
     /// Installs one committed Binding operation on the target without advancing sync clocks.

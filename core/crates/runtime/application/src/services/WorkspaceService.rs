@@ -407,29 +407,6 @@ impl WorkspaceService {
         }
     }
 
-    /// Used by Core handoff after metadata exchange, before committing the Binding.
-    #[allow(non_snake_case)]
-    pub(crate) fn prepareChatFileSync(&self, chatId: String)
-        -> impl std::future::Future<Output = Result<usize, String>> + 'static {
-        let service = self.clone();
-        async move {
-            let roots = service.chatSyncRoots(&chatId).await?;
-            let store = service.workspaceSyncStore();
-            store.inventory().await.subscribe(&roots)?;
-            store.pendingFileCount(&roots)
-        }
-    }
-
-    pub(crate) fn chatFileSyncBoundary(&self, chatId: String)
-        -> impl std::future::Future<Output = Result<serde_json::Value, String>> + 'static {
-        let service = self.clone();
-        async move {
-            let roots = service.chatSyncRoots(&chatId).await?;
-            serde_json::to_value(service.workspaceSyncStore().inventory().await.fileReceipt(&roots).await?)
-                .map_err(|e|e.to_string())
-        }
-    }
-
     fn workspaceSyncStore(&self) -> operit_store::WorkspaceFileSyncStore::WorkspaceFileSyncStore {
         operit_store::WorkspaceFileSyncStore::WorkspaceFileSyncStore::new(self.runtimeStorageHost.clone(),
             operit_util::RuntimeStorageLayout::RUNTIME_SYNC_DIR_PATH)

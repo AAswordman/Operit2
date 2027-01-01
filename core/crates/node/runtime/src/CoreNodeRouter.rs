@@ -1956,7 +1956,7 @@ impl CoreNodeRouter {
                         let args: crate::PeerSync::SyncRequest = operit_link::fromCoreValue(request.payload.args).map_err(|e|CoreLinkError::internal(e.to_string()))?;
                         let service = crate::SpacePersistenceSyncService::SpacePersistenceSyncService::new(
                             self.localCore.clone(), self.clone(), self.spaceStore.clone());
-                        let status = service.synchronizeRequestedPeer(request.originNodeId, args.limit, args.force).await?;
+                        let status = service.synchronizeRequestedPeer(request.originNodeId, args.limit).await?;
                         operit_link::toCoreValue(status).map_err(|e|CoreLinkError::internal(e.to_string()))
                     }.await;
                     return CoreCallResponse { requestId, result };
@@ -2042,7 +2042,6 @@ impl CoreNodeRouter {
             Ok(false) => self.forwardCall(Some(&previousNodeId), request).await,
             Err(error) => CoreCallResponse::err(requestId, error),
         }
-
         }).await
     }
 
@@ -3634,17 +3633,22 @@ mod tests {
             }
         }
         #[derive(Default)]
-        struct FileReadinessClient {
-            subscribed: std::sync::atomic::AtomicBool,
+        struct ChatReadinessClient {
             complete: std::sync::atomic::AtomicBool,
+            pages: std::sync::atomic::AtomicUsize,
         }
         #[async_trait(?Send)]
-        impl CoreLinkSharedClient for FileReadinessClient {
+        impl CoreLinkSharedClient for ChatReadinessClient {
+            /// File subscription failure must not prevent a verified conversation from moving.
             async fn call(&self, request: CoreCallRequest) -> CoreCallResponse {
                 let value = match request.methodName.as_str() {
-                    "syncClock" if !self.complete.load(Ordering::SeqCst) => serde_json::json!({"ranges":{"third":[[1,8],[10,18]]}}),
-                    "syncClock" | "syncChatFileBoundary" => serde_json::json!({"ranges":{"third":[[1,18]]}}),
-                    "syncPrepareChatFiles" if self.subscribed.load(Ordering::SeqCst) => serde_json::json!(18),
+                    "syncChatContext" if self.complete.load(Ordering::SeqCst) => serde_json::json!("complete"),
+                    "syncChatContext" => serde_json::Value::Null,
+                    "syncChatReceipt" => serde_json::json!({"ranges":{}}),
+                    "syncChatOperations" => {
+                        self.pages.fetch_add(1, Ordering::SeqCst);
+                        serde_json::json!([])
+                    }
                     "syncPrepareChatFiles" => return CoreCallResponse::err(request.requestId,
                         CoreLinkError::internal("target file write failed")),
                     other => panic!("unexpected readiness method: {other}"),
@@ -3670,8 +3674,14 @@ mod tests {
             "select-peer", "select-local", "select-chat", "select-peer", router.spaceStore.initialize().await.unwrap(),
         ).await;
         Arc::make_mut(&mut owner.localCore).spaceRuntime = lifecycle.clone();
+        router.networkControlStore.setIdentity(operit_store::NetworkControlStore::NetworkControlIdentityAssignment {
+            nodeId: "select-peer".into(), roleId: "user".into(),
+        }).await.unwrap();
+        let source = Arc::new(ChatReadinessClient::default());
+        source.complete.store(true, Ordering::SeqCst);
+        owner.installTestApplicationClient(source);
         let peer = installTestPeer(&router, "select-peer".into(), TestCoreNodeRouterEndpoint::new(owner)).unwrap();
-        let readiness = Arc::new(FileReadinessClient::default());
+        let readiness = Arc::new(ChatReadinessClient::default());
         router.installTestApplicationClient(readiness.clone());
         let service = RuntimeRemoteLinkService::newWithRouter((*router.localCore).clone(), router);
         let before = store.binding("select-chat").unwrap();
@@ -3682,19 +3692,17 @@ mod tests {
         lifecycle.busy.store(false, Ordering::SeqCst);
         let error = service.changeChatExecutionDevice("select-chat".into(), "select-local".into())
             .await.unwrap_err();
-        assert!(error.contains("target file write failed"), "{error}");
-        assert_eq!(store.binding("select-chat").unwrap(), before, "file failure must preserve execution ownership");
-        readiness.subscribed.store(true, Ordering::SeqCst);
-        let error = service.changeChatExecutionDevice("select-chat".into(), "select-local".into()).await.unwrap_err();
-        assert!(error.contains("missing chat file metadata"), "{error}");
+        assert!(error.contains("target chat context is incomplete"), "{error}");
         assert_eq!(store.binding("select-chat").unwrap(), before);
+        assert_eq!(readiness.pages.load(Ordering::SeqCst), 1);
         readiness.complete.store(true, Ordering::SeqCst);
         let status = service.changeChatExecutionDevice("select-chat".into(), "select-local".into())
             .await.unwrap();
         assert_eq!(store.binding("select-chat").unwrap().nodeId, "select-local");
         assert_eq!(status.ownerNodeId, "select-local");
         assert!(status.ownerIsLocal);
-        assert_eq!(*lifecycle.calls.lock().unwrap(), vec!["beforeChangeRoute"; 4]);
+        assert_eq!(readiness.pages.load(Ordering::SeqCst), 1, "equal contexts must skip transaction exchange");
+        assert_eq!(*lifecycle.calls.lock().unwrap(), vec!["beforeChangeRoute"; 3]);
         peer.close();
     }
 
