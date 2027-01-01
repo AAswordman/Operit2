@@ -32,6 +32,21 @@ const chat: ChatPort = {
     if (result.chatId !== chatId || typeof result.isProcessing !== "boolean") throw new Error("Invalid native chat processing result");
     return result.isProcessing;
   },
+  /** Reads the newest persisted part signature so a stalled turn can be distinguished from live progress. */
+  async latestActivity(chatId) {
+    const recent = await Tools.Chat.getMessages(chatId, { order: "desc", limit: 1 });
+    const message = recent.messages[0];
+    if (message === undefined) return { key: "empty", kind: null };
+    if (message.sender !== "ai") return { key: `${message.timestamp}:${message.sender}`, kind: message.sender };
+    const revision = await Tools.Chat.getMessageRevision(chatId, {
+      messageTimestamp: message.timestamp, variantIndex: message.variantIndex,
+    });
+    const current = revision.messages[0];
+    const parts = current?.parts ?? [];
+    const last = parts[parts.length - 1];
+    const lastKey = last === undefined ? "none" : `${last.partId}:${last.kind}:${last.sequence}:${last.content.length}`;
+    return { key: `${message.timestamp}:${parts.length}:${lastKey}`, kind: last?.kind ?? null };
+  },
 };
 
 const clock: Clock = {

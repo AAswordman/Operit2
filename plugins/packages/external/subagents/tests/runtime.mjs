@@ -53,13 +53,19 @@ export class TestClock {
   }
   /** Defers admission checks through the same controlled timer queue. */
   delay(milliseconds) { return new Promise(resolve => { this.schedule(resolve, milliseconds); }); }
-  /** Fires currently scheduled deadlines up to the selected timestamp. */
+  /** Fires scheduled deadlines in chronological order up to the selected timestamp. */
   advance(milliseconds) {
     const end = this.time + milliseconds;
-    for (const [id, timer] of [...this.timers]) {
-      if (timer.at > end) continue;
+    while (true) {
+      let earliestId = null;
+      let earliestAt = Infinity;
+      for (const [id, timer] of this.timers) {
+        if (timer.at <= end && timer.at < earliestAt) { earliestAt = timer.at; earliestId = id; }
+      }
+      if (earliestId === null) break;
+      const timer = this.timers.get(earliestId);
       this.time = timer.at;
-      this.timers.delete(id);
+      this.timers.delete(earliestId);
       timer.callback();
     }
     this.time = end;
@@ -110,6 +116,15 @@ export class TestChat {
   }
   /** Reads the independently controlled native processing flag. */
   async isProcessing(chatId) { return this.processing.has(chatId); }
+  activityOverrides = new Map();
+  /** Supplies deterministic persisted activity signatures for the inactivity watchdog. */
+  async latestActivity(chatId) {
+    if (this.activityOverrides.has(chatId)) return this.activityOverrides.get(chatId);
+    const send = this.latest(chatId);
+    const parts = send.parts || [];
+    const last = parts[parts.length - 1];
+    return { key: `${parts.length}:${last ? `${last.partId}:${last.content}` : "none"}`, kind: last?.kind ?? null };
+  }
   /** Returns the latest actual send for an exact conversation. */
   latest(chatId) {
     const sends = this.sends.filter(send => send.request.chatId === chatId);
@@ -119,8 +134,10 @@ export class TestChat {
   /** Releases the native execution before publishing its real terminal receipt. */
   complete(chatId, status = "completed", response = "finished") {
     this.processing.delete(chatId);
-    this.latest(chatId).resolve({
-      chatId, message: this.latest(chatId).request.input.text, aiResponse: response,
+    const target = this.latest(chatId);
+    target.resolved = true;
+    target.resolve({
+      chatId, message: target.request.input.text, aiResponse: response,
       outcome: { type: "committed", status, userMessageTimestamp: 10, assistant: { messageTimestamp: 20, variantIndex: 0 } },
     });
   }
