@@ -337,6 +337,33 @@ async fn insertChatMessage(database: &AppDatabase, chatId: &str, timestamp: i64,
     messageId
 }
 
+/// Handoff must isolate one chat and detect changed content at the same message timestamp.
+#[tokio::test]
+async fn handoff_chat_context_and_increments() {
+    let _guard = DATABASE_MUTEX.lock().await;
+    let (_, db, source) = openTestStore("handoff-source").await;
+    let id = "handoff";
+    for chat in [id, "handoff-other"] {
+        insertChatMessage(&db, chat, 100, "first").await;
+        source.recordMessageSnapshot(chat, 100).await.unwrap();
+    }
+    let expected = source.chatContextDigest(id.into()).await.unwrap().unwrap();
+    let plan = source.planChatIncrements(id, &SyncReceipt::default()).await.unwrap();
+    let (page, errors) = crate::SyncOperationStore::readPlannedSyncOperations(plan, 10, usize::MAX,
+        async |op| Ok(op)).await.unwrap();
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(page.len(), 1);
+    assert!(source.planChatIncrements(id, &source.receipt().await.unwrap()).await.unwrap().is_empty());
+    let (_, db, target) = openTestStore("handoff-target").await;
+    assert_eq!(target.chatContextDigest(id.into()).await.unwrap(), None);
+    assert!(target.applyChatIncrements("handoff-other", &page).await.is_err());
+    target.applyChatIncrements(id, &page).await.unwrap();
+    assert_eq!(target.chatContextDigest(id.into()).await.unwrap().as_ref(), Some(&expected));
+    updateMessagePart(&db, id, 100, "edited".into()).await;
+    assert_ne!(target.chatContextDigest(id.into()).await.unwrap().unwrap(), expected);
+    AppDatabase::closeDatabase();
+}
+
 /// Sparse, retired and legacy IDs must produce the same CAS evidence as a full snapshot.
 #[tokio::test]
 async fn indexed_chat_manifest_tracks_receipts_and_retirement() {

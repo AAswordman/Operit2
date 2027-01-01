@@ -100,6 +100,19 @@ impl ChatSyncPayload {
     }
 }
 
+impl SyncOperation {
+    /// Match exact chat keys and timestamped message or range keys, including IDs containing colons.
+    pub fn addressesChat(&self, chatId: &str) -> bool {
+        self.domain == CHAT_SYNC_DOMAIN && match self.entityType.as_str() {
+            "chat" => self.entityId == chatId,
+            "messages" if self.entityId == chatId => true,
+            "message" | "messages" => self.entityId.rsplit_once(':')
+                .is_some_and(|(id, time)| id == chatId && time.parse::<i64>().is_ok()),
+            _ => false,
+        }
+    }
+}
+
 /// Records and applies sync operations for SQL-backed chat data.
 #[derive(Clone)]
 pub struct SqlChatSyncStore {
@@ -393,6 +406,23 @@ impl SqlChatSyncStore {
         self.localClock().await
     }
 
+    /// Compare the materialized conversation, including variants and tool parts, in one read snapshot.
+    pub async fn chatContextDigest(&self, chatId: String) -> Result<Option<String>, SqlChatSyncStoreError> {
+        use sha2::{Digest, Sha256};
+        Ok(self.store.readTransaction(move |tx| {
+            if chatDeletedInTransaction(tx, &chatId)? {
+                return Err(SqliteStoreError::Message(format!("Chat was deleted: {chatId}")));
+            }
+            if tx.queryOne("SELECT 1 FROM chats WHERE id=?1", sqliteParams![chatId])?.is_none() {
+                return Ok(None);
+            }
+            let rows = extension_transactions::readSnapshot(tx, &chatId, "", "", sqliteParams![chatId], Vec::new())?;
+            let mut digest = Sha256::new();
+            serde_json::to_writer(&mut digest, &rows.canonical()).map_err(|e| SqliteStoreError::Message(e.to_string()))?;
+            Ok(Some(format!("{:x}", digest.finalize())))
+        }).await?)
+    }
+
     /// Reads the durable lifecycle tombstone independently of routing or current membership.
     pub async fn chatIsDeleted(&self, chatId: &str) -> Result<bool, SqlChatSyncStoreError> {
         Ok(self.store.queryOne(
@@ -609,25 +639,7 @@ impl SqlChatSyncStore {
         });
         let mut operations = compactSyncOperations(operations);
         operations.truncate(limit);
-        let mut planned = operations.into_iter().map(|mut operation| {
-            let store = self.store.clone();
-            let transport = (useTransport && blob::isSnapshot(&operation)).then(|| self.blobTransport.clone());
-            crate::SyncOperationStore::PlannedSyncOperation {
-                sqlInitialization: false, id: operation.opId.clone(), revision: crate::Transaction::Revision::fromOperation(&operation),
-                read: Box::new(move |_| Box::pin(async move {
-                    if let Some(transport) = transport {
-                        return blob::export(&store, &transport, operation).await;
-                    }
-                    let id = operation.opId.clone();
-                    let payload = store.runTransaction(move |tx| {
-                        readPayload(&mut |sql, params| tx.queryRows(sql, params), &id)
-                    }).await.map_err(|error| error.to_string())?;
-                    if retired_original(&store, &operation).await? { return Ok(None); }
-                    operation.payload = serde_json::to_value(payload).map_err(|error| error.to_string())?;
-                    Ok(Some(operation))
-                })),
-            }
-        }).collect::<Vec<_>>();
+        let mut planned = self.planIncrements(operations, useTransport);
         if limit > 0 && crate::Transaction::compaction::initialization_for_peer(
             &self.store, clock, Some(operit_util::RuntimeStorageLayout::SQLITE_DATABASE_PATH),
         ).await?.is_some() {
@@ -637,6 +649,61 @@ impl SqlChatSyncStore {
             }
         }
         Ok(planned)
+    }
+
+    /// Read only this chat's retained originals, without running database-wide initialization or maintenance.
+    pub async fn planChatIncrements(&self, chatId: &str, receipt: &SyncReceipt)
+        -> Result<Vec<crate::SyncOperationStore::PlannedSyncOperation>, SqlChatSyncStoreError> {
+        let rows = self.store.queryRows(
+            "SELECT * FROM _operit_chat_live WHERE domain=?1 AND (entityId=?2 OR (entityId>=?3 AND entityId<?4))
+             ORDER BY originDeviceId,sequence",
+            sqliteParams![CHAT_SYNC_DOMAIN, chatId, format!("{chatId}:"), format!("{chatId};")],
+        ).await?;
+        let mut operations = Vec::new();
+        for row in rows {
+            let op = mapOperationMetadata(&row)?;
+            if op.addressesChat(chatId) && op.sequence > self.syncOperationStore.exportFloorFor(&op.originDeviceId)? {
+                operations.push(op);
+            }
+        }
+        let mut operations = compactSyncOperations(operations);
+        operations.retain(|op| !receipt.containsSequence(&op.originDeviceId, op.sequence));
+        Ok(self.planIncrements(operations, true))
+    }
+
+    /// Share the ordinary immutable payload and blob readers with handoff pages.
+    fn planIncrements(&self, operations: Vec<SyncOperation>, useTransport: bool)
+        -> Vec<crate::SyncOperationStore::PlannedSyncOperation> {
+        operations.into_iter().map(|mut operation| {
+            let store = self.store.clone();
+            let transport = (useTransport && blob::isSnapshot(&operation)).then(|| self.blobTransport.clone());
+            crate::SyncOperationStore::PlannedSyncOperation {
+                sqlInitialization: false, id: operation.opId.clone(), revision: crate::Transaction::Revision::fromOperation(&operation),
+                read: Box::new(move |_| Box::pin(async move {
+                    if let Some(transport) = transport {
+                        return blob::export(&store, &transport, operation).await;
+                    }
+                    let id = operation.opId.clone();
+                    let payload = store.readTransaction(move |tx| {
+                        readPayload(&mut |sql, params| tx.queryRows(sql, params), &id)
+                    }).await.map_err(|error| error.to_string())?;
+                    if retired_original(&store, &operation).await? { return Ok(None); }
+                    operation.payload = serde_json::to_value(payload).map_err(|error| error.to_string())?;
+                    Ok(Some(operation))
+                })),
+            }
+        }).collect()
+    }
+
+    /// Commit only verified increments for the requested chat, without replaying other owners' queues.
+    pub async fn applyChatIncrements(&self, chatId: &str, operations: &[SyncOperation]) -> Result<(), SqlChatSyncStoreError> {
+        for op in operations {
+            op.validateIdentity()?;
+            if !op.addressesChat(chatId) {
+                return Err(SqlChatSyncStoreError::Message("Unexpected operation in chat handoff".into()));
+            }
+        }
+        self.applyOperations(operations).await
     }
 
     /// Applies a remote SQL chat sync operation to the local database.

@@ -43,11 +43,8 @@ pub(super) fn payloadInTransaction(
 /// Reuse the validated revision just written by the caller. Only other revisions need a body read.
 pub(super) fn snapshotWithRevision(
     transaction: &mut SqliteTransaction<'_>, chatId: &str, timestamp: Option<i64>,
-    mut partRows: Vec<MessagePartEntity>,
+    partRows: Vec<MessagePartEntity>,
 ) -> Result<ChatSyncPayload, SqliteStoreError> {
-    let chat = transaction
-        .queryOne("SELECT * FROM chats WHERE id = ?1", sqliteParams![chatId])?
-        .ok_or_else(|| SqliteStoreError::Message(format!("Chat does not exist: {chatId}")))?;
     let (messageFilter, revisionFilter, params) = match timestamp {
         Some(time) => ("AND timestamp = ?2", "AND messageTimestamp = ?2", sqliteParams![chatId, time]),
         None => ("", "", sqliteParams![chatId]),
@@ -66,6 +63,17 @@ pub(super) fn snapshotWithRevision(
         )"),
         params.clone(),
     )?;
+    readSnapshot(transaction, chatId, messageFilter, revisionFilter, params, partRows)
+}
+
+/// Read persisted rows without creating placeholder parts or changing the database.
+pub(super) fn readSnapshot(
+    transaction: &mut SqliteTransaction<'_>, chatId: &str, messageFilter: &str, revisionFilter: &str,
+    params: Vec<SqliteValue>, mut partRows: Vec<MessagePartEntity>,
+) -> Result<ChatSyncPayload, SqliteStoreError> {
+    let chat = transaction
+        .queryOne("SELECT * FROM chats WHERE id = ?1", sqliteParams![chatId])?
+        .ok_or_else(|| SqliteStoreError::Message(format!("Chat does not exist: {chatId}")))?;
     let variantRows = transaction.queryRows(&format!("SELECT * FROM message_variants WHERE chatId = ?1 {revisionFilter} ORDER BY messageTimestamp, variantIndex"),
         params.clone())?.iter().map(mapMessageVariantEntity).collect::<Result<Vec<_>, _>>()?;
     let mut partParams = params.clone();

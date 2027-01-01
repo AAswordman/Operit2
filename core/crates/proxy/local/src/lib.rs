@@ -441,7 +441,7 @@ impl LocalCoreProxy {
             | "syncApplyImmediateBindingOperation"
             | "syncReadSnapshot" | "syncReadCoverage" | "syncStageInitialization" | "syncRepairSnapshot"
             | "syncResetTransactions" | "syncBlobExists" | "syncBlobOffsets" | "syncReadBlobChunk"
-            | "syncPrepareChatFiles" | "syncChatFileBoundary")
+            | "syncPrepareChatFiles" | "syncChatContext" | "syncChatReceipt" | "syncChatOperations" | "syncApplyChatOperations")
     }
 
     /// Leave the caller's poll before entering storage or decoding large replication pages.

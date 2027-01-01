@@ -1341,7 +1341,7 @@ async fn materialized_body_reopens_peer_gates_without_authoring_a_file_edit() {
     relay.workspace().inventory().await.applyOperation(&source.ops().await.pop().unwrap(), false).await.unwrap();
     target.workspace().inventory().await.applyOperation(&relay.ops().await.pop().unwrap(), false).await.unwrap();
     target.workspace().inventory().await.subscribe(&roots).unwrap();
-    assert!(target.workspace().inventory().await.fileReceipt(&roots).await.unwrap().includes(&relay.workspace().inventory().await.fileReceipt(&roots).await.unwrap()));
+    assert_eq!(target.ops().await[0].opId, relay.ops().await[0].opId);
     assert_eq!(target.workspace().pendingFileCount(&roots).unwrap(), 1);
     let clock = target.log().localClock().await.unwrap();
     let before = target.log().synchronizationSummary(Ok(Default::default())).await.unwrap();
@@ -1550,12 +1550,6 @@ async fn remote_directories_download_only_after_local_consent_and_resume_after_r
         target.workspace().inventory().await.applyOperation(op, false).await.unwrap();
     }
     let roots = vec!["workspaces/project".to_string()];
-    let boundary = source.workspace().inventory().await.fileReceipt(&roots).await.unwrap();
-    for operation in &operations {
-        assert_eq!(operit_store::SyncOperationStore::SyncOperationKnowledge::containsSequence(
-            &boundary, &operation.originDeviceId, operation.sequence),
-            operation.entityId.starts_with("workspaces/project/"));
-    }
     let summary = target.workspace().downloadSummary(&roots).await.unwrap();
     assert!(summary.requiresActivation);
     assert_eq!(target.workspace().pendingFileCount(&roots).unwrap(), 1);
@@ -1752,7 +1746,7 @@ async fn batched_scan_preserves_concurrent_writes_and_nested_ignores() {
     assert_eq!(store.inventory().await.scan().await.unwrap(), 0);
 }
 
-/// A chat receipt must not walk, delete or acknowledge pending edits in another workspace.
+/// Applying a file must leave pending edits in another workspace for background discovery.
 #[tokio::test]
 async fn scoped_discovery_preserves_other_roots_and_pending_writes() {
     let node = CountedNode::new();
@@ -1763,7 +1757,7 @@ async fn scoped_discovery_preserves_other_roots_and_pending_writes() {
     store.inventory().await.scan().await.unwrap();
     store.inventory().await.trackPaths(&[other], || node.host.delete(other, false).map_err(|e| e.to_string())).await.unwrap();
     node.host.directoryListings.lock().unwrap().clear();
-    store.inventory().await.fileReceipt(&["workspaces/chat".into()]).await.unwrap();
+    store.inventory().await.apply("workspaces/chat/a.txt", "delete", serde_json::Value::Null).await.unwrap();
     assert!(!node.host.directoryListings.lock().unwrap().iter().any(|path| path.starts_with("workspaces/other")));
     assert!(node.host.exists("runtime/sync/workspace_dirty.json").unwrap());
     assert!(!node._node.ops().await.iter().any(|op| op.entityId == other && op.operation == "delete"));

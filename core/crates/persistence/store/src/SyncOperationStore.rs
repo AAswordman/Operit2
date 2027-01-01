@@ -588,8 +588,8 @@ impl CommitNotices {
     }
 
     /// Install the queue while polling the owner operation.
-    pub(crate) async fn scope<T>(&self, work: impl std::future::Future<Output = T>) -> T {
-        COMMIT_NOTICES.scope(self.clone(), work).await
+    pub(crate) fn scope<T>(&self, work: impl std::future::Future<Output = T>) -> impl std::future::Future<Output = T> {
+        COMMIT_NOTICES.scope(self.clone(), work)
     }
 
 }

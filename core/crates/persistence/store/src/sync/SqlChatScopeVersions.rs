@@ -74,6 +74,7 @@ pub(super) async fn prepare(store: &SqliteStore) -> Result<(), SqliteStoreError>
         // Only this view exposes replayable bodies. Receipts still include retired identities.
         tx.execute("CREATE VIEW IF NOT EXISTS _operit_chat_live AS
             SELECT * FROM sync_sql_operations WHERE opId NOT IN _operit_chat_reclaim", vec![])?;
+        tx.execute("CREATE INDEX IF NOT EXISTS sync_sql_operations_entity ON sync_sql_operations(entityId)", vec![])?;
         tx.execute("CREATE INDEX IF NOT EXISTS sync_sql_operations_entity_state ON sync_sql_operations(originDeviceId,domain,entityType,entityId,sequence) WHERE semantics='entity_state'", vec![])?;
         let existing = tx.queryOne("SELECT 1 FROM sqlite_master WHERE type='table' AND name='sync_sql_versions'", vec![])?.is_some();
         tx.execute("CREATE TABLE IF NOT EXISTS sync_sql_versions (kind TEXT NOT NULL,chatId TEXT NOT NULL,timestamp INTEGER NOT NULL,variantIndex INTEGER NOT NULL,createdAt INTEGER NOT NULL,origin TEXT NOT NULL,sequence INTEGER NOT NULL,PRIMARY KEY(kind,chatId,timestamp,variantIndex))", vec![])?;
