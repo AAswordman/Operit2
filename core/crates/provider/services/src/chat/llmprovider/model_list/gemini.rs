@@ -1,7 +1,7 @@
 //! Gemini model discovery, query-key authentication, and generation-model filtering.
 
 use operit_model::ModelConfigData::{
-    AvailableProviderModel, ProviderOperationSpec, ProviderProfile,
+    AvailableProviderModel, ModelContextSpec, ModelListedSpec, ProviderOperationSpec, ProviderProfile,
 };
 use serde_json::Value;
 
@@ -52,10 +52,37 @@ pub(super) fn parse_items(
             })?;
         let mut model = response::parse_item(item, operation)?;
         model.modelId = model_id.to_string();
+        // Gemini exposes its input and output budgets independently. Preserve
+        // the actual input limit so uncatalogued models do not fall back to the
+        // generic context budget. Keep the output limit as listed metadata;
+        // it is not an input/context limit or a requested generation setting.
+        if model.context.is_none() {
+            model.context = token_limit(item, "inputTokenLimit")
+                .map(|max_context_tokens| ModelContextSpec {
+                    maxContextTokens: max_context_tokens,
+                });
+        }
+        let max_output_tokens = token_limit(item, "outputTokenLimit");
+        if model.context.is_some() || max_output_tokens.is_some() {
+            model.listed = Some(ModelListedSpec {
+                context: model.context.clone(),
+                maxOutputTokens: max_output_tokens,
+                ..Default::default()
+            });
+        }
         models.push(model);
     }
     models.sort_by(|left, right| left.modelId.cmp(&right.modelId));
     Ok(models)
+}
+
+/// Missing or invalid optional limits say nothing about the model. Do not
+/// round numbers, invent a budget, or discard an otherwise callable model.
+fn token_limit(item: &Value, field: &str) -> Option<i32> {
+    item.get(field)
+        .and_then(Value::as_u64)
+        .and_then(|tokens| i32::try_from(tokens).ok())
+        .filter(|tokens| *tokens > 0)
 }
 
 /// Checks declared generation methods without assuming support for missing metadata.
