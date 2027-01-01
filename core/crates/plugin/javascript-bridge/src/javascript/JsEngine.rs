@@ -241,7 +241,6 @@ enum JsIntermediateCallback {
 struct JsCallContext {
     interrupt: HostJavaScriptExecutionInterrupt,
     executionHost: Option<Arc<dyn JsExecutionHost>>,
-    toolCatalog: Result<Value, String>,
     runtimeKind: Option<String>,
     intermediateCallback: JsIntermediateCallback,
     executionListener: Option<JsExecutionListenerRef>,
@@ -1405,7 +1404,6 @@ impl JsEngineState {
         };
         let context = JsCallContext {
             interrupt,
-            toolCatalog: captureToolCatalog(executionHost.as_ref()).await,
             executionHost,
             runtimeKind: params
                 .get("__operit_toolpkg_runtime_kind")
@@ -1505,7 +1503,6 @@ impl JsEngineState {
         let apiVersion = self.scriptApiVersion(script, params)?;
         let context = JsCallContext {
             interrupt: HostJavaScriptExecutionInterrupt::unlimited(),
-            toolCatalog: captureToolCatalog(self.executionHost.as_ref()).await,
             executionHost: self.executionHost.clone(),
             runtimeKind: params
                 .get("__operit_toolpkg_runtime_kind")
@@ -1653,7 +1650,6 @@ impl JsEngineState {
             );
             let context = JsCallContext {
                 interrupt: HostJavaScriptExecutionInterrupt::unlimited(),
-                toolCatalog: captureToolCatalog(self.executionHost.as_ref()).await,
                 executionHost: self.executionHost.clone(),
                 runtimeKind: registrationParams
                     .get("__operit_toolpkg_runtime_kind")
@@ -3438,11 +3434,9 @@ fn executeHostOperation(name: &str, arguments: Vec<impl Into<operit_host_api::Ho
         }
         "__operitNativeGetToolCatalog" => {
             let [] = exactHostJavaScriptJsonArguments(name, arguments)?;
-            CURRENT_CALL_CONTEXT.with(|context| {
-                context.borrow().as_ref()
-                    .ok_or_else(|| HostError::new("JavaScript execution context is unavailable"))?
-                    .toolCatalog.clone().map_err(HostError::new)
-            })
+            currentExecutionHost()
+                .and_then(|host| host.get_tool_catalog())
+                .map_err(HostError::new)
         }
         "__operitNativeResolveToolName" => {
             let [package, subpackage, tool, preferImported] =
@@ -3840,11 +3834,6 @@ fn scopedPluginConfigDirectory(ownerId: String, pluginId: String) -> Result<Stri
         return Err("Plugin configuration directory must be an absolute VFS path".to_string());
     }
     Ok(path)
-}
-/// Captures the catalog before entering JavaScript so its synchronous getter can read the invocation snapshot.
-async fn captureToolCatalog(host: Option<&Arc<dyn JsExecutionHost>>) -> Result<Value, String> {
-    let host = host.ok_or("JavaScript execution host is unavailable")?;
-    host.get_tool_catalog().await
 }
 
 /// Returns the execution host bound to the active JavaScript call.

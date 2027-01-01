@@ -182,7 +182,7 @@ async fn device_tools_direct_calls_skip_ai_policy_and_preserve_transport_semanti
     let requested = approvals.clone();
     handler.getToolPermissionSystem().saveAiPermissionMode(
         operit_tools::tools::ToolPermissionSystem::AiPermissionMode::ReadOnly,
-    ).unwrap();
+    ).await.unwrap();
     handler.getToolPermissionSystem().setAsyncPermissionRequester(move |_, _, _| {
         requested.fetch_add(1, Ordering::SeqCst);
         async { operit_tools::tools::ToolPermissionSystem::PermissionRequestResult::DENY }
@@ -313,6 +313,7 @@ async fn device_tools_direct_calls_skip_ai_policy_and_preserve_transport_semanti
     assert!(tools
         .iter()
         .any(|tool| tool["name"] == "enabled_device_probe:echo"));
+    assert!(!tools.iter().any(|tool| tool["name"] == "disabled_device_probe:echo"));
     let local_catalog = operit_plugin_sdk::javascript::JsExecutionHost::get_tool_catalog(&handler).unwrap();
     assert_eq!(catalog, local_catalog, "Device selection must not add an AI visibility filter");
     let enabled = runtime

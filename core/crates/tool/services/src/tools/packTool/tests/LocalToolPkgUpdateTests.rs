@@ -218,12 +218,14 @@ impl TestPackageProvider {
 }
 
 impl operit_plugin_sdk::javascript::JsExecutionProvider for TestPackageProvider {
+    /// Forwards registration engine creation to the host.
     fn create_execution_engine(&self, host: Arc<dyn operit_plugin_sdk::javascript::JsExecutionHost>)
-        -> Result<Arc<dyn operit_plugin_sdk::javascript::JsExecutionEngine>, String> {
+        -> operit_plugin_sdk::javascript::JsExecutionCompletion<Result<Arc<dyn operit_plugin_sdk::javascript::JsExecutionEngine>, String>> {
         self.inner.create_execution_engine(host)
     }
+    /// Forwards package engine creation with its execution context.
     fn create_toolpkg_execution_engine(&self, host: Arc<dyn operit_plugin_sdk::javascript::JsExecutionHost>,
-        context: ToolPkgExecutionContext) -> Result<Arc<dyn operit_plugin_sdk::javascript::JsExecutionEngine>, String> {
+        context: ToolPkgExecutionContext) -> operit_plugin_sdk::javascript::JsExecutionCompletion<Result<Arc<dyn operit_plugin_sdk::javascript::JsExecutionEngine>, String>> {
         self.inner.create_toolpkg_execution_engine(host, context)
     }
     fn acquire_toolpkg_execution_engine(&self, host: Arc<dyn operit_plugin_sdk::javascript::JsExecutionHost>,
@@ -575,6 +577,12 @@ async fn owner_check_skips_extension_scan_until_an_a2a_package_is_published() {
     let listings = &fixture.storage.extensionRecordListings;
     let before = listings.load(Ordering::Relaxed);
     manager.requireEnabledToolPkgContainer(TEST_ID).unwrap();
+    let plugin = manager.getEnabledToolPkgContainerRuntimes().into_iter()
+        .find(|plugin| plugin.packageName == TEST_ID).unwrap();
+    assert_eq!(manager.enabledSubpackageToolNames(&plugin), ["probe"]);
+    let descriptions = manager.enabledPackageDescriptions(true).await;
+    assert!(descriptions.iter().any(|(name, _)| name == "kept.child"));
+    assert!(!descriptions.iter().any(|(name, _)| name == TEST_ID));
     assert_eq!(listings.load(Ordering::Relaxed), before);
     assert!(!manager.isPackageEnabled("a2a.test-agent").await);
 
@@ -582,9 +590,22 @@ async fn owner_check_skips_extension_scan_until_an_a2a_package_is_published() {
     fixture.manager.load_full().reloadA2APackages().await;
     let manager = fixture.manager.load();
     assert!(manager.isPackageEnabled("a2a.test-agent").await);
+    let before = listings.load(Ordering::Relaxed);
+    assert!(manager.isPackageEnabled("kept.child").await);
+    assert!(manager.catalogPackageNames().contains("a2a.test-agent"));
+    assert_eq!(listings.load(Ordering::Relaxed), before);
+    assert!(manager.enabledPackageDescriptions(true).await.iter().any(|(name, _)| name == "a2a.test-agent"));
     repository.set_enabled("test-agent", false).await.unwrap();
     assert!(!manager.isPackageEnabled("a2a.test-agent").await);
     manager.requireEnabledToolPkgContainer(TEST_ID).unwrap();
+    drop(manager);
+    fixture.manager.load_full().reloadA2APackages().await;
+    assert!(!fixture.manager.load().catalogPackageNames().contains("a2a.test-agent"));
+    let enable = RuntimePackageManager::edit(&fixture.manager, |manager| manager.enablePackage("a2a.test-agent")).await;
+    enable.await;
+    assert!(fixture.manager.load().catalogPackageNames().contains("a2a.test-agent"));
+    fixture.manager.load_full().disablePackage("a2a.test-agent").await;
+    assert!(!fixture.manager.load().catalogPackageNames().contains("a2a.test-agent"));
 }
 
 #[tokio::test(flavor = "current_thread")]

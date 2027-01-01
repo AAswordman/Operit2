@@ -701,19 +701,9 @@ impl SystemPromptComposer for RuntimeSystemPromptComposer {
             let package_manager = self.tool_handler.getOrCreatePackageManager();
             let (enabled_packages, mcp_servers) = {
                 let package_manager_guard = package_manager.load_full();
-                let mut enabled_packages = Vec::new();
-                for package_name in package_manager_guard.getEnabledPackageNames().await {
-                    if let Some(tool_package) = package_manager_guard
-                        .getEffectivePackageTools(&package_name)
-                        .await
-                        .filter(|_| !package_manager_guard.isToolPkgContainer(&package_name))
-                    {
-                        enabled_packages.push(PackageInfo {
-                            name: package_name,
-                            description: tool_package.description.resolve(use_english),
-                        });
-                    }
-                }
+                let enabled_packages = package_manager_guard.enabledPackageDescriptions(use_english).await
+                    .into_iter().map(|(name, description)| PackageInfo { name, description })
+                    .collect::<Vec<_>>();
                 let mcp_servers = package_manager_guard
                     .getAvailableServerPackages()
                     .into_iter()

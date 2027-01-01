@@ -38,7 +38,7 @@ use std::sync::Mutex;
 use crate::runtime_support::{RuntimePluginAsset, ToolRuntimeSupport};
 use crate::tools::condition::ConditionEvaluator::{ConditionEvaluator, ConditionValue};
 use crate::tools::mcp::MCPManager::MCPManager;
-use crate::tools::a2a::A2ARepository::is_a2a_package;
+use crate::tools::a2a::A2ARepository::{is_a2a_package, A2ARepository};
 use crate::tools::mcp::MCPPackage::MCPPackage;
 use crate::tools::mcp::MCPServerConfig::MCPServerConfig;
 use crate::tools::mcp_runtime::MCPLocalServer::MCPLocalServer;
@@ -1310,17 +1310,23 @@ impl RuntimePackageManager {
     /// Reads the enabled projection from this registry snapshot and A2A settings.
     async fn getEnabledPackageNamesInternal(&self) -> Vec<String> {
         let mut enabledPackageNames = self.enabledPackageNamesFromScopes();
+        self.includeEnabledAgents(&mut enabledPackageNames).await;
+        enabledPackageNames.into_iter().collect()
+    }
+
+    /// Reads each published A2A installation once for a batch of package names.
+    async fn includeEnabledAgents(&self, enabledPackageNames: &mut BTreeSet<String>) {
         let availablePackages = self.availablePackages();
         // A2A state can only affect packages already published by reloadA2APackages.
         if !availablePackages.values().any(is_a2a_package) {
-            return enabledPackageNames.into_iter().collect();
+            return;
         }
-        if let Ok(repository) = crate::tools::a2a::A2ARepository::A2ARepository::new(self.context.as_ref().clone()) {
+        if let Ok(repository) = A2ARepository::new(self.context.as_ref().clone()) {
             if let Ok(records) = repository.records().await {
                 for record in records {
                     let name = crate::tools::a2a::A2ARepository::package_name(&record.id);
                     if availablePackages.get(&name).is_some_and(|package| is_a2a_package(package)) {
-                        if repository.config(&record.id).await.is_ok_and(|config| !config.disabled) {
+                        if A2ARepository::config_from_record(&record).is_ok_and(|config| !config.disabled) {
                             enabledPackageNames.insert(name);
                         } else {
                             enabledPackageNames.remove(&name);
@@ -1329,25 +1335,59 @@ impl RuntimePackageManager {
                 }
             }
         }
-        enabledPackageNames.into_iter().collect()
     }
 
-    /// Projects activation from the published ToolPkg ownership settings.
+    /// Provides prompt metadata without copying scripts or resolving each package separately.
+    pub fn enabledPackageDescriptions(&self, useEnglish: bool) -> impl Future<Output = Vec<(String, String)>> + 'static {
+        let snapshot = self.clone();
+        async move {
+            let mut enabled = snapshot.getEnabledPackageNameSetInternal();
+            snapshot.includeEnabledAgents(&mut enabled).await;
+            enabled.into_iter().filter_map(|name| {
+                if snapshot.isToolPkgContainer(&name) { return None; }
+                let package = snapshot.availablePackages().get(&name)?;
+                Some((name, package.description.resolve(useEnglish)))
+            }).collect()
+        }
+    }
+
+    /// Lists SDK packages from the current registry without probing storage for each package.
+    pub(crate) fn catalogPackageNames(&self) -> BTreeSet<String> {
+        let mut enabled = self.getEnabledPackageNameSetInternal();
+        for name in self.pluginPackageManager.enabledPackageNames() {
+            if self.availablePackages().get(&name).is_some_and(is_a2a_package) {
+                enabled.insert(name);
+            }
+        }
+        enabled.extend(self.mcpManager.catalogServerNames().into_iter()
+            .filter(|name| self.availablePackages().contains_key(name)));
+        enabled
+    }
+
+    /// Selects tools for one enabled plugin using the owner's child settings.
+    pub fn enabledSubpackageToolNames(&self, plugin: &ToolPkgContainerRuntime) -> Vec<String> {
+        let states = self.getToolPkgSubpackageStatesInternal();
+        plugin.subpackages.iter()
+            .filter(|sub| states.get(&sub.packageName) == Some(&true))
+            .filter_map(|sub| self.effectiveTools(&sub.packageName))
+            .flat_map(|(_, tools)| tools.into_iter().map(|tool| tool.name.clone()))
+            .collect()
+    }
+
+    /// Projects activation from one snapshot of the published ToolPkg ownership settings.
     fn enabledPackageNamesFromScopes(&self) -> BTreeSet<String> {
         let availablePackages = self.availablePackages();
         let subpackages = self.toolPkgSubpackageByPackageNameInternal();
-        let mut enabledPackageNames = self
-            .decodeEnabledPackageNamesFromPrefs()
-            .into_iter()
-            .filter(|name| availablePackages.contains_key(name) && !subpackages.contains_key(name))
-            .collect::<BTreeSet<_>>();
-        let disabledPackageNames = BTreeSet::from_iter(self.decodeDisabledPackageNamesFromPrefs());
+        let scopes = self.scopeState.0.load();
+        let mut enabledPackageNames = self.packageNamesFromScopes(&scopes, "enabledNames");
+        enabledPackageNames.retain(|name| availablePackages.contains_key(name) && !subpackages.contains_key(name));
+        let disabledPackageNames = self.packageNamesFromScopes(&scopes, "disabledNames");
         for package in availablePackages.values().filter(|package| !subpackages.contains_key(&package.name)) {
             if package.is_built_in && package.enabled_by_default && !disabledPackageNames.contains(&package.name) {
                 enabledPackageNames.insert(package.name.clone());
             }
         }
-        let states = self.getToolPkgSubpackageStatesInternal();
+        let states = self.subpackageStatesFromScopes(&scopes, &subpackages);
         for child in subpackages.values() {
             if enabledPackageNames.contains(&child.containerPackageName) && states[&child.packageName] {
                 enabledPackageNames.insert(child.packageName.clone());
@@ -1356,26 +1396,23 @@ impl RuntimePackageManager {
         enabledPackageNames
     }
 
+    /// Excludes blocked owners and their children after resolving dependencies once.
     #[allow(non_snake_case)]
     pub(crate) fn getEnabledPackageNameSetInternal(&self) -> BTreeSet<String> {
         let requested = self.enabledPackageNamesFromScopes().into_iter().collect::<Vec<_>>();
         let active = self.toolPkgManager().getEnabledToolPkgContainerRuntimes(&requested)
             .into_iter().map(|runtime| runtime.packageName).collect::<BTreeSet<_>>();
-        let containers = self.toolPkgManager().getToolPkgContainerRuntimeMap();
         let children = self.toolPkgSubpackageByPackageNameInternal();
         requested.into_iter().filter(|name| {
             if let Some(child) = children.get(name) { return active.contains(&child.containerPackageName); }
-            !containers.contains_key(name) || active.contains(name)
+            !self.toolPkgManager().isToolPkgContainer(name) || active.contains(name)
         }).collect()
     }
 
     /// Applies persisted child preferences to their manifest-declared initial states.
     #[allow(non_snake_case)]
     pub(crate) fn getToolPkgSubpackageStatesInternal(&self) -> BTreeMap<String, bool> {
-        let mut states: BTreeMap<_, _> = self.toolPkgSubpackageByPackageNameInternal()
-            .into_iter().map(|(name, child)| (name, child.enabledByDefault)).collect();
-        states.extend(self.normalizeToolPkgSubpackageStates(&self.decodeToolPkgSubpackageStatesFromPrefs()));
-        states
+        self.subpackageStatesFromScopes(&self.scopeState.0.load(), &self.toolPkgSubpackageByPackageNameInternal())
     }
 
     #[allow(non_snake_case)]
@@ -1390,7 +1427,12 @@ impl RuntimePackageManager {
     /// Evaluates package enablement against this registry snapshot.
     async fn isPackageEnabledInternal(&self, packageName: &str) -> bool {
         let name = self.normalizePackageName(packageName);
-        let requested = self.getEnabledPackageNamesInternal().await;
+        if self.availablePackages().get(&name).is_some_and(is_a2a_package) {
+            let id = name.strip_prefix(crate::tools::a2a::A2ARepository::PACKAGE_PREFIX).expect("A2A package prefix");
+            let Ok(repository) = A2ARepository::new(self.context.as_ref().clone()) else { return false; };
+            return repository.config(id).await.is_ok_and(|config| !config.disabled);
+        }
+        let requested = self.enabledPackageNamesFromScopes().into_iter().collect::<Vec<_>>();
         self.isPackageEnabledIn(&name, &requested)
     }
 
@@ -1446,7 +1488,10 @@ impl RuntimePackageManager {
                 Err(error) => Err(error),
             };
             return Err(match saved {
-                Ok(()) => format!("Enabled A2A package: {normalizedPackageName}"),
+                Ok(()) => {
+                    self.pluginPackageManager.enablePackage(&normalizedPackageName);
+                    format!("Enabled A2A package: {normalizedPackageName}")
+                }
                 Err(error) => error,
             });
         }
@@ -1569,7 +1614,7 @@ impl RuntimePackageManager {
             };
             match saved {
                 Ok(()) => {
-                    self.pluginPackageManager.deactivatePackage(&normalizedPackageName);
+                    self.pluginPackageManager.disablePackage(&normalizedPackageName);
                     self.unregisterPackageTools(&normalizedPackageName);
                     return format!("Disabled A2A package: {normalizedPackageName}");
                 }
@@ -1900,7 +1945,7 @@ impl RuntimePackageManager {
     #[allow(non_snake_case)]
     /// Returns whether a package name belongs to a ToolPkg container runtime.
     pub fn isToolPkgContainer(&self, packageName: &str) -> bool {
-        ToolPkgPackageService::new(self).isToolPkgContainer(packageName)
+        self.toolPkgManager().isToolPkgContainer(packageName)
     }
 
     #[allow(non_snake_case)]
@@ -2760,13 +2805,19 @@ impl RuntimePackageManager {
 
     /// Resolves effective tools from this snapshot after checking package enablement.
     async fn getEffectivePackageToolsInternal(&self, packageName: &str) -> Option<ToolPackage> {
-        let enabled = if self.isRegisteredMCPServer(packageName).await {
-            MCPLocalServer::getInstance(&self.context).await.isServerEnabled(packageName).await
+        let enabled = if let Ok(record) = self.extensionStore().record("mcp", packageName).await {
+            !MCPLocalServer::serverConfigFromRecord(&record).ok()?.disabled
         } else {
             self.isPackageEnabledInternal(packageName).await
         };
         if !enabled { return None; }
         self.pluginPackageManager.effectivePackage(packageName)
+    }
+
+    /// Borrows conditional tool definitions after the caller has checked activation.
+    pub(crate) fn effectiveTools(&self, packageName: &str)
+        -> Option<(&ToolPackage, Vec<&operit_plugin_sdk::package::PackageTool>)> {
+        self.pluginPackageManager.effectiveTools(packageName)
     }
 
     #[allow(non_snake_case)]
@@ -3092,13 +3143,13 @@ impl RuntimePackageManager {
             .map(|package| package.name.clone()).collect::<Vec<_>>();
         for name in removed {
             self.availablePackagesMut().remove(&name);
-            self.pluginPackageManager.deactivatePackage(&name);
+            self.pluginPackageManager.disablePackage(&name);
             self.unregisterPackageTools(&name);
         }
         let loaded: Result<(), String> = async {
             let repository = crate::tools::a2a::A2ARepository::A2ARepository::new(self.context.as_ref().clone())?;
             for record in repository.records().await? {
-                let config = match repository.config(&record.id).await {
+                let config = match A2ARepository::config_from_record(&record) {
                     Ok(config) => config,
                     Err(error) => {
                         self.recordManualToolPkgLoadIssue(&record.id, Some(&record.id), "a2a_load_failed", &error, "a2a");
@@ -3109,6 +3160,11 @@ impl RuntimePackageManager {
                 if self.availablePackages().contains_key(&package.name) || self.isRegisteredMCPServer(&package.name).await {
                     self.recordManualToolPkgLoadIssue(&record.id, Some(&record.id), "a2a_load_failed", "A2A package name conflicts with another installed package", "a2a");
                     continue;
+                }
+                if config.disabled {
+                    self.pluginPackageManager.disablePackage(&package.name);
+                } else {
+                    self.pluginPackageManager.enablePackage(&package.name);
                 }
                 self.availablePackagesMut().insert(package.name.clone(), package);
             }
@@ -5117,10 +5173,10 @@ impl RuntimePackageManager {
     ) -> Result<(), String> {
         let context = {
             let guard = manager.load_full();
-            if !guard.isRegisteredMCPServer(packageName).await {
+            let Ok(record) = guard.extensionStore().record("mcp", packageName).await else {
                 return Ok(());
-            }
-            if !MCPLocalServer::getInstance(&guard.context).await.isServerEnabled(packageName).await {
+            };
+            if MCPLocalServer::serverConfigFromRecord(&record)?.disabled {
                 return Err(format!("MCP server is disabled: {packageName}"));
             }
             guard.context.as_ref().clone()
@@ -5208,58 +5264,34 @@ impl RuntimePackageManager {
         normalized.into_iter().collect()
     }
 
-    #[allow(non_snake_case)]
-    /// Reads state from each installed extension's exact owner.
-    fn decodeEnabledPackageNamesFromPrefs(&self) -> Vec<String> {
-        let mut names = Vec::new();
-        for record in self.scopeRecords() {
-            let values: Vec<String> =
-                serde_json::from_value(record.settings["enabledNames"].clone())
-                    .expect("Registered package names must have the declared schema");
-            names.extend(values);
+    /// Reads a name list without copying installation records or unrelated settings.
+    fn packageNamesFromScopes(&self, scopes: &BTreeMap<String, ExtensionRecord>, key: &str) -> BTreeSet<String> {
+        let mut names = BTreeSet::new();
+        for record in scopes.values().filter(|record| self.availablePackages().contains_key(&record.id)) {
+            let values: Vec<&str> = serde::Deserialize::deserialize(&record.settings[key])
+                .expect("Registered package names must have the declared schema");
+            names.extend(values.into_iter().map(str::trim).filter(|name| !name.is_empty()).map(str::to_owned));
         }
-        self.normalizeEnabledPackageNames(&names)
+        names
     }
 
-    #[allow(non_snake_case)]
-    /// Reads state from each installed extension's exact owner.
-    fn decodeDisabledPackageNamesFromPrefs(&self) -> Vec<String> {
-        let mut names = Vec::new();
-        for record in self.scopeRecords() {
-            let values: Vec<String> =
-                serde_json::from_value(record.settings["disabledNames"].clone())
-                    .expect("Registered package names must have the declared schema");
-            names.extend(values);
-        }
-        self.normalizeEnabledPackageNames(&names)
-    }
-
-    #[allow(non_snake_case)]
-    /// Reads state from each installed extension's exact owner.
-    fn decodeToolPkgSubpackageStatesFromPrefs(&self) -> BTreeMap<String, bool> {
-        let mut states = BTreeMap::new();
-        for record in self.scopeRecords() {
-            let values: BTreeMap<String, bool> =
-                serde_json::from_value(record.settings["subpackageStates"].clone())
-                    .expect("Registered package flags must have the declared schema");
-            states.extend(values);
-        }
-        states
-    }
-
-    #[allow(non_snake_case)]
-    fn normalizeToolPkgSubpackageStates(
+    /// Applies persisted child overrides to the declared defaults from the same catalog.
+    fn subpackageStatesFromScopes(
         &self,
-        states: &BTreeMap<String, bool>,
+        scopes: &BTreeMap<String, ExtensionRecord>,
+        subpackages: &BTreeMap<String, ToolPkgSubpackageRuntime>,
     ) -> BTreeMap<String, bool> {
-        let mut normalized = BTreeMap::new();
-        for (packageName, enabled) in states {
-            let normalizedPackageName = self.normalizePackageName(packageName);
-            if !normalizedPackageName.trim().is_empty() {
-                normalized.insert(normalizedPackageName, *enabled);
+        let mut states: BTreeMap<_, _> = subpackages.iter()
+            .map(|(name, child)| (name.clone(), child.enabledByDefault)).collect();
+        for record in scopes.values().filter(|record| self.availablePackages().contains_key(&record.id)) {
+            let values: BTreeMap<&str, bool> = serde::Deserialize::deserialize(&record.settings["subpackageStates"])
+                .expect("Registered package flags must have the declared schema");
+            for (name, enabled) in values {
+                let name = name.trim();
+                if !name.is_empty() { states.insert(name.to_owned(), enabled); }
             }
         }
-        normalized
+        states
     }
 
     #[allow(non_snake_case)]
@@ -5333,7 +5365,7 @@ impl RuntimePackageManager {
     ) -> Result<(), PreferencesDataStoreError> {
         let normalizedPackageName = self.normalizePackageName(packageName);
         let mut disabledPackageNames =
-            BTreeSet::from_iter(self.decodeDisabledPackageNamesFromPrefs());
+            self.packageNamesFromScopes(&self.scopeState.0.load(), "disabledNames");
         if disabledPackageNames.remove(&normalizedPackageName) {
             let names = disabledPackageNames.into_iter().collect::<Vec<_>>();
             self.saveDisabledPackageNames(&names).await?;
@@ -5358,7 +5390,7 @@ impl RuntimePackageManager {
             return Ok(());
         }
         let mut disabledPackageNames =
-            BTreeSet::from_iter(self.decodeDisabledPackageNamesFromPrefs());
+            self.packageNamesFromScopes(&self.scopeState.0.load(), "disabledNames");
         if disabledPackageNames.insert(normalizedPackageName) {
             let names = disabledPackageNames.into_iter().collect::<Vec<_>>();
             self.saveDisabledPackageNames(&names).await?;

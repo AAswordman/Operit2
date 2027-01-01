@@ -356,7 +356,8 @@ struct TestPluginConfigExecutionHost {
     environment: Arc<Mutex<BTreeMap<String, String>>>,
     environmentOwners: Arc<Mutex<Vec<operit_plugin_sdk::javascript::JsEnvironmentOwner>>>,
     environmentWriteError: Option<String>,
-    toolCatalogError: Arc<Mutex<Option<String>>>,
+    toolCatalogReads: Arc<AtomicUsize>,
+    toolCatalogError: Arc<arc_swap::ArcSwapOption<String>>,
     callerContext: Arc<Mutex<Option<Value>>>,
     capturedCallerContext: Option<Value>,
     legacyShellCalls: Arc<Mutex<Vec<Value>>>,
@@ -455,12 +456,10 @@ impl JsExecutionHost for TestPluginConfigExecutionHost {
     }
 
     /// Returns an empty catalog for tests that do not install runtime tools.
-    fn get_tool_catalog(&self) -> operit_plugin_sdk::javascript::JsExecutionFuture<Result<Value, String>> {
-        let result = (|| {
-            if let Some(error) = self.toolCatalogError.lock().unwrap().clone() { return Err(error); }
-            Ok(serde_json::json!({ "tools": [] }))
-        })();
-        Box::pin(std::future::ready(result))
+    fn get_tool_catalog(&self) -> Result<Value, String> {
+        self.toolCatalogReads.fetch_add(1, Ordering::Relaxed);
+        if let Some(error) = self.toolCatalogError.load_full() { return Err((*error).clone()); }
+        Ok(serde_json::json!({ "tools": [] }))
     }
 
     /// Executes the System sleep call used by the JavaScript worker regression test.
@@ -5547,23 +5546,29 @@ fn catalog_initialization_failure_returns_error_without_killing_host_worker() {
     register_test_runtime_storage("js-engine-tests");
     let host = Arc::new(TestPluginConfigExecutionHost::default());
     let reason = "A ToolPkg package with name 'com.operit.daily_life' is already registered";
-    *host.toolCatalogError.lock().unwrap() = Some(reason.into());
+    host.toolCatalogError.store(Some(Arc::new(reason.into())));
     let create = || super::JsEngine::new_toolpkg_execution_engine(host.clone(), ToolPkgExecutionContext {
         context_key: "duplicate-catalog-test".into(), container_package_name: "test.package".into(),
         api_version: "2.0.0".into(), text_resource_host: Arc::new(StaticToolPkgTextResourceHost { resources: BTreeMap::new() }),
     });
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
     let engine = runtime.block_on(create()).expect("Catalog discovery must remain explicit");
-    let script = "exports.read = function() { return getToolCatalog(); };";
+    let script = "exports.hook = function() { return true; }; exports.read = function() { return getToolCatalog(); };";
+    runtime.block_on(engine.execute_script_function(
+        script, "hook", &BTreeMap::new(), &BTreeMap::new(), None, false, None,
+    )).expect("An unrelated hook must not need a catalog");
+    assert_eq!(host.toolCatalogReads.load(Ordering::Relaxed), 0);
     let error = runtime.block_on(engine.execute_script_function(
         script, "read", &BTreeMap::new(), &BTreeMap::new(), None, false, None,
     )).expect_err("Catalog errors must reject discovery");
     assert_eq!(error.kind, JsExecutionErrorKind::Runtime);
     assert!(error.message.contains(reason), "{}", error.message);
-    *host.toolCatalogError.lock().unwrap() = None;
+    assert_eq!(host.toolCatalogReads.load(Ordering::Relaxed), 1);
+    host.toolCatalogError.store(None);
     let output = expect_js_output(runtime.block_on(engine.execute_script_function(
         script, "read", &BTreeMap::new(), &BTreeMap::new(), None, false, None,
     )), "engine after catalog repair");
+    assert_eq!(host.toolCatalogReads.load(Ordering::Relaxed), 2);
     assert_eq!(serde_json::from_str::<Value>(&output).unwrap(), serde_json::json!({"tools": []}));
     engine.destroy();
 }

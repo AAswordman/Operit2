@@ -3026,8 +3026,8 @@ impl ChatServiceCore {
         let manager = self.pluginPageManager();
         async move {
             let mut plugins = Vec::new();
-            for plugin in manager.getToolPkgContainerRuntimes() {
-                if plugin.packageName.len() > 108 || !manager.isPackageEnabled(&plugin.packageName).await {
+            for plugin in manager.getEnabledToolPkgContainerRuntimes() {
+                if plugin.packageName.len() > 108 {
                     continue;
                 }
                 let matches = match category.as_deref() {
@@ -3056,19 +3056,14 @@ impl ChatServiceCore {
         let _ = chatId;
         let manager = self.pluginPageManager();
         async move {
-            let plugin = manager.getToolPkgContainerRuntimes().into_iter()
+            let plugin = manager.getEnabledToolPkgContainerRuntimes().into_iter()
                 .find(|p| p.packageName == packageName && p.packageName.len() <= 108);
             let plugin = match plugin {
-                Some(plugin) if manager.isPackageEnabled(&plugin.packageName).await => plugin,
+                Some(plugin) => plugin,
                 _ => return ChatPluginDetails { error: "插件已关闭或不可用".into(), ..Default::default() },
             };
-            let mut tools = Vec::new();
-            for sub in &plugin.subpackages {
-                if !manager.isPackageEnabled(&sub.packageName).await { continue; }
-                if let Some(package) = manager.getEffectivePackageTools(&sub.packageName).await {
-                    tools.extend(package.tools.into_iter().map(|tool| pluginDisplayText(&tool.name, 64)));
-                }
-            }
+            let mut tools = manager.enabledSubpackageToolNames(&plugin).into_iter()
+                .map(|name| pluginDisplayText(&name, 64)).collect::<Vec<_>>();
             tools.sort(); tools.dedup();
             let total = tools.len().min(u32::MAX as usize) as u32;
             let offset = toolOffset.min(total.saturating_sub(1) / 3 * 3);

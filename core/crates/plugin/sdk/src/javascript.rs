@@ -252,8 +252,8 @@ pub trait JsExecutionHost: Send + Sync {
         context: &ToolPkgExecutionContext,
     ) -> Result<Arc<dyn JsExecutionHost>, String>;
 
-    /// Returns the current executable tool catalog with parameter schemas.
-    fn get_tool_catalog(&self) -> JsExecutionFuture<Result<serde_json::Value, String>>;
+    /// Reads the published tool schemas only when JavaScript requests the catalog.
+    fn get_tool_catalog(&self) -> Result<serde_json::Value, String>;
 
     /// Executes one validated tool call through the embedding application's tool system.
     fn execute_tool_call(
