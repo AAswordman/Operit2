@@ -89,7 +89,14 @@ pub(crate) async fn ensureLocalLlmBinding(
         }
         Some(_) => {}
         None => {
-            store.create(&key, &node).await?;
+            if let Err(error) = store.create(&key, &node).await {
+                // Another caller may have created this same binding while we waited for the journal writer.
+                match store.bindingOptional(&key) {
+                    Ok(Some(binding)) if binding.nodeId == node => {},
+                    Ok(Some(_)) => return Err("Local inference Binding no longer belongs to this device".into()),
+                    _ => return Err(error),
+                }
+            }
         }
     }
     Ok(key)
@@ -243,6 +250,45 @@ mod tests {
         assert_eq!(queued.await.unwrap_err(), "Local inference cancelled");
         unload.await.unwrap();
         assert!(!EngineTask::generate().cancelled());
+    }
+
+    /// Requests for a previously unseen model must converge on its single local binding.
+    #[tokio::test]
+    async fn simultaneous_first_requests_share_a_single_local_binding() {
+        use operit_store::SyncOperationStore::{SyncClock, SyncOperationStore};
+        use operit_util::RuntimeStorageLayout::RUNTIME_SYNC_DIR_PATH;
+        let root = std::env::temp_dir().join(format!("operit-llm-binding-race-{}", uuid::Uuid::new_v4()));
+        let storage: Arc<dyn RuntimeStorageHost> = Arc::new(NativeRuntimeStorageHost::new(
+            root.clone(), root.join("workspace"),
+        ));
+        let node = CoreNodeIdentityStore::new(storage.clone()).initialize().await.unwrap().nodeId;
+        let store = CoreNodeBindingStore::new(storage.clone()).await.unwrap();
+        let mut keys = Vec::new();
+        for revision in 0..8 {
+            let model = format!("model@{revision}");
+            let key = localLlmBindingKey(&node, &model);
+            assert!(store.bindingOptional(&key).unwrap().is_none());
+            let results = futures_util::future::join_all((0..24).map(|_| ensureLocalLlmBinding(storage.clone(), &model))).await;
+            let errors: Vec<_> = results.iter().filter_map(|r| r.as_ref().err()).collect();
+            assert!(errors.is_empty(), "concurrent first requests failed: {errors:?}");
+            assert!(results.iter().all(|r| r.as_ref().unwrap() == &key));
+            let binding = store.binding(&key).unwrap();
+            assert_eq!(binding.nodeId, node);
+            assert_eq!(binding.generation, 1);
+            keys.push(key);
+        }
+        let journal = SyncOperationStore::new(storage.clone(), RUNTIME_SYNC_DIR_PATH);
+        let operations = journal.operationsSince(&SyncClock::empty(), &["binding".into()], 100).await.unwrap();
+        for key in keys {
+            assert_eq!(operations.iter().filter(|op| op.entityId == key).count(), 1);
+        }
+        // A real remote ownership conflict must never be silently treated as success.
+        let remote_model = "foreign@1";
+        let key = localLlmBindingKey(&node, remote_model);
+        store.create(&key, "another-node").await.unwrap();
+        assert!(ensureLocalLlmBinding(storage, remote_model).await.unwrap_err().contains("no longer belongs to this device"));
+        assert_eq!(store.binding(&key).unwrap().nodeId, "another-node");
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[derive(Default)]
