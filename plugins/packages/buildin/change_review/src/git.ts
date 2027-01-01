@@ -151,23 +151,35 @@ export async function loadChanges(workspace: GitTarget, source: 'git' | 'branch'
     additions: stats.get(entry.path)?.additions ?? 0, deletions: stats.get(entry.path)?.deletions ?? 0 }));
 }
 
-/** Discovers Git roots under one mount, including immediate child repositories. */
-async function repositories(folder: GitTarget): Promise<GitTarget[]> {
-  const { entries } = await Tools.Files.list(folder.path);
-  const roots = entries.some(entry => entry.name === '.git') ? [folder] : [];
-  const children = entries.filter(entry => entry.isDirectory && !entry.name.startsWith('.'));
-  const nested = await Promise.all(children.map(async entry => {
-    const marker = `${folder.path.replace(/\/$/, '')}/${entry.name}/.git`;
-    return (await Tools.Files.exists(marker)).exists ? { ...folder, child: entry.name } : null;
-  }));
-  return roots.concat(nested.flatMap(target => target === null ? [] : [target]));
+/** Identifies the exact repository within a mount for a catalog error. */
+function targetLabel(target: GitTarget): string {
+  return target.child === undefined ? target.name : `${target.name}/${target.child}`;
 }
 
-/** Loads each mount independently so an offline owner cannot discard another repository's changes. */
+/** Discovers Git roots under one mount without discarding siblings after a failed marker probe. */
+async function repositories(folder: GitTarget): Promise<{ targets: GitTarget[]; errors: string[] }> {
+  const { entries } = await Tools.Files.list(folder.path);
+  const targets = entries.some(entry => entry.name === '.git') ? [folder] : [];
+  const children = entries.filter(entry => entry.isDirectory && !entry.name.startsWith('.'))
+    .map(entry => ({ ...folder, child: entry.name }));
+  const nested = await Promise.allSettled(children.map(async target => {
+    const marker = `${folder.path.replace(/\/$/, '')}/${target.child}/.git`;
+    return (await Tools.Files.exists(marker)).exists;
+  }));
+  const errors: string[] = [];
+  nested.forEach((result, index) => {
+    if (result.status === 'rejected') errors.push(`${targetLabel(children[index])}: ${result.reason}`);
+    else if (result.value) targets.push(children[index]);
+  });
+  return { targets, errors };
+}
+
+/** Loads each mount and repository independently, retaining healthy catalogs and precise failures. */
 export async function loadWorkspaceChanges(workspaceId: string, folders: WorkspaceFolder[], source: 'git' | 'branch', base: string | null) {
   const results = await Promise.allSettled(folders.map(async folder => {
-    const targets = await repositories({ ...folder, workspaceId });
-    return Promise.all(targets.map(target => loadChanges(target, source, base)));
+    const { targets, errors } = await repositories({ ...folder, workspaceId });
+    const changes = await Promise.allSettled(targets.map(target => loadChanges(target, source, base)));
+    return { targets, errors, changes };
   }));
   const files: GitFile[] = [], errors: string[] = [];
   const seen = new Set<string>();
@@ -176,13 +188,19 @@ export async function loadWorkspaceChanges(workspaceId: string, folders: Workspa
       errors.push(`${folders[index].name}: ${result.reason}`);
       return;
     }
-    for (const changes of result.value) {
-      if (!changes.length) continue;
-      const root = JSON.stringify([address(changes[0].workspace.path).node, changes[0].root]);
-      if (seen.has(root)) continue;
+    const { targets, errors: discoveryErrors, changes } = result.value;
+    errors.push(...discoveryErrors);
+    changes.forEach((change, targetIndex) => {
+      if (change.status === 'rejected') {
+        errors.push(`${targetLabel(targets[targetIndex])}: ${change.reason}`);
+        return;
+      }
+      if (!change.value.length) return;
+      const root = JSON.stringify([address(change.value[0].workspace.path).node, change.value[0].root]);
+      if (seen.has(root)) return;
       seen.add(root);
-      files.push(...changes);
-    }
+      files.push(...change.value);
+    });
   });
   return { files, errors };
 }

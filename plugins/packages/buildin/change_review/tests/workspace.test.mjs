@@ -530,3 +530,33 @@ test('review workspace keeps undo disabled for git and branch sources', async ()
   assert.ok(undo, 'undo stays visible but disabled without a reviewed turn');
   assert.equal(undo.props.enabled, false);
 });
+
+test('a broken Git child retains a sibling diff and a child-specific catalog error', async () => {
+  const mount = '/workspace/mono', healthy = mount + '/healthy';
+  const tools = {
+    Files: {
+      list: async () => ({ entries: [{ name: 'broken', isDirectory: true }, { name: 'healthy', isDirectory: true }] }),
+      exists: async () => ({ exists: true }),
+    },
+    SoftwareSettings: { exec: async args => {
+      assert.equal(args[2], 'exec');
+      assert.equal(args[5], 'mono');
+      assert.deepEqual(Array.from(args.slice(6, 8)), ['git', '-C']);
+      const child = args[8], git = args.slice(10);
+      if (child === 'broken') return JSON.stringify({ exitCode: 128, stdout: '', stderr: 'bad git marker', workingDirectory: mount + '/broken' });
+      assert.equal(child, 'healthy');
+      let stdout;
+      if (git[0] === 'rev-parse') stdout = git.includes('--show-toplevel') ? healthy + '\n' : 'head\n';
+      else if (git.includes('status')) stdout = ' M a.ts\0';
+      else if (git.includes('--numstat')) stdout = '1\t1\ta.ts\0';
+      else if (git.includes('--unified=3')) stdout = '@@ -1 +1 @@\n-old\n+healthy change';
+      else throw new Error('Unexpected Git command');
+      return JSON.stringify({ exitCode: 0, stdout, stderr: '', workingDirectory: healthy });
+    } },
+  };
+  const page = await screen('../src/ui/workspace.ui.ts', { workspaceId: 'w-1', workspacePath: mount, workspaceFolders: [{ name: 'mono', path: mount }], input: { files: [] } }, { tools });
+  await page.settle();
+  assert.ok(page.nodes().some(node => node.type === 'CodeText' && node.props.text === 'healthy change'));
+  assert.ok(page.nodes().some(node => node.type === 'Text' && node.props.text?.includes('mono/broken:') && node.props.text?.includes('bad git marker')));
+  assert.ok(!page.nodes().some(node => node.props.text === '无法加载文件变更'));
+});
