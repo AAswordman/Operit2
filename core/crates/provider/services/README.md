@@ -34,6 +34,16 @@ The resolved participant's `introPrompt` supplies the character instructions;
 workspace guidance and tool sections are composed by the provider service.
 Prompt composition hooks remain available to plugins.
 
+## Retry Usage Accounting
+
+The OpenAI and Gemini adapters retain the last cumulative usage report for
+each failed attempt when retrying. Reported token and cost totals include known
+retry usage; attempts without a server report are marked unreported instead of
+being assigned estimated or zero charges. A cancelled retry delay does not
+create an extra attempt or discard usage already reported. The live counters
+remain scoped to the active attempt, and aggregate retry reports are not used
+to calibrate the single-request context window.
+
 ## Main Modules
 
 - `src/chat/llmprovider/AIService.rs`: provider request, result, stream, and
