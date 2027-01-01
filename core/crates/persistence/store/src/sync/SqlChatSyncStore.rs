@@ -440,42 +440,52 @@ impl SqlChatSyncStore {
         Ok(rows.iter().map(|row| row.get(0)).collect::<Result<_, SqliteStoreError>>()?)
     }
 
-    /// Atomically deletes an unlocked chat and journals its terminal lifecycle, including safe retries.
+    /// Resolves the unlocked subtree before runtime cancellation and owner cleanup.
+    pub(crate) async fn chatDeletionIds(&self, chatId: &str) -> Result<Vec<String>, SqlChatSyncStoreError> {
+        let root = chatId.to_owned();
+        Ok(self.store.readTransaction(move |tx| unlockedChatTree(tx, &root)).await?)
+    }
+
+    /// Deletes the selected chat and its descendants without following source or workspace links.
     pub async fn deleteChat(&self, chatId: &str) -> Result<bool, SqlChatSyncStoreError> {
-        let payload = ChatSyncPayload {
-            deletions: vec![ChatSyncDeletion {
-                tableName: DELETE_CHAT.to_string(),
-                chatId: chatId.to_string(),
-                messageTimestamp: None,
-                variantIndex: None,
-            }],
-            ..ChatSyncPayload::default()
-        };
+        let ids = self.chatDeletionIds(chatId).await?;
+        self.deleteChatTree(&ids).await
+    }
+
+    /// Rechecks the prepared subtree and commits individually addressable tombstones in one transaction.
+    pub(crate) async fn deleteChatTree(&self, ids: &[String]) -> Result<bool, SqlChatSyncStoreError> {
+        if ids.is_empty() { return Ok(false); }
+        let ids = ids.to_vec();
         let createdAt = currentTimeMillis()?;
         let originDeviceId = self.syncOperationStore.sqlOrigin();
         let deleted = self.store.runTransactionWithCommit(move |transaction| {
-            let chatId = payload.deletions[0].chatId.as_str();
-            let chat = transaction.queryOne("SELECT locked FROM chats WHERE id=?1", sqliteParams![chatId])?;
-            if chat.as_ref().map(|row| row.get::<_, bool>(0)).transpose()?.unwrap_or(false) {
+            if unlockedChatTree(transaction, &ids[0])? != ids {
                 return Ok((false, false));
             }
-            if chatDeletedInTransaction(transaction, chatId)? {
+            if chatDeletedInTransaction(transaction, &ids[0])? {
                 return Ok((true, true));
             }
-            if chat.is_none() { return Ok((false, false)); }
-            applyDeletion(transaction, &payload.deletions[0])?;
             let origin = localOrigin(transaction, &originDeviceId)?;
-            let sequence = nextLocalSequence(transaction, &origin)?;
-            let operation = SyncOperation {
-                opId: format!("{origin}:{sequence}"),
-                originDeviceId: origin, sequence,
-                domain: CHAT_SYNC_DOMAIN.into(), entityType: "chat".into(), entityId: chatId.into(),
-                operation: "delete".into(), semantics: SyncOperationSemantics::Transaction,
-                payload: serde_json::Value::Null,
-                createdAt, schemaVersion: CHAT_SYNC_OPERATION_SCHEMA_VERSION,
-            };
-            insertOperation(transaction, &operation, payload)?;
-            observeOperation(transaction, &operation)?;
+            for chatId in ids.into_iter().rev() {
+                let deletion = ChatSyncDeletion {
+                    tableName: DELETE_CHAT.into(), chatId: chatId.clone(),
+                    messageTimestamp: None, variantIndex: None,
+                };
+                applyDeletion(transaction, &deletion)?;
+                let sequence = nextLocalSequence(transaction, &origin)?;
+                let operation = SyncOperation {
+                    opId: format!("{origin}:{sequence}"),
+                    originDeviceId: origin.clone(), sequence,
+                    domain: CHAT_SYNC_DOMAIN.into(), entityType: "chat".into(), entityId: chatId,
+                    operation: "delete".into(), semantics: SyncOperationSemantics::Transaction,
+                    payload: serde_json::Value::Null,
+                    createdAt, schemaVersion: CHAT_SYNC_OPERATION_SCHEMA_VERSION,
+                };
+                insertOperation(transaction, &operation, ChatSyncPayload {
+                    deletions: vec![deletion], ..ChatSyncPayload::default()
+                })?;
+                observeOperation(transaction, &operation)?;
+            }
             Ok((true, true))
         }, Self::notifySyncMutation).await?;
         Ok(deleted)
@@ -1674,6 +1684,29 @@ fn payloadChatIds(payload: &ChatSyncPayload) -> BTreeSet<&str> {
         .chain(payload.messageRows.iter().map(|row| row.chatId.as_str()))
         .chain(payload.variantRows.iter().map(|row| row.chatId.as_str()))
         .chain(payload.partRows.iter().map(|row| row.chatId.as_str())).collect()
+}
+
+/// Returns the root first, then a stable set of descendants. UNION visits each identity once.
+fn unlockedChatTree(tx: &mut SqliteTransaction<'_>, root: &str) -> Result<Vec<String>, SqliteStoreError> {
+    let rows = tx.queryRows(
+        "WITH RECURSIVE subtree(id) AS (
+            SELECT id FROM chats WHERE id = ?1
+            UNION
+            SELECT child.id FROM chats child JOIN subtree ON child.parentChatId = subtree.id
+         )
+         SELECT chats.id, chats.locked FROM subtree JOIN chats ON chats.id = subtree.id
+         ORDER BY chats.id = ?1 DESC, chats.id",
+        sqliteParams![root],
+    )?;
+    if rows.is_empty() && chatDeletedInTransaction(tx, root)? {
+        return Ok(vec![root.to_owned()]);
+    }
+    let mut ids = Vec::with_capacity(rows.len());
+    for row in rows {
+        if row.get::<_, bool>(1)? { return Ok(Vec::new()); }
+        ids.push(row.get(0)?);
+    }
+    Ok(ids)
 }
 
 /// Tests committed deletion facts rather than treating missing rows as deleted conversations.

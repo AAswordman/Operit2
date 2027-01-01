@@ -1672,31 +1672,34 @@ impl ChatServiceCore {
         let pendingQueues = self.pendingQueueStateFlow();
         async move {
             let service = service?;
-            if !history.chatHistoryManager.canDeleteChatHistory(chatId.clone()).await
-                .map_err(|error| error.to_string())?
-            {
-                return Err(format!("Chat is locked or does not exist: {chatId}"));
+            let ids = history.chatHistoryManager.chatDeletionIds(&chatId).await
+                .map_err(|error| error.to_string())?;
+            if ids.is_empty() {
+                return Err(format!("Chat does not exist or its tree contains a locked conversation: {chatId}"));
             }
-            processing.cancelMessageForDestructiveMutation(chatId.clone()).await?;
-            let backupWorkspacePath = match history.chatHistoryManager.loadChatHistory(chatId.clone()).await
-                .map_err(|error| error.to_string())? {
-                Some(chat) => history.primaryWorkspacePathForChat(&chat).await,
-                None => None,
-            };
-            let deleted = history.deleteChatHistory(&service, chatId.clone()).await?;
-            pendingQueues.update(|queues| {
-                queues.remove(&chatId);
-            });
-            if deleted {
-                if let Some(workspacePath) = backupWorkspacePath {
-                    WorkspaceBackupManager::getInstance(service.tool_handler.getContext())
-                        .deleteChatState(workspacePath, Some(chatId));
+            let mut backups = Vec::new();
+            for id in &ids {
+                processing.cancelMessageForDestructiveMutation(id.clone()).await?;
+                if let Some(chat) = history.chatHistoryManager.loadChatHistory(id.clone()).await
+                    .map_err(|error| error.to_string())?
+                {
+                    if let Some(path) = history.primaryWorkspacePathForChat(&chat).await {
+                        backups.push((id.clone(), path));
+                    }
                 }
+            }
+            history.deleteChatTree(&service, &ids).await?;
+            pendingQueues.update(|queues| {
+                for id in &ids { queues.remove(id); }
+            });
+            for (id, path) in backups {
+                WorkspaceBackupManager::getInstance(service.tool_handler.getContext())
+                    .deleteChatState(path, Some(id));
             }
             if let Some(statistics) = statistics.as_mut() {
                 history.syncTokenStatisticsForCurrentChat(statistics);
             }
-            Ok(deleted)
+            Ok(true)
         }
     }
 

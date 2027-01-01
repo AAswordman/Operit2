@@ -1668,7 +1668,12 @@ impl ChatHistoryDelegate {
             ).await?;
         }
         for obsoleteId in obsoleteDraftIds {
-            self.deleteChatHistory(service, obsoleteId).await?;
+            // A draft that acquired children during creation is no longer disposable.
+            let ids = self.chatHistoryManager.chatDeletionIds(&obsoleteId).await
+                .map_err(|error| error.to_string())?;
+            if ids.len() == 1 {
+                self.deleteChatTree(service, &ids).await?;
+            }
         }
         Ok(committed.id)
     }
@@ -1768,49 +1773,41 @@ impl ChatHistoryDelegate {
             .map_err(|error| error.to_string())
     }
 
-    #[allow(non_snake_case)]
-    /// Releases owner state before deleting an unlocked conversation and its in-memory projection.
-    pub async fn deleteChatHistory(
+    /// Releases every owner binding before committing the exact preflighted subtree.
+    pub(crate) async fn deleteChatTree(
         &mut self,
         service: &EnhancedAIService,
-        chatId: String,
-    ) -> Result<bool, String> {
-        let canDelete = self
-            .chatHistoryManager
-            .canDeleteChatHistory(chatId.clone()).await
-            .map_err(|error| error.to_string())?;
-        if !canDelete {
-            return Err(format!("Chat is locked or does not exist: {chatId}"));
-        }
+        ids: &[String],
+    ) -> Result<(), String> {
         let api = ChatConfigurationApi::ready(&service.tool_handler).await;
-        self.prepareChatForDestructiveMutation(chatId.clone());
-        let related = api.deleteConfiguration(&chatId).await?;
-        let deleted = self
-            .chatHistoryManager
-            .deleteChatHistory(chatId.clone()).await
-            .map_err(|error| error.to_string())?;
-        if !deleted {
-            return Err(format!("Core conversation deletion failed: {chatId}"));
+        let mut related = HashSet::new();
+        for id in ids {
+            self.prepareChatForDestructiveMutation(id.clone());
+            let peers = api.deleteConfiguration(id).await?;
+            if self.currentChatIdFlow.value().as_ref() == Some(id) {
+                related = peers;
+            }
         }
-        self.finishChatDeletion(chatId, related).await?;
-        Ok(true)
+        if !self.chatHistoryManager.deleteChatTree(ids).await.map_err(|error| error.to_string())? {
+            return Err("Conversation tree changed or is locked".into());
+        }
+        self.finishChatDeletion(ids, related).await
     }
 
     /// Reconciles a deletion already committed by synchronization or restore.
     pub(crate) async fn clearDeletedChatState(&mut self, chatId: String) -> Result<(), String> {
-        self.finishChatDeletion(chatId, HashSet::new()).await
+        self.finishChatDeletion(&[chatId], HashSet::new()).await
     }
 
-    /// Clears a committed deletion and reopens the closest surviving chat in the affected window.
-    async fn finishChatDeletion(&mut self, chatId: String, related: HashSet<String>) -> Result<(), String> {
-        if self.chatHistoryManager.currentChatIdFlow()
-            .map_err(|error| error.to_string())?
-            .as_ref() == Some(&chatId)
+    /// Clears the committed chats together and selects a survivor only once.
+    async fn finishChatDeletion(&mut self, ids: &[String], related: HashSet<String>) -> Result<(), String> {
+        if self.chatHistoryManager.currentChatIdFlow().map_err(|error| error.to_string())?
+            .is_some_and(|id| ids.contains(&id))
         {
             self.chatHistoryManager.clearCurrentChatId().await
                 .map_err(|error| error.to_string())?;
         }
-        let deleted = if self.currentChatIdFlow.value().as_ref() == Some(&chatId) {
+        let deleted = if self.currentChatIdFlow.value().is_some_and(|id| ids.contains(&id)) {
             let selected = self.selectedChatMetadata.swap(None);
             self.currentChatIdFlow.set_value(None);
             self.clearCurrentChatHistoryInMemory();
@@ -1819,10 +1816,12 @@ impl ChatHistoryDelegate {
             None
         };
         self.chatConfigurationsFlow.update(|configurations| {
-            configurations.remove(&chatId);
+            for id in ids { configurations.remove(id); }
         });
-        self.clearChatFlow(&chatId);
-        self.finishDestructiveHistoryMutation(chatId);
+        for id in ids {
+            self.clearChatFlow(id);
+            self.finishDestructiveHistoryMutation(id.clone());
+        }
         if let Some(deleted) = deleted {
             if let Some(next) = chatAfterDeletion(&deleted, &self.chatHistoryListItemsFlow.value(), &related) {
                 self.openChatHistory(next, true).await?;

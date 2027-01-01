@@ -795,6 +795,46 @@ async fn chat_deletion_during_snapshot_transfer_preserves_tombstones_and_usage()
     assert_eq!(usage.getAllTokenUsageRecords().await.unwrap(), ledger);
 }
 
+/// A subtree deletion is all-or-nothing locally and reaches each descendant on a peer.
+#[tokio::test]
+async fn chat_deletion_cascades_only_down_the_selected_branch() {
+    let _guard = DATABASE_MUTEX.lock().await;
+    let (_, database, store) = openTestStore("delete-subtree").await;
+    let (_, replica, peer) = openTestStore("delete-subtree-peer").await;
+    for (id, parent) in [("root", None), ("branch", Some("root")), ("sibling", Some("root")),
+        ("child", Some("branch")), ("leaf", Some("child")), ("other", Some("branch"))] {
+        let mut row = chat(id);
+        row.parentChatId = parent.map(str::to_owned);
+        database.chatDao().insertChat(row).await.unwrap();
+        insertChatMessage(&database, id, 100, "history").await;
+        store.recordChatSnapshot(id).await.unwrap();
+    }
+    peer.applyOperations(&store.operationsSince(&SyncClock::empty(), &[], 100).await.unwrap()).await.unwrap();
+    let before = store.localClock().await.unwrap();
+    let ids = store.chatDeletionIds("branch").await.unwrap();
+    database.store().executeBatch("UPDATE chats SET locked=1 WHERE id='leaf'").await.unwrap();
+    assert!(!store.deleteChatTree(&ids).await.unwrap());
+    assert!(!store.deleteChat("branch").await.unwrap());
+    assert_eq!(store.localClock().await.unwrap(), before);
+    assert_eq!(database.chatDao().getTotalChatCount().await.unwrap(), 6);
+    database.store().executeBatch("UPDATE chats SET locked=0 WHERE id='leaf'").await.unwrap();
+    assert!(store.deleteChat("branch").await.unwrap());
+    let changes = store.operationsSince(&before, &[], 100).await.unwrap();
+    assert_eq!(changes.len(), 4);
+    peer.applyOperations(&changes).await.unwrap();
+    for (db, sync) in [(&database, &store), (&replica, &peer)] {
+        for id in ["branch", "child", "leaf", "other"] {
+            assert!(sync.chatIsDeleted(id).await.unwrap());
+            assert!(db.chatDao().getChatById(id).await.unwrap().is_none());
+            assert!(db.messageDao().getMessagesForChatAsc(id, 80).await.unwrap().is_empty());
+        }
+        for id in ["root", "sibling"] {
+            assert!(!sync.chatIsDeleted(id).await.unwrap());
+            assert_eq!(db.messageDao().getMessagesForChatAsc(id, 80).await.unwrap().len(), 1);
+        }
+    }
+}
+
 /// A failed journal insert rolls back the chat, its children and its deletion marker together.
 #[tokio::test]
 async fn chat_deletion_is_atomic_and_respects_the_local_lock() {

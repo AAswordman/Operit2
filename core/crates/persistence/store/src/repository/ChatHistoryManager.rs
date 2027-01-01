@@ -1656,25 +1656,31 @@ impl ChatHistoryManager {
         Ok(self.syncStore.deletedChatIds(ids).await?)
     }
 
-    /// Returns whether chat deletion is currently allowed.
-    pub async fn canDeleteChatHistory(&self, chatId: String) -> ChatHistoryManagerResult<bool> {
-        match self.chatDao.getChatById(&chatId).await? {
-            Some(chat) => Ok(!chat.locked),
-            None => Ok(self.syncStore.chatIsDeleted(&chatId).await?),
-        }
+    /// Resolves the complete deletion scope independently of sidebar visibility.
+    pub async fn chatDeletionIds(&self, chatId: &str) -> ChatHistoryManagerResult<Vec<String>> {
+        Ok(self.syncStore.chatDeletionIds(chatId).await?)
     }
 
-    /// Deletes a chat when deletion policy allows it.
+    /// Checks the lock policy for the entire subtree before starting any cleanup.
+    pub async fn canDeleteChatHistory(&self, chatId: String) -> ChatHistoryManagerResult<bool> {
+        Ok(!self.chatDeletionIds(&chatId).await?.is_empty())
+    }
+
+    /// Deletes one conversation subtree and its associated routing state.
     pub async fn deleteChatHistory(&self, chatId: String) -> ChatHistoryManagerResult<bool> {
-        // Freeze child bindings before removing the row from which they inherit.
-        for child in self.chatDao.getBranchesByParentId(&chatId).await? {
-            self.ensureOutputDirectory(&child.id).await?;
-        }
-        if !self.syncStore.deleteChat(&chatId).await? {
+        let ids = self.chatDeletionIds(&chatId).await?;
+        self.deleteChatTree(&ids).await
+    }
+
+    /// Releases only bindings and selection covered by a successful subtree commit.
+    pub async fn deleteChatTree(&self, ids: &[String]) -> ChatHistoryManagerResult<bool> {
+        if !self.syncStore.deleteChatTree(ids).await? {
             return Ok(false);
         }
-        self.deleteBinding(&chatId).await?;
-        if self.currentChatIdFlow()?.as_deref() == Some(chatId.as_str()) {
+        for id in ids {
+            self.deleteBinding(id).await?;
+        }
+        if self.currentChatIdFlow()?.is_some_and(|id| ids.contains(&id)) {
             self.clearCurrentChatId().await?;
         }
         Ok(true)
