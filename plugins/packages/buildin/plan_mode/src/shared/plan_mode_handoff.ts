@@ -20,15 +20,41 @@ export async function isPlanStarted(chatId: string, content: string): Promise<bo
   return (await (await openPlanDatabase()).collection("startedPlans").get(handoffKey(chatId, content))) !== null;
 }
 
-/** Claims a plan handoff with an absence precondition rather than a runtime-local flag. */
-export async function claimPlanStart(chatId: string, content: string): Promise<boolean> {
+/** Recognizes the native transaction conflict without treating unrelated storage failures as duplicates. */
+function isHandoffVersionConflict(error: unknown, key: string): boolean {
+  return String(error).includes("Storage version conflict: startedPlans/" + key);
+}
+
+/** Claims a plan handoff and returns the exact committed record version. */
+export async function claimPlanStartVersion(chatId: string, content: string): Promise<string | null> {
   const plan = normalizePlanText(content);
-  if (!plan) return false;
+  if (!plan) return null;
   const collection = (await openPlanDatabase()).collection("startedPlans");
   const key = handoffKey(chatId, plan);
-  if (await collection.get(key) !== null) return false;
-  await collection.put(key, { chatId, content: plan }, { expectedVersion: null });
-  return true;
+  if (await collection.get(key) !== null) return null;
+  try {
+    const receipt = await collection.put(key, { chatId, content: plan }, { expectedVersion: null });
+    return receipt.version;
+  } catch (error) {
+    if (isHandoffVersionConflict(error, key)) return null;
+    throw error;
+  }
+}
+
+/** Claims a plan handoff with an absence precondition rather than a runtime-local flag. */
+export async function claimPlanStart(chatId: string, content: string): Promise<boolean> {
+  return (await claimPlanStartVersion(chatId, content)) !== null;
+}
+
+/** Releases only the claim owned by the rejected kickoff, never a later synchronized claim. */
+export async function releasePlanStartVersion(chatId: string, content: string, version: string): Promise<void> {
+  const collection = (await openPlanDatabase()).collection("startedPlans");
+  const key = handoffKey(chatId, content);
+  try {
+    await collection.remove(key, { expectedVersion: version });
+  } catch (error) {
+    if (!isHandoffVersionConflict(error, key)) throw error;
+  }
 }
 
 /** Removes a handoff marker when starting implementation fails. */

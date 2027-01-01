@@ -205,26 +205,41 @@ async function handleStartImplementationIpc(
       await Tools.System.toast(text.toastChatViewMissing);
       return { success: false, error: text.toastChatViewMissing };
     }
-    if (!(await PlanModeShared.claimPlanStart(normalizedPlanContent, trackedView.chatId))) {
+    const claimVersion = await PlanModeShared.claimPlanStartVersion(normalizedPlanContent, trackedView.chatId);
+    if (claimVersion === null) {
       await Tools.System.toast(text.toastPlanAlreadyStarted);
       return { success: true, alreadyStarted: true };
     }
     try {
       const written = await PlanModeShared.writePlanFile(trackedView.chatId, normalizedPlanContent);
       await PlanModeShared.disable(written.chatId);
-      void Tools.Chat.sendMessage({ kind: "submit", chatId: written.chatId, runtime: trackedView.runtime, input: { text: text.implementationMessage, attachments: [], replyToMessageTimestamp: null }, turn: { kind: "execute" }, notifyReply: false }).catch((error) => {
-        const errorText = error instanceof Error
-          ? error.message || "error"
-          : (typeof error === "string" || error == null ? error || "error" : "error");
-        const messageText = `${text.toastPlanSendFailedPrefix}${errorText}`;
-        void Tools.System.toast(messageText);
-      });
-      void Tools.System.toast(text.toastPlanStarted);
-      return { success: true };
     } catch (error) {
-      await PlanModeShared.forgetPlanStart(normalizedPlanContent, trackedView.chatId);
+      await PlanModeShared.releasePlanStartVersion(normalizedPlanContent, trackedView.chatId, claimVersion);
       throw error;
     }
+
+    // The send resolves after the originating turn, so do not await it inside the UI IPC.
+    // Only the authoritative pre-generation Blocked receipt permits another manual kickoff.
+    // Consumed inputs, non-persisted output, cancellation and transport errors may have done work.
+    const reportSendFailure = (error: unknown): string => {
+      const errorText = error instanceof Error
+        ? error.message || "error"
+        : (typeof error === "string" || error == null ? error || "error" : "error");
+      const messageText = `${text.toastPlanSendFailedPrefix}${errorText}`;
+      void Tools.System.toast(messageText);
+      return messageText;
+    };
+    try {
+      void Tools.Chat.sendMessage({ kind: "submit", chatId: trackedView.chatId, runtime: trackedView.runtime, input: { text: text.implementationMessage, attachments: [], replyToMessageTimestamp: null }, turn: { kind: "execute" }, notifyReply: false }).then(async receipt => {
+        if (receipt.outcome.type !== "blocked") return;
+        await PlanModeShared.releasePlanStartVersion(normalizedPlanContent, trackedView.chatId, claimVersion);
+        reportSendFailure(receipt.outcome.message || text.toastPlanBlocked);
+      }).catch(reportSendFailure);
+    } catch (error) {
+      return { success: false, error: reportSendFailure(error) };
+    }
+    void Tools.System.toast(text.toastPlanStarted);
+    return { success: true };
   } catch (error) {
     const errorText = error instanceof Error
       ? error.message || "error"
