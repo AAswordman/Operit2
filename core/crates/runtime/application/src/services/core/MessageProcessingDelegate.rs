@@ -46,7 +46,7 @@ use operit_model::MessagePart::{MessagePart, MessagePartKind};
 use operit_model::MessagePartCodec::MessagePartCodec;
 use operit_model::PromptFunctionType::PromptFunctionType;
 use operit_model::PromptTurn::PromptTurn;
-use operit_providers::chat::llmprovider::AIService::{ProviderNotice, SharedAiResponseStream};
+use operit_providers::chat::llmprovider::AIService::{AiServiceError, ProviderNotice, SharedAiResponseStream};
 use operit_providers::chat::EnhancedAIService::{
     ChatGuidanceInbox, EnhancedAIService, MessageCancellationToken, SendMessageCallbacks,
 };
@@ -689,7 +689,8 @@ pub struct SendUserMessageProcessingRequest<'a> {
 #[derive(Debug)]
 pub struct SendUserMessageProcessingResult {
     pub(crate) completion: ChatTurnSubmission,
-    pub aiMessage: ChatMessage,
+    /// Cancellation during preparation has no assistant stream to expose.
+    pub aiMessage: Option<ChatMessage>,
     pub nextWindowSize: Option<i64>,
 }
 
@@ -1066,15 +1067,30 @@ impl MessageProcessingDelegate {
         self.chatRuntimes.load().get(&key).map(read)
     }
 
-    /// Starts a fresh chat turn and returns its chat-scoped ownership token.
+    /// Installs the receipt with the turn so cancellation always settles the originating send.
     #[allow(non_snake_case)]
     fn beginChatTurn(
         &self,
         chatId: String,
         turnOptions: ChatTurnOptions,
         executionLease: ChatExecutionLease,
-    ) -> u64 {
+        message: String,
+    ) -> (u64, ChatTurnSubmission) {
         let now = messageTimingNow().startedAtMs as i64;
+        let (sender, receiver) = mpsc::unbounded_channel();
+        let result = MessageSendResultData {
+            chatId: chatId.clone(), message, sentAt: now,
+            aiResponse: JsOptional::Null, receivedAt: JsOptional::Null,
+            outcome: if turnOptions.persistTurn {
+                MessageSendOutcome::Committed {
+                    status: MessageSendStatus::Completed,
+                    userMessageTimestamp: turnOptions.continuation.as_ref().map(|turn| turn.userMessageTimestamp),
+                    assistant: None,
+                }
+            } else {
+                MessageSendOutcome::NotPersisted { status: MessageSendStatus::Completed }
+            },
+        };
         let (turnId, retiredInbox) = self.withRuntime(Some(chatId), |runtime| {
             let previousInbox = runtime.guidanceInbox.take();
             let supportsGuidance = turnOptions.persistTurn
@@ -1090,6 +1106,9 @@ impl MessageProcessingDelegate {
             };
             runtime.guidanceInbox = guidanceInbox;
             runtime.activeTurnId = runtime.activeTurnId.checked_add(1).expect("chat turn id must not overflow");
+            runtime.receipt = Some(Arc::new(ChatTurnReceiptState::new(
+                runtime.activeTurnId, turnOptions.nativeExecutionId.clone(), sender.clone(), result.clone(),
+            )));
             runtime.isCancelling = false;
             runtime.cancellationToken = MessageCancellationToken::default();
             runtime.executionLease = Some(executionLease.clone());
@@ -1102,7 +1121,7 @@ impl MessageProcessingDelegate {
             (runtime.activeTurnId, retiredInbox)
         });
         if let Some(inbox) = retiredInbox { inbox.closeAndClear(); }
-        turnId
+        (turnId, ChatTurnSubmission::Pending(receiver))
     }
 
     /// Returns the receipt of the currently installed generation.
@@ -1983,10 +2002,12 @@ impl MessageProcessingDelegate {
             executionGuard.handoff();
         }
         let chatId = request.chatId.clone();
-        let configuration = request.chatConfiguration.clone();
-        configuration.validate().map_err(
-            operit_providers::chat::llmprovider::AIService::AiServiceError::RequestFailed,
-        )?;
+        let mut reject = |reason| {
+            let error = AiServiceError::RequestFailed(reason);
+            self.finishChatExecution(chatId.clone(), InputProcessingState::Error { message: error.to_string() });
+            error
+        };
+        request.chatConfiguration.validate().map_err(&mut reject)?;
         let originalMessageText = request.messageText.trim().to_string();
         ChainLogger::verbose_with_level(
             SEND_CHAIN,
@@ -2003,62 +2024,71 @@ impl MessageProcessingDelegate {
             ],
             operit_util::AppLogger::VERBOSE_LEVEL_2,
         );
-        self.resetCurrentTurnToolInvocationCount(chatId.clone());
         let histories = request.chatHistoryDelegate.chatHistoriesFlow().value();
-        let findHistory = |id: &str| histories.iter().find(|history| history.id == id)
-            .ok_or_else(|| operit_providers::chat::llmprovider::AIService::AiServiceError::RequestFailed(
-                format!("Work conversation metadata is missing: {id}")));
+        let mut findHistory = |id: &str| histories.iter().find(|history| history.id == id)
+            .ok_or_else(|| reject(format!("Work conversation metadata is missing: {id}")));
         let execution = findHistory(&chatId)?;
         let presentation = match &request.turnOptions.workParentChatId {
             None => execution,
             Some(id) if execution.parentChatId.as_ref() == Some(id) => findHistory(id)?,
-            Some(_) => return Err(operit_providers::chat::llmprovider::AIService::AiServiceError::RequestFailed(
-                "Work presentation requires the execution chat's actual parent".to_string())),
+            Some(_) => return Err(reject("Work presentation requires the execution chat's actual parent".to_string())),
         };
+        self.resetCurrentTurnToolInvocationCount(chatId.clone());
         let workTitle = &presentation.title;
         let workTitle = format!("{} · {}", workTitle,
             originalMessageText.chars().map(|character| if character.is_control() { ' ' } else { character }).take(80).collect::<String>());
-        let turnId = self.beginChatTurn(
-            chatId.clone(),
-            request.turnOptions.clone(),
-            request.executionLease.clone(),
+        let (turnId, completion) = self.beginChatTurn(
+            chatId.clone(), request.turnOptions.clone(), request.executionLease.clone(), request.messageText.clone(),
         );
-        let guidanceInbox = self
-            .readRuntime(Some(chatId.clone()), |runtime| runtime.guidanceInbox.clone())
-            .flatten();
-        let (receiptSender, receiptReceiver) = mpsc::unbounded_channel();
-        let sentAt = self.readRuntime(Some(chatId.clone()), |runtime| {
-            (runtime.activeTurnId == turnId && !runtime.isCancelling).then_some(runtime.requestSentAt)
-        }).flatten()
-            .ok_or(operit_providers::chat::llmprovider::AIService::AiServiceError::RequestCancelled)?;
-        let receipt = Arc::new(ChatTurnReceiptState::new(
-            turnId, request.turnOptions.nativeExecutionId.clone(), receiptSender,
-                MessageSendResultData {
-                    chatId: chatId.clone(), message: request.messageText.clone(),
-                    aiResponse: JsOptional::Null, receivedAt: JsOptional::Null, sentAt,
-                    outcome: if request.turnOptions.persistTurn {
-                        MessageSendOutcome::Committed {
-                            status: MessageSendStatus::Completed,
-                            userMessageTimestamp: request.turnOptions.continuation.as_ref().map(|turn| turn.userMessageTimestamp),
-                            assistant: None,
-                        }
-                    } else {
-                        MessageSendOutcome::NotPersisted { status: MessageSendStatus::Completed }
-                    },
-                },
-        ));
-        let cancellationToken = self.withExistingRuntime(Some(chatId.clone()), |runtime| {
+        let mut result = SendUserMessageProcessingResult { completion, aiMessage: None, nextWindowSize: None };
+        let Some((cancellationToken, guidanceInbox)) = self.withExistingRuntime(Some(chatId.clone()), |runtime| {
             if runtime.activeTurnId != turnId || runtime.isCancelling { return None; }
             runtime.enhancedAiService = Some(request.enhancedAiService.clone());
-            runtime.receipt = Some(receipt.clone());
-            Some(runtime.cancellationToken.clone())
-        }).flatten().ok_or(operit_providers::chat::llmprovider::AIService::AiServiceError::RequestCancelled)?;
+            Some((runtime.cancellationToken.clone(), runtime.guidanceInbox.clone()))
+        }).flatten() else {
+            executionGuard.handoff();
+            return Ok(result);
+        };
         let mut workGuard = self.startChatExecution(chatId.clone(), presentation.id.clone(), workTitle);
+        let response = self.startTurnResponse(request, turnId, originalMessageText, cancellationToken, guidanceInbox).await;
+        result.aiMessage = self.resolveTurnResponse(chatId, turnId, response)?;
+        executionGuard.handoff();
+        workGuard.handoff();
+        Ok(result)
+    }
 
+    /// Leaves late dispatch results to the cancellation owner and its original receipt.
+    fn resolveTurnResponse(
+        &mut self, chatId: String, turnId: u64, response: Result<ChatMessage, AiServiceError>,
+    ) -> Result<Option<ChatMessage>, AiServiceError> {
+        if !self.isCurrentChatTurn(&chatId, turnId) {
+            return Ok(None);
+        }
+        match response {
+            Ok(message) => Ok(Some(message)),
+            Err(AiServiceError::RequestCancelled) => {
+                self.completeTurnReceipt(&chatId, turnId, MessageSendStatus::Cancelled, None);
+                self.finishChatExecutionForTurn(chatId, turnId, InputProcessingState::Idle);
+                Ok(None)
+            }
+            Err(error) => {
+                self.finishChatExecutionForTurn(chatId, turnId, InputProcessingState::Error { message: error.to_string() });
+                Err(error)
+            }
+        }
+    }
+
+    /// Prepares the turn and hands the accepted response stream to its completion task.
+    async fn startTurnResponse(
+        &mut self, request: SendUserMessageProcessingRequest<'_>, turnId: u64, originalMessageText: String,
+        cancellationToken: MessageCancellationToken, guidanceInbox: Option<ChatGuidanceInbox>,
+    ) -> Result<ChatMessage, AiServiceError> {
+        let chatId = request.chatId.clone();
+        let configuration = request.chatConfiguration;
         let mut finalMessageContent = if request.turnOptions.continuation.is_some() {
             String::new()
-        } else { match self
-            .buildUserMessageContentForSend(BuildUserMessageContentForSendRequest {
+        } else {
+            self.buildUserMessageContentForSend(BuildUserMessageContentForSendRequest {
                 messageText: originalMessageText.clone(),
                 proxySenderNameOverride: request.proxySenderNameOverride.clone(),
                 attachments: request.attachments.clone(),
@@ -2068,27 +2098,8 @@ impl MessageProcessingDelegate {
                 participantId: configuration.profile.id.clone(),
                 modelBinding: configuration.profile.modelBinding.clone(),
             })
-            .await
-        {
-            Ok(content) => content,
-            Err(error) => {
-                ChainLogger::error(
-                    SEND_CHAIN,
-                    "send.processing.build_user_content.error",
-                    &[("chatId", chatId.clone()), ("error", error.to_string())],
-                );
-                if self.cleanupRuntimeAfterTurn(chatId.clone(), turnId) {
-                    self.finishChatExecutionForTurn(
-                        chatId.clone(),
-                        turnId,
-                        InputProcessingState::Error {
-                            message: error.to_string(),
-                        },
-                    );
-                }
-                return Err(error);
-            }
-        } };
+            .await?
+        };
         let shouldAddUserMessageToChat = request.turnOptions.persistTurn
             && request.turnOptions.continuation.is_none()
             && !request.suppressUserMessageInHistory
@@ -2275,7 +2286,7 @@ impl MessageProcessingDelegate {
             let publishDelegate = Arc::new(workerMessageProcessingDelegate.clone_for_core());
             let publishHistory = workerChatHistoryDelegate.clone();
             let publishChatId = workerChatId.clone();
-            match ToolPkgChatResponseHookBridge::start(
+            ToolPkgChatResponseHookBridge::start(
                 &request.enhancedAiService.tool_handler,
                 workerChatId.clone(), workerAiMessage.clone(),
                 Arc::new(move || activeDelegate.isCurrentChatTurn(&activeChatId, workerTurnId)),
@@ -2295,22 +2306,13 @@ impl MessageProcessingDelegate {
                         Ok(())
                     })
                 }),
-            ).await {
-                Ok(session) => session,
-                Err(message) => {
-                    self.cleanupRuntimeAfterTurn(chatId.clone(), turnId);
-                    self.finishChatExecutionForTurn(chatId.clone(), turnId, InputProcessingState::Error { message: message.clone() });
-                    return Err(operit_providers::chat::llmprovider::AIService::AiServiceError::RequestFailed(message));
-                }
-            }
+            ).await.map_err(AiServiceError::RequestFailed)?
         } else { None };
         aiMessage = (*workerAiMessage.load_full()).clone();
-        let (completionStream, displayProgram) = match async {
-            let displayProgram = ToolPkgMessageTransformBridge::prepareDisplay(
-                &request.enhancedAiService.tool_handler, &chatId, &aiMessage, 0, false,
-            ).await
-                .map_err(operit_providers::chat::llmprovider::AIService::AiServiceError::RequestFailed)?;
-            let stream = AIMessageManager::sendMessage(AIMessageSendRequest {
+        let displayProgram = ToolPkgMessageTransformBridge::prepareDisplay(
+            &request.enhancedAiService.tool_handler, &chatId, &aiMessage, 0, false,
+        ).await.map_err(AiServiceError::RequestFailed)?;
+        let sharedResponseStream = AIMessageManager::sendMessage(AIMessageSendRequest {
             cancellationToken,
             chatConfiguration: configuration.clone(),
             enhancedAiService: request.enhancedAiService,
@@ -2337,39 +2339,13 @@ impl MessageProcessingDelegate {
             })),
             onToolInvocation: None,
             resume: request.isResume,
-        })
-            .await?;
-            Ok::<_, operit_providers::chat::llmprovider::AIService::AiServiceError>((stream, displayProgram))
-        }.await
-        {
-            Ok(result) => {
-                ChainLogger::verbose_with_level(
-                    RECEIVE_CHAIN,
-                    "receive.stream.created",
-                    &[("chatId", chatId.clone())],
-                    operit_util::AppLogger::VERBOSE_LEVEL_2,
-                );
-                result
-            }
-            Err(error) => {
-                ChainLogger::error(
-                    RECEIVE_CHAIN,
-                    "receive.stream.create.error",
-                    &[("chatId", chatId.clone()), ("error", error.to_string())],
-                );
-                if self.cleanupRuntimeAfterTurn(chatId.clone(), turnId) {
-                    self.finishChatExecutionForTurn(
-                        chatId.clone(),
-                        turnId,
-                        InputProcessingState::Error {
-                            message: error.to_string(),
-                        },
-                    );
-                }
-                return Err(error);
-            }
-        };
-        let sharedResponseStream = completionStream.clone();
+        }).await?;
+        ChainLogger::verbose_with_level(
+            RECEIVE_CHAIN,
+            "receive.stream.created",
+            &[("chatId", chatId.clone())],
+            operit_util::AppLogger::VERBOSE_LEVEL_2,
+        );
         let streamAccepted = self
             .withExistingRuntime(Some(chatId.clone()), |runtime| {
                 if runtime.activeTurnId != turnId || runtime.isCancelling {
@@ -2379,6 +2355,10 @@ impl MessageProcessingDelegate {
                 true
             })
             .unwrap_or(false);
+        if !streamAccepted {
+            sharedResponseStream.close();
+            return Err(AiServiceError::RequestCancelled);
+        }
         let modelIdentity = request
             .enhancedAiService
             .getLastTurnModelIdentity()
@@ -2400,13 +2380,9 @@ impl MessageProcessingDelegate {
             format!("chat-message-stream:{}:{}", chatId, aiMessage.timestamp),
             segmentSource,
         ));
-        if !streamAccepted || !self.isCurrentChatTurn(&chatId, turnId) {
+        if !self.isCurrentChatTurn(&chatId, turnId) {
             sharedResponseStream.close();
-            return Ok(SendUserMessageProcessingResult {
-                completion: ChatTurnSubmission::Pending(receiptReceiver),
-                aiMessage,
-                nextWindowSize: None,
-            });
+            return Err(AiServiceError::RequestCancelled);
         }
         workerAiMessage.store(Arc::new(aiMessage.clone()));
         let turnTokenUsage = request.enhancedAiService.turnTokenUsage();
@@ -2919,13 +2895,7 @@ impl MessageProcessingDelegate {
                     error.to_string(),
                 )
             })?;
-        executionGuard.handoff();
-        workGuard.handoff();
-        Ok(SendUserMessageProcessingResult {
-            completion: ChatTurnSubmission::Pending(receiptReceiver),
-            aiMessage,
-            nextWindowSize: None,
-        })
+        Ok(aiMessage)
     }
 
     /// Regenerates one AI message variant from a prior user request and history snapshot.
@@ -2975,7 +2945,7 @@ impl MessageProcessingDelegate {
             .await?;
         Ok(ChatMessage {
             timestamp: targetMessageTimestamp,
-            ..result.aiMessage
+            ..result.aiMessage.ok_or(AiServiceError::RequestCancelled)?
         })
     }
 
@@ -3315,6 +3285,45 @@ mod tests {
     };
     use tokio::sync::mpsc;
 
+    /// A late send must preserve the user's stop, the partial reply and the next turn's state.
+    #[tokio::test]
+    async fn manual_cancel_owns_late_dispatch_result() {
+        use crate::services::ChatServiceCore::pending_queue_attachment_tests::queueTestCore;
+        use super::{AiServiceError, ChatMessage, SharedAiResponseStream};
+        let mut core = queueTestCore().await;
+        let manager = core.chatHistoryDelegate.chatHistoryManager.clone();
+        let draft = manager.newChatDraft("Cancel".into(), Default::default(), None, None).await.unwrap();
+        let id = manager.commitChatDraft(draft, None).await.unwrap().id;
+        let mut worker = core.messageProcessingDelegate.clone_for_core();
+        let lease = manager.beginChatExecution(&id).await.unwrap();
+        let (turn, completion) = worker.beginChatTurn(id.clone(), Default::default(), lease, "question".into());
+        worker.setChatExecutionStateForTest(id.clone(), activeExecutionState());
+        let assistant = ChatMessage::new("ai".into());
+        core.chatHistoryDelegate.addMessageToChat(assistant.clone(), Some(id.clone())).await;
+        let stream = SharedAiResponseStream::new();
+        stream.emit(AiResponseEvent::text("partial"));
+        worker.withRuntime(Some(id.clone()), |runtime| {
+            runtime.responseStream = Some(stream.clone());
+            runtime.activeStreamingAiMessage = Some(assistant.clone());
+        });
+        core.cancelMessage(id.clone()).await.unwrap();
+        assert!(worker.resolveTurnResponse(id.clone(), turn, Err(AiServiceError::RequestCancelled)).unwrap().is_none());
+        let states = worker.executionStateByChatIdFlow().value();
+        assert!(!states[&id].isLoading);
+        assert!(matches!(states[&id].inputProcessingState, InputProcessingState::Idle));
+        let receipt = completion.wait().now_or_never().unwrap().unwrap();
+        assert!(matches!(receipt.outcome, MessageSendOutcome::Committed { status: MessageSendStatus::Cancelled, .. }));
+        assert!(matches!(receipt.aiResponse, JsOptional::Value(text) if text == "partial"));
+
+        let lease = manager.beginChatExecution(&id).await.unwrap();
+        let (next, _) = worker.beginChatTurn(id.clone(), Default::default(), lease, "next".into());
+        worker.setChatExecutionStateForTest(id.clone(), activeExecutionState());
+        let failure = AiServiceError::ConnectionFailed("offline".into());
+        assert_eq!(worker.resolveTurnResponse(id.clone(), next, Err(failure.clone())).unwrap_err(), failure);
+        assert!(matches!(&worker.executionStateByChatIdFlow().value()[&id].inputProcessingState,
+            InputProcessingState::Error { message } if *message == failure.to_string()));
+    }
+
     /// Both guidance sources must reach the committed history used by the next model request.
     #[tokio::test]
     async fn guidance_attachments_reach_continuation_history() {
@@ -3332,7 +3341,7 @@ mod tests {
 
         let lease = manager.beginChatExecution(&id).await.unwrap();
         let mut worker = core.messageProcessingDelegate.clone_for_core();
-        let turn = worker.beginChatTurn(id.clone(), Default::default(), lease.clone());
+        let (turn, _) = worker.beginChatTurn(id.clone(), Default::default(), lease.clone(), String::new());
         worker.setChatExecutionStateForTest(id.clone(), activeExecutionState());
         let inbox = worker.readRuntime(Some(id.clone()), |runtime| runtime.guidanceInbox.clone()).unwrap().unwrap();
         let bindings = worker.functionalConfigManager.functionModelBindingFlow().await.unwrap().first().unwrap();

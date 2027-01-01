@@ -837,13 +837,6 @@ impl MessageCoordinationDelegate {
                     "send.dispatch.error",
                     &[("chatId", chatId.clone()), ("error", error.to_string())],
                 );
-                self.messageProcessingDelegate
-                    .finishChatExecution(
-                        chatId.clone(),
-                        InputProcessingState::Error {
-                            message: error.to_string(),
-                        },
-                    );
                 return Err(error.to_string());
             }
         };
