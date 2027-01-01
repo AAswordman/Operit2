@@ -1565,7 +1565,8 @@ impl JsExecutionHost for AIToolHandler {
         if request.device.is_some() {
             let context = ToolInvocationContext::capture(self.clone());
             let support = self.runtimeSupport();
-            return Box::pin(async move { context.scope(async { support.executeDeviceTool(request).await }).await });
+            // Register the invocation under its caller before a cancellation can overtake it.
+            return context.scopeSync(|| support.executeDeviceTool(request));
         }
         if let Err(error) = self.admitTlsProfile(request.parameters.get("tls_profile")) {
             return Box::pin(async move {
@@ -2520,7 +2521,7 @@ mod tests {
             let storage = Arc::new(operit_host_native_storage::NativeRuntimeStorageHost::new(
                 root.join("runtime"), root.join("workspaces"),
             ));
-            let permissions = ToolPermissionSystem::withStorage(storage.clone());
+            let permissions = ToolPermissionSystem::newForOwner(storage.clone());
             permissions.saveAiPermissionMode(AiPermissionMode::ReadOnly).await.unwrap();
             let handler = AIToolHandler {
                 inner: Arc::new(ArcSwap::from_pointee(AIToolHandlerState {
@@ -3145,6 +3146,9 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn mcp_tools_register_without_ordinary_package_enablement() {
         use crate::tools::mcp_runtime::{MCPLocalServer::MCPLocalServer, plugins::MCPBridge::MCPBridge};
+        operit_host_api::HostManager::setDefaultHostJavaScriptRuntimeHost(Arc::new(
+            operit_host_native_scheduler::NativeHostJavaScriptRuntimeHost::new(),
+        ));
         let mut fixture = PipelineFixture::new().await;
         let context = fixture.handler.getContext();
         operit_store::RuntimeStorageHost::setDefaultRuntimeStorageHost(context.runtimeStorageHost.clone().unwrap());

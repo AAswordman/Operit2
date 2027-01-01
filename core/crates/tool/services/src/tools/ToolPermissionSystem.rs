@@ -95,14 +95,7 @@ impl ToolPermissionSystem {
         if let Some(system) = SYSTEMS.load().as_deref().and_then(&find) {
             return system;
         }
-        let system = Self {
-            dataStore: PreferencesDataStore::newWithStorage(
-                storage, operit_util::RuntimeStorageLayout::TOOL_PERMISSIONS_PREFERENCES_PATH,
-            ),
-            operationDescriptionRegistry: Arc::new(ArcSwap::default()),
-            asyncPermissionRequester: Arc::new(ArcSwapOption::empty()),
-            sessionApprovedTools: Arc::new(ArcSwap::default()),
-        };
+        let system = Self::newForOwner(storage);
         let previous = SYSTEMS.rcu(|current| {
             if current.as_deref().and_then(&find).is_some() { return current.clone(); }
             let mut systems = current.as_deref().cloned().unwrap_or_default();
@@ -110,6 +103,18 @@ impl ToolPermissionSystem {
             Some(Arc::new(systems))
         });
         previous.as_deref().and_then(find).unwrap_or(system)
+    }
+
+    /// Builds an owner-local policy without retaining its transaction store in the process registry.
+    pub(super) fn newForOwner(storage: Arc<dyn operit_host_api::RuntimeStorageHost>) -> Self {
+        Self {
+            dataStore: PreferencesDataStore::newWithStorage(
+                storage, operit_util::RuntimeStorageLayout::TOOL_PERMISSIONS_PREFERENCES_PATH,
+            ),
+            operationDescriptionRegistry: Arc::new(ArcSwap::default()),
+            asyncPermissionRequester: Arc::new(ArcSwapOption::empty()),
+            sessionApprovedTools: Arc::new(ArcSwap::default()),
+        }
     }
 
     /// Returns the preferences key used for the global tool permission setting.
