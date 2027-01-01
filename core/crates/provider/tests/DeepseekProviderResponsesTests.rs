@@ -131,6 +131,46 @@ fn plaintext_reasoning_replays_before_function_call() {
     assert_eq!(input[2]["call_id"], "call-id");
 }
 
+/// Keeps all plaintext reasoning items in a mixed response, including items without IDs.
+#[test]
+fn mixed_reasoning_items_keep_idless_plaintext_in_both_tool_protocols() {
+    use crate::chat::llmprovider::ProviderMediaTestSupport::send_request;
+    use crate::chat::llmprovider::ProviderResponse::response_parts;
+    use operit_model::MessagePart::MessagePart;
+
+    let first = json!({"type":"reasoning","id":"rs_first","content":[{"type":"reasoning_text","text":"first"}]});
+    let second = json!({"type":"reasoning","content":[{"type":"reasoning_text","text":"second"}]});
+    let third = json!({"type":"reasoning","content":[{"type":"reasoning_text","text":"second"},{"type":"reasoning_text","text":"third"}]});
+    let mut blank_id = third.clone();
+    blank_id["id"] = json!(" ");
+    let parsed = DeepseekResponsesPayloadAdapter::parse_non_streaming_response(&json!({"output":[
+        first, second, blank_id, {"type":"reasoning","encrypted_content":"opaque"}
+    ]})).unwrap();
+
+    for native in [true, false] {
+        let provider = DeepseekProvider::new(
+            "https://fixture.invalid/responses".into(), String::new().into(), "test".into(),
+            "DEEPSEEK".into(), Vec::new(), false, false, false, Vec::new(), native, test_runtime_context(),
+        );
+        let mut parts = response_parts(parsed.events.clone());
+        parts.push(MessagePart::toolCall("call".into(), 5, "a".into(), "read".into(), Default::default()));
+        parts.push(MessagePart::toolResult("result".into(), 6, Some("a".into()), "read".into(), "success".into(), "file".into()));
+        let request = send_request(vec![PromptTurn::from_parts(PromptTurnKind::ASSISTANT, parts)]);
+        let body = provider.create_request_body(&request).unwrap();
+        let input = body["input"].as_array().unwrap();
+        assert_eq!(&input[..3.min(input.len())], &[first.clone(), second.clone(), third.clone()]);
+        assert_eq!(input.len(), 5);
+        if native {
+            assert_eq!(input[3]["type"], "function_call");
+            assert_eq!(input[4]["type"], "function_call_output");
+            assert_eq!(input[3]["call_id"], input[4]["call_id"]);
+        } else {
+            assert_eq!(input[3]["role"], "assistant");
+            assert_eq!(input[4]["role"], "user");
+        }
+    }
+}
+
 /// DeepSeek accepts plaintext reasoning records and never replays an encrypted-only record as text.
 #[test]
 fn encrypted_reasoning_is_not_replayed_as_plaintext() {

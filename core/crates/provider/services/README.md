@@ -117,6 +117,11 @@ UTF-8, before provider JSON parsing. Empty events and comments carry no model
 payload. OpenAI logs invalid JSON events while still requiring a confirmed
 completion; structured upstream error payloads remain request failures.
 
+DeepSeek Responses continuation preserves completed plaintext reasoning items
+separately from visible output. A missing or blank item ID does not discard
+valid reasoning text: replay omits the ID rather than inventing one. OpenAI
+encrypted reasoning still requires its original ID and encrypted content.
+
 Claude and Gemini emit text, thinking and tool deltas while the upstream is
 still producing. Missing terminal events are interruptions rather than successful
 EOFs. Accepted retries roll back through the ordered revision channel; exhausted

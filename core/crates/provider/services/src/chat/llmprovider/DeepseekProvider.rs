@@ -95,10 +95,11 @@ impl DeepseekResponsesPayloadAdapter {
     /// Decodes plaintext reasoning once into its concrete continuation record.
     pub fn create_reasoning_metadata_tag(item: &Value) -> Result<Option<AiResponseEvent>, AiServiceError> {
         if item.get("type").and_then(Value::as_str) != Some("reasoning") { return Ok(None); }
-        let Some(id) = item.get("id").and_then(Value::as_str).filter(|id| !id.trim().is_empty()) else { return Ok(None); };
+        // DeepSeek replays plaintext content without requiring an item ID.
+        let id = item.get("id").and_then(Value::as_str).unwrap_or_default().trim();
         let Some(content) = item.get("content").and_then(Value::as_array).filter(|content| Self::contains_reasoning_text(content)) else { return Ok(None); };
         Ok(Some(provider_data(MessageProviderData {
-            responsesReasoning: vec![ResponseReasoning { reasoning_id: id.trim().into(), content: decode_metadata(&json!(content))?, ..Default::default() }],
+            responsesReasoning: vec![ResponseReasoning { reasoning_id: id.into(), content: decode_metadata(&json!(content))?, ..Default::default() }],
             ..Default::default()
         })))
     }
