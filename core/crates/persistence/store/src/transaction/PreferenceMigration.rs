@@ -140,7 +140,7 @@ pub(crate) async fn migrate_entries(
     store: &PreferencesDataStore,
     version: u32,
     baseline: &Preferences,
-    entries: &mut Vec<PreferencesSyncedEntry>,
+    entries: &mut [PreferencesSyncedEntry],
 ) -> Result<(), Error> {
     if !entries.iter().any(|entry| {
         entry.identityAlias().is_none() && entry.schemaVersion().unwrap_or(0) < version
@@ -157,8 +157,7 @@ pub(crate) async fn migrate_entries(
     })).await?;
     let mut sources = BTreeMap::new();
     let mut history = Vec::new();
-    let mut staged = entries.clone();
-    for entry in &mut staged {
+    for entry in entries {
         if entry.identityAlias().is_some() {
             continue;
         }
@@ -206,6 +205,5 @@ pub(crate) async fn migrate_entries(
         history.push(converted.clone());
         *entry = PreferencesSyncedEntry::fromTransaction(converted, store.encryption.is_some())?;
     }
-    *entries = staged;
     Ok(())
 }

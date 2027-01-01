@@ -29,6 +29,7 @@ fn keyPoolState(storage: &Arc<dyn operit_host_api::RuntimeStorageHost>) -> Arc<A
     }
 }
 
+use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
@@ -44,6 +45,7 @@ use operit_local_models::LocalEngineManifest::LocalPlatformTarget;
 use operit_local_models::LocalModelManifest::LocalModelKind;
 use operit_local_models::LocalModelRegistry::LocalModelRegistrySnapshot;
 use operit_local_models::LocalModelRegistryStore::LocalModelRegistryStore;
+use operit_model::ApiKeyInfo::ApiKeyInfo;
 use operit_model::ModelCatalog::ModelCatalog;
 use operit_model::ModelConfigData::{
     default_deepseek_model, default_deepseek_provider, ApiProviderType,
@@ -127,6 +129,46 @@ fn authProfileRevisionKey(providerId: &str) -> operit_store::PreferencesDataStor
     stringPreferencesKey(&format!("toolpkg_auth_revision_{providerId}"))
 }
 
+/// Keeps request counters outside the provider catalog and scopes them to one profile.
+fn poolPrefix(providerId: &str) -> String {
+    format!("key_pool:{}:{providerId}:", providerId.len())
+}
+
+/// Binds activity to the exact entry across reordering and credential replacement.
+fn poolEntryId(entry: &ApiKeyInfo) -> String {
+    let digest = Sha256::new().chain_update((entry.id.len() as u64).to_be_bytes())
+        .chain_update(&entry.id).chain_update(&entry.key).finalize();
+    format!("{digest:x}")
+}
+
+/// Projects synchronized deltas onto the counters already stored in the profile.
+fn applyPoolActivity(preferences: &Preferences, provider: &mut ProviderProfile) -> Result<(), PreferencesDataStoreError> {
+    if provider.apiKeyPool.is_empty() { return Ok(()); }
+    let prefix = poolPrefix(&provider.id);
+    let selected = preferences.getTyped::<String>(&stringPreferencesKey(&format!("{prefix}selected")))?;
+    for (index, entry) in provider.apiKeyPool.iter_mut().enumerate() {
+        let id = poolEntryId(entry);
+        if selected.as_ref() == Some(&id) { provider.currentKeyIndex = index as i32; }
+        let read = |field: &str| preferences.getTyped::<i64>(&stringPreferencesKey(&format!("{prefix}{id}:{field}")));
+        if let Some(count) = read("uses")? { entry.usageCount = entry.usageCount.saturating_add(count); }
+        if let Some(count) = read("errors")? { entry.errorCount = entry.errorCount.saturating_add(count); }
+        if let Some(time) = read("last")? { entry.lastUsed = time; }
+    }
+    Ok(())
+}
+
+/// Removes activity for retired credentials in the same transaction as a profile edit.
+fn retainPoolActivity(preferences: &mut Preferences, providerId: &str, pool: &[ApiKeyInfo]) {
+    let prefix = poolPrefix(providerId);
+    let retained = pool.iter().map(poolEntryId).collect::<HashSet<_>>();
+    let removed = preferences.iterEntries().filter_map(|(key, value)| {
+        let field = key.strip_prefix(&prefix)?;
+        let id = if field == "selected" { value.as_str()? } else { field.split_once(':')?.0 };
+        (!retained.contains(id)).then(|| stringPreferencesKey(key))
+    }).collect::<Vec<_>>();
+    for key in removed { preferences.remove(&key); }
+}
+
 /// Reports the result of importing model configuration backup data.
 #[derive(Clone, Debug, Default, serde::Deserialize, serde::Serialize)]
 #[allow(non_snake_case)]
@@ -186,42 +228,9 @@ impl ModelConfigManager {
             .withMigration(Self::PREFERENCES_VERSION, Self::migrateModelStore)
     }
 
-    const PREFERENCES_VERSION: u32 = 11;
+    const PREFERENCES_VERSION: u32 = 12;
 
-    /// Resets the old provider form default once before the local Core is ready.
-    pub(crate) async fn migrateProviderConcurrencyDefault(
-        storage: Arc<dyn operit_host_api::RuntimeStorageHost>,
-    ) -> Result<(), PreferencesDataStoreError> {
-        let state = CoreNodeStateStore::newWithStorage(
-            storage.clone(),
-            operit_util::RuntimeStorageLayout::MODEL_CONFIG_MIGRATIONS_STATE_PATH,
-        );
-        let completed = stringPreferencesKey("provider_concurrency_default_migrated");
-        if state.committedData()?.getTyped::<bool>(&completed)? == Some(true) {
-            return Ok(());
-        }
-        Self::preferenceStore(storage, operit_util::RuntimeStorageLayout::MODEL_CONFIGS_PREFERENCES_PATH)
-            .try_edit_result(|preferences| {
-                let records = preferences
-                    .iterEntries()
-                    .filter(|(key, record)| {
-                        key.starts_with("provider_")
-                            && record
-                                .get("maxConcurrentRequests")
-                                .and_then(serde_json::Value::as_i64)
-                                == Some(1)
-                    })
-                    .map(|(key, record)| (key.to_owned(), record.clone()))
-                    .collect::<Vec<_>>();
-                for (key, mut record) in records {
-                    record["maxConcurrentRequests"] = serde_json::json!(0);
-                    preferences.set(&stringPreferencesKey(&key), record);
-                }
-                Ok::<(), PreferencesDataStoreError>(())
-            }).await?;
-        state.edit(|preferences| preferences.set(&completed, true)).await
-    }
-
+    /// Migrates stored provider profiles and edits received from older peers.
     fn migrateModelStore(
         from: u32,
         context: &mut operit_store::Transaction::migration::Context,
@@ -241,6 +250,14 @@ impl ModelConfigManager {
                     "capabilitiesOverride": {"toolCall": true},
                     "requestOverride": {"supportsStructuredTools": true}
                 }),
+            }.apply(context).map_err(PreferencesDataStoreError::Message);
+        }
+        if from == 11 {
+            return Rule::ReplaceFieldValue {
+                prefix: "provider_".into(),
+                field: "maxConcurrentRequests".into(),
+                from: 1.into(),
+                to: 0.into(),
             }.apply(context).map_err(PreferencesDataStoreError::Message);
         }
         context.map_preferences(from, &Self::migratePreferences)
@@ -266,44 +283,26 @@ impl ModelConfigManager {
     }
     /// Persists the default provider and model before a default function binding is used.
     pub(crate) async fn ensureDefaultModelConfig(&self) -> Result<(), ModelConfigError> {
-        let preferences = self.modelConfigDataStore.data().await?;
-        match self.readProviderFromPreferences(&preferences, Self::DEFAULT_PROVIDER_ID) {
-            Ok(provider)
-                if provider
-                    .models
-                    .iter()
-                    .any(|model| model.id == Self::DEFAULT_MODEL_ID) =>
-            {
-                return Ok(());
-            }
-            Ok(_) | Err(ModelConfigError::ProviderNotFound(_)) => {}
-            Err(error) => return Err(error),
+        let ready = |provider: &ProviderProfile| provider.models.iter().any(|model| model.id == Self::DEFAULT_MODEL_ID);
+        let snapshot = self.modelConfigDataStore.data().await?;
+        if Self::providerRecord(&snapshot, Self::DEFAULT_PROVIDER_ID)?.as_ref().is_some_and(ready) {
+            return Ok(());
         }
         self.modelConfigDataStore.try_edit_result(|preferences| {
-            let mut provider =
-                match self.readProviderFromPreferences(preferences, Self::DEFAULT_PROVIDER_ID) {
-                    Ok(provider) => provider,
-                    Err(ModelConfigError::ProviderNotFound(_)) => default_deepseek_provider(),
-                    Err(error) => return Err(error),
-                };
-            if !provider
-                .models
-                .iter()
-                .any(|model| model.id == Self::DEFAULT_MODEL_ID)
-            {
-                provider.models.push(default_deepseek_model());
-            }
-            Self::writeProvider(preferences, &provider)?;
-            Ok(())
-        }).await
+            let mut provider = match Self::providerRecord(preferences, Self::DEFAULT_PROVIDER_ID)? {
+                Some(provider) if ready(&provider) => return Ok(()),
+                Some(provider) => provider,
+                None => return Self::writeProvider(preferences, &default_deepseek_provider()),
+            };
+            provider.models.push(default_deepseek_model());
+            Self::writeProvider(preferences, &provider)
+        }).await?;
+        Ok(())
     }
 
     /// Observes the ordered provider id list.
     pub fn providerListFlow(&self) -> Result<Flow<Vec<String>>, ModelConfigError> {
-        Ok(self
-            .modelConfigDataStore
-            .dataFlow()
-            .mapResult(|preferences| Self::readProviderList(&preferences)))
+        Ok(self.modelConfigDataStore.dataFlow().mapResult(|preferences| Self::readProviderList(&preferences)))
     }
 
     /// Reads the ordered provider id list.
@@ -317,9 +316,8 @@ impl ModelConfigManager {
         let (nodeId, bindings) = self.localInferenceBindings().await?;
         let manager = self.clone();
         Ok(self.modelConfigDataStore.dataFlow().mapResult(move |preferences| {
-            let providerIds = Self::readProviderList(&preferences)?;
-            providerIds.into_iter().map(|providerId| {
-                let profile = manager.readProviderFromPreferences(&preferences, &providerId)?;
+            Self::providerRecords(&preferences)?.into_iter().map(|mut profile| {
+                applyPoolActivity(&preferences, &mut profile)?;
                 manager.projectLocalProviderModels(profile, &nodeId, &bindings)
             }).collect::<Result<Vec<_>, ModelConfigError>>()
                 .map_err(|error| PreferencesDataStoreError::Message(error.to_string()))
@@ -328,10 +326,11 @@ impl ModelConfigManager {
 
     /// Reads all provider profiles in persisted order.
     pub async fn getProviderProfiles(&self) -> Result<Vec<ProviderProfile>, ModelConfigError> {
-        let providerIds = self.getProviderIds()?;
+        let snapshot = self.modelConfigDataStore.data().await?;
         let mut providers = Vec::new();
-        for providerId in &providerIds {
-            providers.push(self.getProviderProfile(providerId).await?);
+        for mut profile in Self::providerRecords(&snapshot)? {
+            applyPoolActivity(&snapshot, &mut profile)?;
+            providers.push(self.hydrateLocalProviderModels(profile).await?);
         }
         Ok(providers)
     }
@@ -348,7 +347,8 @@ impl ModelConfigManager {
     /// Reads the profile and its credential revision from one preference snapshot.
     pub(crate) async fn providerAuthProfile(&self, providerId: &str) -> Result<(ProviderProfile, Option<String>), ModelConfigError> {
         let preferences = self.modelConfigDataStore.data().await?;
-        let profile = self.readProviderFromPreferences(&preferences, providerId)?;
+        let mut profile = Self::readProviderFromPreferences(&preferences, providerId)?;
+        applyPoolActivity(&preferences, &mut profile)?;
         let revision = preferences.get(&authProfileRevisionKey(providerId)).cloned()
             .map(serde_json::from_value).transpose()?;
         Ok((profile, revision))
@@ -361,10 +361,8 @@ impl ModelConfigManager {
         modelId: &str,
     ) -> Result<Option<ModelCapabilities>, ModelConfigError> {
         let preferences = self.modelConfigDataStore.data().await?;
-        let Some(value) = preferences.get(&self.providerKey(providerId)) else {
-            return Ok(None);
-        };
-        let provider = self.hydrateLocalProviderModels(serde_json::from_value(value.clone())?).await?;
+        let Some(profile) = Self::providerRecord(&preferences, providerId)? else { return Ok(None); };
+        let provider = self.hydrateLocalProviderModels(profile).await?;
         let Some(model) = provider.models.iter().find(|model| model.id == modelId) else {
             return Ok(None);
         };
@@ -566,7 +564,7 @@ impl ModelConfigManager {
             operit_providers::chat::llmprovider::LocalGatewayTransport::protocol(&provider.endpoint)
                 .map_err(ModelConfigError::LocalGateway)?;
             let preferences = self.modelConfigDataStore.data().await?;
-            let current = self.readProviderFromPreferences(&preferences, &provider.id)?;
+            let current = Self::readProviderFromPreferences(&preferences, &provider.id)?;
             if current.providerType != ApiProviderType::LOCAL_GATEWAY {
                 Self::assertProviderNameUniqueInPreferences(&preferences, &provider.name, Some(&provider.id))?;
                 crate::services::LocalGatewayService::createBinding(self.storage.clone(), &provider)
@@ -576,8 +574,7 @@ impl ModelConfigManager {
             }
         }
         self.commitProviderEdit(&mut transaction, |preferences| {
-            self.assertProviderExistsInPreferences(preferences, &provider.id)?;
-            let current = self.readProviderFromPreferences(preferences, &provider.id)?;
+            let current = Self::readProviderFromPreferences(preferences, &provider.id)?;
             let clearToolPkgCredential = toolPkgAuthIdentityChanged(&current, &provider);
             // Credentials belong to the selected provider type/auth method. Never let an
             // editor switch carry a key from the previous dynamic registration into the new
@@ -620,12 +617,10 @@ impl ModelConfigManager {
                     self.clearKeyHealth(&provider.id, std::iter::once(entry.key.as_str()));
                 }
             }
-            Self::assertProviderNameUniqueInPreferences(
-                preferences,
-                &provider.name,
-                Some(&provider.id),
-            )?;
+            Self::assertProviderNameUniqueInPreferences(preferences, &provider.name, Some(&provider.id))?;
+            retainPoolActivity(preferences, &provider.id, &provider.apiKeyPool);
             Self::writeProvider(preferences, &provider)?;
+            applyPoolActivity(preferences, &mut provider)?;
             let staleIds = clearToolPkgCredential.then(|| provider.id.clone()).into_iter().collect();
             Ok(((), staleIds))
         }).await?;
@@ -656,14 +651,25 @@ impl ModelConfigManager {
         })).await
     }
 
-    /// Reserves and persists one credential under the preference store's atomic edit lock.
+    /// Commits only the selected credential's usage and any change of affinity.
     pub(crate) async fn reserveProviderApiKey(&self, providerId: &str) -> Result<String, ModelConfigError> {
         self.modelConfigDataStore.try_edit_result(|preferences| {
-            let mut provider = self.readProviderFromPreferences(preferences, providerId)?;
+            let mut provider = Self::readProviderFromPreferences(preferences, providerId)?;
+            applyPoolActivity(preferences, &mut provider)?;
+            let previous = provider.currentKeyIndex;
             let key = self.keyPoolState.load()
                 .reserve(&mut provider, operit_host_api::TimeUtils::currentTimeMillis())
                 .map_err(ModelConfigError::ApiKeyPool)?;
-            Self::writeProvider(preferences, &provider)?;
+            if provider.useMultipleApiKeys {
+                let entry = &provider.apiKeyPool[provider.currentKeyIndex as usize];
+                let prefix = poolPrefix(providerId);
+                let id = poolEntryId(entry);
+                preferences.incrementInteger(&stringPreferencesKey(&format!("{prefix}{id}:uses")), 1)?;
+                preferences.set(&stringPreferencesKey(&format!("{prefix}{id}:last")), entry.lastUsed);
+                if previous != provider.currentKeyIndex {
+                    preferences.set(&stringPreferencesKey(&format!("{prefix}selected")), id);
+                }
+            }
             Ok(key)
         }).await
     }
@@ -671,16 +677,21 @@ impl ModelConfigManager {
     /// Records exact-key feedback without moving affinity back after a late concurrent success.
     pub(crate) async fn reportProviderApiKey(&self, providerId: &str, key: &str, startedAt: i64, outcome: ApiKeyOutcome) -> Result<(), ModelConfigError> {
         self.modelConfigDataStore.try_edit_result(|preferences| {
-            let mut provider = self.readProviderFromPreferences(preferences, providerId)?;
+            let mut provider = Self::readProviderFromPreferences(preferences, providerId)?;
+            if !provider.useMultipleApiKeys { return Ok(()); }
+            let Some(index) = provider.apiKeyPool.iter().position(|entry| entry.key.trim() == key.trim()) else { return Ok(()); };
             let now = operit_host_api::TimeUtils::currentTimeMillis();
-            let original = provider.clone();
+            let errors = provider.apiKeyPool[index].errorCount;
             self.keyPoolState.rcu(|current| {
                 let mut state = (**current).clone();
-                provider.clone_from(&original);
+                provider.apiKeyPool[index].errorCount = errors;
                 state.report(&mut provider, key, startedAt, outcome, now);
                 state
             });
-            if outcome != ApiKeyOutcome::Success { Self::writeProvider(preferences, &provider)?; }
+            if outcome != ApiKeyOutcome::Success {
+                let id = poolEntryId(&provider.apiKeyPool[index]);
+                preferences.incrementInteger(&stringPreferencesKey(&format!("{}{id}:errors", poolPrefix(providerId))), 1)?;
+            }
             Ok(())
         }).await
     }
@@ -713,11 +724,9 @@ impl ModelConfigManager {
             self.normalizeProviderProfile(&mut provider)?;
         }
         self.editProviderProfiles(|preferences| {
-            let clearToolPkgCredential = match self.readProviderFromPreferences(preferences, &provider.id) {
-                Ok(current) => toolPkgAuthIdentityChanged(&current, &provider),
-                Err(ModelConfigError::ProviderNotFound(_)) => false,
-                Err(error) => return Err(error),
-            };
+            let clearToolPkgCredential = Self::providerRecord(preferences, &provider.id)?
+                .is_some_and(|current| toolPkgAuthIdentityChanged(&current, &provider));
+            retainPoolActivity(preferences, &provider.id, &[]);
             Self::writeProvider(preferences, &provider)?;
             let staleIds = clearToolPkgCredential.then(|| provider.id.clone()).into_iter().collect();
             Ok(((), staleIds))
@@ -727,11 +736,11 @@ impl ModelConfigManager {
 
     /// Deletes one provider profile and removes it from provider order.
     pub async fn deleteProvider(&self, providerId: &str) -> Result<(), ModelConfigError> {
-        let providerKey = self.providerKey(providerId);
+        let providerKey = Self::providerKey(providerId);
         self.editProviderProfiles(|preferences| {
-            self.assertProviderExistsInPreferences(preferences, providerId)?;
-            let provider = self.readProviderFromPreferences(preferences, providerId)?;
+            let provider = Self::readProviderFromPreferences(preferences, providerId)?;
             preferences.remove(&providerKey);
+            retainPoolActivity(preferences, providerId, &[]);
             let staleIds = ApiProviderType::isToolPkgProviderTypeId(&provider.providerTypeId)
                 .then(|| providerId.to_string()).into_iter().collect();
             Ok(((), staleIds))
@@ -758,8 +767,7 @@ impl ModelConfigManager {
             return Err(ModelConfigError::ApiKeyPool("API key is empty".to_string()));
         }
         self.editProviderProfiles(|preferences| {
-            self.assertProviderExistsInPreferences(preferences, providerId)?;
-            let mut provider = self.readProviderFromPreferences(preferences, providerId)?;
+            let mut provider = Self::readProviderFromPreferences(preferences, providerId)?;
             if ApiProviderType::isToolPkgProviderTypeId(&provider.providerTypeId) {
                 // Interactive methods keep one node credential per profile; only key methods pool.
                 let keyMethod = ToolPkgAiProviderRegistry::entry(&self.storage, &provider.providerTypeId)
@@ -815,7 +823,7 @@ impl ModelConfigManager {
         let builtinTools = resolver
             .catalogSpec(&modelId)
             .map(|spec| spec.builtinTools);
-        self.updateProviderInternalResult(providerId, |mut provider| {
+        self.updateProviderInternal(providerId, |mut provider| {
             Self::assertProviderModelDoesNotExist(&provider, &modelId)?;
             let mut model = ModelProfile::new(modelId.clone());
             model.custom = true;
@@ -1053,7 +1061,7 @@ impl ModelConfigManager {
         let mut keptCustomCount = 0i32;
         let mut removedModelIds = Vec::new();
 
-        let updatedProvider = self.updateProviderInternalResult(providerId, |mut provider| {
+        let updatedProvider = self.updateProviderInternal(providerId, |mut provider| {
             addedCount = 0;
             keptCustomCount = 0;
             removedModelIds.clear();
@@ -1150,7 +1158,7 @@ impl ModelConfigManager {
         let modelId = model.modelId.clone();
         let provider = self.getProviderProfile(providerId).await?;
         let resolver = ModelSpecResolver::new(&provider)?;
-        self.updateProviderInternalResult(providerId, |mut provider| {
+        self.updateProviderInternal(providerId, |mut provider| {
             Self::assertProviderModelDoesNotExist(&provider, &modelId)?;
             let mut profile = ModelProfile::new(modelId.clone());
             profile.listed = model.listed.clone();
@@ -1174,7 +1182,7 @@ impl ModelConfigManager {
                     *current = model.clone();
                 }
             }
-            provider
+            Ok(provider)
         }).await?;
         Ok(model)
     }
@@ -1216,7 +1224,7 @@ impl ModelConfigManager {
             let before = provider.models.len();
             provider.models.retain(|model| !modelIds.contains(model.id.as_str()));
             count = (before - provider.models.len()) as i32;
-            provider
+            Ok(provider)
         }).await?;
         self.removeModelConnectionTests(providerId, modelIds).await?;
         Ok(count)
@@ -1712,22 +1720,14 @@ impl ModelConfigManager {
         }
 
         self.commitProviderEdit(transaction, |preferences| {
-            let providerIds = Self::readProviderList(preferences)?;
-            let currentProviderIds = providerIds.iter().cloned().collect::<HashSet<_>>();
-            let mut occupiedNames = HashSet::new();
-            for currentProviderId in &providerIds {
-                if importedProviderIds.contains(currentProviderId.as_str()) {
-                    continue;
-                }
-                let currentProvider = self.readProviderFromPreferences(preferences, currentProviderId)?;
-                occupiedNames.insert(currentProvider.name.trim().to_string());
-            }
-
+            let current: HashMap<_, _> = Self::providerRecords(preferences)?.into_iter()
+                .map(|profile| (profile.id.clone(), profile)).collect();
+            let mut occupiedNames: HashSet<_> = current.values().filter(|p| !importedProviderIds.contains(&p.id))
+                .map(|p| p.name.trim().to_owned()).collect();
             let mut staleAuthProviderIds = Vec::new();
             let mut newCount = 0;
             let mut updatedCount = 0;
-            for provider in &providers {
-                let mut provider = provider.clone();
+            for mut provider in providers {
                 let originalName = provider.name.trim().to_string();
                 if !occupiedNames.insert(originalName.clone()) {
                     for suffix in 1u64.. {
@@ -1740,15 +1740,15 @@ impl ModelConfigManager {
                         }
                     }
                 }
-                if currentProviderIds.contains(&provider.id) {
-                    let current = self.readProviderFromPreferences(preferences, &provider.id)?;
-                    if toolPkgAuthIdentityChanged(&current, &provider) {
+                if let Some(current) = current.get(&provider.id) {
+                    if toolPkgAuthIdentityChanged(current, &provider) {
                         staleAuthProviderIds.push(provider.id.clone());
                     }
                     updatedCount += 1;
                 } else {
                     newCount += 1;
                 }
+                retainPoolActivity(preferences, &provider.id, &[]);
                 Self::writeProvider(preferences, &provider)?;
             }
 
@@ -1900,29 +1900,30 @@ impl ModelConfigManager {
         model.thinkingOverride = None;
     }
 
-    /// Derives provider membership from complete records and validates their identities.
-    fn readProviderList(
-        preferences: &Preferences,
-    ) -> Result<Vec<String>, PreferencesDataStoreError> {
+    /// Validates the catalog identity while borrowing the stored JSON tree.
+    fn decodeProvider(id: &str, value: &serde_json::Value) -> Result<ProviderProfile, PreferencesDataStoreError> {
+        let provider = ProviderProfile::deserialize(value)?;
+        if provider.id != id {
+            return Err(PreferencesDataStoreError::Message(format!("Provider record identity mismatch: provider_{id}")));
+        }
+        Ok(provider)
+    }
+
+    /// Reads the sorted catalog once, excluding separate key-pool activity entries.
+    fn providerRecords(preferences: &Preferences) -> Result<Vec<ProviderProfile>, PreferencesDataStoreError> {
         let mut providers = Vec::new();
         for (key, value) in preferences.iterEntries() {
-            let Some(id) = key.strip_prefix("provider_") else {
-                continue;
-            };
-            let provider: ProviderProfile = serde_json::from_value(value.clone())?;
-            if provider.id != id {
-                return Err(PreferencesDataStoreError::Message(format!(
-                    "Provider record identity mismatch: {key}"
-                )));
+            if let Some(id) = key.strip_prefix("provider_") {
+                providers.push(Self::decodeProvider(id, value)?);
             }
-            providers.push(provider);
         }
-        providers.sort_by(|left, right| {
-            left.name
-                .cmp(&right.name)
-                .then_with(|| left.id.cmp(&right.id))
-        });
-        Ok(providers.into_iter().map(|provider| provider.id).collect())
+        providers.sort_by(|a, b| (&a.name, &a.id).cmp(&(&b.name, &b.id)));
+        Ok(providers)
+    }
+
+    /// Returns the stable catalog order without projecting runtime counters.
+    fn readProviderList(preferences: &Preferences) -> Result<Vec<String>, PreferencesDataStoreError> {
+        Ok(Self::providerRecords(preferences)?.into_iter().map(|provider| provider.id).collect())
     }
 
     /// Migrates model preferences one schema version at a time.
@@ -2200,11 +2201,9 @@ impl ModelConfigManager {
         providerId: &str,
     ) -> Result<ProviderProfile, ModelConfigError> {
         let preferences = self.modelConfigDataStore.data().await?;
-        let providerKey = self.providerKey(providerId);
-        let providerJson = preferences
-            .get(&providerKey)
-            .ok_or_else(|| ModelConfigError::ProviderNotFound(providerId.to_string()))?;
-        Ok(serde_json::from_value(providerJson.clone())?)
+        let mut provider = Self::readProviderFromPreferences(&preferences, providerId)?;
+        applyPoolActivity(&preferences, &mut provider)?;
+        Ok(provider)
     }
 
     /// Saves one provider profile to preferences.
@@ -2215,18 +2214,8 @@ impl ModelConfigManager {
         }).await
     }
 
+    /// Commits model edits against the same provider baseline used for validation.
     async fn updateProviderInternal<F>(
-        &self,
-        providerId: &str,
-        transform: F,
-    ) -> Result<ProviderProfile, ModelConfigError>
-    where
-        F: FnOnce(ProviderProfile) -> ProviderProfile,
-    {
-        self.updateProviderInternalResult(providerId, |provider| Ok(transform(provider))).await
-    }
-
-    async fn updateProviderInternalResult<F>(
         &self,
         providerId: &str,
         transform: F,
@@ -2248,8 +2237,8 @@ impl ModelConfigManager {
     {
         loop {
             let snapshot = self.modelConfigDataStore.data().await?;
-            let provider = self.readProviderFromPreferences(&snapshot, providerId)?;
-            let key = self.providerKey(providerId);
+            let provider = Self::readProviderFromPreferences(&snapshot, providerId)?;
+            let key = Self::providerKey(providerId);
             let hydrated = self.hydrateLocalProviderModels(provider).await?;
             let result = self.modelConfigDataStore.try_edit_result(|preferences| {
                 if preferences.get(&key) != snapshot.get(&key) {
@@ -2278,75 +2267,31 @@ impl ModelConfigManager {
         }
     }
 
-    fn assertProviderExistsInPreferences(
-        &self,
-        preferences: &Preferences,
-        providerId: &str,
-    ) -> Result<(), ModelConfigError> {
-        let providerIds = Self::readProviderList(preferences)?;
-        if providerIds.iter().any(|id| id == providerId) {
-            Ok(())
-        } else {
-            Err(ModelConfigError::ProviderNotFound(providerId.to_string()))
-        }
+    /// Reads a profile baseline without adding live counters to a later configuration write.
+    fn providerRecord(preferences: &Preferences, id: &str) -> Result<Option<ProviderProfile>, PreferencesDataStoreError> {
+        preferences.get(&Self::providerKey(id)).map(|value| Self::decodeProvider(id, value)).transpose()
     }
 
-    /// Reads a complete native JSON provider record from the current snapshot.
-    fn readProviderFromPreferences(
-        &self,
-        preferences: &Preferences,
-        providerId: &str,
-    ) -> Result<ProviderProfile, ModelConfigError> {
-        let providerKey = self.providerKey(providerId);
-        let providerJson = preferences
-            .get(&providerKey)
-            .ok_or_else(|| ModelConfigError::ProviderNotFound(providerId.to_string()))?;
-        Ok(serde_json::from_value(providerJson.clone())?)
+    /// Requires the requested record, without decoding unrelated providers.
+    fn readProviderFromPreferences(preferences: &Preferences, id: &str) -> Result<ProviderProfile, ModelConfigError> {
+        Self::providerRecord(preferences, id)?.ok_or_else(|| ModelConfigError::ProviderNotFound(id.to_owned()))
     }
 
-    /// Writes the complete provider as the synchronized preference value.
-    fn writeProvider(
-        preferences: &mut Preferences,
-        provider: &ProviderProfile,
-    ) -> Result<(), PreferencesDataStoreError> {
-        let providerKey = stringPreferencesKey(&format!("provider_{}", provider.id));
-        let encodedProvider = serde_json::to_value(provider)?;
-        preferences.set(&providerKey, encodedProvider);
+    /// Writes a configuration baseline independently of the pool deltas.
+    fn writeProvider(preferences: &mut Preferences, provider: &ProviderProfile) -> Result<(), PreferencesDataStoreError> {
+        preferences.set(&Self::providerKey(&provider.id), serde_json::to_value(provider)?);
         Ok(())
     }
 
-    /// Checks provider name uniqueness against all stored records.
+    /// Checks provider name uniqueness against the validated catalog.
     fn assertProviderNameUniqueInPreferences(
-        preferences: &Preferences,
-        name: &str,
-        currentProviderId: Option<&str>,
+        preferences: &Preferences, name: &str, currentProviderId: Option<&str>,
     ) -> Result<(), ModelConfigError> {
-        let normalizedName = name.trim();
-        let providerIds = Self::readProviderList(preferences)?;
-        for providerId in providerIds {
-            if currentProviderId == Some(providerId.as_str()) {
-                continue;
-            }
-            let providerKey = stringPreferencesKey(&format!("provider_{}", providerId));
-            let Some(providerJson) = preferences.get(&providerKey) else {
-                continue;
-            };
-            let provider: ProviderProfile = serde_json::from_value(providerJson.clone())?;
-            if provider.name.trim() == normalizedName {
-                return Err(ModelConfigError::ProviderNameAlreadyExists(
-                    normalizedName.to_string(),
-                ));
-            }
+        let name = name.trim();
+        if Self::providerRecords(preferences)?.iter().any(|p| Some(p.id.as_str()) != currentProviderId && p.name.trim() == name) {
+            return Err(ModelConfigError::ProviderNameAlreadyExists(name.to_owned()));
         }
         Ok(())
-    }
-    fn assertProviderExists(&self, providerId: &str) -> Result<(), ModelConfigError> {
-        let providerIds = self.getProviderIds()?;
-        if providerIds.iter().any(|id| id == providerId) {
-            Ok(())
-        } else {
-            Err(ModelConfigError::ProviderNotFound(providerId.to_string()))
-        }
     }
 
     /// Reads the inventory only when the profile uses local models.
@@ -2493,7 +2438,8 @@ impl ModelConfigManager {
         )))
     }
 
-    fn providerKey(&self, providerId: &str) -> operit_store::PreferencesDataStore::PreferencesKey {
+    /// Addresses a configuration record in the provider catalog.
+    fn providerKey(providerId: &str) -> operit_store::PreferencesDataStore::PreferencesKey {
         stringPreferencesKey(&format!("provider_{providerId}"))
     }
 
@@ -2506,13 +2452,14 @@ impl ModelConfigManager {
 #[cfg(test)]
 mod tests {
     use super::{CoreNodeBindingStore, FunctionalConfigManager, ModelConfigError, ModelConfigManager};
-    use operit_host_api::{HostError, HostResult, RuntimeStorageEntry, RuntimeStorageHost};
+    use operit_host_api::RuntimeStorageHost;
+    use operit_host_native_storage::NativeRuntimeStorageHost;
     use operit_model::ModelConfigData::{ApiProviderType, ModelConfigDefaults};
     use operit_store::RuntimeStorageHost::setDefaultRuntimeStorageHost;
     use operit_util::RuntimeStorageLayout::WORKSPACE_DIR_PATH;
 
     use std::fs;
-    use std::path::{Component, Path, PathBuf};
+    use std::path::{Path, PathBuf};
     use std::sync::Arc;
     use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -2734,8 +2681,7 @@ mod tests {
         use operit_model::ModelConfigData::ProviderProfile;
         use operit_store::PreferencesDataStore::{stringPreferencesKey, PreferencesDataStore};
         let root = unique_test_root("schema_three_native_json");
-        let host: Arc<dyn RuntimeStorageHost> =
-            Arc::new(TestRuntimeStorageHost { root: root.clone() });
+        let host = testStorage(&root);
         let path = "runtime/config/model-schema-three.preferences.json";
         let first = ProviderProfile::new(
             "first".into(),
@@ -2795,8 +2741,7 @@ mod tests {
         use operit_model::ModelConfigData::ProviderProfile;
         use operit_store::PreferencesDataStore::{stringPreferencesKey, PreferencesDataStore};
         let root = unique_test_root("schema_four_iflow");
-        let host: Arc<dyn RuntimeStorageHost> =
-            Arc::new(TestRuntimeStorageHost { root: root.clone() });
+        let host = testStorage(&root);
         let path = "runtime/config/model-schema-four.preferences.json";
         let iflow = ProviderProfile::new(
             "iflow".into(),
@@ -2861,8 +2806,7 @@ mod tests {
         use operit_model::ModelConfigData::ProviderProfile;
         use operit_store::PreferencesDataStore::{stringPreferencesKey, PreferencesDataStore};
         let root = unique_test_root("schema_three_iflow");
-        let host: Arc<dyn RuntimeStorageHost> =
-            Arc::new(TestRuntimeStorageHost { root: root.clone() });
+        let host = testStorage(&root);
         let path = "runtime/config/model-schema-three-iflow.preferences.json";
         let iflow = ProviderProfile::new(
             "iflow".into(),
@@ -3065,15 +3009,12 @@ mod tests {
     async fn local_provider_hydration_runs_inside_tokio_runtime() {
         let root = unique_test_root("local_provider_tokio_runtime");
         setup_test_runtime(root.clone());
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .build()
-            .expect("build Tokio runtime");
-        runtime.block_on(async {
+        {
             let manager = ModelConfigManager::withStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost());
             let provider_id = local_provider(&manager).await;
             let providers = manager.getProviderProfiles().await.expect("provider profiles");
             assert!(providers.iter().any(|provider| provider.id == provider_id));
-        });
+        }
         fs::remove_dir_all(root).expect("remove model config test root");
     }
 
@@ -3639,8 +3580,7 @@ mod tests {
         use operit_model::ModelConfigData::ProviderProfile;
         use operit_store::PreferencesDataStore::{stringPreferencesKey, CoreNodeStateStore};
         let root = unique_test_root("schema_five_model_specs");
-        let host: Arc<dyn RuntimeStorageHost> =
-            Arc::new(TestRuntimeStorageHost { root: root.clone() });
+        let host = testStorage(&root);
         let path = "runtime/config/model-schema-five.preferences.json";
         let provider = ProviderProfile::new(
             "anthropic".into(),
@@ -3703,8 +3643,7 @@ mod tests {
         };
         use operit_store::PreferencesDataStore::{stringPreferencesKey, PreferencesDataStore};
         let root = unique_test_root("schema_nine_context_tokens");
-        let host: Arc<dyn RuntimeStorageHost> =
-            Arc::new(TestRuntimeStorageHost { root: root.clone() });
+        let host = testStorage(&root);
         let path = "runtime/config/model-schema-nine.preferences.json";
         let mut model = ModelProfile::new("context-model".into());
         model.contextOverride = Some(ModelContextSpec {
@@ -3779,8 +3718,7 @@ mod tests {
     async fn schema_seven_migration_removes_retired_summary_controls() {
         use operit_store::PreferencesDataStore::{stringPreferencesKey, PreferencesDataStore};
         let root = unique_test_root("schema_seven_summary_controls");
-        let host: Arc<dyn RuntimeStorageHost> =
-            Arc::new(TestRuntimeStorageHost { root: root.clone() });
+        let host = testStorage(&root);
         let path = "runtime/config/model-schema-seven.preferences.json";
         let provider = serde_json::json!({
             "id": "custom",
@@ -4003,7 +3941,7 @@ mod tests {
                         legacyNoCustomField,
                         keptModel.clone(),
                     ];
-                    provider
+                    Ok(provider)
                 }).await
                 .expect("seed non-custom models");
 
@@ -4134,7 +4072,7 @@ mod tests {
                         ModelProfile::new("autoglm-vision".to_string()),
                         ModelProfile::new("kept-chat".to_string()),
                     ];
-                    provider
+                    Ok(provider)
                 }).await
                 .expect("seed models");
 
@@ -4297,130 +4235,11 @@ mod tests {
         fs::write(catalogDir.join("models.json"), b"{}").unwrap();
         fs::write(catalogDir.join("downloaded.json"), br#"{"updatedAt":1}"#).unwrap();
 
-        setDefaultRuntimeStorageHost(Arc::new(TestRuntimeStorageHost { root }));
+        setDefaultRuntimeStorageHost(testStorage(&root));
     }
 
-    struct TestRuntimeStorageHost {
-        root: PathBuf,
-    }
-
-    impl TestRuntimeStorageHost {
-        fn resolve(&self, path: &str) -> HostResult<PathBuf> {
-            let path = Path::new(path);
-            if path.is_absolute() {
-                return Err(HostError::new(format!(
-                    "runtime storage path must be relative: {}",
-                    path.display()
-                )));
-            }
-            let mut resolved = self.root.clone();
-            for component in path.components() {
-                match component {
-                    Component::Normal(segment) => resolved.push(segment),
-                    Component::CurDir => {}
-                    _ => {
-                        return Err(HostError::new(format!(
-                            "invalid runtime storage path: {}",
-                            path.display()
-                        )));
-                    }
-                }
-            }
-            Ok(resolved)
-        }
-    }
-
-    impl RuntimeStorageHost for TestRuntimeStorageHost {
-        fn openTransactionDatabase(&self, path: &str) -> HostResult<Box<dyn operit_host_api::RuntimeSqliteConnection>> {
-            operit_host_native_storage::NativeRuntimeStorageHost::new(self.root.join("runtime"), self.root.join(WORKSPACE_DIR_PATH))
-                .openTransactionDatabase(path)
-        }
-
-        /// Flushes the existing test file through its backing filesystem.
-        fn flushFile(&self, path: &str) -> operit_host_api::HostResult<()> {
-            std::fs::OpenOptions::new().write(true).open(self.resolve(path)?)?.sync_all()?;
-            Ok(())
-        }
-
-        /// Returns the temporary runtime root.
-        fn runtimeRootDir(&self) -> Option<PathBuf> {
-            Some(self.root.join("runtime"))
-        }
-
-        /// Returns the temporary workspace collection root.
-        fn workspaceRootDir(&self) -> Option<PathBuf> {
-            Some(self.root.join(WORKSPACE_DIR_PATH))
-        }
-
-        fn readBytes(&self, path: &str) -> HostResult<Vec<u8>> {
-            Ok(fs::read(self.resolve(path)?)?)
-        }
-
-        /// Atomically publishes one complete in-memory test entry.
-        fn writeBytesAtomically(&self, path: &str, content: &[u8]) -> operit_host_api::HostResult<()> {
-            self.writeBytes(path, content)
-        }
-
-        fn writeBytes(&self, path: &str, content: &[u8]) -> HostResult<()> {
-            let path = self.resolve(path)?;
-            if let Some(parent) = path.parent() {
-                fs::create_dir_all(parent)?;
-            }
-            fs::write(path, content)?;
-            Ok(())
-        }
-
-        /// Appends bytes to the temporary runtime root.
-        fn appendBytes(&self, path: &str, content: &[u8]) -> HostResult<()> {
-            let path = self.resolve(path)?;
-            if let Some(parent) = path.parent() {
-                fs::create_dir_all(parent)?;
-            }
-            let mut file = fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(path)?;
-            std::io::Write::write_all(&mut file, content)?;
-            Ok(())
-        }
-
-        fn delete(&self, path: &str, recursive: bool) -> HostResult<()> {
-            let path = self.resolve(path)?;
-            if !path.exists() {
-                return Ok(());
-            }
-            if path.is_dir() {
-                if recursive {
-                    fs::remove_dir_all(path)?;
-                } else {
-                    fs::remove_dir(path)?;
-                }
-            } else {
-                fs::remove_file(path)?;
-            }
-            Ok(())
-        }
-
-        fn exists(&self, path: &str) -> HostResult<bool> {
-            Ok(self.resolve(path)?.exists())
-        }
-
-        fn list(&self, prefix: &str) -> HostResult<Vec<RuntimeStorageEntry>> {
-            let root = self.resolve(prefix)?;
-            if !root.exists() {
-                return Ok(Vec::new());
-            }
-            let mut entries = Vec::new();
-            for entry in fs::read_dir(root)? {
-                let entry = entry?;
-                let metadata = entry.metadata()?;
-                entries.push(RuntimeStorageEntry {
-                    path: entry.path().to_string_lossy().replace('\\', "/"),
-                    isDirectory: metadata.is_dir(),
-                    size: metadata.len() as i64,
-                });
-            }
-            Ok(entries)
-        }
+    /// Runs model and pool tests on the native host used for preference synchronization.
+    fn testStorage(root: &Path) -> Arc<dyn RuntimeStorageHost> {
+        Arc::new(NativeRuntimeStorageHost::new(root.join("runtime"), root.join(WORKSPACE_DIR_PATH)))
     }
 }

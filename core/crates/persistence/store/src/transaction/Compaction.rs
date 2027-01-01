@@ -238,104 +238,93 @@ pub fn scopes(transaction: &Transaction) -> super::Result<Option<BTreeSet<String
 pub fn superseded<'a>(
     transactions: impl IntoIterator<Item = &'a Transaction>,
 ) -> super::Result<BTreeSet<String>> {
-    let transactions = super::ordered(transactions, |tx| &tx.id, |tx| tx.revision.clone())?;
-    // Legacy clock regressions can make an otherwise overwritten original a
-    // causal ordering barrier against another author. Preserve that owner until
-    // its revisions can be normalized rather than changing replay order.
-    let mut clocks = BTreeMap::<&str, i64>::new();
-    let mut regressed = BTreeSet::new();
-    for transaction in &transactions {
-        let revision = &transaction.revision;
-        let previous = clocks.insert(&revision.originDeviceId, revision.createdAt);
-        if previous.is_some_and(|time| time > revision.createdAt) {
-            regressed
-                .insert(serde_json::to_string(&transaction.target).map_err(|e| e.to_string())?);
-        }
+    let mut footprints = Footprints::default();
+    for tx in super::unique(transactions, |tx| &tx.id)?.into_values() {
+        footprints.insert(tx)?;
     }
-    let protected = transactions
-        .iter()
-        .filter_map(|tx| match &tx.target {
-            Target::Transaction(id) => Some(id.clone()),
-            _ => None,
-        })
-        .collect::<BTreeSet<_>>();
-    let mut footprints = Vec::new();
-    let mut assignments = BTreeMap::<(String, String, Vec<Path>), Revision>::new();
-    let mut creations = BTreeMap::<(String, String, Vec<Path>), Revision>::new();
-    for transaction in transactions {
-        if protected.contains(&transaction.id)
-            || regressed
-                .contains(&serde_json::to_string(&transaction.target).map_err(|e| e.to_string())?)
-        {
-            continue;
+    footprints.superseded()
+}
+
+/// Only keys, paths and revisions participate in coverage. Values may be released after replay.
+#[derive(Default)]
+pub(crate) struct Footprints(BTreeMap<String, (Revision, Target, Vec<Effect>)>);
+
+impl Footprints {
+    /// Preserve the effects of each atomic original as one retirement candidate.
+    fn insert(&mut self, tx: &Transaction) -> super::Result<()> {
+        self.0.insert(tx.id.clone(), (tx.revision.clone(), tx.target.clone(), effects(tx)?));
+        Ok(())
+    }
+
+    /// Imports and portable declarations remain immutable even after normalization.
+    pub(crate) fn preference(&mut self, tx: &Transaction) -> super::Result<()> {
+        if !tx.id.starts_with("~import:") && tx.edits.iter().all(|edit|
+            !crate::PluginPreferenceSchema::reserved(edit.key()) && edit.key() != crate::PreferenceMerge::PLUGIN_MERGE_DECLARATION_KEY) {
+            self.insert(tx)?;
         }
-        let effects = effects(transaction)?;
-        for effect in effects
-            .iter()
-            .filter(|effect| effect.absolute || effect.creation)
-        {
-            let key = (
-                effect.owner.clone(),
-                effect.key.clone(),
-                effect.path.clone(),
-            );
-            let index = if effect.creation {
-                &mut creations
-            } else {
-                &mut assignments
-            };
-            let winner = index
-                .entry(key)
-                .or_insert_with(|| transaction.revision.clone());
-            if newer(&transaction.revision, winner) {
-                *winner = transaction.revision.clone();
+        Ok(())
+    }
+
+    /// The replayed version of an original replaces its archived routing and format.
+    pub(crate) fn extend(&mut self, mut replayed: Self) { self.0.append(&mut replayed.0); }
+
+    /// Preserve clock-regression barriers and explicit references before testing coverage.
+    pub(crate) fn superseded(&self) -> super::Result<BTreeSet<String>> {
+        let mut origins = super::OriginQueues::new();
+        let mut protected = BTreeSet::new();
+        for (id, (revision, target, effects)) in &self.0 {
+            if let Target::Transaction(reference) = target { protected.insert(reference); }
+            super::enqueue(&mut origins, revision.clone(), (id, revision, target, effects))?;
+        }
+        let mut clocks = BTreeMap::new();
+        let mut regressed = BTreeSet::new();
+        let transactions = super::by_revision(origins).collect::<Vec<_>>();
+        for &(_, revision, target, _) in &transactions {
+            let previous = clocks.insert(&revision.originDeviceId, revision.createdAt);
+            if previous.is_some_and(|time| time > revision.createdAt) {
+                regressed.insert(serde_json::to_string(target).map_err(|e| e.to_string())?);
             }
         }
-        footprints.push((transaction, effects));
-    }
-    let covered = |effect: &Effect, revision: &Revision| {
-        let wins = |key: &str, path: &[Path]| {
-            assignments
-                .get(&(effect.owner.clone(), key.into(), path.to_vec()))
-                .is_some_and(|winner| newer(winner, revision))
+        let mut assignments = BTreeMap::new();
+        let mut creations = BTreeMap::new();
+        let mut candidates = Vec::new();
+        for (id, revision, target, effects) in transactions {
+            if protected.contains(id) || regressed.contains(&serde_json::to_string(target).map_err(|e| e.to_string())?) { continue; }
+            for effect in effects.iter().filter(|effect| effect.absolute || effect.creation) {
+                let key = (effect.owner.as_str(), effect.key.as_str(), effect.path.as_slice());
+                let index = if effect.creation { &mut creations } else { &mut assignments };
+                let winner = index.entry(key).or_insert(revision);
+                if newer(revision, winner) { *winner = revision; }
+            }
+            candidates.push((id, revision, effects));
+        }
+        let covered = |effect: &Effect, revision: &Revision| {
+            let wins = |key: &str, path: &[Path]| {
+                assignments.get(&(effect.owner.as_str(), key, path))
+                    .is_some_and(|winner| newer(winner, revision))
+            };
+            // A whole namespace replaces every matching key, including identities
+            // absent locally and nested namespace replacements.
+            if effect.key.char_indices().map(|(index, _)| index).chain([effect.key.len()])
+                .any(|end| wins(&effect.key[..end], &[Path::Records]))
+            {
+                return true;
+            }
+            if effect.path == [Path::Records] {
+                return false;
+            }
+            if effect.creation
+                && creations.get(&(effect.owner.as_str(), effect.key.as_str(), effect.path.as_slice()))
+                    .is_some_and(|winner| newer(winner, revision))
+            {
+                return true;
+            }
+            (0..=effect.path.len()).any(|end| wins(&effect.key, &effect.path[..end]))
         };
-        // A whole namespace replaces every matching key, including identities
-        // absent locally and nested namespace replacements.
-        if effect
-            .key
-            .char_indices()
-            .map(|(index, _)| index)
-            .chain([effect.key.len()])
-            .any(|end| wins(&effect.key[..end], &[Path::Records]))
-        {
-            return true;
-        }
-        if effect.path == [Path::Records] {
-            return false;
-        }
-        if effect.creation
-            && creations
-                .get(&(
-                    effect.owner.clone(),
-                    effect.key.clone(),
-                    effect.path.clone(),
-                ))
-                .is_some_and(|winner| newer(winner, revision))
-        {
-            return true;
-        }
-        (0..=effect.path.len()).any(|end| wins(&effect.key, &effect.path[..end]))
-    };
-    Ok(footprints
-        .into_iter()
-        .filter(|(transaction, effects)| {
-            !effects.is_empty()
-                && effects
-                    .iter()
-                    .all(|effect| covered(effect, &transaction.revision))
-        })
-        .map(|(transaction, _)| transaction.id.clone())
-        .collect())
+        Ok(candidates.into_iter().filter(|(_, revision, effects)| {
+            !effects.is_empty() && effects.iter().all(|effect| covered(effect, revision))
+        }).map(|(id, _, _)| id.clone()).collect())
+    }
 }
 
 /// Returns a retired original's verification result without restoring its deleted payload.

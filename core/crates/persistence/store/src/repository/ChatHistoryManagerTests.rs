@@ -7,6 +7,60 @@ use std::time::Duration;
 const CHAT_ID: &str = "chat-variants";
 const MESSAGE_TIMESTAMP: i64 = 123;
 
+/// A one-part edit must leave other live and journal rows untouched and skip unrelated observers.
+#[tokio::test]
+async fn message_edits_write_only_changed_parts_and_refresh_affected_queries() {
+    use crate::SqliteStore::QueryScope;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let _guard = DATABASE_MUTEX.lock().await;
+    let (manager, db) = chatOrderFixture("part-diff").await;
+    let store = db.store();
+    let mut observers = Vec::new();
+    for scope in [QueryScope::Any, QueryScope::Chats, QueryScope::MessageCounts, QueryScope::Other] {
+        let calls = Arc::new(AtomicUsize::new(0));
+        observers.push(store.observeQuery(scope, async move |_| Ok(calls.fetch_add(1, Ordering::SeqCst))).await.unwrap());
+    }
+    let refreshes = || observers.iter().map(|flow| flow.value()).collect::<Vec<_>>();
+    let mut message = ChatMessage::new_with_markdown_timestamp("ai".into(), String::new(), 123);
+    message.parts = (0..4).map(|i| MessagePart::markdown(format!("p{i}"), i, format!("text{i}"))).collect();
+    let mut message = manager.addMessage("recent".into(), message).await.unwrap();
+    assert_eq!(refreshes(), [1, 1, 1, 0]);
+    store.executeBatch("CREATE TEMP TABLE writes(kind TEXT, part TEXT)").await.unwrap();
+    for table in ["message_parts", "sync_sql_state_parts", "sync_sql_message_part_rows"] {
+        for action in ["INSERT", "UPDATE", "DELETE"] {
+            let row = if action == "DELETE" { "OLD" } else { "NEW" };
+            store.executeBatch(&format!("CREATE TEMP TRIGGER audit_{table}_{action} AFTER {action} ON {table}
+                BEGIN INSERT INTO writes VALUES('{table}:{action}', {row}.partId); END")).await.unwrap();
+        }
+    }
+    message.parts[2].content = "textX".into();
+    manager.updateMessage("recent".into(), message.clone()).await.unwrap();
+    assert_eq!(refreshes(), [2, 1, 1, 0]);
+    store.transaction(|tx| {
+        let rows = tx.queryRows("SELECT kind || ':' || part FROM writes ORDER BY kind", vec![])?;
+        assert_eq!(rows.iter().map(|row| row.get::<_,String>(0).unwrap()).collect::<Vec<_>>(),
+            ["message_parts:UPDATE:p2", "sync_sql_state_parts:UPDATE:p2"]);
+        Ok(())
+    }).await.unwrap();
+    message.parts[0].sequence = 1;
+    message.parts[1].sequence = 0;
+    message.parts[2].incomplete = true;
+    message.parts.pop();
+    message.parts.push(MessagePart::markdown("added".into(), 4, "new".into()));
+    message.completedAt = 321;
+    manager.updateMessage("recent".into(), message).await.unwrap();
+    assert_eq!(refreshes(), [3, 2, 1, 0]);
+    let live = db.messagePartDao().getPartsForMessage("recent", 123, 0).await.unwrap();
+    assert_eq!(live.iter().map(|p| p.partId.as_str()).collect::<Vec<_>>(), ["p1", "p0", "p2", "added"]);
+    assert!(live[2].incomplete);
+    assert_eq!(live[2].content, "textX");
+    let operations = manager.syncStore.operationsSince(&crate::SyncOperationStore::SyncClock::empty(), &[], 10).await.unwrap();
+    assert_eq!(operations.len(), 1);
+    let (_, peer, sync) = openTestStore("part-diff-peer").await;
+    sync.applyOperation(&operations[0]).await.unwrap();
+    assert_eq!(peer.messagePartDao().getPartsForMessage("recent", 123, 0).await.unwrap(), live);
+}
+
 /// Metadata saves and namespace edits must never republish unrelated message bodies.
 #[tokio::test]
 async fn memory_regression_metadata_keeps_history_out_of_sync() {

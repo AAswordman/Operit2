@@ -1156,7 +1156,7 @@ async fn observeRecordInvalidation(store: &SqliteStore) -> Result<crate::Prefere
     use std::sync::atomic::{AtomicBool, Ordering};
     let armed = Arc::new(AtomicBool::new(false));
     let observer = armed.clone();
-    let flow = store.observeQuery(move |_| async move {
+    let flow = store.observeQuery(crate::SqliteStore::QueryScope::Other, move |_| async move {
         if observer.load(Ordering::Acquire) { RECORD_CHANGED.notify_waiters(); }
         Ok(())
     }).await?;

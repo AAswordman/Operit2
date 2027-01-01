@@ -659,7 +659,7 @@ mod tests {
         assert_eq!(read().await.get(&key), Some(&old));
     }
 
-    /// Resets the old Flutter limit once without requiring a new peer schema.
+    /// Upgrades v11 limits locally and on replay without overriding later user edits.
     #[tokio::test]
     async fn provider_concurrency_default_migrates_once_across_peers() {
         use operit_model::ModelConfigData::{default_deepseek_provider, ApiProviderType, ProviderProfile};
@@ -688,11 +688,9 @@ mod tests {
                 .await
                 .unwrap();
         };
-        sync(&journal.preferenceHistory().await.unwrap()).await;
+        let history = journal.preferenceHistory().await.unwrap();
+        assert!(!history.is_empty());
         let peer = ModelConfigManager::preferenceStore(second.host.clone(), path);
-        assert_eq!(peer.data().await.unwrap().get(&limited_key), Some(&json!(limited)));
-
-        ModelConfigManager::migrateProviderConcurrencyDefault(first.host.clone()).await.unwrap();
         let store = ModelConfigManager::preferenceStore(first.host.clone(), path);
         let mut migrated = limited.clone();
         migrated.maxConcurrentRequests = 0;
@@ -700,15 +698,62 @@ mod tests {
         assert_eq!(local.get(&limited_key), Some(&json!(migrated)));
         assert_eq!(local.get(&custom_key), Some(&json!(custom)));
 
-        sync(&journal.preferenceHistory().await.unwrap()).await;
+        assert_eq!(journal.preferenceHistory().await.unwrap(), history);
+        sync(&history).await;
         assert_eq!(peer.data().await.unwrap().get(&limited_key), Some(&json!(migrated)));
         assert_eq!(peer.data().await.unwrap().get(&custom_key), Some(&json!(custom)));
 
         store.edit(|prefs| prefs.set(&limited_key, json!(limited))).await.unwrap();
-        ModelConfigManager::migrateProviderConcurrencyDefault(first.host.clone()).await.unwrap();
         assert_eq!(store.data().await.unwrap().get(&limited_key), Some(&json!(limited)));
         sync(&journal.preferenceHistory().await.unwrap()).await;
+        sync(&history).await;
         assert_eq!(peer.data().await.unwrap().get(&limited_key), Some(&json!(limited)));
+    }
+
+    /// Offline reservations merge once without copying credentials or model lists into activity history.
+    #[tokio::test]
+    async fn api_key_pool_activity_syncs_without_profiles() {
+        use operit_model::ApiKeyInfo::ApiKeyInfo;
+        use operit_providers::chat::llmprovider::ApiKeyProvider::ApiKeyOutcome;
+        use operit_store::{PreferenceMerge::applyOperations, SyncOperationStore::SyncOperationStore};
+
+        let first = Fixture::new();
+        let second = Fixture::new();
+        let manager = ModelConfigManager::withStorage(first.host.clone());
+        let peer = ModelConfigManager::withStorage(second.host.clone());
+        let journal = SyncOperationStore::new(first.host.clone(), RuntimeStorageLayout::RUNTIME_SYNC_DIR_PATH);
+        let mut profile = operit_model::ModelConfigData::default_deepseek_provider();
+        let id = profile.id.clone();
+        profile.useMultipleApiKeys = true;
+        profile.apiKeyPool = (0..2).map(|i| ApiKeyInfo::new(i.to_string(), format!("fixture-secret-{i}"))).collect();
+        profile.apiKeyPool[0].usageCount = 6;
+        manager.replaceDefaultProviderProfile(profile.clone()).await.unwrap();
+        let baseline = journal.preferenceHistory().await.unwrap();
+        let sync = async |ops: &[SyncOperation]| {
+            applyOperations(second.host.clone(), &schema(), &[], ops, |_, _| true).await.unwrap();
+        };
+        sync(&baseline).await;
+        assert_eq!(peer.reserveProviderApiKey(&id).await.unwrap(), "fixture-secret-0");
+        let key = manager.reserveProviderApiKey(&id).await.unwrap();
+        manager.reportProviderApiKey(&id, &key, 0, ApiKeyOutcome::Authentication).await.unwrap();
+        assert_eq!(manager.reserveProviderApiKey(&id).await.unwrap(), "fixture-secret-1");
+        manager.reportProviderApiKey(&id, &key, 0, ApiKeyOutcome::Success).await.unwrap();
+        let mut updates = journal.preferenceHistory().await.unwrap();
+        updates.retain(|op| !baseline.iter().any(|base| base.opId == op.opId));
+        assert_eq!(updates.len(), 3);
+        for op in &updates {
+            let body = op.payload.to_string();
+            assert!(!body.contains("fixture-secret") && !body.contains("\"models\"") && !body.contains("\"apiKeyPool\""));
+        }
+        sync(&updates).await;
+        sync(&updates).await;
+        let saved = peer.getProviderProfile(&id).await.unwrap();
+        assert_eq!(saved.models, profile.models);
+        assert_eq!(saved.currentKeyIndex, 1);
+        assert_eq!(saved.apiKeyPool[0].usageCount, 8);
+        assert_eq!(saved.apiKeyPool[0].errorCount, 1);
+        assert_eq!(saved.apiKeyPool[1].usageCount, 1);
+        assert!(saved.apiKeyPool[1].lastUsed > 0);
     }
 
     /// Migrates released catalog files on the sender before replaying their current-version operations.

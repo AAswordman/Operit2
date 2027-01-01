@@ -15,7 +15,7 @@ use operit_host_native_storage::NativeRuntimeStorageHost;
 pub(crate) static DATABASE_MUTEX: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// Gives each replica its own Host roots while all production paths remain virtual.
-fn testPaths(name: &str) -> RuntimeStorePaths {
+pub(crate) fn testPaths(name: &str) -> RuntimeStorePaths {
     let root = std::env::temp_dir().join(format!("operit2-sql-sync-{name}-{}", uuid::Uuid::new_v4()));
     fs::create_dir_all(&root).unwrap();
     let host = Arc::new(NativeRuntimeStorageHost::new(root.join("runtime"), root.join(WORKSPACE_DIR_PATH)));

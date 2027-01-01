@@ -37,6 +37,14 @@ pub enum SqliteStoreError {
 }
 
 type ObserverFuture = Pin<Box<dyn Future<Output = Result<(), SqliteStoreError>> + Send>>;
+/// Query inputs affected by message saves. Database-wide invalidation covers every input.
+#[derive(Clone, Copy)]
+pub(crate) enum QueryScope { Any, Chats, MessageCounts, Other }
+
+/// The message save paths never change the workspace binding or plugin storage.
+#[derive(Clone, Copy)]
+pub(crate) enum MessageChange { Content, ChatMetadata, Inserted }
+
 type InvalidationObserver = Arc<dyn Fn(SqliteStore) -> ObserverFuture + Send + Sync>;
 
 type ConnectionSlot = Option<Box<dyn RuntimeSqliteConnection>>;
@@ -83,7 +91,7 @@ pub struct SqliteStore {
     sqliteHost: Arc<dyn operit_host_api::RuntimeSqliteHost>,
     connection: Arc<SharedConnection>,
     reader: Option<Arc<SharedConnection>>,
-    observers: Arc<ArcSwap<Vec<InvalidationObserver>>>,
+    observers: Arc<ArcSwap<Vec<(QueryScope, InvalidationObserver)>>>,
     invalidation: Arc<AtomicUsize>,
     pub(crate) executionLeases: Arc<ChatExecutionLeases>,
 }
@@ -532,14 +540,14 @@ impl SqliteStore {
         F: FnOnce(SqliteStore) -> Fut + Clone + Send + Sync + 'static,
         Fut: Future<Output = Result<(), SqliteStoreError>> + Send + 'static,
     {
-        self.registerObserver(Arc::new(move |store| Box::pin(observer.clone()(store))));
+        self.registerObserver(QueryScope::Any, Arc::new(move |store| Box::pin(observer.clone()(store))));
         Ok(())
     }
 
     /// Keeps query observers only while their result flow has readers.
     /// Each execution owns a clone of the callback and can produce a Send future.
     pub(crate) async fn observeQuery<T, F, Fut>(
-        &self, query: F,
+        &self, scope: QueryScope, query: F,
     ) -> Result<crate::PreferencesDataStore::StateFlow<T>, SqliteStoreError>
     where
         T: Clone + PartialEq + Send + Sync + 'static,
@@ -567,11 +575,11 @@ impl SqliteStore {
             })
         });
         let registry = Arc::downgrade(&self.observers);
-        self.registerObserver(observer.clone());
+        self.registerObserver(scope, observer.clone());
         flow.onDetach(move || {
             if let Some(registry) = registry.upgrade() {
                 registry.rcu(|current| {
-                    current.iter().filter(|item| !Arc::ptr_eq(item, &observer)).cloned().collect::<Vec<_>>()
+                    current.iter().filter(|(_, item)| !Arc::ptr_eq(item, &observer)).cloned().collect::<Vec<_>>()
                 });
             }
         });
@@ -584,10 +592,10 @@ impl SqliteStore {
     }
 
     /// Publish one observer without running it inside the registry update.
-    fn registerObserver(&self, observer: InvalidationObserver) {
+    fn registerObserver(&self, scope: QueryScope, observer: InvalidationObserver) {
         self.observers.rcu(|current| {
             let mut observers = (**current).clone();
-            observers.push(observer.clone());
+            observers.push((scope, observer.clone()));
             observers
         });
     }
@@ -595,10 +603,21 @@ impl SqliteStore {
     #[allow(non_snake_case)]
     /// Notifies all registered invalidation observers.
     pub async fn notifyInvalidated(&self) -> Result<(), SqliteStoreError> {
+        self.notifyChanges(None).await
+    }
+
+    /// Deliver general callbacks on every commit and refresh only affected query inputs.
+    pub(crate) async fn notifyChanges(&self, message: Option<MessageChange>) -> Result<(), SqliteStoreError> {
         self.invalidation.fetch_add(1, Ordering::SeqCst);
         let observers = self.observers.load_full();
-        for observer in observers.iter() {
-            observer(self.clone()).await?;
+        for (scope, observer) in observers.iter() {
+            let affected = match scope {
+                QueryScope::Any => true,
+                QueryScope::Chats => !matches!(message, Some(MessageChange::Content)),
+                QueryScope::MessageCounts => matches!(message, None | Some(MessageChange::Inserted)),
+                QueryScope::Other => message.is_none(),
+            };
+            if affected { observer(self.clone()).await?; }
         }
         Ok(())
     }
@@ -1025,14 +1044,14 @@ mod transaction_lifecycle_tests {
         let calls = Arc::new(AtomicUsize::new(0));
         let release = Arc::new(tokio::sync::Notify::new());
         let gate = release.clone();
-        let mut slow = Box::pin(store.observeQuery(async move |_| {
+        let mut slow = Box::pin(store.observeQuery(QueryScope::Any, async move |_| {
             let version = calls.fetch_add(1, Ordering::SeqCst);
             if version == 0 { gate.notified().await; }
             Ok(version)
         }));
         assert!(futures_util::poll!(&mut slow).is_pending());
         let other = tokio::time::timeout(std::time::Duration::from_secs(3), async {
-            let other = store.observeQuery(async |_| Ok(7)).await.unwrap();
+            let other = store.observeQuery(QueryScope::Any, async |_| Ok(7)).await.unwrap();
             store.notifyInvalidated().await.unwrap();
             other
         }).await.unwrap();

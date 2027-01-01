@@ -4,6 +4,7 @@ use crate::PreferencesDataStore::{stringPreferencesKey, PreferencesDataStore};
 use crate::SqliteStore::{SqliteRow, SqliteRowGet, SqliteValue};
 use std::collections::BTreeMap;
 
+const REMOVE_PART_SETS: &str = "DROP VIEW sync_sql_operation_parts; DROP TABLE sync_sql_state_parts; DROP TABLE sync_sql_part_sets";
 const VERSION_27_FIXTURE: &str = include_str!("fixtures/version27-chat-records.sql");
 
 /// Sealed version-eight histories survive both physical upgrades and already-upgraded databases.
@@ -13,7 +14,7 @@ async fn historical_initializers_migrate_without_rewriting_identity_or_coverage(
         RuntimeFileSyncStore::RuntimeFileSyncStore, SyncOperationStore::SyncClock};
     use crate::sync::SqlChatSyncStore::SqlChatSyncStore;
     let _guard = DATABASE_MUTEX.lock().await;
-    for physical in [33, 34] {
+    for physical in [33, DATABASE_VERSION] {
         for bytes in [16, 40_000] {
             let (paths, database, source) = openTestStore("historical-initializer").await;
             database.chatDao().insertChat(operit_model::ChatEntity::ChatEntity::new("chat".into(), "title".into(), 1)).await.unwrap();
@@ -38,6 +39,7 @@ async fn historical_initializers_migrate_without_rewriting_identity_or_coverage(
             database.store.transaction(|tx| save_initialization(tx, &original, &historical.covered, &historical.data)).await.unwrap();
             database.store.execute("DELETE FROM sync_sql_operations", vec![]).await.unwrap();
             if physical == 33 {
+                database.store.executeBatch(REMOVE_PART_SETS).await.unwrap();
                 for table in ["message_parts", "sync_sql_message_part_rows"] {
                     for column in ["argumentsJson", "providerDataJson", "incomplete"] {
                         database.store.execute(&format!("ALTER TABLE {table} DROP COLUMN {column}"), vec![]).await.unwrap();
@@ -135,7 +137,7 @@ async fn tableRows(store: &SqliteStore) -> BTreeMap<String, Vec<SqliteRow>> {
         // Coverage tables use WITHOUT ROWID. Compare their full composite keys.
         let order = match table.as_str() {
             "_operit_initialization_coverage" => "id",
-            "_operit_initialization_coverage_ranges" => "origin,first",
+            "_operit_initialization_coverage_ranges" | "_operit_receipt_ranges" => "origin,first",
             _ => "rowid",
         };
         let rows = store
@@ -321,12 +323,14 @@ async fn opening_version27_atomically_upgrades_records_and_reopens_current_versi
     let database = AppDatabase::getDatabaseWithStorage(crate::RuntimeStorageHost::defaultRuntimeSqliteHost(), paths.clone()).await.unwrap();
     assert_eq!(database.store.getUserVersion().await.unwrap(), DATABASE_VERSION);
     expected.insert("usage_reset_watermark".into(), Vec::new());
+    expected.insert("sync_sql_part_sets".into(), Vec::new());
+    expected.insert("sync_sql_state_parts".into(), Vec::new());
     assert_eq!(tableRows(&database.store).await, expected);
     assert_eq!(
         database
             .store
             .queryRows(
-                "SELECT name,tbl_name,sql FROM sqlite_master WHERE type='index' AND name NOT IN ('index_sync_sql_deletions_chat_lifecycle','index_usage_request_records_originNodeId','index_usage_request_records_providerId') ORDER BY name",
+                "SELECT name,tbl_name,sql FROM sqlite_master WHERE type='index' AND tbl_name NOT IN ('sync_sql_part_sets','sync_sql_state_parts') AND name NOT IN ('index_sync_sql_deletions_chat_lifecycle','index_usage_request_records_originNodeId','index_usage_request_records_providerId') ORDER BY name",
                 Vec::new()
             ).await
             .unwrap(),
@@ -680,8 +684,14 @@ async fn structured_parts_pair_across_pages_and_flush_unmatched_calls() {
 #[tokio::test]
 async fn version33_compacts_small_journals_before_sync_and_preserves_source_on_failure() {
     let _guard = DATABASE_MUTEX.lock().await;
-    let (paths, database, _) = openTestStore("early-compaction").await;
+    // Build the pre-receipt-index schema directly so the staged upgrade sees a version 33 database.
+    let paths = crate::sync::SqlChatSyncStore::tests::testPaths("early-compaction");
+    let host = crate::RuntimeStorageHost::defaultRuntimeStorageHost();
+    crate::CoreNodeIdentityStore::CoreNodeIdentityStore::new(host).initialize().await.unwrap();
+    let database = AppDatabase::getDatabaseWithStorage(crate::RuntimeStorageHost::defaultRuntimeSqliteHost(), paths.clone()).await.unwrap();
     let store = database.store();
+    store.executeBatch(REMOVE_PART_SETS).await.unwrap();
+    crate::sync::SqlChatSyncStore::prepareChatSchema(store).await.unwrap();
     for table in ["message_parts", "sync_sql_message_part_rows"] {
         for column in ["argumentsJson", "providerDataJson", "incomplete"] {
             store.execute(&format!("ALTER TABLE {table} DROP COLUMN {column}"), vec![]).await.unwrap();
@@ -689,7 +699,7 @@ async fn version33_compacts_small_journals_before_sync_and_preserves_source_on_f
     }
     store.executeBatch(r#"
         PRAGMA user_version=33;
-        DELETE FROM _operit_compaction_progress WHERE version=2;
+        INSERT INTO _operit_compaction_progress VALUES(1),(3);
         INSERT INTO sync_sql_operations VALUES
             ('old','a',1,'chat','message','x','upsert','entity_state',1,8),
             ('keep','a',2,'chat','message','y','upsert','entity_state',2,8),
@@ -716,9 +726,12 @@ async fn version33_compacts_small_journals_before_sync_and_preserves_source_on_f
     assert_eq!(early["sync_sql_message_part_rows"].len(), 2);
     assert_eq!(early["sync_sql_deletions"].len(), 1);
     database.openWithMigrations().await.unwrap();
-    assert_eq!(store.getUserVersion().await.unwrap(), 34);
+    assert_eq!(store.getUserVersion().await.unwrap(), DATABASE_VERSION);
+    early.insert("sync_sql_part_sets".into(), Vec::new());
+    early.insert("sync_sql_state_parts".into(), Vec::new());
     assert_eq!(tableRows(store).await, early);
     crate::sync::SqlChatSyncStore::SqlChatSyncStore::newWithStorage(
         crate::RuntimeStorageHost::defaultRuntimeStorageHost(), paths, &database).await.unwrap();
+    early.insert("_operit_receipt_ranges".into(), Vec::new());
     assert_eq!(tableRows(store).await, early);
 }

@@ -18,7 +18,7 @@ use operit_model::MessagePartCodec::MessagePartCodec;
 use operit_model::MessagePartEntity::MessagePartEntity;
 
 /// Current SQLite schema version expected by the runtime.
-pub const DATABASE_VERSION: i32 = 34;
+pub const DATABASE_VERSION: i32 = 35;
 
 #[derive(Debug, Error)]
 /// Error surface for opening and migrating the application database.
@@ -252,6 +252,11 @@ impl AppDatabase {
                 31 => MIGRATION_31_32(self).await?,
                 32 => MIGRATION_32_33(self).await?,
                 33 => Box::pin(MIGRATION_33_34(self)).await?,
+                34 => self.store.transaction(|tx| {
+                    createMessagePartSets(tx)?;
+                    tx.execute("PRAGMA user_version = 35", vec![])?;
+                    Ok(())
+                }).await?,
                 version => {
                     return Err(AppDatabaseError::MissingMigration {
                         from: version,
@@ -281,6 +286,9 @@ impl AppDatabase {
             DROP TABLE IF EXISTS token_stats_models;
             DROP TABLE IF EXISTS sync_sql_versions;
             DROP TABLE IF EXISTS sync_sql_deletions;
+            DROP VIEW IF EXISTS sync_sql_operation_parts;
+            DROP TABLE IF EXISTS sync_sql_state_parts;
+            DROP TABLE IF EXISTS sync_sql_part_sets;
             DROP TABLE IF EXISTS sync_sql_message_part_rows;
             DROP TABLE IF EXISTS sync_sql_message_variant_rows;
             DROP TABLE IF EXISTS sync_sql_message_rows;
@@ -1118,6 +1126,12 @@ async fn addColumnIfMissing(
 
 /// Creates all application database tables for a fresh store.
 pub async fn createAllTables(store: &SqliteStore) -> Result<(), SqliteStoreError> {
+    createVersion34Tables(store).await?;
+    store.transaction(createMessagePartSets).await
+}
+
+/// Build the staging schema used before converting version 33 structured parts.
+async fn createVersion34Tables(store: &SqliteStore) -> Result<(), SqliteStoreError> {
     store.executeBatch(
         r#"
         CREATE TABLE chats (
@@ -1591,7 +1605,7 @@ async fn MIGRATION_32_33(database: &AppDatabase) -> Result<(), SqliteStoreError>
 /// Compact before copying bodies so retired history never needs format conversion.
 async fn rebuildChatDatabase(stage: SqliteStore) -> Result<bool, SqliteStoreError> {
     use crate::sync::SqlChatSyncStore::{compactHistoricalDeletions, prepareChatSchema};
-    createAllTables(&stage).await?;
+    createVersion34Tables(&stage).await?;
     prepareChatSchema(&stage).await?;
     // Preserve unknown tables, columns, custom indexes and triggers via in-place migration.
     if stage.queryOne("SELECT type,name FROM previous.sqlite_master
@@ -1654,6 +1668,30 @@ fn upgradeStructuredParts(tx: &mut crate::SqliteStore::SqliteTransaction<'_>) ->
     migrateMessagePartTables(tx, &[("message_parts", "''"), ("sync_sql_message_part_rows", "opId")])?;
     tx.execute("UPDATE sync_sql_operations SET schemaVersion=9 WHERE domain='chat' AND schemaVersion IN (7,8)", vec![])?;
     tx.execute("PRAGMA user_version = 34", vec![])?;
+    Ok(())
+}
+
+/// Give local message snapshots a stable part set. Existing journal bodies stay in place.
+fn createMessagePartSets(tx: &mut crate::SqliteStore::SqliteTransaction<'_>) -> Result<(), SqliteStoreError> {
+    tx.execute("CREATE TABLE sync_sql_part_sets (
+        setId INTEGER PRIMARY KEY,
+        opId TEXT NOT NULL UNIQUE REFERENCES sync_sql_operations(opId) ON DELETE CASCADE,
+        chatId TEXT NOT NULL, messageTimestamp INTEGER NOT NULL
+    )", vec![])?;
+    tx.execute("CREATE TABLE sync_sql_state_parts (
+        setId INTEGER NOT NULL REFERENCES sync_sql_part_sets(setId) ON DELETE CASCADE,
+        variantIndex INTEGER NOT NULL, sequence INTEGER NOT NULL, partId TEXT NOT NULL,
+        kind TEXT NOT NULL, content TEXT NOT NULL, toolCallId TEXT, toolName TEXT,
+        attributesJson TEXT NOT NULL, argumentsJson TEXT, providerDataJson TEXT NOT NULL, incomplete INTEGER NOT NULL,
+        PRIMARY KEY(setId, variantIndex, sequence)
+    )", vec![])?;
+    tx.execute("CREATE VIEW sync_sql_operation_parts AS
+        SELECT opId,chatId,messageTimestamp,variantIndex,partId,sequence,kind,content,
+            toolCallId,toolName,attributesJson,argumentsJson,providerDataJson,incomplete FROM sync_sql_message_part_rows
+        UNION ALL
+        SELECT s.opId,s.chatId,s.messageTimestamp,p.variantIndex,p.partId,p.sequence,p.kind,p.content,
+            p.toolCallId,p.toolName,p.attributesJson,p.argumentsJson,p.providerDataJson,p.incomplete
+        FROM sync_sql_part_sets s JOIN sync_sql_state_parts p USING(setId)", vec![])?;
     Ok(())
 }
 

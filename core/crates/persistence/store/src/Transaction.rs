@@ -76,12 +76,8 @@ pub(crate) fn operation_digest(operation:&crate::SyncOperationStore::SyncOperati
     digest(&operation.with_payload(CanonicalValue(&operation.payload)))
 }
 
-/// Immutable identity union followed by business ordering, preserving each author's sequence.
-pub fn ordered<T: PartialEq>(
-    items: impl IntoIterator<Item = T>,
-    id: impl Fn(&T) -> &str,
-    revision: impl Fn(&T) -> Revision,
-) -> Result<Vec<T>> {
+/// Verify repeated identities before combining archived and incoming transactions.
+fn unique<T: PartialEq>(items: impl IntoIterator<Item = T>, id: impl Fn(&T) -> &str) -> Result<BTreeMap<String, T>> {
     let mut unique = BTreeMap::<String, T>::new();
     for item in items {
         let key = id(&item).to_owned();
@@ -91,8 +87,17 @@ pub fn ordered<T: PartialEq>(
             unique.insert(key, item);
         }
     }
+    Ok(unique)
+}
+
+/// Immutable identity union followed by business ordering, preserving each author's sequence.
+pub fn ordered<T: PartialEq>(
+    items: impl IntoIterator<Item = T>,
+    id: impl Fn(&T) -> &str,
+    revision: impl Fn(&T) -> Revision,
+) -> Result<Vec<T>> {
     let mut origins = OriginQueues::new();
-    for item in unique.into_values() {
+    for item in unique(items, id)?.into_values() {
         enqueue(&mut origins, revision(&item), item)?;
     }
     Ok(by_revision(origins).collect())
@@ -755,6 +760,13 @@ pub enum Rule {
         array: String,
         fields: Value,
     },
+    /// Replace an exact field value without creating missing fields or changing edit scopes.
+    ReplaceFieldValue {
+        prefix: String,
+        field: String,
+        from: Value,
+        to: Value,
+    },
     RenameKey {
         from: String,
         to: String,
@@ -841,12 +853,30 @@ fn set_array_item_fields(value: &mut Value, path: &[Path], array: &str, fields: 
 }
 
 impl Rule {
+    /// Applies the same field conversion to a saved record or a partial write.
+    fn rewrite_record(&self, path: &[Path], value: &mut Value) {
+        match self {
+            Self::SetArrayItemFields { array, fields, .. } => set_array_item_fields(value, path, array, fields),
+            Self::ReplaceFieldValue { field, from, to, .. } => {
+                let target = match path {
+                    [] => value.get_mut(field.as_str()),
+                    [Path::Field(name)] if name == field => Some(value),
+                    _ => None,
+                };
+                if let Some(target) = target.filter(|v| **v == *from) {
+                    *target = to.clone();
+                }
+            }
+            _ => unreachable!(),
+        }
+    }
+
     fn data(&self, data: &mut Data) -> Result<()> {
         match self {
-            Self::SetArrayItemFields { prefix, array, fields } => {
+            Self::SetArrayItemFields { prefix, .. } | Self::ReplaceFieldValue { prefix, .. } => {
                 for (key, value) in &mut data.values {
                     if key.starts_with(prefix) {
-                        set_array_item_fields(value, &[], array, fields);
+                        self.rewrite_record(&[], value);
                     }
                 }
             }
@@ -1048,15 +1078,15 @@ impl Rule {
                 result.extend(expanded.edits);
                 continue;
             }
-            if let Self::SetArrayItemFields { prefix, array, fields } = self {
+            if let Self::SetArrayItemFields { prefix, .. } | Self::ReplaceFieldValue { prefix, .. } = self {
                 match &mut source {
                     Edit::Set { key, path, value } if key.starts_with(prefix) => {
-                        set_array_item_fields(value, path, array, fields);
+                        self.rewrite_record(path, value);
                     }
                     Edit::ReplaceRecords { prefix: root, records } => {
                         for (id, value) in records {
                             if format!("{root}{id}").starts_with(prefix) {
-                                set_array_item_fields(value, &[], array, fields);
+                                self.rewrite_record(&[], value);
                             }
                         }
                     }

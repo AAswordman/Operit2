@@ -3053,16 +3053,14 @@ impl PreferencesSyncedEntry {
     }
 
     /// Replays validated entries against an owner materialization snapshot.
-    pub(crate) async fn replay(entries: &[Self], preferences: &mut Preferences, compact: bool,
-        store: &PreferencesDataStore, replaced: Option<&mut BTreeSet<String>>) -> Result<BTreeSet<String>, PreferencesDataStoreError> {
-        let transactions = entries.iter().map(Self::transaction).collect::<Result<Vec<_>, _>>()?;
-        // Declarations carry an immutable, append-only contract even when their effective value was normalized.
-        let retired = if compact {
-            crate::Transaction::compaction::superseded(transactions.iter().filter(|transaction|
-                !transaction.id.starts_with("~import:") && transaction.edits.iter().all(|edit|
-                    !crate::PluginPreferenceSchema::reserved(edit.key()) && edit.key() != crate::PreferenceMerge::PLUGIN_MERGE_DECLARATION_KEY)))
-                .map_err(PreferencesDataStoreError::Message)?
-        } else { BTreeSet::new() };
+    pub(crate) async fn replay(entries: Vec<Self>, preferences: &mut Preferences,
+        effects: Option<&mut crate::Transaction::compaction::Footprints>, store: &PreferencesDataStore,
+        replaced: Option<&mut BTreeSet<String>>) -> Result<(), PreferencesDataStoreError> {
+        if entries.is_empty() { return Ok(()); }
+        let transactions = entries.into_iter().map(|entry| entry.transaction()).collect::<Result<Vec<_>, _>>()?;
+        if let Some(effects) = effects {
+            for tx in &transactions { effects.preference(tx).map_err(PreferencesDataStoreError::Message)?; }
+        }
         let mut data = preferences.view.take().ok_or_else(|| PreferencesDataStoreError::Message("Owner replay context is missing".into()))?;
         data.values = preferences.iterEntries()
             .filter(|(key, _)| *key != "__operit_preferences_schema_version")
@@ -3077,7 +3075,7 @@ impl PreferencesSyncedEntry {
         preferences.values = Arc::new(std::mem::take(&mut data.values).into_iter().collect());
         preferences.set(&PreferencesDataStore::schemaVersionKey(), data.owner.format);
         preferences.view = Some(data);
-        Ok(retired)
+        Ok(())
     }
 }
 
@@ -3095,10 +3093,6 @@ impl PreferencesDataStore {
             }
             Ok(())
         }).await
-    }
-    /// Converts incoming entries to the local schema for replay.
-    pub(crate) async fn migrateSyncedEntries(&self, version: u32, baseline: &Preferences, entries: &mut Vec<PreferencesSyncedEntry>) -> Result<(), PreferencesDataStoreError> {
-        crate::Transaction::preference::migrate_entries(self,version,baseline,entries).await
     }
 }
 

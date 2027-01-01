@@ -37,29 +37,51 @@ pub(super) fn payloadInTransaction(
     chatId: &str,
     timestamp: Option<i64>,
 ) -> Result<ChatSyncPayload, SqliteStoreError> {
+    snapshotWithRevision(transaction, chatId, timestamp, Vec::new())
+}
+
+/// Reuse the validated revision just written by the caller. Only other revisions need a body read.
+pub(super) fn snapshotWithRevision(
+    transaction: &mut SqliteTransaction<'_>, chatId: &str, timestamp: Option<i64>,
+    mut partRows: Vec<MessagePartEntity>,
+) -> Result<ChatSyncPayload, SqliteStoreError> {
     let chat = transaction
         .queryOne("SELECT * FROM chats WHERE id = ?1", sqliteParams![chatId])?
         .ok_or_else(|| SqliteStoreError::Message(format!("Chat does not exist: {chatId}")))?;
+    let (messageFilter, revisionFilter, params) = match timestamp {
+        Some(time) => ("AND timestamp = ?2", "AND messageTimestamp = ?2", sqliteParams![chatId, time]),
+        None => ("", "", sqliteParams![chatId]),
+    };
     transaction.execute(
-        "WITH revisions(timestamp, variantIndex) AS (
-            SELECT timestamp, 0 FROM messages WHERE chatId = ?1 AND (?2 IS NULL OR timestamp = ?2)
+        &format!("WITH revisions(timestamp, variantIndex) AS (
+            SELECT timestamp, 0 FROM messages WHERE chatId = ?1 {messageFilter}
             UNION ALL
-            SELECT messageTimestamp, variantIndex FROM message_variants
-            WHERE chatId = ?1 AND (?2 IS NULL OR messageTimestamp = ?2)
+            SELECT messageTimestamp, variantIndex FROM message_variants WHERE chatId = ?1 {revisionFilter}
         )
         INSERT INTO message_parts (chatId, messageTimestamp, variantIndex, partId, sequence, kind, content, attributesJson)
-        SELECT ?1, revisions.timestamp, revisions.variantIndex, 'part-0', 0, 'markdown', '', '{}'
+        SELECT ?1, revisions.timestamp, revisions.variantIndex, 'part-0', 0, 'markdown', '', '{{}}'
         FROM revisions WHERE NOT EXISTS (
             SELECT 1 FROM message_parts WHERE chatId = ?1 AND messageTimestamp = revisions.timestamp
                 AND variantIndex = revisions.variantIndex
-        )",
-        sqliteParams![chatId, timestamp],
+        )"),
+        params.clone(),
     )?;
+    let variantRows = transaction.queryRows(&format!("SELECT * FROM message_variants WHERE chatId = ?1 {revisionFilter} ORDER BY messageTimestamp, variantIndex"),
+        params.clone())?.iter().map(mapMessageVariantEntity).collect::<Result<Vec<_>, _>>()?;
+    let mut partParams = params.clone();
+    let otherRevisions = if let Some(saved) = partRows.first() {
+        partParams.push(SqliteValue::Integer(saved.variantIndex.into()));
+        "AND variantIndex <> ?3"
+    } else { "" };
+    let rows = transaction.queryRows(&format!("SELECT * FROM message_parts WHERE chatId = ?1 {revisionFilter} {otherRevisions}
+        ORDER BY messageTimestamp, variantIndex, sequence"), partParams)?;
+    for row in rows { partRows.push(mapMessagePartEntity(&row)?); }
     Ok(ChatSyncPayload {
         chatRows: vec![mapChatEntity(&chat)?],
-        messageRows: transaction.queryRows("SELECT * FROM messages WHERE chatId = ?1 AND (?2 IS NULL OR timestamp = ?2) ORDER BY orderIndex, timestamp", sqliteParams![chatId, timestamp])?.iter().map(mapMessageEntity).collect::<Result<_, _>>()?,
-        variantRows: transaction.queryRows("SELECT * FROM message_variants WHERE chatId = ?1 AND (?2 IS NULL OR messageTimestamp = ?2) ORDER BY messageTimestamp, variantIndex", sqliteParams![chatId, timestamp])?.iter().map(mapMessageVariantEntity).collect::<Result<_, _>>()?,
-        partRows: transaction.queryRows("SELECT * FROM message_parts WHERE chatId = ?1 AND (?2 IS NULL OR messageTimestamp = ?2) ORDER BY messageTimestamp, variantIndex, sequence", sqliteParams![chatId, timestamp])?.iter().map(mapMessagePartEntity).collect::<Result<_, _>>()?,
+        messageRows: transaction.queryRows(&format!("SELECT * FROM messages WHERE chatId = ?1 {messageFilter} ORDER BY orderIndex, timestamp"),
+            params)?.iter().map(mapMessageEntity).collect::<Result<_, _>>()?,
+        variantRows,
+        partRows,
         deletions: Vec::new(),
     })
 }

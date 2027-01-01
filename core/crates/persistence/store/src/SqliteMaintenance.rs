@@ -29,7 +29,11 @@ pub(crate) fn reclaim(db: &mut dyn RuntimeSqliteConnection) -> HostResult<()> {
 #[cfg(feature = "full")]
 fn remove_chat_rows(tx: &mut dyn operit_host_api::RuntimeSqliteTransaction) -> HostResult<()> {
     const HEAD: &str = "SELECT opId FROM _operit_chat_reclaim ORDER BY rowid LIMIT 128";
-    let mut remaining = 1024usize;
+    let removed = tx.execute(&format!("DELETE FROM sync_sql_state_parts WHERE rowid IN (
+        SELECT p.rowid FROM ({HEAD}) q CROSS JOIN sync_sql_part_sets s ON s.opId=q.opId
+        CROSS JOIN sync_sql_state_parts p ON p.setId=s.setId LIMIT 1024)"), vec![])?;
+    let mut remaining = 1024usize - removed;
+    if remaining == 0 { return Ok(()); }
     for table in ["sync_sql_message_part_rows", "sync_sql_message_variant_rows",
                   "sync_sql_message_rows", "sync_sql_chat_rows", "sync_sql_deletions"] {
         // Drive indexed lookups from the queue even when most of the journal is live.

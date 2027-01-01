@@ -80,6 +80,7 @@ async fn historical_database(name: &str) -> (std::path::PathBuf, Arc<NativeRunti
     // Recreate the historical database file through its native SQLite connection.
     let (root, host, db) = database(name).await;
     let path = db.store().path().to_path_buf();
+    db.dropAllTables().await.unwrap();
     drop(db);
     AppDatabase::closeDatabase();
     let physical = root.join("runtime").join(
@@ -90,23 +91,6 @@ async fn historical_database(name: &str) -> (std::path::PathBuf, Arc<NativeRunti
             .unwrap(),
     );
     let old = rusqlite::Connection::open(physical).unwrap();
-    let tables: Vec<String> = {
-        let mut query = old
-            .prepare(
-                "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'",
-            )
-            .unwrap();
-        query
-            .query_map([], |row| row.get(0))
-            .unwrap()
-            .collect::<Result<_, _>>()
-            .unwrap()
-    };
-    old.execute_batch("PRAGMA foreign_keys=OFF").unwrap();
-    for table in tables {
-        old.execute_batch(&format!("DROP TABLE \"{table}\""))
-            .unwrap();
-    }
     old.execute_batch(include_str!(
         "../src/db/fixtures/version27-chat-records.sql"
     ))

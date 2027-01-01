@@ -633,7 +633,7 @@ type JournalSlot = tokio::sync::OwnedMutexGuard<Option<crate::Transaction::Journ
 struct LegacyImport {
     received: crate::Transaction::LegacyReceiveState,
     paths: BTreeSet<String>,
-    pending: Vec<SyncOperation>,
+    needs_encryption: bool,
 }
 
 #[derive(Default)]
@@ -1140,22 +1140,13 @@ impl SyncOperationStore {
         ).await
     }
 
-    /// Reads one owner's archived originals without exporting or publishing another dataset.
+    /// Collects originals only for tests that compare complete archive contents.
+    #[cfg(test)]
     pub(crate) async fn archivedPreferenceHistory(
         &self,
         path: &str,
     ) -> Result<Vec<SyncOperation>, SyncOperationStoreError> {
-        self.archivedPreferenceOriginals(path, true).await
-    }
-
-    /// Reads ordinary originals for retirement decisions without loading initialization snapshots.
-    pub(crate) async fn archivedPreferenceEdits(&self, path: &str) -> Result<Vec<SyncOperation>, SyncOperationStoreError> {
-        self.archivedPreferenceOriginals(path, false).await
-    }
-
-    /// Collects the archived originals for replay callers that need to keep their payloads.
-    async fn archivedPreferenceOriginals(&self, path: &str, initializations: bool) -> Result<Vec<SyncOperation>, SyncOperationStoreError> {
-        self.foldArchivedPreferenceOriginals(path, initializations, Vec::new(), |history, operation| {
+        self.foldArchivedPreferenceOriginals(path, true, Vec::new(), |history, operation| {
             history.push(operation);
             Ok(())
         }).await
@@ -1612,7 +1603,7 @@ impl SyncOperationStore {
     }
 
     /// Reuses the host key within one read batch and releases it when that batch finishes.
-    fn decodeOperationPayloadWithEncryption(
+    pub(crate) fn decodeOperationPayloadWithEncryption(
         &self, operation: SyncOperation, encryption: &mut Option<PreferencesEncryption>,
     ) -> Result<SyncOperation, SyncOperationStoreError> {
         let Some(payload) = self.decryptOperationPayload(&operation, encryption)? else { return Ok(operation); };
@@ -2202,7 +2193,7 @@ impl SyncOperationStore {
                 Ok::<_, SyncOperationStoreError>((state, legacy, journal, import))
             },
         ).await??;
-        let encryption = if matches!(&import, Ok(Some(plan)) if plan.pending.iter().any(encryptedPreferenceSyncOperation)) {
+        let encryption = if matches!(&import, Ok(Some(plan)) if plan.needs_encryption) {
             Some(PreferencesEncryption::load_or_create(self.storageHost.as_ref()).await.map_err(|e| SyncOperationStoreError::Message(e.to_string()))?)
         } else { None };
         let store = self.clone();
@@ -2361,7 +2352,6 @@ impl SyncOperationStore {
     #[cfg(feature = "sqlite-journal")]
     fn readLegacyJournal(&self, journal: &mut crate::Transaction::Journal) -> Result<Option<LegacyImport>, SyncOperationStoreError> {
         use crate::Transaction::LegacyReceiveState;
-        use sha2::{Digest, Sha256};
         if journal.imported()? { return Ok(None); }
         let receivePath = format!("{}/receive_state.json", self.rootPath);
         let received: LegacyReceiveState = if self.storageHost.exists(&receivePath)? {
@@ -2381,21 +2371,31 @@ impl SyncOperationStore {
         paths.extend(self.storageHost.list(&directory)?.into_iter()
             .filter(|entry| !entry.isDirectory && entry.path.starts_with(&format!("{directory}/")) && entry.path.ends_with(".jsonl"))
             .map(|entry| entry.path));
-        let mut pending_rows = Vec::with_capacity(received.pending.len());
+        // Keep only the serialized ledger across asynchronous key acquisition.
+        let mut needs_encryption = false;
         for (id, raw) in &received.pending {
-            let pending: Value = serde_json::from_str(raw.get())?;
-            let stored: SyncOperation = if pending.get("record").is_some() {
-                let record: JournalRecord = serde_json::from_value(pending["record"].clone())?;
-                let key = pending.get("revision").and_then(Value::as_str)
-                    .map(|revision| format!("{id}:{revision}")).unwrap_or_else(|| id.clone());
-                let path = format!("{}/pending/{:x}.json", self.rootPath, Sha256::digest(key.as_bytes()));
-                self.readRecordAt(&path, &record)?
-            } else { serde_json::from_value(pending.clone())? };
-            let original = self.decodeOperationPayload(stored)?;
-            if original.opId != *id { return Err(SyncOperationStoreError::Message("Invalid legacy pending identity".into())); }
-            pending_rows.push(original);
+            if encryptedPreferenceSyncOperation(&self.legacyPending(id, raw)?) {
+                needs_encryption = true;
+                break;
+            }
         }
-        Ok(Some(LegacyImport { received, paths, pending: pending_rows }))
+        Ok(Some(LegacyImport { received, paths, needs_encryption }))
+    }
+
+    /// Resolve and validate one legacy pending record while the legacy files are reserved.
+    #[cfg(feature = "sqlite-journal")]
+    fn legacyPending(&self, id: &str, raw: &serde_json::value::RawValue) -> Result<SyncOperation, SyncOperationStoreError> {
+        use sha2::{Digest, Sha256};
+        let mut pending: Value = serde_json::from_str(raw.get())?;
+        let original = if let Some(record) = pending.get_mut("record") {
+            let record = serde_json::from_value(record.take())?;
+            let key = pending.get("revision").and_then(Value::as_str)
+                .map(|revision| format!("{id}:{revision}")).unwrap_or_else(|| id.to_owned());
+            let path = format!("{}/pending/{:x}.json", self.rootPath, Sha256::digest(key.as_bytes()));
+            self.readRecordAt(&path, &record)?
+        } else { self.decodeOperationPayload(serde_json::from_value(pending)?)? };
+        if original.opId != id { return Err(SyncOperationStoreError::Message("Invalid legacy pending identity".into())); }
+        Ok(original)
     }
 
     /// Import original identities and receipts under one atomic marker.
@@ -2403,7 +2403,7 @@ impl SyncOperationStore {
     fn importLegacyJournal(&self, journal: &mut crate::Transaction::Journal, plan: LegacyImport,
         encryption: Option<&PreferencesEncryption>) -> Result<(), SyncOperationStoreError> {
         use crate::Transaction::{Journal, text};
-        let LegacyImport { received, paths, pending } = plan;
+        let LegacyImport { received, paths, .. } = plan;
         journal.transaction(|tx| {
             Journal::import_receipts(tx, &received)?;
             for path in paths {
@@ -2416,12 +2416,12 @@ impl SyncOperationStore {
                     Journal::put(tx, &original, &stored, false, |content, fingerprint| self.canonicalStoredFingerprint(content, fingerprint))?;
                 }
             }
-            for original in pending {
-                let id = &original.opId;
+            for (id, raw) in received.pending {
+                let original = self.legacyPending(&id, &raw)?;
                 let stored = self.encodeOperationPayloadWithEncryption(&original, encryption)?;
                 Journal::put(tx, &original, &stored, true, |content, fingerprint| self.canonicalStoredFingerprint(content, fingerprint))?;
-                tx.execute("INSERT OR REPLACE INTO journal_work SELECT id,1 FROM originals WHERE id=?1", vec![text(id)])?;
-                tx.execute("DELETE FROM preference_unapplied WHERE id=?1", vec![text(id)])?;
+                tx.execute("INSERT OR REPLACE INTO journal_work SELECT id,1 FROM originals WHERE id=?1", vec![text(&id)])?;
+                tx.execute("DELETE FROM preference_unapplied WHERE id=?1", vec![text(&id)])?;
             }
             Journal::finish_import(tx)
         })
