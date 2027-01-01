@@ -3,7 +3,7 @@
   "scripts": {
     "build:web": "node web/scripts/build.mjs",
     "pack:toolpkg": "tsc -p tsconfig.json && tsc -p web/tsconfig.json && pnpm run build:web && node web/scripts/pack.mjs",
-    "test:web": "node --test web/tests/editor.test.mjs web/tests/performance.test.mjs web/tests/templates.test.mjs"
+    "test:web": "node --test web/tests/editor.test.mjs web/tests/performance.test.mjs web/tests/templates.test.mjs web/tests/persistence.test.mjs"
   },
   "dependencies": {
     "@emotion/react": "11.14.0",

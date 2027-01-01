@@ -50,9 +50,12 @@ async function initialize(): Promise<Database> {
   return db;
 }
 
-/** Serializes durable writes and surfaces storage failures to every caller. */
+/** Serializes durable writes and reports failures without blocking later writes. */
 async function persist(db: Database): Promise<void> {
-  writes = writes.then(() => PluginConfig.flush(db));
+  const flush = () => PluginConfig.flush(db);
+  // Each caller still awaits its own flush. A prior rejected write must not
+  // prevent the next request from reaching the SDK after storage recovers.
+  writes = writes.then(flush, flush);
   await writes;
 }
 
