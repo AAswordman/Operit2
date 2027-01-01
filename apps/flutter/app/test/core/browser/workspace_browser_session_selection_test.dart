@@ -34,6 +34,28 @@ void main() {
     sessions.events.close();
   });
 
+  test('failed reload removes a session missing on the owner', () async {
+    store.refreshOrStop();
+    await Future<void>.delayed(Duration.zero);
+    expect(store.tabs, isEmpty);
+    expect(store.sessionCount.value, 0);
+    store.refreshOrStop();
+  });
+
+  test('failed reload keeps a session still listed by the owner', () async {
+    sessions.ownerTabs = [_session('first')];
+    store.refreshOrStop();
+    await Future<void>.delayed(Duration.zero);
+    expect(store.currentTab?.errorText, contains('reload failed'));
+  });
+
+  test('failed reconciliation preserves the tab and original error', () async {
+    sessions.ownerTabs = null;
+    store.refreshOrStop();
+    await Future<void>.delayed(Duration.zero);
+    expect(store.currentTab?.errorText, contains('reload failed'));
+  });
+
   testWidgets(
     'remote surface waits for its watch and stops while retained offscreen',
     (tester) async {
@@ -373,6 +395,18 @@ RuntimeBrowserSessionInfo _session(String id) => RuntimeBrowserSessionInfo(
 );
 
 class _RecordingBrowserSessions extends BrowserSessions {
+  List<RuntimeBrowserSessionInfo>? ownerTabs = [];
+
+  @override
+  Future<List<RuntimeBrowserSessionInfo>> listSessions() async {
+    return ownerTabs ?? (throw StateError('owner unreachable'));
+  }
+
+  @override
+  Future<RuntimeBrowserCommandResult> reload(String sessionId) async {
+    throw StateError('reload failed');
+  }
+
   final interactions = <Map<String, Object?>>[];
 
   /// Records viewer lifecycle without opening a production reverse stream.
