@@ -83,6 +83,29 @@ export function messageAttachments(event: InboundEvent): ChannelAttachment[] {
   return result;
 }
 
+/** Detects @-of-this-bot in full-mode GROUP_MESSAGE_CREATE events, where QQ stops sending GROUP_AT_MESSAGE_CREATE. */
+export function mentionsBot(event: InboundEvent): boolean {
+  return (event.mentions ?? []).some(mention => mention.isYou || mention.scope === "all");
+}
+
+/** Reads the raw nudge object of a message_type=104 poke without trusting its shape. */
+function nudgeOf(event: InboundEvent): JsonObject | null {
+  if (event.rawPayload === undefined) return null;
+  const body = event.rawPayload.d;
+  if (typeof body !== "object" || body === null) return null;
+  const nudge = (body as JsonObject).nudge;
+  return typeof nudge === "object" && nudge !== null && !Array.isArray(nudge) ? nudge as JsonObject : null;
+}
+
+/** True when the poke targets this bot: message_type=104 and the nudge receiver is_you. */
+export function pokesBot(event: InboundEvent): boolean {
+  if (event.messageType !== 104) return false;
+  const nudge = nudgeOf(event);
+  if (nudge === null) return false;
+  const to = nudge.to;
+  return typeof to === "object" && to !== null && !Array.isArray(to) && (to as JsonObject).is_you === true;
+}
+
 /** Removes known internal reply envelopes. Native references are set separately from trusted routing metadata. */
 export function externalText(value: string): string {
   return value
@@ -115,6 +138,13 @@ export function chatText(event: InboundEvent): string {
     }
   };
   visit(event.elements ?? [], 1);
+  const nudge = nudgeOf(event);
+  if (nudge !== null) {
+    const actor = typeof nudge.from === "object" && nudge.from !== null ? (nudge.from as JsonObject).username : undefined;
+    const target = typeof nudge.to === "object" && nudge.to !== null ? (nudge.to as JsonObject).username : undefined;
+    const action = typeof nudge.action === "string" && nudge.action !== "" ? nudge.action : "戳了戳";
+    if (typeof actor === "string" && actor !== "") parts.push(`[${typeof target === "string" && target !== "" ? `${actor} ${action}了 ${target}` : `${actor} ${action}了机器人`}]`);
+  }
   for (const attachment of messageAttachments(event)) if (attachment.transcript) parts.push(`[语音转写] ${externalText(attachment.transcript)}`);
   return parts.join("\n\n");
 }
@@ -122,9 +152,89 @@ export function chatText(event: InboundEvent): string {
 /** Holds reply markers that Waifu splits across sentences so fragments cannot leak independently. */
 export class ReplyTextStream {
   private pending = "";
+  /** Tracks a partially streamed chain-of-thought tag so a split tag cannot leak its leading characters. */
+  private openPrefix = "";
+  /** Inside an unterminated chain-of-thought block whose closing tag has not arrived yet. */
+  private insideThink = false;
+  /** The opener name currently being matched while a partial tag sits in openPrefix. */
+  private openTag = "";
+  /** Tag names that providers use to inline chain-of-thought into reply text. */
+  private static readonly THINK_TAGS = ["think", "thinking", "reasoning", "thought", "scratchpad", "reflection"];
+  /** Matches a complete opening or closing chain-of-thought tag, with optional attributes. */
+  private static readonly THINK_TAG = /<\/(think|thinking|reasoning|thought|scratchpad|reflection)\s*>|<(think|thinking|reasoning|thought|scratchpad|reflection)(?:\s[^>]*)?>/i;
+  /** Longest tag name, bounding how much of a trailing partial tag must stay buffered. */
+  private static readonly MAX_TAG = Math.max(...ReplyTextStream.THINK_TAGS.map(tag => tag.length));
+  /** Emits text outside chain-of-thought blocks; holds a trailing partial tag across chunks. */
+  private stripThink(fragment: string, final: boolean): string {
+    let text = this.openPrefix + fragment;
+    this.openPrefix = "";
+    if (this.insideThink) {
+      const close = new RegExp(`</${this.openTag}\s*>`, "i").exec(text);
+      if (close === null) {
+        // Keep a possible partial closing tag so a split delimiter cannot leak.
+        const keep = ReplyTextStream.partialCloseSuffix(text, this.openTag);
+        this.openPrefix = text.slice(Math.max(0, text.length - keep));
+        return "";
+      }
+      text = text.slice(close.index + close[0].length);
+      this.insideThink = false;
+    }
+    let output = "";
+    for (;;) {
+      const open = ReplyTextStream.THINK_TAG.exec(text);
+      if (open === null) {
+        // A trailing partial "<think" stays buffered unless this is the final flush.
+        if (!final) {
+          const keep = ReplyTextStream.partialOpenSuffix(text);
+          this.openPrefix = text.slice(Math.max(0, text.length - keep));
+        }
+        return output + text;
+      }
+      output += text.slice(0, open.index);
+      const name = (open[1] ?? open[2]).toLowerCase();
+      const closeTag = `</${name}>`;
+      const rest = text.slice(open.index + open[0].length);
+      const close = new RegExp(`</${name}\s*>`, "i").exec(rest);
+      if (close === null) {
+        this.insideThink = true;
+        this.openTag = name;
+        if (!final) {
+          const keep = ReplyTextStream.partialCloseSuffix(rest, name);
+          this.openPrefix = rest.slice(Math.max(0, rest.length - keep));
+        }
+        return output;
+      }
+      text = rest.slice(close.index + close[0].length);
+    }
+  }
+  /** Length of the longest text suffix that is a prefix of "</name", bounded by the tag itself. */
+  private static partialCloseSuffix(text: string, name: string): number {
+    const lower = text.toLowerCase(), target = `</${name}`;
+    const limit = Math.min(target.length - 1, text.length);
+    for (let length = limit; length > 0; length--) {
+      if (lower.endsWith(target.slice(0, length))) return length;
+    }
+    return 0;
+  }
+  /** Length of the trailing "<tag…" fragment that may still become a chain-of-thought opener. */
+  private static partialOpenSuffix(text: string): number {
+    const start = text.lastIndexOf("<");
+    if (start < 0) return 0;
+    const candidate = text.slice(start + 1);
+    // A completed-looking "<word>" that is not a known tag must stay visible.
+    if (candidate.includes(">")) return 0;
+    const name = /^[A-Za-z]*/.exec(candidate)![0].toLowerCase();
+    const known = ReplyTextStream.THINK_TAGS.some(tag => tag.startsWith(name) || name.startsWith(tag));
+    if (!known) return 0;
+    // Buffer "<tag", "<tag ", or "<tag attr=…" until ">" arrives; cap the held fragment.
+    if (/^[A-Za-z][A-Za-z]*(?:\s[^<>]*)?$/.test(candidate) && candidate.length <= 256) return candidate.length + 1;
+    return 0;
+  }
   push(fragment: string, final = false): string {
-    const text = this.pending + fragment;
+    const text = this.pending + this.stripThink(fragment, final);
     this.pending = "";
+    // Only a held partial tag waits for more input; visible text before an opener has already been emitted.
+    if (this.openPrefix !== "" && !this.insideThink) return "";
     const starts = ["[[reply_to", "[[replyto", "[CQ:reply", "[reply:", "[reply_id", "[replyid", "[reply_to", "[replyto", "<reply", "</reply", "[QQ "];
     let boundary = text.length;
     for (let index = text.length - 1; index >= 0; index--) {

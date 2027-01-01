@@ -2,7 +2,7 @@ import { ChannelStore, conversationKey } from "./channel-store.js";
 import { ChannelInbox, messageKey } from "./channel-inbox.js";
 import type { ChannelRequest, ChannelResponses, ChannelMessage, ChannelConversation, ConversationHistory, ReplyFields } from "./channel-api.js";
 import { getSettings as waifuSettings, stream as waifuStream } from "./dependencies/waifu/api.js";
-import { chatText, messageAttachments, ReplyTextStream } from "./messages.js";
+import { chatText, mentionsBot, pokesBot, messageAttachments, ReplyTextStream } from "./messages.js";
 import { attachments, CHAT_ATTACHMENT_LIMIT, downloadConsoleAttachment } from "./attachments.js";
 import { QQGateway } from "./gateway.js";
 import { QQOpenApi } from "./openapi.js";
@@ -138,12 +138,18 @@ class QQBotService {
   }
   private shouldReply(event: InboundEvent): boolean {
     const config=this.config.autoReply;
-    return config.enabled && (event.scene==="c2c"?config.c2cEnabled:event.scene==="group" && config.groupEnabled &&
-      (config.groupReplyMode !== "mentioned" || event.eventType === "GROUP_AT_MESSAGE_CREATE"));
+    if (!config.enabled) return false;
+    if (event.scene==="c2c") return config.c2cEnabled;
+    if (event.scene!=="group" || !config.groupEnabled) return false;
+    if (config.groupReplyMode !== "mentioned") return true;
+    if (event.eventType === "GROUP_AT_MESSAGE_CREATE") return true;
+    // With "receive all messages" granted, QQ delivers @-bot messages and pokes as GROUP_MESSAGE_CREATE instead.
+    return event.eventType === "GROUP_MESSAGE_CREATE" && (mentionsBot(event) || pokesBot(event));
   }
 
   private needsGroupDecision(event: InboundEvent): boolean {
-    return this.config.autoReply.groupReplyMode === "ai" && event.scene === "group" && event.eventType !== "GROUP_AT_MESSAGE_CREATE";
+    return this.config.autoReply.groupReplyMode === "ai" && event.scene === "group" &&
+      event.eventType !== "GROUP_AT_MESSAGE_CREATE" && (event.eventType !== "GROUP_MESSAGE_CREATE" || !(mentionsBot(event) || pokesBot(event)));
   }
   /** Records a received message in an existing group chat without starting a model turn. */
   private recordGroupMessage(event: InboundEvent): boolean {
@@ -555,6 +561,8 @@ class QQBotService {
             delivered++;delivery.delivered++;this.config.deliveries=[...this.config.deliveries!];await PluginConfig.flush(this.config);
           }
         }
+        const tail = rendered.push("", true);
+        if (tail !== "") { await this.api.send(scene, target, { content: tail, msg_id: event.messageId }, () => current() && !timedOut); delivered++;delivery.delivered++;this.config.deliveries=[...this.config.deliveries!];await PluginConfig.flush(this.config); }
       } catch (error) {
         if (timedOut) throw new Error("QQ automatic reply exceeded its AI deadline");
         throw error;

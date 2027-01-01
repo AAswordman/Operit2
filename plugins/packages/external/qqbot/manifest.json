@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "toolpkg_id": "com.operit.qqbot_bundle",
-  "version": "1.5.2",
+  "version": "1.5.5",
   "supported_platforms": ["android", "ios", "ohos", "windows", "macos", "linux", "web"],
   "api_version": "2.0.0",
   "main": "dist/main.js",
@@ -21,7 +21,13 @@
       "entry": "dist/tools.js"
     }
   ],
-  "resources": [],
+  "resources": [
+    {
+      "key": "package_logo",
+      "path": "resources/logo.svg",
+      "mime": "image/svg+xml"
+    }
+  ],
   "optional_requires": [
     {
       "id": "com.operit.waifu",
@@ -32,5 +38,6 @@
       "min_version": "0.1.0"
     }
   ],
-  "public_api": "src/channel-api.ts"
+  "public_api": "src/channel-api.ts",
+  "logo": "package_logo"
 }
