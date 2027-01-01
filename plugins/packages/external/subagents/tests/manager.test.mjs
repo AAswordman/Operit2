@@ -30,9 +30,9 @@ test("configured concurrency controls simultaneous starts, lowering, and subsequ
   assert.equal((await h.manager.capacity()).available, 1);
   assert.equal(h.repository.limit, 1);
   await assert.rejects(h.manager.setLimit(0), /integer/);
-  await assert.rejects(h.manager.setLimit(65), /integer/);
+  await assert.rejects(h.manager.setLimit(1001), /integer/);
   assert.equal(h.repository.limit, 1);
-  assert.equal((await h.manager.setLimit(64)).limit, 64);
+  assert.deepEqual(copy(await h.manager.setLimit(1000)), {limit: 1000, active: 0, available: 1000});
 });
 
 /** A restarted manager retains capacity for native turns it can no longer observe. */

@@ -1,6 +1,6 @@
 import type { Chat } from "../../../../types/v200/chat";
 import type { Storage } from "../../../../types/v200/storage";
-import { concurrencyLimit, DEFAULT_SETTINGS, MAX_ACTIVE_AGENTS, parseAgent, parseSettings, requireText, type Agent, type AgentSettings, type ParentSnapshot } from "./model.js";
+import { concurrencyLimit, DEFAULT_ACTIVE_AGENTS, DEFAULT_SETTINGS, parseAgent, parseSettings, requireText, type Agent, type AgentSettings, type ParentSnapshot } from "./model.js";
 
 export interface AgentRepository {
   /** Reads the current native children carrying this plugin's task metadata. */
@@ -30,7 +30,7 @@ export class Repository implements AgentRepository {
   /** Reads the space-wide admission preference. */
   async loadLimit(): Promise<number> {
     const value = (await (await preferences()).data()).get<number>("concurrency");
-    return value === undefined ? MAX_ACTIVE_AGENTS : concurrencyLimit(value);
+    return value === undefined ? DEFAULT_ACTIVE_AGENTS : concurrencyLimit(value);
   }
 
   /** Commits only the selected preference. */

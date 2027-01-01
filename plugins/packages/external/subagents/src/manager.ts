@@ -3,7 +3,7 @@ import type { ChatSendMessageResultData, ChatMessageInfo } from "../../../../typ
 import type { AgentRepository } from "./storage.js";
 import { ownedForegroundTerminals } from "./terminal-cleanup.js";
 import {
-  DEFAULT_SETTINGS, MAX_ACTIVE_AGENTS, concurrencyLimit, errorText, isActive, parseSettings, requireText, diagnostics,
+  DEFAULT_ACTIVE_AGENTS, DEFAULT_SETTINGS, concurrencyLimit, errorText, isActive, parseSettings, requireText, diagnostics,
   type Agent, type AgentSettings, type AgentSummary, type Capacity, type ParentSnapshot, type Request, type Response, type WaitResult, type TerminalCleanupResult,
 } from "./model.js";
 
@@ -60,7 +60,7 @@ export class AgentManager {
   private readonly waiters = new Set<Waiter>();
   private pendingStarts = 0;
   private readonly unobserved = new Set<string>();
-  private limit = MAX_ACTIVE_AGENTS;
+  private limit = DEFAULT_ACTIVE_AGENTS;
   private settings: AgentSettings = { ...DEFAULT_SETTINGS };
   private settingsWrites: Promise<void> = Promise.resolve();
   private readonly creatingChildren = new Map<string, number>();

@@ -1,4 +1,4 @@
-import type { ComposeCanvasCommand, ComposeDslContext, ComposeNode } from "../../../../../types/v200/compose-dsl.js";
+import type { ComposeCanvasCommand, ComposeDslContext, ComposeNode, SliderProps } from "../../../../../types/v200/compose-dsl.js";
 
 /** Matches the settings palette and compact controls inside the standalone plugin. */
 export function satinControls(ctx: ComposeDslContext, enabled: boolean) {
@@ -43,18 +43,16 @@ export function satinControls(ctx: ComposeDslContext, enabled: boolean) {
   }
 
   /** Keeps native slider gestures under the Satin track and the editable badge above it. */
-  function scrub(key: string, icon: string, label: string, value: number, min: number, max: number, step: number,
-      change: (next: number) => void, finish: (next: number) => void, badge: ComposeNode): ComposeNode {
+  function scrub(icon: string, label: string, slider: SliderProps, ticks: number[], badge: ComposeNode): ComposeNode {
     const height = 36, shape = { cornerRadius: 9 };
+    const { value, min, max } = slider;
     const fraction = (value - min) / (max - min);
     const progress = { unit: "fraction" as const, value: fraction };
     const commands: ComposeCanvasCommand[] = [
       { type: "Rect", x: 0, y: 0, width: progress, height, color: colors.primary.copy({ alpha: 0.15 }) },
     ];
-    const divisions = (max - min) / step;
-    const ticks = Math.min(10, divisions);
-    for (let i = 1; i < ticks; i++) {
-      const x = { unit: "fraction" as const, value: i / ticks };
+    for (const tick of ticks) {
+      const x = { unit: "fraction" as const, value: (tick - min) / (max - min) };
       commands.push({ type: "Line", x1: x, x2: x, y1: height - 4, y2: height,
         color: x.value <= fraction ? colors.primary.copy({ alpha: 0.42 }) : colors.onSurface.copy({ alpha: 0.14 }) });
     }
@@ -67,10 +65,9 @@ export function satinControls(ctx: ComposeDslContext, enabled: boolean) {
         UI.Icon({ name: icon, size: 13.5, tint: colors.onSurfaceVariant }),
         UI.Text({ text: label, weight: 1, fontSize: 11.5, fontWeight: "500", maxLines: 1, overflow: "ellipsis",
           color: colors.onSurface.copy({ alpha: 0.88 }) }),
-        UI.Spacer({ width: 48 }),
+        UI.Spacer({ width: 56 }),
       ]),
-      UI.Slider({ key, enabled, fillMaxWidth: true, height, min, max, divisions, value, modifier: Modifier.alpha(0),
-        onValueChange: next => change(Math.round(next)), onValueChangeFinished: next => finish(Math.round(next)) }),
+      UI.Slider({ ...slider, enabled, fillMaxWidth: true, height, modifier: Modifier.alpha(0) }),
       UI.Box({ paddingEnd: 9 }, badge),
     ]);
   }
