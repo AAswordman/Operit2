@@ -553,6 +553,64 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('phone approval icon actions expose localized semantic labels', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(360, 700);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final decisions = <String>[];
+
+    Future<void> respond(
+      String chatId,
+      String requestId,
+      ChatToolPermissionResult result,
+    ) async {
+      expect(chatId, 'computer-chat');
+      decisions.add('$requestId:${result.wireName}');
+    }
+
+    Future<void> mountRequest(String id) => tester.pumpWidget(
+      _app(ChatToolPermissionPanel(request: _request(id), onRespond: respond)),
+    );
+
+    void expectActions({required bool enabled}) {
+      for (final label in ['拒绝', '本次会话中始终允许']) {
+        final node = find.semantics.byLabel(label).evaluate().single;
+        final data = node.getSemanticsData();
+        expect(data.label, label);
+        expect(data.flagsCollection.isButton, isTrue);
+        expect(data.tooltip, isEmpty);
+        expect(data.hasAction(ui.SemanticsAction.tap), enabled);
+      }
+    }
+
+    await mountRequest('deny');
+    await tester.pumpAndSettle();
+    expectActions(enabled: true);
+    tester.semantics.tap(find.semantics.byLabel('拒绝'));
+    await tester.pump();
+    expect(decisions, ['deny:deny']);
+    expectActions(enabled: false);
+
+    await mountRequest('session');
+    await tester.pump();
+    expectActions(enabled: true);
+    tester.semantics.tap(find.semantics.byLabel('本次会话中始终允许'));
+    await tester.pump();
+    expect(decisions, ['deny:deny', 'session:allow_session']);
+    expectActions(enabled: false);
+
+    await mountRequest('pointer');
+    await tester.pump();
+    await tester.tap(find.byTooltip('拒绝'));
+    await tester.pump();
+    expect(decisions, ['deny:deny', 'session:allow_session', 'pointer:deny']);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('failed approval displays error and permits retry', (
     tester,
   ) async {

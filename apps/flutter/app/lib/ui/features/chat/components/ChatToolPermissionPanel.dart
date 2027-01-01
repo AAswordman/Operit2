@@ -82,6 +82,7 @@ class _ChatToolPermissionPanelState extends State<ChatToolPermissionPanel> {
       builder: (context, constraints) {
         final denyAction = Tooltip(
           message: l10n.toolApprovalDeny,
+          excludeFromSemantics: true,
           child: IconButton(
             onPressed: _submitting
                 ? null
@@ -90,11 +91,15 @@ class _ChatToolPermissionPanelState extends State<ChatToolPermissionPanel> {
             constraints: const BoxConstraints.tightFor(width: 36, height: 36),
             iconSize: 18,
             color: colorScheme.onSurfaceVariant,
-            icon: const Icon(Icons.close_rounded),
+            icon: Icon(
+              Icons.close_rounded,
+              semanticLabel: l10n.toolApprovalDeny,
+            ),
           ),
         );
         final sessionAction = Tooltip(
           message: l10n.toolApprovalAlwaysAllow,
+          excludeFromSemantics: true,
           child: IconButton(
             onPressed: _submitting
                 ? null
@@ -103,7 +108,10 @@ class _ChatToolPermissionPanelState extends State<ChatToolPermissionPanel> {
             constraints: const BoxConstraints.tightFor(width: 36, height: 36),
             iconSize: 18,
             color: colorScheme.onSurfaceVariant,
-            icon: const Icon(Icons.done_all_rounded),
+            icon: Icon(
+              Icons.done_all_rounded,
+              semanticLabel: l10n.toolApprovalAlwaysAllow,
+            ),
           ),
         );
         final allowAction = FilledButton.icon(
