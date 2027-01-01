@@ -8,7 +8,9 @@ use operit_host_api::{
 use serde_json::Value;
 
 use crate::plugins::toolpkg::ToolPkgHookBridgeSupport::ToolPkgBridgeRuntime;
-use operit_plugin_sdk::toolpkg::ToolPkgCommonPluginConstants::TOOLPKG_EVENT_HOST_EVENT;
+use operit_plugin_sdk::toolpkg::ToolPkgCommonPluginConstants::{
+    TOOLPKG_EVENT_HOST_EVENT, TOOLPKG_EVENT_SUMMARY_GENERATE, TOOLPKG_EVENT_TOOL_PROMPT_COMPOSE,
+};
 use operit_plugin_sdk::toolpkg::ToolPkgHooks::ToolPkgHostEventRegistration;
 use operit_plugin_sdk::toolpkg::ToolPkgParser::ToolPkgContainerRuntime;
 use operit_tools::tools::AIToolHandler::AIToolHandler;
@@ -172,6 +174,40 @@ impl ToolPkgHostEventHookBridge {
             },
         );
     }
+}
+
+/// Logs a failed invocation and broadcasts its origin without targeting the failed hook.
+pub(super) fn report_prompt_hook_error(
+    runtime: &ToolPkgBridgeRuntime, event: &str, stage: &str, package: &str, hook: &str, error: &str,
+) {
+    let family = match event {
+        TOOLPKG_EVENT_TOOL_PROMPT_COMPOSE => "tool_prompt",
+        TOOLPKG_EVENT_SUMMARY_GENERATE => "summary",
+        _ => "prompt",
+    };
+    ChainLogger::error(
+        PLUGIN_CHAIN,
+        &format!("plugin.toolpkg.{family}.run.error.isolated"),
+        &[
+            ("event", event.into()), ("stage", stage.into()), ("package", package.into()),
+            ("hookId", hook.into()), ("error", error.into()),
+        ],
+    );
+    let notice = hook_error_notice(family, stage, package, hook, error);
+    ToolPkgHostEventHookBridge::dispatchHostEvent(runtime, "broadcast", notice);
+}
+
+/// Keeps the source identity separate from the host event recipient filters.
+fn hook_error_notice(family: &str, stage: &str, package: &str, hook: &str, error: &str) -> Value {
+    serde_json::json!({
+        "topic": "operit.nonfatal.error",
+        "category": format!("toolpkg_{family}_hook"),
+        "stage": stage,
+        "sourcePackage": package,
+        "sourceHookId": hook,
+        "message": error,
+        "timestampMs": operit_host_api::TimeUtils::currentTimeMillis(),
+    })
 }
 
 /// Tests whether one hook accepts the supplied target, topic, and platform.
@@ -420,6 +456,23 @@ fn hostEventTriggerMatchesString(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A plugin can subscribe to another plugin's execution errors by topic.
+    #[test]
+    fn hook_errors_reach_other_subscribers() {
+        let notice = hook_error_notice("summary", "before_send_to_model", "writer", "prepare", "failed");
+        let mut hook = ToolPkgHostEventRegistration {
+            containerPackageName: "reader".into(), hookId: "notice".into(), source: "broadcast".into(),
+            trigger: serde_json::json!({"topic": "operit.nonfatal.error"}),
+            functionName: "onNotice".into(), functionSource: None, enabled: true,
+        };
+        assert!(hostEventHookMatchesPayload(&hook, &notice));
+        assert_eq!(notice["category"], "toolpkg_summary_hook");
+        assert_eq!(notice["sourcePackage"], "writer");
+        assert_eq!(notice["sourceHookId"], "prepare");
+        hook.trigger = serde_json::json!({"topic": "system.network.changed"});
+        assert!(!hostEventHookMatchesPayload(&hook, &notice));
+    }
 
     /// Verifies broadcast hooks require both a selected topic and selected host platform.
     #[test]

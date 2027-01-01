@@ -5,6 +5,7 @@ use serde_json::Value;
 
 use crate::plugins::toolpkg::ToolPkgHookBridgeSupport::{chat_hook_failure, ToolPkgBridgeRuntime};
 use super::ToolPkgToolLifecycleBridge::ToolPkgToolLifecycleBridge;
+use super::ToolPkgHostEventHookBridge::report_prompt_hook_error;
 use crate::plugins::toolpkg::ToolPkgPreHookTimeout::ToolPkgPreHookTimeout;
 use operit_model::PromptTurn::{PromptTurn, PromptTurnKind};
 use operit_plugin_sdk::toolpkg::ToolPkgCommonPluginConstants::{
@@ -306,7 +307,7 @@ impl ToolPromptComposeHook for BridgeToolCompose {
         "builtin.toolpkg.tool-prompt-compose-bridge"
     }
 
-    /// Awaits enabled owner-isolated policies and propagates any invoked handler failure.
+    /// Runs owner-isolated policies and rejects invalid mutations from successful handlers.
     fn on_event_async<'a>(&'a self, context: &'a PromptHookContext) -> ToolPromptHookFuture<'a> {
         let executionContext = ToolExecutionManager::currentToolRuntimeContext();
         Box::pin(async move {
@@ -329,7 +330,7 @@ impl ToolPromptComposeHook for BridgeToolCompose {
                     )?;
                     let mut payload = prompt_context_to_value(&current);
                     payload["metadata"]["executionContext"] = ownerContext;
-                    let result = ToolPkgPreHookTimeout::runHook(
+                    let Ok(raw) = ToolPkgPreHookTimeout::runHook(
                         budget.as_ref(),
                         &manager,
                         &container.packageName,
@@ -341,10 +342,13 @@ impl ToolPromptComposeHook for BridgeToolCompose {
                         payload,
                     )
                     .await
-                    .and_then(decode_tool_prompt_policy_result)
-                    .map_err(|error| chat_hook_failure(
-                        &manager, &container.packageName, &hook.id, &current.stage, error,
-                    ))?;
+                    .inspect_err(|error| report_prompt_hook_error(
+                        &self.0.runtime, TOOLPKG_EVENT_TOOL_PROMPT_COMPOSE, &current.stage,
+                        &container.packageName, &hook.id, error,
+                    )) else { continue };
+                    let result = decode_tool_prompt_policy_result(raw).map_err(|error| {
+                        chat_hook_failure(&manager, &container.packageName, &hook.id, &current.stage, error)
+                    })?;
                     if let Some(mutation) = result {
                         apply_prompt_mutation(&mut current, mutation.clone());
                         merge_prompt_mutation(&mut combined, mutation);
@@ -401,21 +405,20 @@ pub(super) fn decode_tool_prompt_policy_result(raw: Option<String>) -> Result<Op
     }
 }
 
-/// Runs prompt handlers under their declared stage policy and propagates failures.
+/// Applies successful prompt mutations in order across individual handler failures.
 async fn dispatch_prompt_hooks(
     runtime: &ToolPkgBridgeRuntime,
     hooks: &PluginSnapshot<Vec<ToolPkgPromptHookRegistration>>,
     event: &str,
     context: &PromptHookContext,
 ) -> Result<Option<PromptHookMutation>, String> {
-    let snapshot = hooks
-        .load().as_ref().clone();
+    let snapshot = hooks.load();
     let mut current = context.clone();
     let mut mutation = PromptHookMutation::default();
     let mut changed = false;
     let package_manager = runtime.package_manager();
     let budget = ToolPkgPreHookTimeout::forStage(&context.stage, &package_manager).await?;
-    for hook in snapshot {
+    for hook in snapshot.iter() {
         ChainLogger::verbose_with_level(
             PLUGIN_CHAIN,
             "plugin.toolpkg.prompt.run.start",
@@ -428,7 +431,7 @@ async fn dispatch_prompt_hooks(
             ],
             operit_util::AppLogger::VERBOSE_LEVEL_3,
         );
-        let raw = ToolPkgPreHookTimeout::runHook(
+        let Ok(raw) = ToolPkgPreHookTimeout::runHook(
             budget.as_ref(),
             &package_manager,
             &hook.containerPackageName,
@@ -440,9 +443,9 @@ async fn dispatch_prompt_hooks(
             prompt_context_to_value(&current),
         )
         .await
-        .map_err(|error| chat_hook_failure(
-            &package_manager, &hook.containerPackageName, &hook.hookId, &current.stage, error,
-        ))?;
+        .inspect_err(|error| report_prompt_hook_error(
+            runtime, event, &current.stage, &hook.containerPackageName, &hook.hookId, error,
+        )) else { continue };
         let result = decodeToolPkgHookResult(raw);
         if let Some(next_mutation) = parse_prompt_hook_result(event, result.as_ref(), &current) {
             apply_prompt_mutation(&mut current, next_mutation.clone());
