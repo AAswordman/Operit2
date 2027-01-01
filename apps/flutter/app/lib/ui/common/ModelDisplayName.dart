@@ -3,6 +3,7 @@
 import '../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
 
 final _wordInitial = RegExp(r'(^|\s)(\S)');
+final _gptWord = RegExp(r'\bgpt\b', caseSensitive: false);
 final _numericSequence = RegExp(r'(?<![\w.])\d+(?:-\d+)+(?![\w.])');
 
 /// Returns the local part used for the display title and family grouping.
@@ -33,7 +34,8 @@ String formatModelDisplayName(String modelId) {
             ? parts.join('.')
             : match[0]!;
       })
-      .replaceAll('-', ' ');
+      .replaceAll('-', ' ')
+      .replaceAll(_gptWord, 'GPT');
   return name.replaceAllMapped(
     _wordInitial,
     (match) => '${match[1]}${match[2]!.toUpperCase()}',
