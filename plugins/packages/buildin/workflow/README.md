@@ -3,7 +3,10 @@
 The registered screen is `src/ui/web.ts`: a single shared Compose WebView with
 bundled React, Material UI and React Flow resources. Graph gestures, selection,
 node forms and dialogs execute inside the browser. The main QJS runtime still
-owns validation, persistence, scheduling and tool execution.
+owns validation, persistence, scheduling and tool execution. A due schedule
+reserves its saved graph before persisting the firing receipt, so another run
+or edit cannot replace that launch. Later schedules in the same sweep check
+their current saved trigger again before recording a firing.
 
 `WorkflowHost.request` forwards browser argument arrays to `workflow.web`.
 This channel returns service results without a reverse progress IPC dependency.
@@ -31,6 +34,7 @@ corepack pnpm --version
 corepack pnpm install --frozen-lockfile
 corepack pnpm run pack:toolpkg
 corepack pnpm run test:web
+corepack pnpm run test:schedule-reservation
 ```
 
 The browser test uses installed Microsoft Edge headlessly and the actual
