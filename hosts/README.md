@@ -59,6 +59,24 @@ core/CRATE_BOUNDARIES.md
 core/crates/foundation/host-api/README.md
 ```
 
+## Reveal a directory on Android
+
+Use `reveal` on an existing directory to browse it in the system file manager.
+For a readable regular file, the Android host opens its parent directory;
+it does not request file selection. For example, if `sample.jpg` exists,
+these commands request the same directory:
+
+```text
+operit2 --json workspace open-path /virtual/android/sdcard/Pictures/RevealDemo reveal
+operit2 --json workspace open-path /virtual/android/sdcard/Pictures/RevealDemo/sample.jpg reveal
+```
+
+The resolved native path must be accessible and remain inside primary shared
+storage. Missing targets, app-private storage, SAF URIs and secondary volumes
+are not supported. The host does not grant URI permissions or fall back to
+the file manager's home screen. `opened: true` means Android accepted the
+launch request, not that the file manager displayed the requested directory.
+
 ## Workspace Browser
 
 Workspace browser follows the interactive terminal boundary: the controller app

@@ -2,7 +2,7 @@ use std::process::Stdio;
 
 use operit_host_api::{
     HostError, HostResult, ManagedRuntimeHost, ManagedRuntimeProcess, ManagedRuntimeProgram,
-    RuntimeCommandOutput, RuntimeProcessRequest,
+    RuntimeCommandOutput, RuntimePathAction, RuntimeProcessRequest,
 };
 
 use crate::runtime_common::{
@@ -24,6 +24,19 @@ impl AndroidManagedRuntimeHost {
 }
 
 impl ManagedRuntimeHost for AndroidManagedRuntimeHost {
+    /// Reveal an already resolved native path through the application-owned document bridge.
+    fn openPath(&self, path: &str, action: RuntimePathAction) -> HostResult<()> {
+        if action != RuntimePathAction::Reveal {
+            return Err(HostError::new(
+                "This host does not expose external path launch actions",
+            ));
+        }
+        crate::document_filesystem::call(serde_json::json!({
+            "operation": "revealPath", "path": path,
+        }))?;
+        Ok(())
+    }
+
     /// Returns the persistent Android managed runtime workspace directory.
     fn runtimeWorkspaceDir(&self) -> HostResult<String> {
         let internalRoot = requiredAndroidRuntimePath("OPERIT_ANDROID_INTERNAL_ROOT")?;

@@ -1,5 +1,7 @@
 package app.operit
 
+import android.content.Intent
+import android.provider.DocumentsContract
 import android.util.Base64
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -17,6 +19,39 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 class AndroidDocumentFileSystemTest {
     @get:Rule val temporary = TemporaryFolder()
+
+    @Test
+    fun revealBuildsAnExactDirectoryViewWithoutDelegatingAccess() {
+        val id = "primary:Pictures/测试 #100% +"
+        val intent = OperitDocumentManagement.sharedDirectoryIntent(id)
+        val uri = requireNotNull(intent.data)
+        assertEquals(Intent.ACTION_VIEW, intent.action)
+        assertEquals(DocumentsContract.Document.MIME_TYPE_DIR, intent.type)
+        assertEquals(Intent.FLAG_ACTIVITY_NEW_TASK, intent.flags)
+        assertEquals("content", uri.scheme)
+        assertEquals("com.android.externalstorage.documents", uri.authority)
+        assertEquals(id, DocumentsContract.getDocumentId(uri))
+    }
+
+    @Test
+    fun revealReportsLaunchFailureWithoutLeakingThePath() {
+        val path = temporary.newFolder().path
+        val request = JSONObject().put("operation", "revealPath").put("path", path).toString()
+        val provider = RenamingDocumentProvider(temporary.root)
+        var calls = 0
+        AndroidDocumentFileSystem(provider, pathRevealer = {
+            assertEquals(path, it)
+            if (++calls == 2) throw SecurityException(path)
+        }).use { filesystem ->
+            val first = JSONObject(filesystem.execute(request))
+            assertTrue(first.getBoolean("ok"))
+            assertTrue(first.has("value") && first.isNull("value"))
+            val denied = JSONObject(filesystem.execute(request))
+            assertTrue(!denied.getBoolean("ok"))
+            assertTrue(!denied.getString("error").contains(path))
+            assertEquals(2, calls)
+        }
+    }
 
     /** An expired search fails explicitly and does not cancel the next request. */
     @Test
