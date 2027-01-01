@@ -13,10 +13,12 @@ class CanvasMarkdownNodeRenderer extends StatelessWidget {
     required this.splitMarkdownContent,
     this.onLinkClick,
     this.nestedMarkdownEventStream,
+    this.animateInitialText = true,
   });
 
   final String nodeKey;
   final MarkdownNodeStable node;
+  final bool animateInitialText;
   final Color textColor;
   final Color backgroundColor;
   final bool isLastNode;
@@ -33,6 +35,7 @@ class CanvasMarkdownNodeRenderer extends StatelessWidget {
       textColor: textColor,
       backgroundColor: backgroundColor,
       isStreaming: node.isStreaming,
+      animateInitialText: animateInitialText,
       isLastNode: isLastNode,
       nodeType: node.type,
       children: node.children,
@@ -102,6 +105,7 @@ class _MarkdownText extends StatefulWidget {
     required this.textColor,
     required this.backgroundColor,
     required this.isStreaming,
+    required this.animateInitialText,
     required this.isLastNode,
     required this.nodeType,
     required this.children,
@@ -117,6 +121,7 @@ class _MarkdownText extends StatefulWidget {
   final Color textColor;
   final Color backgroundColor;
   final bool isStreaming;
+  final bool animateInitialText;
   final bool isLastNode;
   final MarkdownNodeType nodeType;
   final List<MarkdownNodeStable> children;
@@ -173,7 +178,9 @@ class _MarkdownTextState extends State<_MarkdownText>
         : oldWidget == null
         ? 0.0
         : _markdownVisibleLength(oldWidget.text, oldWidget.children).toDouble();
-    if (targetLength < previousValue) {
+    // Restored text keeps its cursor at the end until the next live delta.
+    if (oldWidget == null && !widget.animateInitialText ||
+        targetLength < previousValue) {
       _controller?.stop();
       _targetLength = targetLength;
       _revealAnimation = AlwaysStoppedAnimation<double>(
@@ -569,6 +576,7 @@ class _MarkdownRichTextState extends State<_MarkdownRichText> {
 
   InlineSpan? _span;
   List<_MarkdownTextParagraph> _paragraphs = const [];
+  bool? _spanDialogsEnabled;
   bool? _spanSplitParagraphs;
   bool? _spanTracksReveal;
   List<MarkdownNodeStable>? _spanNodes;
@@ -587,7 +595,9 @@ class _MarkdownRichTextState extends State<_MarkdownRichText> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final dialogsEnabled = MarkdownDialogScope.enabledOf(context);
     if (_span == null ||
+        _spanDialogsEnabled != dialogsEnabled ||
         !identical(_spanNodes, widget.children) ||
         _spanText != widget.text ||
         _spanStyle != widget.style ||
@@ -613,6 +623,7 @@ class _MarkdownRichTextState extends State<_MarkdownRichText> {
           splitParagraphs: widget.splitParagraphs,
           trackRevealOffsets: widget.animation != null,
         );
+        _spanDialogsEnabled = dialogsEnabled;
         _spanSplitParagraphs = widget.splitParagraphs;
         _spanTracksReveal = widget.animation != null;
         _spanNodes = widget.children;

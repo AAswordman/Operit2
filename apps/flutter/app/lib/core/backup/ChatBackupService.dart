@@ -92,6 +92,25 @@ class ChatBackupService extends ChangeNotifier {
     );
   }
 
+  /// Returns the configured limit for recent backup files.
+  int get retentionCount =>
+      RuntimeBootstrapManager.instance.config.chatBackupRetentionCount;
+
+  /// Indicates whether automatic backup and retention are enabled.
+  bool get automaticBackupEnabled => retentionCount > 0;
+
+  /// Saves the new limit after any in-progress backup has finished.
+  Future<void> setRetentionCount(int count) async {
+    RangeError.checkNotNegative(count, 'count');
+    if (count == retentionCount) return;
+    final saved = await _withBackupPaused(() async {
+      await RuntimeBootstrapManager.instance.saveChatBackupRetentionCount(count);
+      return true;
+    });
+    if (saved == null) throw StateError('Backup settings are busy');
+    notifyListeners();
+  }
+
   /// Checks the daily backup without creating another copy for the same date.
   Future<void> checkAndBackup() => _runBackup(manual: false);
 
@@ -100,7 +119,11 @@ class ChatBackupService extends ChangeNotifier {
 
   /// Serializes daily checks and preserves explicit requests during an active check.
   Future<void> _runBackup({required bool manual}) {
-    if (_paused || _switchingFrom != null) return Future<void>.value();
+    if (_paused ||
+        _switchingFrom != null ||
+        (!manual && !automaticBackupEnabled)) {
+      return Future<void>.value();
+    }
     final generation = _generation;
     final current = _active;
     if (current != null) {
@@ -204,10 +227,12 @@ class ChatBackupService extends ChangeNotifier {
         return timeOrder != 0 ? timeOrder : a.name.compareTo(b.name);
       });
       lastSuccess = DateTime.fromMillisecondsSinceEpoch(backups.last.timestamp);
-      for (final old in backups.take(
-        (backups.length - 10).clamp(0, backups.length),
-      )) {
-        await _storage.remove(selected, old.name);
+      final limit = retentionCount;
+      if (limit > 0) {
+        final excess = (backups.length - limit).clamp(0, backups.length);
+        for (final old in backups.take(excess)) {
+          await _storage.remove(selected, old.name);
+        }
       }
       notifyListeners();
     } catch (failure, stack) {

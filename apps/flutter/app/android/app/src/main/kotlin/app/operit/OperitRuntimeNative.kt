@@ -1,6 +1,12 @@
 package app.operit
 
 object OperitRuntimeNative {
+    /** Receives the owned runtime handle or operation payload, or the native failure. */
+    fun interface Completion {
+        /** Completes one native operation on a Host worker. */
+        fun complete(handle: Long, value: String?, error: String?)
+    }
+
     /** Runs PTY primitives inside the directly launched privileged terminal process. */
     @JvmStatic external fun privilegedPtyOperation(request: String): String
     /** Submits synchronous Java work to the native Host blocking scheduler. */
@@ -20,8 +26,12 @@ object OperitRuntimeNative {
         archiveRuntimeRoot: String,
         deviceModel: String,
         host: AndroidRuntimeHost,
-    ): Long
-    @JvmStatic external fun createError(): String
+        completion: Completion,
+    )
+    /** Admits a new embedded identity on the existing process bridge. */
+    @JvmStatic external fun switchRuntimeIdentity(
+        handle: Long, runtimeRoot: String, workspaceRoot: String, completion: Completion,
+    )
     /** Executes offline data rescue using only storage and secret-store Host adapters. */
     @JvmStatic external fun dataRescue(defaultRuntimeRoot: String, request: String, host: AndroidRuntimeHost): String
     /** Reads the client bootstrap record before the native Runtime is created. */
@@ -30,7 +40,7 @@ object OperitRuntimeNative {
     @JvmStatic
     external fun runtimeBootstrapWrite(defaultRuntimeRoot: String, content: String): String
     /** Stops one exact work generation directly in the process-owned Core. */
-    @JvmStatic external fun stopBackgroundWork(handle: Long, workId: String): String
+    @JvmStatic external fun stopBackgroundWork(handle: Long, workId: String, completion: Completion)
     @JvmStatic external fun destroy(handle: Long)
     /** Creates a retained direct FFI connection to the host runtime. */
     @JvmStatic external fun connectCoreFfi(handle: Long): String
@@ -40,7 +50,7 @@ object OperitRuntimeNative {
     @JvmStatic external fun writeModuleBootstrap(endpoint: String, content: String)
 
 
-    @JvmStatic external fun emitRuntimeEvent(handle: Long, eventJson: String): String
+    @JvmStatic external fun emitRuntimeEvent(handle: Long, eventJson: String, completion: Completion)
 
     @JvmStatic
     external fun emitHostRuntimeEventSchedule(

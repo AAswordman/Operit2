@@ -2,8 +2,8 @@ use super::JsEngineTests::newTestJsEngineState;
 use crate::javascript::TestJsToolsHost::expect_js_output;
 use std::collections::BTreeMap;
 
-#[test]
-fn plugin_config_proxy_persists_and_reads_values() {
+#[tokio::test]
+async fn plugin_config_proxy_persists_and_reads_values() {
     super::JsEngineTests::ensure_test_runtime_root();
     let mut state = newTestJsEngineState(None);
     let script = r#"
@@ -65,7 +65,7 @@ fn plugin_config_proxy_persists_and_reads_values() {
         true,
         60,
         None,
-    );
+    ).await;
 
     assert_eq!(
         serde_json::from_str::<serde_json::Value>(&expect_js_output(output, "plugin config roundtrip execution")).unwrap(),

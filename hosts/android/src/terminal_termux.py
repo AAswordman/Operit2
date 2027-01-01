@@ -22,65 +22,115 @@ def connect(port, token, role):
     return connection
 
 
-def relay(master, data, control, child):
-    """Reports child exit independently of PTY EOF, then drains bounded trailing output."""
-    pending = bytearray()
+def child_signal(_signum, _frame):
+    """Lets Python deliver SIGCHLD to the nonblocking wakeup pipe."""
+
+
+def relay(master, data, control, child, wakeup):
+    """Reports the real child exit even when the terminal output is backpressured."""
+    pending_input = bytearray()
+    pending_output = bytearray()
     sizes = bytearray()
     status = None
     exited_at = last_output = None
     output_open = True
     os.set_blocking(master, False)
-    while True:
-        now = time.monotonic()
-        if status is None:
-            waited, child_status = os.waitpid(child, os.WNOHANG)
-            if waited:
-                status = child_status
-                code = os.waitstatus_to_exitcode(status)
-                control.sendall(struct.pack("!i", code if code >= 0 else 128 - code))
-                exited_at = last_output = now
-        if status is not None and (not output_open or now - last_output >= 0.1 or now - exited_at >= 1):
-            return status
-        readers = [control] + ([master] if output_open else [])
-        if len(pending) < 65536:
-            readers.append(data)
-        readable, writable, _ = select.select(readers, [master] if pending and output_open else [], [], 0.025)
-        if control in readable:
-            chunk = control.recv(4096)
-            if not chunk:
-                return status
-            sizes.extend(chunk)
-            while len(sizes) >= 4:
-                rows, cols = struct.unpack("!HH", sizes[:4])
-                del sizes[:4]
-                fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
-        if data in readable:
-            chunk = data.recv(16384)
-            if not chunk:
-                return status
-            pending.extend(chunk)
-        if master in readable:
-            try:
-                chunk = os.read(master, 16384)
-            except OSError as error:
-                if error.errno == errno.EIO:
-                    chunk = b""
+    data.setblocking(False)
+    try:
+        while True:
+            timeout = None
+            if status is not None:
+                if not output_open and not pending_output:
+                    return
+                deadline = exited_at + 1
+                if not pending_output:
+                    deadline = min(deadline, last_output + 0.1)
+                timeout = deadline - time.monotonic()
+                if timeout <= 0:
+                    return
+            readers = [control, wakeup]
+            writers = []
+            if output_open and len(pending_output) < 65536:
+                readers.append(master)
+            if status is None and len(pending_input) < 65536:
+                readers.append(data)
+            if pending_input and output_open and status is None:
+                writers.append(master)
+            if pending_output:
+                writers.append(data)
+            readable, writable, _ = select.select(readers, writers, [], timeout)
+            if wakeup in readable:
+                os.read(wakeup, 4096)
+                if status is None:
+                    waited, child_status = os.waitpid(child, os.WNOHANG)
+                    if waited:
+                        status = child_status
+                        code = os.waitstatus_to_exitcode(status)
+                        control.sendall(struct.pack("!i", code if code >= 0 else 128 - code))
+                        exited_at = last_output = time.monotonic()
+            if control in readable:
+                chunk = control.recv(4096)
+                if not chunk:
+                    return
+                sizes.extend(chunk)
+                while len(sizes) >= 4:
+                    rows, cols = struct.unpack("!HH", sizes[:4])
+                    del sizes[:4]
+                    fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+            if data in readable:
+                chunk = data.recv(16384)
+                if not chunk:
+                    return
+                pending_input.extend(chunk)
+            if master in readable:
+                try:
+                    chunk = os.read(master, 16384)
+                except OSError as error:
+                    if error.errno == errno.EIO:
+                        chunk = b""
+                    else:
+                        raise
+                if chunk:
+                    pending_output.extend(chunk)
+                    last_output = time.monotonic()
                 else:
-                    raise
-            if chunk:
-                data.sendall(chunk)
-                last_output = time.monotonic()
-            else:
-                output_open = False
-        if master in writable:
+                    output_open = False
+            if master in writable:
+                try:
+                    del pending_input[:os.write(master, pending_input)]
+                except BlockingIOError:
+                    pass
+            if data in writable:
+                try:
+                    del pending_output[:data.send(pending_output)]
+                except BlockingIOError:
+                    pass
+    finally:
+        os.close(master)
+        if status is None:
             try:
-                del pending[:os.write(master, pending)]
-            except BlockingIOError:
+                os.kill(child, signal.SIGKILL)
+            except ProcessLookupError:
                 pass
+            os.waitpid(child, 0)
 
 
 def run(data, control, rows, cols, prompt, directory, mode, command, document_bridge):
-    """Starts interactive Bash and reports its exit after forwarding the final output."""
+    """Installs the exit event before forking, including for immediately exiting shells."""
+    wakeup, notify = os.pipe2(os.O_NONBLOCK | os.O_CLOEXEC)
+    previous = signal.signal(signal.SIGCHLD, child_signal)
+    previous_fd = signal.set_wakeup_fd(notify)
+    try:
+        launch(data, control, rows, cols, prompt, directory, mode, command, document_bridge, wakeup)
+    finally:
+        signal.set_wakeup_fd(previous_fd)
+        signal.signal(signal.SIGCHLD, previous)
+        os.close(notify)
+        os.close(wakeup)
+
+
+def launch(data, control, rows, cols, prompt, directory, mode, command, document_bridge, wakeup):
+    """Starts Bash with the requested PTY settings and relays its streams."""
     child, master = pty.fork()
     if child == 0:
         try:
@@ -103,17 +153,7 @@ def run(data, control, rows, cols, prompt, directory, mode, command, document_br
         except BaseException as error:
             print(f"Termux Bash startup failed: {error}", file=sys.stderr, flush=True)
             os._exit(126)
-    status = None
-    try:
-        status = relay(master, data, control, child)
-    finally:
-        os.close(master)
-        if status is None:
-            try:
-                os.kill(child, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            os.waitpid(child, 0)
+    relay(master, data, control, child, wakeup)
 
 
 if __name__ == "__main__":

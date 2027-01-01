@@ -1,3 +1,4 @@
+use super::AIService::{InputEstimate, ProviderNotice};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -121,6 +122,7 @@ impl ToolPkgJsAiProviderService {
             None => self
                 .keyGetter
                 .acquire()
+                .await
                 .map_err(AiServiceError::RequestFailed)?,
             Some(token) => token,
         };
@@ -187,6 +189,19 @@ impl ToolPkgJsAiProviderService {
             "providerDescription": self.provider.description,
             "config": self.serializeModelConfig(),
         })
+    }
+
+    /// Supplies identical history, tools and request options to the plugin's count and send hooks.
+    fn request_payload(&self, request: &SendMessageRequest) -> Value {
+        let mut payload = self.buildBasePayload();
+        payload["chatHistory"] = Value::Array(request.chat_history.iter().map(serializePromptTurn).collect());
+        payload["availableTools"] = Value::Array(request.available_tools.iter().map(serializeToolPrompt).collect());
+        payload["modelParameters"] = serde_json::json!(request.model_parameters);
+        payload["enableThinking"] = Value::Bool(request.thinking.is_on());
+        payload["preserveThinkInHistory"] = Value::Bool(request.preserve_think_in_history);
+        payload["stream"] = Value::Bool(request.stream);
+        payload["enableRetry"] = Value::Bool(request.enable_retry);
+        payload
     }
 
     #[allow(non_snake_case)]
@@ -257,7 +272,7 @@ impl ToolPkgJsAiProviderService {
             self.applyUsage(&decoded);
             if let Some(error) = extractNonFatalError(&decoded) {
                 if let Some(callback) = &request.on_non_fatal_error {
-                    callback(error);
+                    callback(ProviderNotice::Warning(error));
                 }
             }
             for chunk in extractMessageChunks(&decoded) {
@@ -298,7 +313,7 @@ impl ToolPkgJsAiProviderService {
         self.applyUsage(&decoded);
         if let Some(error) = extractNonFatalError(&decoded) {
             if let Some(callback) = &request.on_non_fatal_error {
-                callback(error);
+                callback(ProviderNotice::Warning(error));
             }
         }
         if !has_intermediate_text_chunk {
@@ -519,49 +534,7 @@ impl AIService for ToolPkgJsAiProviderService {
         &mut self,
         request: SendMessageRequest,
     ) -> Result<Box<dyn AiResponseStream>, AiServiceError> {
-        let mut payload = self.buildBasePayload();
-        if let Value::Object(object) = &mut payload {
-            object.insert(
-                "chatHistory".to_string(),
-                Value::Array(
-                    request
-                        .chat_history
-                        .iter()
-                        .map(serializePromptTurn)
-                        .collect(),
-                ),
-            );
-            object.insert(
-                "modelParameters".to_string(),
-                Value::Array(
-                    request
-                        .model_parameters
-                        .iter()
-                        .map(|parameter| serde_json::to_value(parameter).unwrap_or(Value::Null))
-                        .collect(),
-                ),
-            );
-            object.insert(
-                "availableTools".to_string(),
-                Value::Array(
-                    request
-                        .available_tools
-                        .iter()
-                        .map(serializeToolPrompt)
-                        .collect(),
-                ),
-            );
-            object.insert(
-                "enableThinking".to_string(),
-                Value::Bool(request.thinking.is_on()),
-            );
-            object.insert("stream".to_string(), Value::Bool(request.stream));
-            object.insert(
-                "preserveThinkInHistory".to_string(),
-                Value::Bool(request.preserve_think_in_history),
-            );
-            object.insert("enableRetry".to_string(), Value::Bool(request.enable_retry));
-        }
+        let payload = self.request_payload(&request);
         // Background the hook so the service lock frees immediately and cancel_streaming can interrupt it.
         let output = SharedAiResponseStream::new();
         let producer = output.clone();
@@ -601,22 +574,13 @@ impl AIService for ToolPkgJsAiProviderService {
         parseConnectionMessage(&decoded)
     }
 
-    async fn calculate_input_tokens(
-        &self,
-        chat_history: &[PromptTurn],
-        available_tools: &[ToolPrompt],
-    ) -> Result<i64, AiServiceError> {
-        let mut payload = self.buildBasePayload();
-        if let Value::Object(object) = &mut payload {
-            object.insert(
-                "chatHistory".to_string(),
-                Value::Array(chat_history.iter().map(serializePromptTurn).collect()),
-            );
-            object.insert(
-                "availableTools".to_string(),
-                Value::Array(available_tools.iter().map(serializeToolPrompt).collect()),
-            );
-        }
+    /// Estimates exactly the input selected by this request's serializer.
+    async fn estimate_input(&self, request: &SendMessageRequest) -> Result<InputEstimate, AiServiceError> {
+        let payload = self.request_payload(request);
+        let history = payload["chatHistory"].as_array().expect("plugin history is an array");
+        let mut input = InputEstimate::new(
+            0, request.markup_thinking_tokens(), &payload["modelParameters"], &payload["availableTools"], history,
+        );
         let decoded = self
             .invokeProviderFunction(
                 &self.provider.calculateInputTokensFunctionName,
@@ -627,7 +591,8 @@ impl AIService for ToolPkgJsAiProviderService {
             )
             .await?;
         self.ensureNoFatalError(&decoded)?;
-        parseTokenCount(&decoded)
+        input.tokens = parseTokenCount(&decoded)?;
+        Ok(input)
     }
 
     fn release(&mut self) {}

@@ -165,6 +165,32 @@ void main() {
   );
 
   test(
+    'tool display starts in standard and persists each slider mode',
+    () async {
+      final bridge = PreferenceBridge();
+      final preferences = UserPreferencesManager(
+        clients: GeneratedCoreProxyClients(bridge),
+      );
+      final mode = UserPreferencesManager.toolDisplayMode;
+      addTearDown(() => mode.value = ToolDisplayMode.standard);
+      expect(await preferences.loadToolDisplayMode(), ToolDisplayMode.standard);
+      final observed = <ToolDisplayMode>[];
+      final subscription = preferences.toolDisplayModeFlow().listen(
+        observed.add,
+      );
+      addTearDown(subscription.cancel);
+      await _drainEvents();
+      for (final choice in ToolDisplayMode.values) {
+        await preferences.saveToolDisplayMode(choice);
+        expect(mode.value, choice);
+        expect(await preferences.loadToolDisplayMode(), choice);
+      }
+      await _drainEvents();
+      expect(observed, [ToolDisplayMode.standard, ...ToolDisplayMode.values]);
+    },
+  );
+
+  test(
     'navigator placement defaults right and persists and observes changes',
     () async {
       final bridge = PreferenceBridge();
@@ -653,7 +679,10 @@ void main() {
         clients: GeneratedCoreProxyClients(bridge),
       );
       final values = <Set<SidebarDirectory>>[];
-      final subscription = preferences.watchDirectoryPins().listen(values.add);
+      final subscription = preferences
+          .watchDirectories()
+          .map((state) => state.pinned)
+          .listen(values.add);
       addTearDown(subscription.cancel);
       await _drainEvents();
       expect(values.single, isEmpty);

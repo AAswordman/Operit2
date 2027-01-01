@@ -110,6 +110,53 @@ void main() {
     );
   }
 
+  test(
+    'chat portraits resolve within the registered owner and participant',
+    () async {
+      final bridge = _ContextBridge(currentChatId: null, publishIdentity: true)
+        ..avatars = {
+          'userName': 'Alex',
+          'user': null,
+          'previewParticipantId': 'a',
+          'participants': {
+            'a': {
+              'uri': null,
+              'frame': {
+                'uri': 'moon.webp',
+                'scale': 110,
+                'offsetX': -5,
+                'offsetY': 8,
+              },
+            },
+            'b': {'uri': 'bob.png', 'frame': null},
+          },
+        };
+      addTearDown(bridge.close);
+      final context = await ToolPkgChatUiCatalog(
+        clients: GeneratedCoreProxyClients(bridge),
+      ).loadContext(chatId: null);
+      final profile = context.avatars;
+      expect(
+        profile.participant({
+          'example.selector': {'participantId': 'a'},
+        })?.frame,
+        (uri: 'moon.webp', scale: 1.1, offsetX: -0.05, offsetY: 0.08),
+      );
+      expect(
+        profile.participant({
+          'example.selector': {'participantId': 'b'},
+        })?.uri,
+        'bob.png',
+      );
+      expect(
+        profile.participant({
+          'example.other': {'participantId': 'a'},
+        }),
+        isNull,
+      );
+    },
+  );
+
   test('catalog rejects conflicting avatar preview actions', () async {
     final action = {
       'routeId': 'selector-route',
@@ -873,6 +920,7 @@ class _ContextBridge extends OperitRuntimeBridge {
   String? currentChatId;
   final bool publishIdentity;
   Map<String, Object?>? identityDisplay;
+  Map<String, Object?>? avatars;
   final List<core_proxy.ToolPkgUiRoute> routes;
   final List<CoreCallRequest> calls = [];
   final List<Map<String, Object?>> renderStates = [];
@@ -935,11 +983,14 @@ class _ContextBridge extends OperitRuntimeBridge {
           throw StateError('Unexpected API invocation');
         }
         if (contextError case final Object error) throw error;
-        value = _contextActions(
-          args['packageName'] as String,
-          publishIdentity: publishIdentity,
-          identityDisplay: identityDisplay,
-        );
+        value = {
+          ..._contextActions(
+            args['packageName'] as String,
+            publishIdentity: publishIdentity,
+            identityDisplay: identityDisplay,
+          ),
+          if (args['packageName'] == 'example.selector') 'avatars': ?avatars,
+        };
       case 'getToolPkgNavigationEntries':
         value = [
           for (final owner in ['example.selector', 'example.other'])

@@ -52,18 +52,18 @@ impl ProviderQuotaService {
     }
 
     /// Reads the combined Space-synced snapshots, budgets, and probe configurations.
-    pub fn getQuotaCenterState(&self) -> Result<ProviderQuotaCenterState, String> {
+    pub async fn getQuotaCenterState(&self) -> Result<ProviderQuotaCenterState, String> {
         let profiles = self.modelConfig()
-            .getProviderProfiles()
+            .getProviderProfiles().await
             .map_err(|error| error.to_string())?;
         let prefs = self.preferences();
         let stored_snapshots: BTreeMap<String, ProviderQuotaSnapshot> = prefs
-            .listSnapshots()?
+            .listSnapshots().await?
             .into_iter()
             .map(|snapshot| (snapshot.providerId.clone(), snapshot))
             .collect();
-        let budgets = prefs.listBudgets()?;
-        let probe_configs = prefs.listProbeConfigs()?;
+        let budgets = prefs.listBudgets().await?;
+        let probe_configs = prefs.listProbeConfigs().await?;
         let config_map: BTreeMap<String, ProviderQuotaProbeConfig> = probe_configs
             .iter()
             .map(|cfg| (cfg.providerId.clone(), cfg.clone()))
@@ -75,7 +75,7 @@ impl ProviderQuotaService {
                 ProviderBalanceProtocol::LOCAL_COMPUTE
             )
         }) {
-            UsageStatisticsStore::new(self.storageHost.clone(), self.sqliteHost.clone()).getAllRequestRecords().unwrap_or_default()
+            UsageStatisticsStore::new(self.storageHost.clone(), self.sqliteHost.clone()).getAllRequestRecords().await.unwrap_or_default()
         } else {
             Vec::new()
         };
@@ -108,7 +108,7 @@ impl ProviderQuotaService {
             }
         }
 
-        let checkins = match ProviderCheckinService::listStatesForStorage(self.storageHost.clone()) {
+        let checkins = match ProviderCheckinService::listStatesForStorage(self.storageHost.clone()).await {
             Ok(states) => states,
             Err(_) => Vec::new(),
         };
@@ -137,7 +137,7 @@ impl ProviderQuotaService {
     /// Refreshes the selected node and retains its returned snapshot for this UI.
     pub async fn refreshProviderQuota(&self, providerId: String, targetNodeId: Option<String>) -> Result<ProviderQuotaSnapshot, String> {
         let snapshot = self.probeProviderQuota(providerId, targetNodeId).await?;
-        self.preferences().saveSnapshot(&snapshot)?;
+        self.preferences().saveSnapshot(&snapshot).await?;
         Ok(snapshot)
     }
 
@@ -150,7 +150,7 @@ impl ProviderQuotaService {
         let prefs = self.preferences();
         let stored_cfg = if probeConfig.is_none() && !profile.id.trim().is_empty() {
             prefs
-                .listProbeConfigs()?
+                .listProbeConfigs().await?
                 .into_iter()
                 .find(|item| item.providerId == profile.id)
         } else {
@@ -163,15 +163,15 @@ impl ProviderQuotaService {
     /// Queries credentials owned by this node after route authorization.
     pub(crate) async fn probeLocalProviderQuota(&self, providerId: String) -> Result<ProviderQuotaSnapshot, String> {
         let profile = self.modelConfig()
-            .getProviderProfile(&providerId)
+            .getProviderProfile(&providerId).await
             .map_err(|error| error.to_string())?;
         let prefs = self.preferences();
         let cfg = prefs
-            .listProbeConfigs()?
+            .listProbeConfigs().await?
             .into_iter()
             .find(|item| item.providerId == providerId);
         let snapshot = self.probe_profile_with_config(&profile, cfg.as_ref()).await?;
-        prefs.saveSnapshot(&snapshot)?;
+        prefs.saveSnapshot(&snapshot).await?;
         Ok(snapshot)
     }
 
@@ -211,7 +211,7 @@ impl ProviderQuotaService {
         }
 
         if effective_protocol == ProviderBalanceProtocol::LOCAL_COMPUTE {
-            let records = UsageStatisticsStore::new(self.storageHost.clone(), self.sqliteHost.clone()).getAllRequestRecords().unwrap_or_default();
+            let records = UsageStatisticsStore::new(self.storageHost.clone(), self.sqliteHost.clone()).getAllRequestRecords().await.unwrap_or_default();
             let mut snapshot = build_local_compute_snapshot(self.storageHost.clone(), profile, &records);
             snapshot.probedByNodeId = local_node_id;
             snapshot.probedByDeviceName = local_device_name;
@@ -346,7 +346,7 @@ impl ProviderQuotaService {
     /// Probes all configured providers sequentially/concisely and returns updated snapshots.
     pub async fn probeAllProviders(&self) -> Result<Vec<ProviderQuotaSnapshot>, String> {
         let profiles = self.modelConfig()
-            .getProviderProfiles()
+            .getProviderProfiles().await
             .map_err(|error| error.to_string())?;
         let mut futures = Vec::with_capacity(profiles.len());
         for profile in profiles {
@@ -361,7 +361,7 @@ impl ProviderQuotaService {
     }
 
     /// Saves or updates a user-defined monthly/total spending cap for a provider.
-    pub fn saveProviderLocalBudget(
+    pub async fn saveProviderLocalBudget(
         &self,
         mut budget: ProviderLocalBudget,
     ) -> Result<ProviderLocalBudget, String> {
@@ -379,17 +379,17 @@ impl ProviderQuotaService {
             budget.currency = "USD".to_string();
         }
         budget.updatedAtMs = currentTimeMillis();
-        self.preferences().saveBudget(&budget)?;
+        self.preferences().saveBudget(&budget).await?;
         Ok(budget)
     }
 
     /// Deletes a provider's local budget configuration.
-    pub fn deleteProviderLocalBudget(&self, providerId: String) -> Result<(), String> {
-        self.preferences().deleteBudget(&providerId)
+    pub async fn deleteProviderLocalBudget(&self, providerId: String) -> Result<(), String> {
+        self.preferences().deleteBudget(&providerId).await
     }
 
     /// Saves a provider's explicit quota protocol override or custom HTTP probe settings.
-    pub fn saveProviderProbeConfig(
+    pub async fn saveProviderProbeConfig(
         &self,
         config: ProviderQuotaProbeConfig,
     ) -> Result<ProviderQuotaProbeConfig, String> {
@@ -397,16 +397,16 @@ impl ProviderQuotaService {
             return Err("providerId must not be empty".to_string());
         }
         let prefs = self.preferences();
-        prefs.saveProbeConfig(&config)?;
+        prefs.saveProbeConfig(&config).await?;
         if config.protocol == ProviderBalanceProtocol::UNSUPPORTED {
-            prefs.deleteSnapshot(&config.providerId)?;
+            prefs.deleteSnapshot(&config.providerId).await?;
         }
         Ok(config)
     }
 
     /// Clears usage statistics either locally on this device or synchronized across the Space.
-    pub fn resetUsageStatistics(&self, scope: UsageResetScope) -> Result<(), String> {
-        UsageStatisticsStore::new(self.storageHost.clone(), self.sqliteHost.clone()).clearUsageStatistics(scope)
+    pub async fn resetUsageStatistics(&self, scope: UsageResetScope) -> Result<(), String> {
+        UsageStatisticsStore::new(self.storageHost.clone(), self.sqliteHost.clone()).clearUsageStatistics(scope).await
     }
 }
 

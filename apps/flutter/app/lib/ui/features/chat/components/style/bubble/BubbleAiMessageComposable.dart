@@ -7,13 +7,8 @@ import 'package:operit2/core/proxy/generated/CoreProxyModels.g.dart'
     show MessagePartKind;
 import 'package:operit2/l10n/AppLocalization.dart';
 import 'package:operit_ui/operit_ui.dart'
-    show
-        OperitFontWeight,
-        resolveThemeBubbleMaxWidth,
-        themeBubbleAvatarGap,
-        themeBubbleAvatarSize;
+    show OperitFontWeight, resolveThemeBubbleMaxWidth, themeBubbleAvatarGap;
 
-import '../../../../../common/ChatAvatarImage.dart';
 import '../../../../../common/markdown/MarkdownImageRenderer.dart';
 import '../../../../../common/markdown/MarkdownRemoteImage.dart';
 import '../../../../../common/markdown/MarkdownNodeGrouper.dart';
@@ -22,10 +17,9 @@ import '../../../../../common/markdown/StreamMarkdownRendererState.dart';
 import '../../../../../../data/preferences/UserPreferencesManager.dart';
 import '../../../../../theme/OperitTheme.dart';
 import '../../part/StructuredMessagePartRenderer.dart';
-import '../../part/ThinkToolsXmlNodeGrouper.dart';
-import '../../part/ToolCallResultMergeRender.dart';
 import '../../../viewmodel/ChatViewModel.dart';
 import '../MessageHeaderMetadata.dart';
+import 'BubbleAvatar.dart';
 import 'BubbleSurface.dart';
 
 class BubbleAiMessageComposable extends StatefulWidget {
@@ -140,7 +134,16 @@ class _BubbleAiMessageComposableState extends State<BubbleAiMessageComposable> {
       snapshot,
       l10n: l10n,
     );
-    final avatarImagePath = widget.avatarImagePath;
+    final avatar = snapshot.bubbleShowAvatar
+        ? GestureDetector(
+            onLongPress: _avatarLongPressCallback(),
+            onTap: widget.enableDialogs ? widget.onIdentityTap : null,
+            child: BubbleAvatar.assistant(
+              extensions: widget.message.pluginExtensions,
+              imagePath: widget.avatarImagePath,
+            ),
+          )
+        : null;
     final messageFontFamily = operitMessageFontFamily(snapshot, isUser: false);
     final messageFontFamilyFallback = operitMessageFontFamilyFallback(
       snapshot,
@@ -155,10 +158,6 @@ class _BubbleAiMessageComposableState extends State<BubbleAiMessageComposable> {
         fontFamily: messageFontFamily,
         fontFamilyFallback: messageFontFamilyFallback,
       ),
-    );
-    final nodeGrouper = ThinkToolsXmlNodeGrouper(
-      showThinkingProcess: showThinkingProcess,
-      forceExpandGroups: widget.expandThinkToolsGroups,
     );
     final effectiveBubbleImageStyle = widget.bubbleImageStyle;
     final bubbleShape = widget.bubbleRoundedCornersEnabled
@@ -182,14 +181,11 @@ class _BubbleAiMessageComposableState extends State<BubbleAiMessageComposable> {
         ),
         child: KeyedSubtree(
           key: ValueKey<String>(renderIdentity),
-          child: StreamingStructuredMessageRenderer(
-            parts: widget.message.parts,
-            contentStream: widget.message.contentStream,
-            isComplete: widget.message.completedAt > 0,
+          child: buildAssistantMessageContent(
+            message: widget.message,
             textColor: textColor,
             backgroundColor: backgroundColor,
-            nodeGrouper: nodeGrouper,
-            mergeRender: const ToolCallResultMergeRender(),
+            forceExpandGroups: widget.expandThinkToolsGroups,
             streamState: _rendererState,
             onLinkClick: widget.enableDialogs ? widget.onLinkClick : null,
             rendererId: 'bubble-ai-$renderIdentity',
@@ -210,11 +206,7 @@ class _BubbleAiMessageComposableState extends State<BubbleAiMessageComposable> {
     final isInteracting = _isMessageHovered || _isMessageTouched;
     final layoutChild = snapshot.bubbleWideLayoutEnabled
         ? _WideAiBubbleLayout(
-            bubbleShowAvatar: snapshot.bubbleShowAvatar,
-            avatarImagePath: avatarImagePath,
-            avatarShape: snapshot.avatarShape,
-            avatarCornerRadius: snapshot.avatarCornerRadius,
-            onAvatarLongPress: _avatarLongPressCallback(),
+            avatar: avatar,
             onIdentityTap: widget.enableDialogs ? widget.onIdentityTap : null,
             roleNameText: roleNameText,
             metadataText: metadataText,
@@ -233,11 +225,7 @@ class _BubbleAiMessageComposableState extends State<BubbleAiMessageComposable> {
             messageBody: messageBody,
           )
         : _NormalAiBubbleLayout(
-            bubbleShowAvatar: snapshot.bubbleShowAvatar,
-            avatarImagePath: avatarImagePath,
-            avatarShape: snapshot.avatarShape,
-            avatarCornerRadius: snapshot.avatarCornerRadius,
-            onAvatarLongPress: _avatarLongPressCallback(),
+            avatar: avatar,
             onIdentityTap: widget.enableDialogs ? widget.onIdentityTap : null,
             roleNameText: roleNameText,
             metadataText: metadataText,
@@ -335,11 +323,7 @@ class _AnimatedAiBubbleVisibility extends StatelessWidget {
 
 class _WideAiBubbleLayout extends StatelessWidget {
   const _WideAiBubbleLayout({
-    required this.bubbleShowAvatar,
-    required this.avatarImagePath,
-    required this.avatarShape,
-    required this.avatarCornerRadius,
-    required this.onAvatarLongPress,
+    required this.avatar,
     required this.onIdentityTap,
     required this.roleNameText,
     required this.metadataText,
@@ -357,11 +341,7 @@ class _WideAiBubbleLayout extends StatelessWidget {
     required this.messageBody,
   });
 
-  final bool bubbleShowAvatar;
-  final String? avatarImagePath;
-  final String avatarShape;
-  final double avatarCornerRadius;
-  final VoidCallback? onAvatarLongPress;
+  final Widget? avatar;
   final VoidCallback? onIdentityTap;
   final String roleNameText;
   final String metadataText;
@@ -380,7 +360,7 @@ class _WideAiBubbleLayout extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final headerVisible = bubbleShowAvatar || roleNameText.isNotEmpty;
+    final headerVisible = avatar != null || roleNameText.isNotEmpty;
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 4),
       child: Column(
@@ -390,14 +370,8 @@ class _WideAiBubbleLayout extends StatelessWidget {
             Row(
               crossAxisAlignment: CrossAxisAlignment.center,
               children: <Widget>[
-                if (bubbleShowAvatar) ...<Widget>[
-                  _MessageAvatar(
-                    imagePath: avatarImagePath,
-                    avatarShape: avatarShape,
-                    cornerRadius: avatarCornerRadius,
-                    onLongPress: onAvatarLongPress,
-                    onTap: onIdentityTap,
-                  ),
+                if (avatar != null) ...<Widget>[
+                  avatar!,
                   const SizedBox(width: themeBubbleAvatarGap),
                 ],
                 Flexible(
@@ -424,7 +398,7 @@ class _WideAiBubbleLayout extends StatelessWidget {
                 ),
               ],
             ),
-            const SizedBox(height: 6),
+            SizedBox(height: avatar == null ? 6 : themeBubbleAvatarGap),
           ],
           LayoutBuilder(
             builder: (context, constraints) {
@@ -475,11 +449,7 @@ class _WideAiBubbleLayout extends StatelessWidget {
 
 class _NormalAiBubbleLayout extends StatelessWidget {
   const _NormalAiBubbleLayout({
-    required this.bubbleShowAvatar,
-    required this.avatarImagePath,
-    required this.avatarShape,
-    required this.avatarCornerRadius,
-    required this.onAvatarLongPress,
+    required this.avatar,
     required this.onIdentityTap,
     required this.roleNameText,
     required this.metadataText,
@@ -497,11 +467,7 @@ class _NormalAiBubbleLayout extends StatelessWidget {
     required this.messageBody,
   });
 
-  final bool bubbleShowAvatar;
-  final String? avatarImagePath;
-  final String avatarShape;
-  final double avatarCornerRadius;
-  final VoidCallback? onAvatarLongPress;
+  final Widget? avatar;
   final VoidCallback? onIdentityTap;
   final String roleNameText;
   final String metadataText;
@@ -526,14 +492,8 @@ class _NormalAiBubbleLayout extends StatelessWidget {
         mainAxisAlignment: MainAxisAlignment.start,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
-          if (bubbleShowAvatar) ...<Widget>[
-            _MessageAvatar(
-              imagePath: avatarImagePath,
-              avatarShape: avatarShape,
-              cornerRadius: avatarCornerRadius,
-              onLongPress: onAvatarLongPress,
-              onTap: onIdentityTap,
-            ),
+          if (avatar != null) ...<Widget>[
+            avatar!,
             const SizedBox(width: themeBubbleAvatarGap),
           ],
           Expanded(
@@ -695,42 +655,6 @@ class _AiImageOnlyBubble extends StatelessWidget {
         imageMarkdown: image.markdown,
         textColor: textColor,
         enablePreview: enablePreview,
-      ),
-    );
-  }
-}
-
-class _MessageAvatar extends StatelessWidget {
-  /// Creates an AI message avatar that can render an imported theme asset.
-  const _MessageAvatar({
-    required this.imagePath,
-    required this.avatarShape,
-    required this.cornerRadius,
-    this.onLongPress,
-    this.onTap,
-  });
-
-  final String? imagePath;
-  final String avatarShape;
-  final double cornerRadius;
-  final VoidCallback? onLongPress;
-  final VoidCallback? onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final square = avatarShape == UserPreferencesManager.AVATAR_SHAPE_SQUARE;
-    return GestureDetector(
-      onLongPress: onLongPress,
-      onTap: onTap,
-      child: Container(
-        width: themeBubbleAvatarSize,
-        height: themeBubbleAvatarSize,
-        decoration: BoxDecoration(
-          shape: square ? BoxShape.rectangle : BoxShape.circle,
-          borderRadius: square ? BorderRadius.circular(cornerRadius) : null,
-        ),
-        clipBehavior: Clip.antiAlias,
-        child: ChatAvatarImage(avatarUri: imagePath, fit: BoxFit.cover),
       ),
     );
   }

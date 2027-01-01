@@ -40,7 +40,7 @@ async fn imported_attachment_keeps_its_actual_node_and_persistent_storage() {
                 workspace_root,
             ));
             CoreNodeIdentityStore::new(storage.clone())
-                .writeNodeId("core-source-b".into())
+                .writeNodeId("core-source-b".into()).await
                 .unwrap();
             let host_manager = HostManager {
                 httpHost: Some(Arc::new(NativeHttpHost::new())),
@@ -55,15 +55,15 @@ async fn imported_attachment_keeps_its_actual_node_and_persistent_storage() {
                 ..HostManager::default()
             };
             let filesystem = host_manager.vfs().unwrap();
-            let proxy = LocalCoreProxy::new(OperitApplication::newWithContext(host_manager));
+            let proxy = LocalCoreProxy::new(OperitApplication::newWithContext(host_manager).await);
             let target = LocalCoreProxy::generatedTargetForSchema("chatRuntimeHolderMain").unwrap();
             let expected_chat_id = {
                 let holder = proxy.chatRuntimeHolder();
                 let mut holder = holder.lock().await;
                 let core = holder.coreForTarget(target).unwrap();
                 let manager = &core.chatHistoryDelegate.chatHistoryManager;
-                let draft = manager.newChatDraft("Attachment origin".into(), Default::default(), None, None).unwrap();
-                let id = manager.commitChatDraft(draft, None).unwrap().id;
+                let draft = manager.newChatDraft("Attachment origin".into(), Default::default(), None, None).await.unwrap();
+                let id = manager.commitChatDraft(draft, None).await.unwrap().id;
                 core.switchChatLocal(id.clone()).await.unwrap();
                 id
             };
@@ -154,7 +154,7 @@ async fn imported_attachment_keeps_its_actual_node_and_persistent_storage() {
 
             // A later identity/send context must not rewrite B's attachment to the receiving node.
             CoreNodeIdentityStore::new(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost())
-                .writeNodeId("core-execution-a".into())
+                .writeNodeId("core-execution-a".into()).await
                 .unwrap();
             let forwarded: Vec<AttachmentInfo> =
                 fromCoreValue(toCoreValue(&attachments).unwrap()).unwrap();
@@ -212,9 +212,9 @@ async fn imported_attachment_keeps_its_actual_node_and_persistent_storage() {
                 let holder = proxy.chatRuntimeHolder();
                 let mut holder = holder.lock().await;
                 let core = holder.coreForTarget(target).unwrap();
-                let state = core.localChatStateFlow(expected_chat_id.clone()).value();
+                let state = core.localChatStateFlow(expected_chat_id.clone()).await.value();
                 assert!(state.currentWorkspacePath.is_none());
-                let expected = core.chatHistoryDelegate.chatHistoryManager.fileDirectoryForChat(&expected_chat_id).unwrap();
+                let expected = core.chatHistoryDelegate.chatHistoryManager.fileDirectoryForChat(&expected_chat_id).await.unwrap();
                 assert_eq!(state.currentFileDirectory.as_deref(), Some(expected.as_str()));
                 expected
             };
@@ -334,8 +334,8 @@ async fn imported_attachment_keeps_its_actual_node_and_persistent_storage() {
                 let manager = &holder.coreForTarget(target).unwrap().chatHistoryDelegate.chatHistoryManager;
                 let workspace = manager.createWorkspace("Project".into(), vec![operit_model::Workspace::WorkspaceFolder {
                     name: "main".into(), path: "/operitapp/workspaces/project".into(),
-                }]).unwrap();
-                manager.updateChatWorkspaceId(expected_chat_id.clone(), Some(workspace.id.clone())).unwrap();
+                }]).await.unwrap();
+                manager.updateChatWorkspaceId(expected_chat_id.clone(), Some(workspace.id.clone())).await.unwrap();
                 workspace
             };
             let entries: serde_json::Value = fromCoreValue(CoreLinkSharedClient::call(&proxy,
@@ -354,11 +354,11 @@ async fn imported_attachment_keeps_its_actual_node_and_persistent_storage() {
                 let holder = proxy.chatRuntimeHolder();
                 let mut holder = holder.lock().await;
                 let core = holder.coreForTarget(target).unwrap();
-                let state = core.localChatStateFlow(expected_chat_id.clone()).value();
+                let state = core.localChatStateFlow(expected_chat_id.clone()).await.value();
                 assert_eq!(state.currentFileDirectory.as_deref(), Some(workspace.primaryFolder().path.as_str()));
                 assert_eq!(state.currentWorkspacePath.as_deref(), Some(workspace.primaryFolder().path.as_str()));
-                core.chatHistoryDelegate.chatHistoryManager.updateChatWorkspaceId(expected_chat_id.clone(), None).unwrap();
-                let state = core.localChatStateFlow(expected_chat_id.clone()).value();
+                core.chatHistoryDelegate.chatHistoryManager.updateChatWorkspaceId(expected_chat_id.clone(), None).await.unwrap();
+                let state = core.localChatStateFlow(expected_chat_id.clone()).await.value();
                 assert!(state.currentWorkspacePath.is_none());
                 assert_eq!(state.currentFileDirectory.as_deref(), Some(directory.as_str()));
             }

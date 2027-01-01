@@ -1,18 +1,18 @@
 #![allow(non_snake_case)]
 
-use operit_host_native_common::{scheduleNativeServiceTask, NativeTaskHandle as JoinHandle};
+use operit_host_native_common::NativeHostRuntimeTaskSchedulerHost;
 use std::collections::BTreeMap;
 use std::ffi::c_void;
 use std::mem::{size_of, zeroed};
 use std::ptr::{addr_of_mut, null, null_mut};
-use std::sync::mpsc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use operit_host_api::{
-    logHostError, HostError, HostResult, HostRuntimeEventHost, HostRuntimeEventRegistration,
+    logHostError, HostResult, HostRuntimeEventHost, HostRuntimeEventRegistration,
     HostRuntimeEventSink,
 };
 use serde_json::Value;
+use tokio::sync::oneshot;
 use windows::Networking::Connectivity::{NetworkInformation, NetworkStatusChangedEventHandler};
 use windows::Win32::System::WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED};
 use windows_sys::core::GUID;
@@ -101,45 +101,33 @@ impl WindowsHostRuntimeEventHost {
 }
 
 pub struct WindowsHostRuntimeEventRegistration {
-    hwnd: isize,
-    worker: Option<JoinHandle<()>>,
+    window: oneshot::Receiver<isize>,
 }
 
 impl HostRuntimeEventRegistration for WindowsHostRuntimeEventRegistration {}
 
 impl Drop for WindowsHostRuntimeEventRegistration {
+    /// Close the window on its owning thread, including when startup races with shutdown.
     fn drop(&mut self) {
-        unsafe {
-            PostMessageW(self.hwnd as HWND, WM_CLOSE, 0, 0);
-        }
-        if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
+        self.window.close();
+        if let Ok(hwnd) = self.window.try_recv() {
+            unsafe { PostMessageW(hwnd as HWND, WM_CLOSE, 0, 0); }
         }
     }
 }
 
 impl HostRuntimeEventHost for WindowsHostRuntimeEventHost {
+    /// Let the host scheduler own the message loop and retain only its shutdown endpoint.
     fn startHostRuntimeEventStream(
         &self,
         sink: HostRuntimeEventSink,
     ) -> HostResult<Box<dyn HostRuntimeEventRegistration>> {
-        let (sender, receiver) = mpsc::channel::<Result<isize, String>>();
-        let worker = scheduleNativeServiceTask("operit-windows-host-runtime-event", move || {
-            run_windows_event_loop(sink, sender)
-        })
-        .map_err(|error| {
-            HostError::new(format!("spawn windows host event worker failed: {error}"))
-        })?;
-        let hwnd = receiver
-            .recv()
-            .map_err(|error| {
-                HostError::new(format!("receive windows host event hwnd failed: {error}"))
-            })?
-            .map_err(HostError::new)? as HWND;
-        Ok(Box::new(WindowsHostRuntimeEventRegistration {
-            hwnd: hwnd as isize,
-            worker: Some(worker),
-        }))
+        let (sender, window) = oneshot::channel();
+        NativeHostRuntimeTaskSchedulerHost::new().scheduleServiceTask(
+            "operit-windows-host-runtime-event",
+            Box::new(move || run_windows_event_loop(sink, sender)),
+        )?;
+        Ok(Box::new(WindowsHostRuntimeEventRegistration { window }))
     }
 }
 
@@ -174,7 +162,8 @@ struct WindowsEventState {
     networkNotification: Option<i64>,
 }
 
-fn run_windows_event_loop(sink: HostRuntimeEventSink, init: mpsc::Sender<Result<isize, String>>) {
+/// Own the message window and its notifications for the lifetime of the service task.
+fn run_windows_event_loop(sink: HostRuntimeEventSink, init: oneshot::Sender<isize>) {
     let _apartment = NetworkApartment::new();
     unsafe {
         let instance = GetModuleHandleW(null()) as HINSTANCE;
@@ -201,10 +190,14 @@ fn run_windows_event_loop(sink: HostRuntimeEventSink, init: mpsc::Sender<Result<
             null(),
         );
         if hwnd.is_null() {
-            let _ = init.send(Err(format!(
-                "create windows host event window failed: {}",
-                GetLastError()
-            )));
+            logHostError(
+                "WindowsHostRuntimeEvent",
+                &format!("create windows host event window failed: {}", GetLastError()),
+            );
+            return;
+        }
+        if init.send(hwnd as isize).is_err() {
+            DestroyWindow(hwnd);
             return;
         }
         let bluetoothDevices = enumerate_bluetooth_devices();
@@ -225,7 +218,6 @@ fn run_windows_event_loop(sink: HostRuntimeEventSink, init: mpsc::Sender<Result<
         register_bluetooth_notification(hwnd, &mut *statePtr);
         register_audio_notifications(hwnd, &mut *statePtr);
         register_network_notification(&mut *statePtr);
-        let _ = init.send(Ok(hwnd as isize));
         let mut message: MSG = zeroed();
         while GetMessageW(addr_of_mut!(message), null_mut(), 0, 0) > 0 {
             TranslateMessage(&message);

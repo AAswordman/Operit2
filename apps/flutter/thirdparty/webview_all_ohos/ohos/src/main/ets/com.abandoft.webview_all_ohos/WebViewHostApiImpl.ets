@@ -60,6 +60,11 @@ export class WebViewHostApiImpl {
     this.instanceManager.addDartCreatedInstance(webView, instanceId);
   }
 
+  /** Routes changes to the settings owned by the target Web component. */
+  applyBrowserSettings(instanceId: number, changes: Map<string, Object | null>): Promise<string[]> {
+    return this.webView(instanceId).getWebSettings().applyBrowserSettings(changes);
+  }
+
   loadData(instanceId: number, data: string, mimeType: string, encoding: string): void {
     const webView = this.webView(instanceId);
     webView.getController().loadData(data, mimeType, encoding, ' ', ' ');

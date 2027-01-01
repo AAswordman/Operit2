@@ -22,6 +22,7 @@ use operit_providers::chat::llmprovider::{
     ClaudeProvider::ClaudeProvider,
     DeepseekProvider::DeepseekProvider,
     GeminiProvider::GeminiProvider,
+    LlmRetryPolicy::LlmRetryPolicy,
     OpenAIProvider::OpenAIProvider,
     OpenAIResponsesProvider::OpenAIResponsesProvider,
 };
@@ -328,7 +329,7 @@ fn request(stream: bool, retry: bool, errors: Arc<Mutex<Vec<String>>>) -> SendMe
         available_tools: vec![],
         preserve_think_in_history: false,
         enable_retry: retry,
-        on_non_fatal_error: Some(Arc::new(move |error| errors.lock().unwrap().push(error))),
+        on_non_fatal_error: Some(Arc::new(move |error| errors.lock().unwrap().push(error.to_string()))),
         on_tool_invocation: None,
     }
 }
@@ -339,6 +340,7 @@ async fn retries_after_first_output_timeout(
     protocol: Protocol,
     stream: bool,
     with_headers: bool,
+    timeout_seconds: Option<u32>,
 ) {
     let Harness {
         http,
@@ -348,6 +350,11 @@ async fn retries_after_first_output_timeout(
     http.cancelled.lock().unwrap().clear();
     let errors = Arc::new(Mutex::new(Vec::new()));
     let mut provider = protocol.provider();
+    provider.set_http_options(ProviderHttpOptions {
+        firstOutputTimeoutSeconds: timeout_seconds,
+        ..Default::default()
+    });
+    let seconds = timeout_seconds.unwrap_or(120);
     let mut output = provider
         .send_message(request(stream, true, errors.clone()))
         .await
@@ -359,7 +366,7 @@ async fn retries_after_first_output_timeout(
     };
     let drive = async {
         let deadline = timers.recv().await.unwrap();
-        assert_eq!(deadline.delay_ms, 120_000);
+        assert_eq!(deadline.delay_ms, u64::from(seconds) * 1000);
         let first = requests.recv().await.unwrap();
         if with_headers {
             first.headers(stream);
@@ -374,11 +381,11 @@ async fn retries_after_first_output_timeout(
         assert_eq!(*http.cancelled.lock().unwrap(), [first.id]);
         assert_eq!(
             errors.lock().unwrap().as_slice(),
-            ["AI 首字等待超过 120 秒，正在进行第 1 次重试..."]
+            [format!("AI 首字等待超过 {seconds} 秒，正在进行第 1 次重试...")]
         );
         retry.expired.send(()).unwrap();
         let deadline = timers.recv().await.unwrap();
-        assert_eq!(deadline.delay_ms, 120_000);
+        assert_eq!(deadline.delay_ms, u64::from(seconds) * 1000);
         let second = requests.recv().await.unwrap();
         second.headers(stream);
         if stream {
@@ -451,7 +458,11 @@ async fn terminal_cases(harness: &mut Harness, protocol: Protocol, retries: bool
         output.terminal_failure()
     };
     let drive = async {
-        let attempts = if retries && !cancel { 6 } else { 1 };
+        let attempts = if retries && !cancel {
+            LlmRetryPolicy::MAX_RETRY_ATTEMPTS as usize + 1
+        } else {
+            1
+        };
         let mut pending = Vec::new();
         for attempt in 0..attempts {
             let mut deadline = timers.recv().await.unwrap();
@@ -516,11 +527,12 @@ async fn retries_discard_partial_output(harness: &mut Harness, protocol: Protoco
     assert_eq!(text.unwrap().trim(), "ok", "{protocol:?} kind={kind}");
 }
 
-/// A 101-second pause after Gemini reasoning should only roll back the default profile.
+/// Gemini reasoning releases the short first-output deadline before a 101-second pause.
 async fn gemini_thinking_gap(harness: &mut Harness, idle_seconds: Option<u32>) {
     let protocol = Protocol::Gemini;
     let mut provider = protocol.provider();
     provider.set_http_options(ProviderHttpOptions {
+        firstOutputTimeoutSeconds: Some(17),
         streamIdleTimeoutSeconds: idle_seconds,
         ..Default::default()
     });
@@ -530,7 +542,7 @@ async fn gemini_thinking_gap(harness: &mut Harness, idle_seconds: Option<u32>) {
         .unwrap();
     let drive = async {
         let mut deadline = harness.timers.recv().await.unwrap();
-        assert_eq!(deadline.delay_ms, 120_000);
+        assert_eq!(deadline.delay_ms, 17_000);
         let first = harness.requests.recv().await.unwrap();
         first.headers(true);
         first.bytes(protocol.output(1));
@@ -538,12 +550,14 @@ async fn gemini_thinking_gap(harness: &mut Harness, idle_seconds: Option<u32>) {
 
         // Advance the manual Host clock to the next data event, firing any earlier timer.
         let idle = harness.timers.recv().await.unwrap();
+        assert_eq!(idle.delay_ms, u64::from(idle_seconds.unwrap_or(90)) * 1000);
         let (active, mut pending) = if idle.delay_ms <= 101_000 {
             idle.expired.send(()).unwrap();
             let retry = harness.timers.recv().await.unwrap();
             assert_eq!(retry.delay_ms, 1000);
             retry.expired.send(()).unwrap();
             let next_deadline = harness.timers.recv().await.unwrap();
+            assert_eq!(next_deadline.delay_ms, 17_000);
             let second = harness.requests.recv().await.unwrap();
             second.headers(true);
             (second, next_deadline)
@@ -650,6 +664,16 @@ async fn waits_for_openai(harness: &mut Harness, protocol: Protocol, stream: boo
 async fn model_first_output_deadline_covers_missing_headers_and_retries() {
     tokio::time::timeout(std::time::Duration::from_secs(30), async {
         let mut harness = fixture();
+        for protocol in [
+            Protocol::OpenAi("OPENAI_GENERIC"),
+            Protocol::Claude,
+            Protocol::Gemini,
+        ] {
+            for stream in [false, true] {
+                retries_after_first_output_timeout(&mut harness, protocol, stream, false, Some(17))
+                    .await;
+            }
+        }
         for name in ["OPENAI", "OPENAI_GENERIC"] {
             for stream in [false, true] {
                 for cancel in [false, true] {
@@ -665,6 +689,7 @@ async fn model_first_output_deadline_covers_missing_headers_and_retries() {
                         protocol,
                         stream,
                         with_headers,
+                        None,
                     )
                     .await;
                 }

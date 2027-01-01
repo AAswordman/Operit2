@@ -68,7 +68,10 @@ interface WorkerStorageManager {
   getDirectory(): Promise<WorkerDirectoryHandle>;
 }
 
+const storageContentVersion = Symbol("storage content version");
+
 interface WorkerStorageRecord {
+  [storageContentVersion]?: object;
   modifiedAt: number;
   offset: number;
   byteLength: number;
@@ -80,6 +83,7 @@ interface WorkerStorageIndex {
 }
 
 interface WorkerRuntimeStorageBridge {
+  contentVersion(prefix: string, path: string): object | undefined;
   modifiedAt(prefix: string, path: string): number;
   setModifiedAt(prefix: string, path: string, modifiedAt: number): void;
   read(prefix: string, path: string): Uint8Array;
@@ -520,6 +524,9 @@ function mainHostModule(module: string, owner?: string): object {
       if (typeof property !== "string") {
         return undefined;
       }
+      if (module === "terminal" && property === "waitPtyExit") {
+        return (...args: unknown[]): Promise<unknown> => callMainHostAsync(module, property, args, owner);
+      }
       return (...args: unknown[]): unknown => callMainHost(module, property, args, owner);
     },
   });
@@ -563,8 +570,30 @@ function waitForMainHost(control: Int32Array): void {
   }
 }
 
-/** Calls one UI-thread host method while blocking only this dedicated runtime worker. */
+/** Drives the existing synchronous UI-thread bridge for synchronous host methods. */
 function callMainHost(module: string, method: string, args: unknown[], owner?: string): unknown {
+  const exchange = exchangeMainHost(module, method, args, owner);
+  let phase = exchange.next();
+  while (phase.done === false) {
+    waitForMainHost(phase.value);
+    phase = exchange.next();
+  }
+  return phase.value;
+}
+
+/** Awaits each UI-thread response phase without blocking the runtime worker. */
+async function callMainHostAsync(module: string, method: string, args: unknown[], owner?: string): Promise<unknown> {
+  const exchange = exchangeMainHost(module, method, args, owner);
+  let phase = exchange.next();
+  while (phase.done === false) {
+    await Atomics.waitAsync(phase.value, controlStateIndex, 0).value;
+    phase = exchange.next();
+  }
+  return phase.value;
+}
+
+/** Sends the request and decodes the reply through the shared two-phase host protocol. */
+function* exchangeMainHost(module: string, method: string, args: unknown[], owner?: string): Generator<Int32Array, unknown> {
   const hostClientId = owner ?? activeHostClientId;
   if (hostClientId === null) {
     throw new Error("runtime worker host call has no client identity");
@@ -582,7 +611,7 @@ function callMainHost(module: string, method: string, args: unknown[], owner?: s
     control: controlBuffer,
     clientId: hostClientId,
   });
-  waitForMainHost(control);
+  yield control;
   if (Atomics.load(control, controlStateIndex) !== controlReady) {
     throw new Error("main-thread host did not provide response metadata");
   }
@@ -599,7 +628,7 @@ function callMainHost(module: string, method: string, args: unknown[], owner?: s
     control: controlBuffer,
     clientId: hostClientId,
   });
-  waitForMainHost(control);
+  yield control;
   if (Atomics.load(control, controlStateIndex) !== controlPayloadReady) {
     throw new Error("main-thread host did not provide response payload");
   }
@@ -714,6 +743,10 @@ function requiredArchiveStaging(): RuntimeWorkerArchiveStaging {
 /** Exposes OPFS runtime storage through the shared Rust Web host function names. */
 function runtimeStorageBridge(): WorkerRuntimeStorageBridge {
   return {
+    /** Identifies a published file version without reading its bytes. */
+    contentVersion(prefix: string, path: string): object | undefined {
+      return requiredRuntimeStorage().contentVersion(storageKey(prefix, path));
+    },
     /** Reads the logical file timestamp from the durable OPFS record index. */
     modifiedAt(prefix: string, path: string): number {
       return requiredRuntimeStorage().modifiedAt(storageKey(prefix, path));
@@ -860,6 +893,12 @@ class RuntimeWorkerStorage {
     this.compaction.close();
     this.index.close();
     this.data.close();
+  }
+
+  /** Identifies file contents across metadata updates and storage compaction. */
+  contentVersion(itemKey: string): object | undefined {
+    const record = this.records.get(itemKey);
+    if (record !== undefined) return record[storageContentVersion] ??= {};
   }
 
   /** Reads a file timestamp without loading the file's data extent. */

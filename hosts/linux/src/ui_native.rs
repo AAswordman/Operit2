@@ -256,11 +256,15 @@ impl UiAutomationHost for LinuxUiAutomationHost {
     }
     /// Captures the automation selection as native PNG bytes.
     async fn capture_screenshot(&self) -> HostResult<Vec<u8>> {
+        self.capture_screenshot_on(None).await
+    }
+    fn supports_window_targeting(&self) -> bool { true }
+    async fn capture_screenshot_on(&self, window_id: Option<&str>) -> HostResult<Vec<u8>> {
         let selection = self
             .selection
             .lock()
             .map_err(|_| HostError::new("Linux selection lock is poisoned"))?;
-        if selection.is_some() {
+        if window_id.is_none() && selection.is_some() {
             self.invoke(
                 "check_selection",
                 serde_json::json!({"window_id":*selection}),
@@ -268,11 +272,14 @@ impl UiAutomationHost for LinuxUiAutomationHost {
         }
         operit_host_api::UiAutomation::decode_ui_screenshot(&self.invoke(
             "capture_screenshot",
-            serde_json::json!({"window_id":*selection}),
+            serde_json::json!({"window_id":window_id.or(selection.as_deref())}),
         )?)
     }
     /// Excludes automated input while a manual control lease is active.
     async fn perform_action(&self, action: &UiAction) -> HostResult<()> {
+        self.perform_action_on(None, action).await
+    }
+    async fn perform_action_on(&self, window_id: Option<&str>, action: &UiAction) -> HostResult<()> {
         let mut selection = self
             .selection
             .lock()
@@ -283,7 +290,7 @@ impl UiAutomationHost for LinuxUiAutomationHost {
             .map_err(|_| HostError::new("Linux input lock is poisoned"))?;
         if control.is_some() {
             return Err(HostError::new(
-                "Release manual control before UI automation continues",
+                "UI_BUSY: Release manual control before UI automation continues",
             ));
         }
         if let UiAction::FocusWindow { window_id, .. } = action {
@@ -291,7 +298,7 @@ impl UiAutomationHost for LinuxUiAutomationHost {
             *selection = window_id.clone();
             return Ok(());
         }
-        if selection.is_some() {
+        if window_id.is_none() && selection.is_some() {
             self.invoke(
                 "check_selection",
                 serde_json::json!({"window_id":*selection}),
@@ -299,7 +306,7 @@ impl UiAutomationHost for LinuxUiAutomationHost {
         }
         let mut request =
             serde_json::to_value(action).map_err(|e| HostError::new(e.to_string()))?;
-        request["parameters"]["window_id"] = serde_json::json!(*selection);
+        request["parameters"]["window_id"] = serde_json::json!(window_id.or(selection.as_deref()));
         self.invoke(
             request["operation"].as_str().expect("action operation"),
             request["parameters"].clone(),
@@ -317,7 +324,7 @@ impl UiAutomationHost for LinuxUiAutomationHost {
             .lock()
             .map_err(|_| HostError::new("Linux input lock is poisoned"))?;
         if control.is_some() {
-            return Err(HostError::new("Another page already controls this device"));
+            return Err(HostError::new("UI_BUSY: Another page already controls this device"));
         }
         self.invoke("begin_surface_control", serde_json::json!({}))?;
         let id = uuid::Uuid::new_v4().to_string();

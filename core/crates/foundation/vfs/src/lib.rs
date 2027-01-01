@@ -11,6 +11,7 @@ pub mod FileChanges;
 pub mod FileCache;
 pub mod MountRegistry;
 mod PathMapper;
+pub mod StorageCleanup;
 pub mod StorageManagement;
 pub mod VisualFileSystem;
 

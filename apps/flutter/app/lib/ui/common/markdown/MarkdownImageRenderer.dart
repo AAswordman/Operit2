@@ -3,6 +3,7 @@
 import 'package:flutter/material.dart';
 
 import 'MarkdownAudioRenderer.dart';
+import 'MarkdownDialogScope.dart';
 import 'MarkdownRemoteImage.dart';
 import 'MarkdownVideoRenderer.dart';
 
@@ -63,7 +64,8 @@ class MarkdownImageRenderer extends StatelessWidget {
                 child: MarkdownRemoteImage(
                   url: imageUrl,
                   alt: imageAlt,
-                  enablePreview: enablePreview,
+                  enablePreview:
+                      enablePreview && MarkdownDialogScope.enabledOf(context),
                 ),
               ),
             ),

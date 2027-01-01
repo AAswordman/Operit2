@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use serde_json::Value;
 
-use crate::plugins::toolpkg::ToolPkgHookBridgeSupport::ToolPkgBridgeRuntime;
+use crate::plugins::toolpkg::ToolPkgHookBridgeSupport::{chat_hook_failure, ToolPkgBridgeRuntime};
 use super::ToolPkgToolLifecycleBridge::ToolPkgToolLifecycleBridge;
 use crate::plugins::toolpkg::ToolPkgPreHookTimeout::ToolPkgPreHookTimeout;
 use operit_model::PromptTurn::{PromptTurn, PromptTurnKind};
@@ -318,7 +318,7 @@ impl ToolPromptComposeHook for BridgeToolCompose {
                 &manager,
                 executionContext.as_ref(),
             )?;
-            let budget = ToolPkgPreHookTimeout::forStage(&context.stage, &manager)?;
+            let budget = ToolPkgPreHookTimeout::forStage(&context.stage, &manager).await?;
             let mut current = context.clone();
             let mut combined = PromptHookMutation::default();
             let mut changed = false;
@@ -329,7 +329,7 @@ impl ToolPromptComposeHook for BridgeToolCompose {
                     )?;
                     let mut payload = prompt_context_to_value(&current);
                     payload["metadata"]["executionContext"] = ownerContext;
-                    let raw = ToolPkgPreHookTimeout::runHook(
+                    let result = ToolPkgPreHookTimeout::runHook(
                         budget.as_ref(),
                         &manager,
                         &container.packageName,
@@ -340,8 +340,12 @@ impl ToolPromptComposeHook for BridgeToolCompose {
                         hook.functionSource.as_deref(),
                         payload,
                     )
-                    .await?;
-                    if let Some(mutation) = decode_tool_prompt_policy_result(raw)? {
+                    .await
+                    .and_then(decode_tool_prompt_policy_result)
+                    .map_err(|error| chat_hook_failure(
+                        &manager, &container.packageName, &hook.id, &current.stage, error,
+                    ))?;
+                    if let Some(mutation) = result {
                         apply_prompt_mutation(&mut current, mutation.clone());
                         merge_prompt_mutation(&mut combined, mutation);
                         changed = true;
@@ -410,7 +414,7 @@ async fn dispatch_prompt_hooks(
     let mut mutation = PromptHookMutation::default();
     let mut changed = false;
     let package_manager = runtime.package_manager();
-    let budget = ToolPkgPreHookTimeout::forStage(&context.stage, &package_manager)?;
+    let budget = ToolPkgPreHookTimeout::forStage(&context.stage, &package_manager).await?;
     for hook in snapshot {
         ChainLogger::verbose_with_level(
             PLUGIN_CHAIN,
@@ -435,7 +439,10 @@ async fn dispatch_prompt_hooks(
             hook.functionSource.as_deref(),
             prompt_context_to_value(&current),
         )
-        .await?;
+        .await
+        .map_err(|error| chat_hook_failure(
+            &package_manager, &hook.containerPackageName, &hook.hookId, &current.stage, error,
+        ))?;
         let result = decodeToolPkgHookResult(raw);
         if let Some(next_mutation) = parse_prompt_hook_result(event, result.as_ref(), &current) {
             apply_prompt_mutation(&mut current, next_mutation.clone());
@@ -479,6 +486,7 @@ fn prompt_context_to_value(context: &PromptHookContext) -> Value {
         "functionType": context.function_type,
         "promptFunctionType": context.prompt_function_type,
         "useEnglish": context.use_english,
+        "toolsEnabled": context.tools_enabled,
         "rawInput": context.raw_input,
         "processedInput": context.processed_input,
         "chatHistory": context.chat_history,
@@ -515,15 +523,18 @@ mod payload_tests {
         assert_eq!(mutation.prepared_history.unwrap(), context.prepared_history);
         assert!(payload.get("promptFunctionType").is_none());
         assert!(payload.get("functionType").is_none());
+        assert!(payload.get("toolsEnabled").is_none());
 
         let explicit = PromptHookContext {
             prompt_function_type: Some("VOICE".to_string()),
             use_english: Some(false),
+            tools_enabled: Some(false),
             ..context
         };
         let payload = prompt_context_to_value(&explicit);
         assert_eq!(payload["promptFunctionType"], "VOICE");
         assert_eq!(payload["useEnglish"], false);
+        assert_eq!(payload["toolsEnabled"], false);
     }
 
     /// Surfaces the workspace path carried in hook metadata as a top-level payload field.

@@ -209,6 +209,8 @@ impl Journal {
             hashes(&serde_json::from_slice(&host.readBytes(&inventory)?)?, &mut workspace);
         }
         if let Some(paths) = sql_paths {
+            let before = now.saturating_sub(86_400_000).saturating_mul(1000);
+            super::sql_snapshot::prune_staging(host, root, before)?;
             // Virtual directories have no timestamps. A live transfer lease protects its entire prefix.
             'uploads: for entry in host.list(&format!("{root}/partial"))?.into_iter().filter(|e| e.isDirectory) {
                 let Some((hash, _)) = entry.path.rsplit('/').next().and_then(|name| name.split_once('-')) else { continue };
@@ -216,7 +218,7 @@ impl Journal {
                 if !self.0.query("SELECT 1 FROM sync_blob_leases WHERE hash=?1 AND expires_ms>?2",
                     vec![text(hash), SqliteValue::Integer(now)])?.is_empty() { continue; }
                 for block in host.list(&entry.path)? {
-                    if block.isDirectory || now.saturating_sub(host.modifiedAt(&block.path)? / 1000) <= 86_400_000 {
+                    if block.isDirectory || host.modifiedAt(&block.path)? >= before {
                         continue 'uploads;
                     }
                 }
@@ -227,20 +229,21 @@ impl Journal {
                 if !host.exists(path)? { continue; }
                 let mut database = host.openTransactionDatabase(path)?;
                 database.executeBatch("PRAGMA busy_timeout=0")?;
-                for (table,column) in [("_operit_transaction_initialization","original"),("_operit_log","payload"),("_operit_transaction_checkpoint","snapshot")] {
+                for (table,column) in [("_operit_transaction_initialization","original"),("_operit_chat_blocks","refs"),("_operit_log","payload"),("_operit_transaction_checkpoint","snapshot")] {
                     if database.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1",vec![text(table)])?.is_empty() { continue; }
                     for row in database.query(&format!("SELECT DISTINCT j.value FROM {table} s,json_tree(s.{column}) j WHERE j.key='contentHash' AND j.type='text' AND length(j.value)=64"),vec![])? {
                         roots.push((path.clone(),row.valueAt(0)?.asString()?));
                     }
                 }
             }
+            let blobs = host.listAndPruneWrites(&format!("{root}/blobs"), before)?;
             self.transaction(|tx| {
                 tx.execute("DELETE FROM sync_owner_blob_references WHERE path LIKE 'sql:%'",vec![])?;
                 for (path,hash) in roots {
                     tx.execute("INSERT OR IGNORE INTO sync_owner_blob_references VALUES(?1,?2)",vec![text(&hash),text(&format!("sql:{path}"))])?;
                 }
                 // Also covers users who migrated before blob reclamation existed.
-                for entry in host.list(&format!("{root}/blobs"))? {
+                for entry in blobs {
                     let hash = entry.path.rsplit('/').next().unwrap_or_default();
                     if entry.isDirectory || crate::SyncBlobIo::validateContentHash(hash).is_err() { continue; }
                     let after = host.modifiedAt(&entry.path)? / 1000 + TRANSFER_GRACE_MS;

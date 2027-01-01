@@ -75,7 +75,7 @@ impl SharedToolExecutor for TtsToolExecutor {
                     checkAccess,
                     ToolEffect::READ,
                     async move {
-                        let configs = context.host().runtimeSupport().listTtsConfigs()?;
+                        let configs = context.host().runtimeSupport().listTtsConfigs().await?;
                         Ok(ToolResultData::TtsListConfigsResultData(
                             TtsListConfigsResultData { configs },
                         ))
@@ -106,7 +106,7 @@ impl SharedToolExecutor for TtsToolExecutor {
                         let configId = context
                             .host()
                             .runtimeSupport()
-                            .setCurrentTtsConfigId(args.id)?;
+                            .setCurrentTtsConfigId(args.id).await?;
                         Ok(ToolResultData::TtsSetCurrentConfigIdResultData(
                             TtsSetCurrentConfigIdResultData { configId },
                         ))

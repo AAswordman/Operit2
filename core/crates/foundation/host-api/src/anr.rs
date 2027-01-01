@@ -194,14 +194,15 @@ impl Scope {
 #[track_caller]
 pub fn observe<T>(label: &str, future: impl Future<Output = T>) -> impl Future<Output = T> {
     let scope = Operation::start(label, None);
-    async move {
+    let profile = crate::profile::Span::new("core", label, None);
+    profile.track(async move {
         let mut future = std::pin::pin!(future);
         poll_fn(|cx| {
             let _entered = scope.enter();
             future.as_mut().poll(cx)
         })
         .await
-    }
+    }, |_| true)
 }
 
 /// Records a synchronous stage, including work that never returns to the caller.
@@ -209,27 +210,32 @@ pub fn observe<T>(label: &str, future: impl Future<Output = T>) -> impl Future<O
 pub fn run<T>(label: &str, work: impl FnOnce() -> T) -> T {
     let scope = Operation::start(label, None);
     let _entered = scope.enter();
-    work()
+    let mut profile = crate::profile::Span::new("core", label, None);
+    let result = { let _running = profile.enter(); work() };
+    profile.finish(true);
+    result
 }
 
 /// A request to acquire one shared resource. Dropping a waiter cancels its trace.
-pub struct LockWait(Scope);
+pub struct LockWait(Scope, crate::profile::Span);
 impl LockWait {
     /// Correlates all references to the same mutex through a process-local hash.
     #[track_caller]
     pub fn new<T>(name: &str, mutex: &T) -> Self {
+        let profile = crate::profile::Span::new("lock", name, None);
         if PUBLISH.get().is_none() {
-            return Self(Scope(None));
+            return Self(Scope(None), profile);
         }
         static KEY: OnceLock<RandomState> = OnceLock::new();
         let id = KEY
             .get_or_init(RandomState::new)
             .hash_one(std::ptr::from_ref(mutex));
-        Self(Operation::start(name, Some(id)))
+        Self(Operation::start(name, Some(id)), profile)
     }
 
     /// Binds ownership to the actual guard rather than the caller's lexical block.
-    pub fn acquired<G>(self, guard: G) -> Guard<G> {
+    pub fn acquired<G>(mut self, guard: G) -> Guard<G> {
+        self.1.finish(true);
         if let Scope(Some(op)) = &self.0 {
             op.poll_id.store(POLL.get(), Ordering::Release);
             let _ = op.acquired.set(Instant::now());

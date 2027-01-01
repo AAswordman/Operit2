@@ -44,8 +44,8 @@ fn fixture_merge_schema(paths: &[&str]) -> PreferenceMergeSchema {
     }
 }
 
-#[test]
-fn replay_keeps_existing_unjournaled_baseline() {
+#[tokio::test]
+async fn replay_keeps_existing_unjournaled_baseline() {
     let a = Fixture::new();
     let b = Fixture::new();
     let path = "runtime/config/preferences/review-counter.preferences.json";
@@ -66,14 +66,17 @@ fn replay_keeps_existing_unjournaled_baseline() {
     let key = stringPreferencesKey("counter");
     local
         .try_edit_result(|p| p.incrementInteger(&key, 2))
+        .await
         .unwrap();
-    assert_eq!(local.data().unwrap().get(&key), Some(&json!(12)));
+    assert_eq!(local.data().await.unwrap().get(&key), Some(&json!(12)));
     let remote = PreferencesDataStore::newWithStorage(b.host.clone(), path).withSchema(1, |_, _| Ok(()));
     remote
         .try_edit_result(|p| p.incrementInteger(&key, 3))
+        .await
         .unwrap();
     let incoming = SyncOperationStore::new(b.host.clone(), "runtime/sync")
         .preferenceHistory()
+        .await
         .unwrap();
     applyOperations(
         a.host.clone(),
@@ -82,8 +85,9 @@ fn replay_keeps_existing_unjournaled_baseline() {
         &incoming,
         |_, _| true,
     )
+    .await
     .unwrap();
-    assert_eq!(local.data().unwrap().get(&key), Some(&json!(15)));
+    assert_eq!(local.data().await.unwrap().get(&key), Some(&json!(15)));
 }
 /// Migrates local historical values through the same contract as the owner's wire decoder.
 fn migrate_old(version: u32, preferences: &mut operit_store::PreferencesDataStore::Preferences) -> Result<(), PreferencesDataStoreError> {
@@ -98,8 +102,8 @@ fn migrate_old(version: u32, preferences: &mut operit_store::PreferencesDataStor
 }
 
 
-#[test]
-fn syncing_new_record_migrates_existing_local_records_before_promoting_schema() {
+#[tokio::test]
+async fn syncing_new_record_migrates_existing_local_records_before_promoting_schema() {
     let a = Fixture::new();
     let b = Fixture::new();
     let path = "runtime/config/preferences/review-representation.preferences.json";
@@ -114,14 +118,16 @@ fn syncing_new_record_migrates_existing_local_records_before_promoting_schema() 
                 json!({"enabled":false}),
             )
         })
+        .await
         .unwrap();
     let incoming = SyncOperationStore::new(b.host.clone(), "runtime/sync")
         .preferenceHistory()
+        .await
         .unwrap();
     let schema = PreferenceMergeSchema {
         stores: vec![PreferenceMergeStore::values(path, false, |storage, path| PreferencesDataStore::newWithStorage(storage, path).withSchema(1, migrate_old))],
     };
-    applyOperations(a.host.clone(), &schema, &[], &incoming, |_, _| true).unwrap();
+    applyOperations(a.host.clone(), &schema, &[], &incoming, |_, _| true).await.unwrap();
     let local = PreferencesDataStore::newWithStorage(a.host.clone(), path).withSchema(1, |_, p| {
         if let Some(encoded) = p
             .get(&stringPreferencesKey("old_record"))
@@ -135,10 +141,11 @@ fn syncing_new_record_migrates_existing_local_records_before_promoting_schema() 
         }
         Ok(())
     });
-    assert_eq!(local.schemaVersion().unwrap(), 1);
+    assert_eq!(local.schemaVersion().await.unwrap(), 1);
     assert_eq!(
         local
             .data()
+            .await
             .unwrap()
             .get(&stringPreferencesKey("old_record")),
         Some(&json!({"enabled":true}))
@@ -153,15 +160,17 @@ fn counter_schema() -> PreferenceMergeSchema {
     }
 }
 
-fn history(fixture: &Fixture) -> Vec<operit_store::SyncOperationStore::SyncOperation> {
+async fn history(fixture: &Fixture) -> Vec<operit_store::SyncOperationStore::SyncOperation> {
     SyncOperationStore::new(fixture.host.clone(), "runtime/sync")
         .preferenceHistory()
+        .await
         .unwrap()
 }
 
-fn counter(fixture: &Fixture) -> i64 {
+async fn counter(fixture: &Fixture) -> i64 {
     PreferencesDataStore::newWithStorage(fixture.host.clone(), COUNTER)
         .data()
+        .await
         .unwrap()
         .get(&stringPreferencesKey("counter"))
         .unwrap()
@@ -169,7 +178,8 @@ fn counter(fixture: &Fixture) -> i64 {
         .unwrap()
 }
 
-fn apply(fixture: &Fixture, operations: &[operit_store::SyncOperationStore::SyncOperation]) {
+/// Applies incoming preference operations to the test fixture.
+async fn apply(fixture: &Fixture, operations: &[operit_store::SyncOperationStore::SyncOperation]) {
     applyOperations(
         fixture.host.clone(),
         &counter_schema(),
@@ -177,11 +187,12 @@ fn apply(fixture: &Fixture, operations: &[operit_store::SyncOperationStore::Sync
         operations,
         |_, _| true,
     )
+    .await
     .unwrap();
 }
 
-#[test]
-fn upgraded_devices_and_empty_receiver_converge_with_reversed_and_duplicate_delivery() {
+#[tokio::test]
+async fn upgraded_devices_and_empty_receiver_converge_with_reversed_and_duplicate_delivery() {
     let a = Fixture::new();
     let b = Fixture::new();
     let c = Fixture::new();
@@ -191,43 +202,44 @@ fn upgraded_devices_and_empty_receiver_converge_with_reversed_and_duplicate_deli
             .writeBytesAtomically(COUNTER, br#"{"counter":"10"}"#)
             .unwrap();
         // Preparation imports untouched old data using the same owner path as sync.
-        apply(fixture, &[]);
+        apply(fixture, &[]).await;
         PreferencesDataStore::newWithStorage(fixture.host.clone(), COUNTER)
             .try_edit_result(|p| p.incrementInteger(&stringPreferencesKey("counter"), delta))
+            .await
             .unwrap();
     }
-    let all = history(&a)
+    let all = history(&a).await
         .into_iter()
-        .chain(history(&b))
+        .chain(history(&b).await)
         .collect::<Vec<_>>();
     for fixture in [&a, &b, &c] {
         for operation in all.iter().rev().chain(all.iter()) {
-            apply(fixture, std::slice::from_ref(operation));
+            apply(fixture, std::slice::from_ref(operation)).await;
         }
-        assert_eq!(counter(fixture), 15);
-        let originals = history(fixture);
-        apply(fixture, &all);
-        assert_eq!(history(fixture), originals);
+        assert_eq!(counter(fixture).await, 15);
+        let originals = history(fixture).await;
+        apply(fixture, &all).await;
+        assert_eq!(history(fixture).await, originals);
     }
 }
 
 /// An upgraded source republishes its local state in the new version and older operations are skipped.
-#[test]
-fn schema_upgrade_converts_old_transactions_and_preserves_originals() {
+#[tokio::test]
+async fn schema_upgrade_converts_old_transactions_and_preserves_originals() {
     let source = Fixture::new();
     source.host.writeBytesAtomically(COUNTER, br#"{"counter":"10"}"#).unwrap();
-    apply(&source, &[]);
+    apply(&source, &[]).await;
     let key = stringPreferencesKey("counter");
     PreferencesDataStore::newWithStorage(source.host.clone(), COUNTER)
         .withSchema(1, |_, _| Ok(()))
-        .try_edit_result(|values| values.incrementInteger(&key, 2)).unwrap();
-    let before = history(&source);
+        .try_edit_result(|values| values.incrementInteger(&key, 2)).await.unwrap();
+    let before = history(&source).await;
     let upgraded = PreferencesDataStore::newWithStorage(source.host.clone(), COUNTER)
         .withSchema(42, |_, _| Ok(()));
-    assert_eq!(upgraded.schemaVersion().unwrap(), 42);
-    assert_eq!(history(&source), before);
-    upgraded.try_edit_result(|values| values.incrementInteger(&key, 4)).unwrap();
-    let operations = history(&source);
+    assert_eq!(upgraded.schemaVersion().await.unwrap(), 42);
+    assert_eq!(history(&source).await, before);
+    upgraded.try_edit_result(|values| values.incrementInteger(&key, 4)).await.unwrap();
+    let operations = history(&source).await;
     assert!(operations.iter().any(|operation| operation.payload["schemaVersion"] == 42));
     let schema = PreferenceMergeSchema {
         stores: vec![PreferenceMergeStore::values(COUNTER, false, |storage, path| PreferencesDataStore::newWithStorage(storage, path).withSchema(42, migrate_old))],
@@ -237,17 +249,17 @@ fn schema_upgrade_converts_old_transactions_and_preserves_originals() {
         let batch = if reverse { operations.iter().rev().cloned().collect::<Vec<_>>() } else { operations.clone() };
         for _ in 0..2 {
             let outcomes = operit_store::PreferenceMerge::applyIndependentOperations(
-                target.host.clone(), &schema, &[], &batch, |_, _| true);
+                target.host.clone(), &schema, &[], &batch, |_, _| true).await;
             assert!(outcomes.iter().all(|outcome| !outcome.skipped));
             assert!(outcomes.iter().any(|outcome| outcome.result.is_ok()));
-            assert_eq!(counter(&target), 16);
-            assert_eq!(history(&target), operations);
+            assert_eq!(counter(&target).await, 16);
+            assert_eq!(history(&target).await, operations);
         }
     }
 }
 
-#[test]
-fn incoming_delta_migrates_the_old_local_value_before_importing_it() {
+#[tokio::test]
+async fn incoming_delta_migrates_the_old_local_value_before_importing_it() {
     let a = Fixture::new();
     let b = Fixture::new();
     a.host
@@ -256,37 +268,39 @@ fn incoming_delta_migrates_the_old_local_value_before_importing_it() {
     PreferencesDataStore::newWithStorage(b.host.clone(), COUNTER)
         .withSchema(1, |_, _| Ok(()))
         .try_edit_result(|p| p.incrementInteger(&stringPreferencesKey("counter"), 3))
+        .await
         .unwrap();
-    apply(&a, &history(&b));
-    assert_eq!(counter(&a), 13);
+    apply(&a, &history(&b).await).await;
+    assert_eq!(counter(&a).await, 13);
 }
 
-#[test]
-fn existing_delta_history_derives_initial_value_without_counting_deltas_twice() {
+#[tokio::test]
+async fn existing_delta_history_derives_initial_value_without_counting_deltas_twice() {
     let a = Fixture::new();
     let b = Fixture::new();
     PreferencesDataStore::newWithStorage(b.host.clone(), COUNTER)
         .withSchema(1, |_, _| Ok(()))
         .try_edit_result(|p| p.incrementInteger(&stringPreferencesKey("counter"), 2))
+        .await
         .unwrap();
-    let operations = history(&b);
+    let operations = history(&b).await;
     // Simulates a pre-upgrade dataset: committed value includes a recorded delta, but no initial set.
     a.host
         .writeBytesAtomically(COUNTER, br#"{"counter":12}"#)
         .unwrap();
     let journal = SyncOperationStore::new(a.host.clone(), "runtime/sync");
-    journal.appendOperations(&operations).unwrap();
-    apply(&a, &[]);
-    assert_eq!(counter(&a), 12);
-    let imported = history(&a);
-    apply(&b, &imported);
-    assert_eq!(counter(&b), 12);
-    apply(&a, &imported);
-    assert_eq!(history(&a), imported);
+    journal.appendOperations(&operations).await.unwrap();
+    apply(&a, &[]).await;
+    assert_eq!(counter(&a).await, 12);
+    let imported = history(&a).await;
+    apply(&b, &imported).await;
+    assert_eq!(counter(&b).await, 12);
+    apply(&a, &imported).await;
+    assert_eq!(history(&a).await, imported);
 }
 
-#[test]
-fn failed_migration_preserves_data_schema_and_history_and_can_retry() {
+#[tokio::test]
+async fn failed_migration_preserves_data_schema_and_history_and_can_retry() {
 
     let a = Fixture::new();
     let before = br#"{"counter":"10"}"#;
@@ -294,16 +308,16 @@ fn failed_migration_preserves_data_schema_and_history_and_can_retry() {
     let invalid = PreferenceMergeSchema {
         stores: vec![PreferenceMergeStore::values(COUNTER, false, |storage, path| PreferencesDataStore::newWithStorage(storage, path).withSchema(1, |_, _| Err(PreferencesDataStoreError::Message("injected migration failure".into()))))],
     };
-    assert!(applyOperations(a.host.clone(), &invalid, &[], &[], |_, _| true).is_err());
+    assert!(applyOperations(a.host.clone(), &invalid, &[], &[], |_, _| true).await.is_err());
     assert_eq!(a.host.readBytes(COUNTER).unwrap(), before);
-    assert!(history(&a).is_empty());
-    apply(&a, &[]);
-    assert_eq!(counter(&a), 10);
-    assert_eq!(history(&a).len(), 1);
+    assert!(history(&a).await.is_empty());
+    apply(&a, &[]).await;
+    assert_eq!(counter(&a).await, 10);
+    assert_eq!(history(&a).await.len(), 1);
 }
 
-#[test]
-fn existing_typed_roots_are_not_reimported_or_decoded_as_legacy_strings() {
+#[tokio::test]
+async fn existing_typed_roots_are_not_reimported_or_decoded_as_legacy_strings() {
     let a = Fixture::new();
     let b = Fixture::new();
     let path = "runtime/config/preferences/mixed-upgrade.preferences.json";
@@ -311,10 +325,11 @@ fn existing_typed_roots_are_not_reimported_or_decoded_as_legacy_strings() {
     PreferencesDataStore::newWithStorage(b.host.clone(), path)
         .withSchema(1, |_, _| Ok(()))
         .edit(|p| p.set(&typed, "a plain string"))
+        .await
         .unwrap();
-    let originals = history(&b);
+    let originals = history(&b).await;
     let journal = SyncOperationStore::new(a.host.clone(), "runtime/sync");
-    journal.appendOperations(&originals).unwrap();
+    journal.appendOperations(&originals).await.unwrap();
     a.host
         .writeBytesAtomically(
             path,
@@ -330,20 +345,21 @@ fn existing_typed_roots_are_not_reimported_or_decoded_as_legacy_strings() {
             Ok(())
         }))],
     };
-    applyOperations(a.host.clone(), &schema, &[], &[], |_, _| true).unwrap();
+    applyOperations(a.host.clone(), &schema, &[], &[], |_, _| true).await.unwrap();
     let data = PreferencesDataStore::newWithStorage(a.host.clone(), path)
         .data()
+        .await
         .unwrap();
     assert_eq!(data.get(&typed), Some(&json!("a plain string")));
     assert_eq!(
         data.get(&stringPreferencesKey("old")),
         Some(&json!({"enabled":true}))
     );
-    let imported = history(&a);
+    let imported = history(&a).await;
     assert_eq!(imported.len(), originals.len() + 1);
     assert!(imported.contains(&originals[0]));
-    applyOperations(a.host.clone(), &schema, &[], &[], |_, _| true).unwrap();
-    assert_eq!(history(&a), imported);
+    applyOperations(a.host.clone(), &schema, &[], &[], |_, _| true).await.unwrap();
+    assert_eq!(history(&a).await, imported);
 }
 
 /// Builds immutable legacy field edits and complete native assignments in one source stream.
@@ -380,8 +396,8 @@ fn legacy_provider_field(path: &str, sequence: i64) -> operit_store::SyncOperati
 }
 
 /// A missing source skips the owner batch; initialization then seals both old originals.
-#[test]
-fn unresolved_old_field_skips_until_initialization_while_existing_source_replays() {
+#[tokio::test]
+async fn unresolved_old_field_skips_until_initialization_while_existing_source_replays() {
     let path = "runtime/config/preferences/late-provider-root.preferences.json";
     let provider = json!({"id":"DEEPSEEK", "name":"current name", "models":[]});
     let field = legacy_provider_field(path, 7);
@@ -399,31 +415,31 @@ fn unresolved_old_field_skips_until_initialization_while_existing_source_replays
                 "provider_DEEPSEEK":provider
             })).unwrap()).unwrap();
             SyncOperationStore::new(fixture.host.clone(), "runtime/sync")
-                .appendOperations(&[field.clone(), root.clone()]).unwrap();
+                .appendOperations(&[field.clone(), root.clone()]).await.unwrap();
         }
         PreferencesDataStore::newWithStorage(fixture.host.clone(), path)
-            .withSchema(4, |_, _| Ok(())).data().unwrap();
+            .withSchema(4, |_, _| Ok(())).data().await.unwrap();
         for batch in [vec![root.clone(), field.clone()], vec![field.clone(), root.clone()]] {
             let outcomes = operit_store::PreferenceMerge::applyIndependentOperations(
-                fixture.host.clone(), &fixture_merge_schema(&[&path]), &[], &batch, |_,_| true);
+                fixture.host.clone(), &fixture_merge_schema(&[&path]), &[], &batch, |_,_| true).await;
             assert!(outcomes.iter().all(|outcome| !outcome.skipped));
             let journal = SyncOperationStore::new(fixture.host.clone(), "runtime/sync");
-            assert!(journal.pendingOperationIds().unwrap().is_empty());
-            if !journal.skippedOperations().unwrap().is_empty() {
+            assert!(journal.pendingOperationIds().await.unwrap().is_empty());
+            if !journal.skippedOperations().await.unwrap().is_empty() {
                 let authority = Fixture::new();
                 let store = PreferencesDataStore::newWithStorage(authority.host.clone(),path).withSchema(4,|_,_|Ok(()));
-                store.edit(|values|values.set(&stringPreferencesKey("provider_DEEPSEEK"),provider.clone())).unwrap();
-                let mut source = store.syncSnapshot().unwrap();
+                store.edit(|values|values.set(&stringPreferencesKey("provider_DEEPSEEK"),provider.clone())).await.unwrap();
+                let mut source = store.syncSnapshot().await.unwrap();
                 source.covered.extend([field.opId.clone(),root.opId.clone()]);
                 let declarations = fixture_merge_schema(&[path]);
-                let registry = operit_store::PreferenceMerge::registry(fixture.host.clone(),&declarations,[],|_,_|true).unwrap();
-                let current = registry.snapshot(&source.data.owner).unwrap();
-                assert!(registry.repair(&source.data.owner,&current.token().unwrap(),&source).unwrap());
+                let registry = operit_store::PreferenceMerge::registry(fixture.host.clone(),&declarations,[],|_,_|true).await.unwrap();
+                let current = registry.snapshot(&source.data.owner).await.unwrap();
+                assert!(registry.repair(&source.data.owner,&current.token().unwrap(),&source).await.unwrap());
             }
-            assert!(journal.skippedOperations().unwrap().is_empty());
-            let data = PreferencesDataStore::newWithStorage(fixture.host.clone(), path).data().unwrap();
+            assert!(journal.skippedOperations().await.unwrap().is_empty());
+            let data = PreferencesDataStore::newWithStorage(fixture.host.clone(), path).data().await.unwrap();
             assert_eq!(data.get(&stringPreferencesKey("provider_DEEPSEEK")), Some(&provider));
-            let originals = history(&fixture);
+            let originals = history(&fixture).await;
             if existing {
                 assert!(originals.contains(&field) && originals.contains(&root));
             } else {
@@ -437,8 +453,8 @@ fn unresolved_old_field_skips_until_initialization_while_existing_source_replays
 }
 
 /// Preserves increments and sibling transaction mutations while eliminating superseded root effects.
-#[test]
-fn effective_replay_preserves_sibling_mutations_and_following_edits() {
+#[tokio::test]
+async fn effective_replay_preserves_sibling_mutations_and_following_edits() {
     let path = "runtime/config/preferences/replay-transaction.preferences.json";
     let fixture = Fixture::new();
     let first = replay_operation(1, "transaction", json!({
@@ -454,16 +470,16 @@ fn effective_replay_preserves_sibling_mutations_and_following_edits() {
     }));
     let operations = vec![first, legacy_provider_field(path, 2), replacement, legacy_provider_field(path, 4)];
     for _ in 0..3 {
-        applyOperations(fixture.host.clone(), &fixture_merge_schema(&[&path]), &[], &operations, |_,_| true).unwrap();
-        let data = PreferencesDataStore::newWithStorage(fixture.host.clone(), path).data().unwrap();
+        applyOperations(fixture.host.clone(), &fixture_merge_schema(&[&path]), &[], &operations, |_,_| true).await.unwrap();
+        let data = PreferencesDataStore::newWithStorage(fixture.host.clone(), path).data().await.unwrap();
         assert_eq!(data.get(&stringPreferencesKey("counter")), Some(&json!(2)));
         assert_eq!(data.get(&stringPreferencesKey("provider_DEEPSEEK")), Some(&json!({"name":"older name"})));
     }
 }
 
 /// Root deletion blocks older fields; a newer field recreates only its own containers.
-#[test]
-fn effective_replay_honors_deletion_and_restores_only_newer_fields() {
+#[tokio::test]
+async fn effective_replay_honors_deletion_and_restores_only_newer_fields() {
     let path = "runtime/config/preferences/replay-tombstone.preferences.json";
     let fixture = Fixture::new();
     let field = legacy_provider_field(path, 1);
@@ -471,35 +487,35 @@ fn effective_replay_honors_deletion_and_restores_only_newer_fields() {
         "storagePath":path,"key":"provider_DEEPSEEK","value":null,"encrypted":false,"formatVersion":2
     }));
     let originals = vec![field, deletion];
-    applyOperations(fixture.host.clone(), &fixture_merge_schema(&[&path]), &[], &originals, |_,_| true).unwrap();
-    let data = PreferencesDataStore::newWithStorage(fixture.host.clone(), path).data().unwrap();
+    applyOperations(fixture.host.clone(), &fixture_merge_schema(&[&path]), &[], &originals, |_,_| true).await.unwrap();
+    let data = PreferencesDataStore::newWithStorage(fixture.host.clone(), path).data().await.unwrap();
     assert_eq!(data.get(&stringPreferencesKey("provider_DEEPSEEK")), None);
     let later = legacy_provider_field(path, 3);
-    applyOperations(fixture.host.clone(), &fixture_merge_schema(&[&path]), &[], &[later.clone()], |_,_| true).unwrap();
-    let data = PreferencesDataStore::newWithStorage(fixture.host.clone(), path).data().unwrap();
+    applyOperations(fixture.host.clone(), &fixture_merge_schema(&[&path]), &[], &[later.clone()], |_,_| true).await.unwrap();
+    let data = PreferencesDataStore::newWithStorage(fixture.host.clone(), path).data().await.unwrap();
     assert_eq!(data.get(&stringPreferencesKey("provider_DEEPSEEK")), Some(&json!({"name":"older name"})));
     // The parent tombstone covers the earlier child write, whose identity
     // remains acknowledged even after its immutable payload is reclaimed.
     let expected = vec![originals[1].clone(), later];
-    assert_eq!(history(&fixture), expected);
+    assert_eq!(history(&fixture).await, expected);
     use operit_store::SyncOperationStore::SyncOperationKnowledge;
     let journal = SyncOperationStore::new(fixture.host.clone(), "runtime/sync");
-    assert!(journal.receipt().unwrap().containsSequence(&originals[0].originDeviceId, originals[0].sequence));
-    applyOperations(fixture.host.clone(), &fixture_merge_schema(&[&path]), &[], &originals, |_,_| true).unwrap();
-    assert_eq!(history(&fixture), expected);
-    assert_eq!(PreferencesDataStore::newWithStorage(fixture.host.clone(), path).data().unwrap()
+    assert!(journal.receipt().await.unwrap().containsSequence(&originals[0].originDeviceId, originals[0].sequence));
+    applyOperations(fixture.host.clone(), &fixture_merge_schema(&[&path]), &[], &originals, |_,_| true).await.unwrap();
+    assert_eq!(history(&fixture).await, expected);
+    assert_eq!(PreferencesDataStore::newWithStorage(fixture.host.clone(), path).data().await.unwrap()
         .get(&stringPreferencesKey("provider_DEEPSEEK")), Some(&json!({"name":"older name"})));
 }
 
 /// An invalid integer edit rolls back the complete transaction, including earlier sibling edits.
-#[test]
-fn effective_replay_commits_no_sibling_of_an_invalid_transaction() {
+#[tokio::test]
+async fn effective_replay_commits_no_sibling_of_an_invalid_transaction() {
     let path = "runtime/config/preferences/replay-atomic.preferences.json";
     let fixture = Fixture::new();
     let initial = replay_operation(1, "set", json!({
         "storagePath":path,"key":"counter","value":10,"encrypted":false,"formatVersion":2
     }));
-    applyOperations(fixture.host.clone(), &fixture_merge_schema(&[&path]), &[], &[initial], |_,_| true).unwrap();
+    applyOperations(fixture.host.clone(), &fixture_merge_schema(&[&path]), &[], &[initial], |_,_| true).await.unwrap();
     let committed = fixture.host.readBytes(path).unwrap();
     let transaction = replay_operation(3, "transaction", json!({
         "storagePath":path,"encrypted":false,"formatVersion":2,
@@ -513,13 +529,13 @@ fn effective_replay_commits_no_sibling_of_an_invalid_transaction() {
         "key":"counter","operation":"increment","value":i64::MAX
     }));
     let operations = [transaction];
-    assert!(applyOperations(fixture.host.clone(), &fixture_merge_schema(&[&path]), &[], &operations, |_,_| true).is_err());
+    assert!(applyOperations(fixture.host.clone(), &fixture_merge_schema(&[&path]), &[], &operations, |_,_| true).await.is_err());
     assert_eq!(fixture.host.readBytes(path).unwrap(), committed);
 }
 
 /// Keeps committed ordinary datasets out of an unrelated delta's replay and lock scope.
-#[test]
-fn incremental_replay_only_materializes_the_changed_dataset() {
+#[tokio::test]
+async fn incremental_replay_only_materializes_the_changed_dataset() {
     use operit_store::SyncOperationStore::{SyncOperation, SyncOperationSemantics, SyncOperationKnowledge};
     let fixture = Fixture::new();
     let paths = (0..50).map(|dataset| format!("{}/probe-{dataset}.preferences.json",
@@ -541,10 +557,10 @@ fn incremental_replay_only_materializes_the_changed_dataset() {
         }
     }
     let schema = fixture_merge_schema(&paths.iter().map(String::as_str).collect::<Vec<_>>());
-    applyOperations(fixture.host.clone(), &schema, &[], &history, |_,_| true).unwrap();
+    applyOperations(fixture.host.clone(), &schema, &[], &history, |_,_| true).await.unwrap();
     let journal = SyncOperationStore::new(fixture.host.clone(), "runtime/sync");
     let start = operit_host_api::TimeUtils::currentTimeMillis();
-    let history = journal.preferenceHistory().unwrap();
+    let history = journal.preferenceHistory().await.unwrap();
     eprintln!("PROBE historyMs={} count={}", (operit_host_api::TimeUtils::currentTimeMillis() - start), history.len());
     let mut delta = history[0].clone();
     delta.sequence = 201;
@@ -556,16 +572,16 @@ fn incremental_replay_only_materializes_the_changed_dataset() {
     let path = delta.payload["storagePath"].as_str().unwrap().to_owned();
     let outcomes = operit_store::PreferenceMerge::applyIndependentOperations(
         fixture.host.clone(), &schema, &history, &[delta.clone()], |_,_| true,
-    );
+    ).await;
     eprintln!("PROBE oneDeltaMs={}", (operit_host_api::TimeUtils::currentTimeMillis() - start));
     assert_eq!(outcomes.len(), 1, "unrelated history must not acquire dataset locks or replay");
     assert_eq!(outcomes[0].paths, std::collections::BTreeSet::from([path.clone()]));
     assert!(outcomes[0].result.is_ok());
     assert_eq!(outcomes[0].operations, vec![delta]);
-    let current = PreferencesDataStore::newWithStorage(fixture.host.clone(), path).data().unwrap();
+    let current = PreferencesDataStore::newWithStorage(fixture.host.clone(), path).data().await.unwrap();
     assert_eq!(current.get(&stringPreferencesKey("value")), Some(&json!(201)));
-    assert_eq!(journal.preferenceHistory().unwrap().len(), 50, "one retained assignment per dataset");
-    let receipt = journal.receipt().unwrap();
+    assert_eq!(journal.preferenceHistory().await.unwrap().len(), 50, "one retained assignment per dataset");
+    let receipt = journal.receipt().await.unwrap();
     for dataset in 0..50 {
         for sequence in 1..=200 {
             assert!(receipt.containsSequence(&format!("probe-{dataset}"), sequence));
@@ -574,8 +590,8 @@ fn incremental_replay_only_materializes_the_changed_dataset() {
 }
 
 /// Duplicate delivery validates immutable content without decoding committed business history again.
-#[test]
-fn duplicate_delivery_skips_replay_but_rejects_changed_originals() {
+#[tokio::test]
+async fn duplicate_delivery_skips_replay_but_rejects_changed_originals() {
     /// Counts owner decodes while preserving the historical representation contract.
 
     let fixture = Fixture::new();
@@ -586,26 +602,26 @@ fn duplicate_delivery_skips_replay_but_rejects_changed_originals() {
     let schema = PreferenceMergeSchema {
         stores: vec![PreferenceMergeStore::values(path, false, |storage, path| PreferencesDataStore::newWithStorage(storage, path).withSchema(1, migrate_old))],
     };
-    applyOperations(fixture.host.clone(), &schema, &[], &[original.clone()], |_,_|true).unwrap();
+    applyOperations(fixture.host.clone(), &schema, &[], &[original.clone()], |_,_|true).await.unwrap();
     let committed = fixture.host.readBytes(path).unwrap();
-    applyOperations(fixture.host.clone(), &schema, &[], &[original.clone()], |_,_|true).unwrap();
+    applyOperations(fixture.host.clone(), &schema, &[], &[original.clone()], |_,_|true).await.unwrap();
     assert_eq!(fixture.host.readBytes(path).unwrap(), committed);
     let mut conflicting = original.clone();
     conflicting.payload["value"] = json!(999);
-    assert!(applyOperations(fixture.host.clone(), &schema, &[], &[conflicting], |_,_|true).is_err());
+    assert!(applyOperations(fixture.host.clone(), &schema, &[], &[conflicting], |_,_|true).await.is_err());
     assert_eq!(fixture.host.readBytes(path).unwrap(), committed);
     let mut later = original.clone();
     later.sequence = 2;
     later.opId = format!("{}:2", later.originDeviceId);
     later.payload["value"] = json!(12);
-    applyOperations(fixture.host.clone(), &schema, &[], &[later], |_,_|true).unwrap();
-    assert_eq!(PreferencesDataStore::newWithStorage(fixture.host.clone(), path).data().unwrap()
+    applyOperations(fixture.host.clone(), &schema, &[], &[later], |_,_|true).await.unwrap();
+    assert_eq!(PreferencesDataStore::newWithStorage(fixture.host.clone(), path).data().await.unwrap()
         .get(&stringPreferencesKey("counter")), Some(&json!(12)));
 }
 
 /// Cross-owner merge context excludes ordinary values while preserving declarations and alias identities.
-#[test]
-fn merge_history_contains_only_declarations_and_aliases() {
+#[tokio::test]
+async fn merge_history_contains_only_declarations_and_aliases() {
     let fixture = Fixture::new();
     let path = "runtime/config/preferences/merge-context.preferences.json";
     let business = replay_operation(1, "set", json!({
@@ -619,16 +635,16 @@ fn merge_history_contains_only_declarations_and_aliases() {
         "storagePath":path,"key":"old","value":"current","encrypted":false,"formatVersion":2
     }));
     let journal = SyncOperationStore::new(fixture.host.clone(), "runtime/sync");
-    journal.appendOperations(&[business, declaration.clone(), alias.clone()]).unwrap();
+    journal.appendOperations(&[business, declaration.clone(), alias.clone()]).await.unwrap();
     for _ in 0..2 {
-        assert_eq!(journal.preferenceMergeHistory().unwrap(), vec![declaration.clone(), alias.clone()]);
-        assert_eq!(journal.preferenceHistory().unwrap().len(), 3);
+        assert_eq!(journal.preferenceMergeHistory().await.unwrap(), vec![declaration.clone(), alias.clone()]);
+        assert_eq!(journal.preferenceHistory().await.unwrap().len(), 3);
     }
 }
 
 /// A later reset must not hide an invalid original from the replay validator.
-#[test]
-fn compaction_does_not_skip_invalid_increments_covered_by_a_later_assignment() {
+#[tokio::test]
+async fn compaction_does_not_skip_invalid_increments_covered_by_a_later_assignment() {
     let path = "runtime/config/preferences/invalid-covered-increment.preferences.json";
     let fixture = Fixture::new();
     let initial = replay_operation(
@@ -654,10 +670,12 @@ fn compaction_does_not_skip_invalid_increments_covered_by_a_later_assignment() {
         &[initial, invalid, reset],
         |_, _| true,
     )
+    .await
     .unwrap_err();
     assert!(error.contains("integer"), "{error}");
     let data = PreferencesDataStore::newWithStorage(fixture.host.clone(), path)
         .data()
+        .await
         .unwrap();
     assert_eq!(data.get(&stringPreferencesKey("counter")), None);
 }

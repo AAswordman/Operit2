@@ -29,6 +29,12 @@ import 'StoreVisuals.dart';
       restatesSwitch: true,
     );
   }
+  if (entry.runtimeState == 'paused') {
+    return (
+      label: AppLocalizationContext.current.extensionDependencySuspendedBy,
+      restatesSwitch: false,
+    );
+  }
   if (entry.runtimeState.startsWith('error:')) {
     return (
       label: AppLocalizationContext.current.uiExtensionEntryTilesLabel3,
@@ -134,6 +140,14 @@ class ExtensionEntrySummary extends StatelessWidget {
       showScope: showScope,
     );
     final parts = <InlineSpan>[
+      if (entry.deprecated)
+        TextSpan(
+          text: context.l10n.extensionDeprecated,
+          style: TextStyle(
+            color: colorScheme.error,
+            fontWeight: OperitFontWeight.bold,
+          ),
+        ),
       if (showEnabledState || problem || !status.restatesSwitch)
         TextSpan(
           children: <InlineSpan>[

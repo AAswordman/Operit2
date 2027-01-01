@@ -46,7 +46,7 @@ ToolPkg API `2.0.0` 面向多平台开发，基本所有公共接口都通过统
 
 从包管理的“快速创作你的插件”开始时，应用准备 Operit 插件开发套件 与 operit_editor，并把需求填入聊天草稿。用户发送草稿后，由 AI 与用户协作开发；不是按钮自动生成或安装成品。
 
-先阅读 [当前版本插件创作流程](./PLUGIN_CREATION_WORKFLOW.md)。通过 `["skill", "show", "PackageBuilder"]` 读取真实 Skill 目录，检查终端 host 与可写文件位置，确定 `<dev_root>`。所有平台都使用现有 host API；不固定到某个平台的下载目录。
+先阅读 [当前版本插件创作流程](./PLUGIN_CREATION_WORKFLOW.md)。向 `operit_editor` 传入 `{"args":"skill show PackageBuilder"}` 读取真实 Skill 目录，检查终端 host 与可写文件位置，确定 `<dev_root>`。所有平台都使用现有 host API；不固定到某个平台的下载目录。
 
 独立插件项目放在 `<dev_root>/<package_id>/`，将 Skill 的 `types/` 完整复制到 `<dev_root>/types/`。贡献 Operit 主项目时，脚本源码位于 `plugins/packages/buildin/` 或 `plugins/packages/external/`；不要把 Skill 内的示例副本当作应用已经安装的包。
 
@@ -80,31 +80,31 @@ ToolPkg API `2.0.0` 面向多平台开发，基本所有公共接口都通过统
     "strict": true,
     "skipLibCheck": true,
     "esModuleInterop": true,
-    "typeRoots": ["../types"]
+    "types": []
   },
-  "include": ["src/**/*.ts", "../types/v201/**/*.d.ts"],
+  "include": ["src/**/*.ts", "../types/index.d.ts", "../types/quickjs-runtime.d.ts"],
   "exclude": ["node_modules", "dist"]
 }
 ```
 
 - CommonJS 对应当前运行时模块加载方式；不能把构建时使用的 Node.js 当作脚本执行宿主。
 - `lib` 不引入浏览器 DOM；全局 `Tools`、`console` 等声明由随 Skill 携带的类型提供。
-- `include` 纳入完整平台声明。`src/` 内三斜线引用的相对路径为 `../../types/v201/index.d.ts`。
+- `index.d.ts` 引入插件 API，`quickjs-runtime.d.ts` 提供 QuickJS 全局声明。`types: []` 避免自动引入本机的 `@types` 包。
 - 确认真实编译器可用后执行项目声明的构建命令，例如 `npm run build`。检查退出码与 `dist/` 文件，不根据命令已提交宣称构建成功。
 
 ### 2.3. 第一个包的安装与执行
 
 在 `<dev_root>/<package_id>/src/my_new_script.ts` 按第 4 章写入 `METADATA` 和导出函数，构建得到 `dist/my_new_script.js`。单文件 JS 包直接导入编译成品；ToolPkg 按格式指南打包后导入。
 
-以下是系统工具 `execute_cli_command` 的参数数组，路径须替换为当前 runtime FileSystemHost 可读的真实成品路径：
+每行是一次 `operit_editor` 调用的参数。路径须替换为当前 runtime FileSystemHost 可读的真实成品路径。用单引号将 JSON 保留为一个参数。
 
-```json
-["package", "import", "<artifact_host_path>"]
-["package", "enable", "MyNewScript"]
-["package", "list"]
-["package", "show", "MyNewScript"]
-["package", "exec", "MyNewScript:hello_world", "{\"name\":\"世界\"}"]
-["log", "package"]
+```jsonl
+{"args":"package import '<artifact_host_path>'"}
+{"args":"package enable MyNewScript"}
+{"args":"package list"}
+{"args":"package show MyNewScript"}
+{"args":"package exec MyNewScript:hello_world '{\"name\":\"世界\"}'"}
+{"args":"log package"}
 ```
 
 名称与导出函数来自第 4 章示例。实际项目使用导入结果与 `package show` 返回的名称。核对 `package list` 的真实启用状态与执行返回内容。独立脚本仍拒绝同名重新导入；普通本地 `.toolpkg` 的同 ID 更新按 [创作流程第 5 节](./PLUGIN_CREATION_WORKFLOW.md#5-同-id-的修改与更新) 完成明确授权的导入与验证。
@@ -125,6 +125,7 @@ METADATA
 {
     "name": "Automatic_bilibili_assistant",
     "api_version": "2.0.1",
+    "supported_platforms": ["android", "web"],
     "display_name": {
         "zh": "B站智能助手",
         "en": "Bilibili Assistant"
@@ -155,6 +156,7 @@ METADATA
 
 -   `name`: 脚本的唯一标识符。
 -   `api_version`: 脚本包 API 契约版本。新建脚本包填写 `"2.0.1"`；省略时默认 `"1.0.0"` 并启用 v1 兼容适配。不要与插件自身的发布版本混用。
+-   `supported_platforms` 为可选字符串数组。按本版本实际支持范围填写。可用值为 `android`、`ios`、`ohos`、`windows`、`macos`、`linux` 和 `web`。发布表单可调整预选结果，省略表示未声明。
 -   `display_name`: （可选，推荐）用于界面显示的名称。不会影响脚本 ID；脚本 ID 仍由 `name` 决定。支持字符串或多语言对象（见 3.1.2）。
 -   `description`: 对脚本功能的详细描述。
 -   `author`: （可选）作者信息，支持单个字符串或字符串数组。
@@ -351,15 +353,23 @@ METADATA
 
 ### 3.3. 使用内置工具 (Tools)
 
-平台提供了一个全局的 `Tools` 对象，它包含了所有与底层系统交互的API。这些API被分类到不同的命名空间下:
+全局 `Tools` 的声明位于随包的 `types/index.d.ts`。下表中的文件均相对于 `types/`。方法重载、返回值及调用条件见对应声明和 JSDoc。
 
--   `Tools.System`: 系统级操作，如 `sleep()`, `startApp()`, `stopApp()`。
--   `Tools.UI`: UI自动化操作，如 `getPageInfo()`, `pressKey()`, `swipe()`, `setText()`。
--   `Tools.Files`: 文件系统操作，如 `read()`, `write()`, `list()`。
--   `Tools.Network`: 网络请求，如 `httpGet()`, `httpPost()`。
--   `UINode`: 用于表示和操作UI元素的类。
+| 任务 | 入口 | 声明文件 |
+| --- | --- | --- |
+| 文件、VFS 和归档 | `Tools.Files.read`、`write`、`zip` | `files.d.ts`、`results.d.ts` |
+| HTTP、浏览器和文本 WebSocket | `Tools.Net.httpGet`、`browserNavigate`、`webSocket` | `network.d.ts` |
+| 系统、终端与界面自动化 | `Tools.System.terminal`、`Tools.UI`、`UINode` | `system.d.ts`、`ui.d.ts` |
+| 应用命令和环境变量 | `Tools.SoftwareSettings` | `software_settings.d.ts` |
+| 聊天、流式发送和定时消息 | `Tools.Chat` | `chat.d.ts` |
+| 模型、主题和工具来源 | `Tools.Models`、`Tools.Theme`、`Tools.Catalog` | `models.d.ts`、`theme.d.ts`、`catalog.d.ts` |
+| 语音合成、识别和媒体注册 | `Tools.Tts`、`Tools.Stt`、`Tools.Media` | `tts.d.ts`、`stt.d.ts`、`media.d.ts` |
+| 插件存储 | `Tools.Storage` | `storage.d.ts`、`storage.generated.d.ts` |
+| 指定设备、硬件和双向通道 | `Tools.device(nodeId)` 返回 `DeviceTools`，可用 `catalog()`、`call()`、`cancel()`、`Edge`、`Io`、`transport` | `index.d.ts`、`core.d.ts`、`edge.d.ts` |
 
-所有这些工具函数都是**异步**的，调用时必须使用 `await`。
+按返回类型判断是否需要等待结果。例如 `const view = Tools.device(nodeId)` 同步创建指定设备的工具视图，`await view.catalog()` 查询目标设备的可执行工具。使用 `view.UI` 前可通过 `await view.UI.capabilities()` 检查目标设备支持的操作。
+
+ToolPkg 注册和回调见[格式指南](./TOOLPKG_FORMAT_GUIDE.md)第 3.2.5 节及 `toolpkg.d.ts`，页面组件见 `compose-dsl.d.ts`。
 
 **示例：**
 ```typescript
@@ -461,7 +471,7 @@ console.log(context.toString());
 静态字段应显式使用 `getStatic` / `setStatic`，嵌套类应使用完整类名；
 不会通过捕获字段错误去猜测另一种成员调用方式。
 
-TypeScript 开发引用 `types/v201/index.d.ts` 获取 `Java`、`Kotlin` 的类型提示。
+TypeScript 开发引用 `types/index.d.ts` 获取 `Java`、`Kotlin` 的类型提示。
 
 #### 3.4.7. 示例：suspend 调用（callback / Promise）
 
@@ -521,8 +531,6 @@ METADATA
 导出名称与 `METADATA.tools[].name` 保持一致。直接返回真实工具结果，执行错误由当前运行时记录；不要把失败转换成成功返回。
 
 ```typescript
-/// <reference path="../../types/v201/index.d.ts" />
-
 /** Greets the named user after a host-backed sleep operation. */
 async function hello_world(
     params: { name: string }
@@ -539,7 +547,7 @@ exports.hello_world = hello_world;
 
 ### 步骤 4: 使用类型
 
--   在文件顶部添加 `/// <reference path="../../types/v201/index.d.ts" />` 可以让 TypeScript 编译器和你的IDE（如 VS Code）找到全局的类型定义。
+-   按第 2.2 节配置后，编辑器和编译器会自动加载两个声明入口。遇到 `Cannot find name 'Tools'` 时，从 `tsconfig.json` 所在目录检查 `../types/index.d.ts` 是否存在。
 -   `types/` 目录下的 `.d.ts` 文件详细定义了所有可用工具的签名和返回类型。Java Bridge 的签名以随 Skill 携带的声明为准，调用前核对当前宿主能力。
 
 ## 5. 查阅已安装插件
@@ -558,7 +566,7 @@ UI自动化是许多脚本的核心。
 
 ### `UINode` 对象
 
-`Tools.UI.getPageInfo()` 返回的页面结构是一个 `UINode` 对象树。每个 `UINode` 代表一个屏幕上的UI元素，你可以通过它来：
+`Tools.UI.getPageInfo()` 返回 `UIPageResultData`。用 `UINode.fromPageInfo(pageInfo)` 将结果转换为节点树，或用 `await UINode.getCurrentPage()` 直接取得根节点。每个 `UINode` 代表一个屏幕上的UI元素，你可以通过它来：
 -   查找子元素 (`findById`, `findByText`, `findByClass`, `findAllBy...`)
 -   获取元素属性 (`text`, `contentDesc`, `bounds`, `resourceId`)
 -   执行操作 (`click()`)
@@ -598,8 +606,8 @@ if (loginButton) {
 ## 7. 调试
 
 - 将不确定的逻辑缩为有 `METADATA` 和导出函数的独立测试包，通过 `package import/enable/list/show/exec` 验证真实行为。
-- operit_editor 的 `operit_editor` 工具实际执行 `args` 指定的 core command，`args: []` 读取实际命令帮助。它不提供任意脚本片段直跑功能；不要编造其工具名。
-- 查看 `["log", "package"]`、`["log", "show"]` 的实际日志，保存原始失败信息。工具调用失败后停止并定位，不切换另一套执行链路。
+- operit_editor 的 `operit_editor` 工具实际执行 `args` 指定的 core command，`{"args":""}` 读取实际命令帮助。它不提供任意脚本片段直跑功能；不要编造其工具名。
+- 查看 `log package`、`log show` 的实际日志，保存原始失败信息。工具调用失败后停止并定位，不切换另一套执行链路。
 - UI、hook、provider 注册需要安装并在应用对应场景测试，不能仅执行一个导出函数就宣称这些能力已经通过测试。
 - 构建、安装、启用、执行与发布分别核验，交付时明确说明哪些环节已验证。
 
@@ -611,7 +619,7 @@ if (loginButton) {
 
 ## 9. 安装、更新与测试
 
-使用 [当前版本插件创作流程](./PLUGIN_CREATION_WORKFLOW.md) 中的首次安装与同 ID 更新步骤。Core command 参数数组不含 `operit2`；脚本可调用 `Tools.SoftwareSettings.exec(args)`，AI 可直接调用系统工具 `execute_cli_command`。
+使用 [当前版本插件创作流程](./PLUGIN_CREATION_WORKFLOW.md) 中的首次安装与同 ID 更新步骤。AI 向 `operit_editor` 传入命令字符串，脚本调用 `Tools.SoftwareSettings.exec(args)` 时仍传入字符串数组。两者都省略 `operit2`。
 
 `package import` 接收成品文件，不接收源码目录。普通本地外部 `.toolpkg` 可按同 ID 直接再次导入更新，保留原配置、安装位置及既有成员启用状态，新增子包默认关闭；其他重名及固定安装范围冲突仍拒绝。内置、市场及随应用包沿用各自既有流程，独立脚本不因此支持同名覆盖。
 

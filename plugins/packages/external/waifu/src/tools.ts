@@ -1,14 +1,14 @@
 /* METADATA
 {
-    "api_version": "2.0.0",
+    "api_version": "2.0.1",
   "name": "waifu",
   "display_name": {
     "zh": "Waifu 模式",
     "en": "Waifu Mode"
   },
   "description": {
-    "zh": "管理普通聊天的角色绑定模式及外部插件分句配置。",
-    "en": "Manage waifu sentence and sticker profiles."
+    "zh": "管理 Waifu 模式和外部分句配置，在 AI 自主分段模式中发布消息。",
+    "en": "Manage Waifu profiles and publish bubbles in the current AI reply."
   },
   "category": "Chat",
   "tools": [
@@ -86,8 +86,44 @@
           "type": "string",
           "required": true,
           "description": {
-            "zh": "完整 Mode JSON，包含 enabled、mergeSend、mergeDelayMs 和 settings",
+            "zh": "完整 Mode JSON，包含 enabled、replyMode（sentence 或 ai）、mergeSend、mergeDelayMs 和 settings",
             "en": "Complete Mode JSON"
+          }
+        }
+      ]
+    },
+    {
+      "name": "show_messages",
+      "description": {
+        "zh": "将气泡按顺序加入本轮 AI 自主分段回复。重试使用相同 message_id 和相同内容。",
+        "en": "Queue selected bubbles in order for this AI reply. Retry with the same message_id and content."
+      },
+      "parameters": [
+        {
+          "name": "session_id",
+          "type": "string",
+          "required": true,
+          "description": {
+            "zh": "系统提示词提供的当前展示会话 ID。",
+            "en": "Current display session ID from the system prompt."
+          }
+        },
+        {
+          "name": "message_id",
+          "type": "string",
+          "required": true,
+          "description": {
+            "zh": "本次展示调用的唯一标识。",
+            "en": "Unique ID for this display batch."
+          }
+        },
+        {
+          "name": "segments_json",
+          "type": "string",
+          "required": true,
+          "description": {
+            "zh": "JSON 数组，每项包含 text（Markdown 正文）和可选 delayMs（展示前等待 0～3000 毫秒），每次 1～32 段。",
+            "en": "JSON array of 1–32 items with text (Markdown) and optional delayMs (0–3000 ms before display)."
           }
         }
       ]
@@ -96,6 +132,7 @@
   "enabled_by_default": true
 }
 */
+import { validateSegments, type PublishRequest } from "./presentation/model.js";
 import { callAdmin } from "./admin.js";
 import type { Mode, ModeContext } from "./mode.js";
 import type { Settings } from "./api.js";
@@ -119,4 +156,14 @@ export function waifu_mode_get(): Promise<ModeContext> {
 /** Saves a complete ordinary-chat mode for an explicitly selected role binding. */
 export function waifu_mode_set(params: { selection: string; mode_json: string }): Promise<Mode> {
   return callAdmin({ action: "mode.set", selection: params.selection, mode: JSON.parse(params.mode_json) });
+}
+
+/** Publishes an explicit batch for the current assistant revision through the main runtime. */
+export async function show_messages(params: { session_id: string; message_id: string; segments_json: string }): Promise<{ queued: number }> {
+  const callerChatId = getChatId();
+  if (!callerChatId) throw new Error("展示工具缺少当前聊天身份");
+  return ToolPkg.ipc.call<PublishRequest & { callerChatId: string }, { queued: number }>("waifu.publish", {
+    callerChatId,
+    sessionId: params.session_id, messageId: params.message_id, segments: validateSegments(JSON.parse(params.segments_json)),
+  }, { targetRuntime: "main" });
 }

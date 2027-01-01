@@ -21,6 +21,7 @@ import '../model/ProviderLogo.dart';
 import '../model/ProviderTypePicker.dart';
 
 part 'SpeechWorkspaceComponents.dart';
+part 'TtsCleanerDialog.dart';
 part 'TtsProviderWidgets.dart';
 part 'TtsProviderWorkspace.dart';
 part 'TtsSettingsModels.dart';
@@ -184,6 +185,18 @@ class _TtsProviderSectionState extends State<TtsProviderSection> {
                 group,
                 data.providerCatalogEntries,
                 currentConfigId,
+              ),
+            ),
+            if (groups.isNotEmpty) const Divider(height: 16),
+            SatinActionTile(
+              icon: Icons.cleaning_services_outlined,
+              title: l10n.speechCleanerTitle,
+              subtitle: l10n.speechCleanerSubtitle,
+              onTap: () => showDialog<void>(
+                context: context,
+                builder: (_) => _TtsCleanerDialog(
+                  manager: widget.clients.preferencesTtsConfigManager,
+                ),
               ),
             ),
           ],

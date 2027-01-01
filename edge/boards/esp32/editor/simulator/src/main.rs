@@ -50,7 +50,7 @@ fn nativeCallHandler(
         let storage = storage.clone();
         let nodeId = nodeId.clone();
         Box::pin(async move {
-            if let Some(response) = device_preferences::call(storage, &nodeId, &request) {
+            if let Some(response) = device_preferences::call(storage, &nodeId, &request).await {
                 return Some(response);
             }
             let result = match request.target.as_str() {
@@ -121,16 +121,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         0,
     )))?);
     let backend = storage::FileSnapshotBackend::open(storage::stateDirectory())?;
-    let (mut device, profile) =
-        operit_host_native_scheduler::withStackBudget(memory::MAIN_STACK_BYTES, || {
-            initialize(scheduler, backend)
-        })??;
-    operit_host_native_scheduler::withStackBudget(memory::MAIN_STACK_BYTES, || {
-        device.spaceService.initialize(profile)
-    })??;
-    let network = Box::pin(device.start());
-    operit_host_native_scheduler::withStackBudget(memory::MAIN_STACK_BYTES, || {
-        runtime.block_on(network)
+    let startup = Box::pin(async {
+        let (mut device, profile) = initialize(scheduler, backend).await?;
+        device.spaceService.initialize(profile).await?;
+        device.start().await?;
+        Ok::<_, Box<dyn std::error::Error>>(device)
+    });
+    let device = operit_host_native_scheduler::withStackBudget(memory::MAIN_STACK_BYTES, || {
+        runtime.block_on(startup)
     })??;
     let device: std::pin::Pin<Box<dyn std::future::Future<Output = _>>> = Box::pin(run(device));
     operit_host_native_scheduler::withStackBudget(memory::MAIN_STACK_BYTES, || {
@@ -141,7 +139,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 // The default simulator is a real TCP Edge node. Its UI still talks over IPC,
 // but pairing uses the same HostRuntimePeerService as the ESP32 firmware.
 /// Initializes device services before entering the main asynchronous event loop.
-fn initialize(
+async fn initialize(
     scheduler: Arc<operit_host_native_scheduler::LocalHostRuntimeTaskSchedulerHost>,
     backend: storage::FileSnapshotBackend,
 ) -> Result<
@@ -176,8 +174,8 @@ fn initialize(
         operit_edge_sdk::storage::CoreNodeIdentityStore::CoreNodeIdentityStore::new(storage.clone());
     let nodeId =
         std::env::var("OPERIT_SIM_NODE_ID").unwrap_or_else(|_| "esp32-edge-simulator".into());
-    identityStore.writeNodeId(nodeId.clone())?;
-    let nodeId = identityStore.initialize()?.nodeId;
+    identityStore.writeNodeId(nodeId.clone()).await?;
+    let nodeId = identityStore.initialize().await?.nodeId;
     let deviceInfo = LinkDeviceInfo {
         platform: "esp32".into(),
         model: "ESP32-2432S028-SIM".into(),
@@ -217,13 +215,13 @@ fn initialize(
             discoveryEnabled,
             portMode,
             updatedAt: operit_host_api::TimeUtils::currentTimeMillis(),
-        })?;
+        }).await?;
         NodeServices::new(peers)
     };
     let spaceService = operit_edge_sdk::runtime::NodeSpaceService::NodeSpaceService::new(
         storage.clone(),
         services.peers(),
-    )?;
+    ).await?;
     let profile = operit_edge_sdk::storage::CoreSpaceStore::CoreSpaceDeviceProfile {
         protocolVersion: None,
         nodeId: nodeId.clone(),
@@ -802,7 +800,7 @@ impl Simulator {
             } else if action == "edge_space_leave" {
                 let space = spaceService.clone();
                 onSpaceWorker(scheduler.clone(), "edge-space-leave", move || {
-                    Box::pin(async move { space.leaveDeviceSpace() })
+                    Box::pin(async move { space.leaveDeviceSpace().await })
                 })
                 .await??;
                 deviceSpaceUi.reset();

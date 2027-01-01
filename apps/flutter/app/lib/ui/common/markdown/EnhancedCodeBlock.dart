@@ -10,6 +10,7 @@ import 'package:webview_all/webview_all.dart';
 import '../interactions/MessagePressShield.dart';
 import 'CanvasMonospaceCodeBlockBody.dart';
 import 'MarkdownCodeTypeface.dart';
+import 'MarkdownDialogScope.dart';
 import 'Utf16Text.dart';
 
 // Lucide SVG Icons (MIT License)
@@ -235,7 +236,8 @@ class _EnhancedCodeBlockState extends State<EnhancedCodeBlock> {
                         ),
                         const SizedBox(width: 2),
                       ],
-                      if (isPreviewMode) ...<Widget>[
+                      if (isPreviewMode &&
+                          MarkdownDialogScope.enabledOf(context)) ...<Widget>[
                         MessagePressShieldRegion(
                           child: IconButton(
                             onPressed: () => _showFullscreenPreview(

@@ -160,6 +160,12 @@ impl TerminalHost for DirectoryTerminalHost {
     fn pollPtyExitCode(&self, _: &str) -> HostResult<Option<i32>> {
         unimplemented!()
     }
+
+    /// Keeps fixture sessions alive without a timer.
+    fn waitPtyExitCode<'a>(&'a self, _: &'a str) -> operit_host_api::HostOperationFuture<'a, i32> {
+        Box::pin(std::future::pending())
+    }
+
     fn closePtySession(&self, _: &str) -> HostResult<()> {
         unimplemented!()
     }
@@ -188,7 +194,7 @@ impl TerminalHost for DirectoryTerminalHost {
 async fn super_admin_sdk_keeps_chat_directory_across_javascript_scheduling() {
     let _guard = SHARED_CONCURRENCY_TEST_LOCK.lock().await;
     tokio::task::LocalSet::new().run_until(async {
-        let storage = register_test_runtime_roots();
+        let storage = register_test_runtime_roots().await;
         let terminal = Arc::new(DirectoryTerminalHost::default());
         let mut hosts = HostManager {
             hostEnvironment: operit_host_api::HostEnvironmentDescriptor {
@@ -203,12 +209,12 @@ async fn super_admin_sdk_keeps_chat_directory_across_javascript_scheduling() {
             ..HostManager::default()
         };
         ui_resource_tests::configure_package_hosts(&mut hosts);
-        let app = OperitApplication::newWithContext(hosts);
-        app.packageManager().load_full().loadAvailablePackages();
+        let app = OperitApplication::newWithContext(hosts).await;
+        operit_tools::tools::packTool::RuntimePackageManager::RuntimePackageManager::reloadRegistry(app.packageManager()).await.unwrap();
         let mut handler = app.aiToolHandler();
         handler.registerDefaultTools();
         let output = operit_store::ChatOutputStore::ChatOutputStore::new(storage.clone())
-            .bind("terminal-chat", 1793740800123, None).unwrap();
+            .bind("terminal-chat", 1793740800123, None).await.unwrap();
         let filesystem = app.hostManager.vfs().unwrap();
         for workspace in [None, Some("/operitapp/workspaces/project with space"), None] {
             let base = workspace.unwrap_or(&output);

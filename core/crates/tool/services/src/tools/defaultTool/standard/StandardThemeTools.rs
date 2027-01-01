@@ -36,7 +36,7 @@ impl SharedToolExecutor for ThemeToolExecutor {
                     checkAccess,
                     ToolEffect::READ,
                     async move {
-                        let configs = context.host().runtimeSupport().listThemeConfigs()?;
+                        let configs = context.host().runtimeSupport().listThemeConfigs().await?;
                         Ok(ToolResultData::ThemeListConfigsResultData(
                             ThemeListConfigsResultData { configs },
                         ))
@@ -50,7 +50,7 @@ impl SharedToolExecutor for ThemeToolExecutor {
                     checkAccess,
                     ToolEffect::WRITE,
                     async move {
-                        let config = context.host().runtimeSupport().applyThemeConfig(args.id)?;
+                        let config = context.host().runtimeSupport().applyThemeConfig(args.id).await?;
                         Ok(ToolResultData::ThemeApplyConfigResultData(
                             ThemeApplyConfigResultData::from(config),
                         ))

@@ -10,6 +10,7 @@ import '../../features/chat/components/workspace/file_preview/WorkspaceMediaSour
 import '../interactions/MessagePressShield.dart';
 import 'MarkdownFileScope.dart';
 import 'MarkdownAudioRenderer.dart';
+import 'MarkdownDialogScope.dart';
 import 'MarkdownImageRenderer.dart';
 import 'MarkdownLink.dart';
 
@@ -300,7 +301,7 @@ class _MarkdownMediaFailure extends StatelessWidget {
     final color = Theme.of(context).colorScheme.onSurfaceVariant;
     return MessagePressShieldRegion(
       child: InkWell(
-        onTap: onTap,
+        onTap: MarkdownDialogScope.enabledOf(context) ? onTap : null,
         child: Padding(
           padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 8),
           child: Row(

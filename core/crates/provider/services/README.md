@@ -97,8 +97,10 @@ use `llmprovider/ProviderHttp.rs` to encode requests and consume asynchronous
 clients. The Host owns sockets, TLS, proxy handling and connection pools;
 the native Host shares pools across streaming and buffered requests with the
 same request policy. Model requests default to a 60-second connection timeout
-and a 1000-second read-idle timeout. Where enabled, the 120-second first-output
-deadline starts before HTTP dispatch and covers the wait for response headers.
+and a 1000-second read-idle timeout. The first-output deadline
+(`httpOptions.firstOutputTimeoutSeconds`) starts before HTTP dispatch and
+covers the wait for response headers. A blank value keeps the provider default
+(120 seconds for native Gemini and Claude, disabled on some other routes).
 Parsed text, reasoning, tool calls or image output release that deadline.
 Heartbeats and metadata leave it active. Buffered requests stay bounded through
 complete JSON decoding. Expiry drops the owning HTTP request before entering
@@ -107,7 +109,7 @@ the existing retry policy. There is no total generation deadline after first out
 After output starts, OpenAI, Claude and Gemini streams time out on a gap
 between nonempty chunks. Heartbeat bytes restart this timer. In the provider's
 advanced settings, set **Stream idle timeout (s)** (`httpOptions.streamIdleTimeoutSeconds`)
-to an integer of at least 10, for example 600 for a long reasoning pause.
+to an integer from 10 to 2,147,483, for example 600 for a long reasoning pause.
 Leaving it blank inherits `OPERIT_PROVIDER_STREAM_IDLE_TIMEOUT_MS` (minimum
 10000 ms), falling back to 90 seconds. A shorter HTTP read timeout can still
 end the request first.

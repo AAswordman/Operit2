@@ -2058,7 +2058,7 @@ dependencies = [
 
 [[package]]
 name = "operit-runtime"
-version = "2.0.0-rc.3"
+version = "2.0.0-rc.6"
 dependencies = [
  "aes 0.8.4",
  "arc-swap",

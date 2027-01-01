@@ -68,7 +68,7 @@ function rule(field) {
   const kind = /^FieldKind::(\w+)/.exec(field.rule);
   assert.ok(kind, field.name);
   if (kind[1] === 'Number') {
-    const range = /min:\s*([\d.]+),\s*max:\s*([\d.]+|f64::MAX)/.exec(field.rule);
+    const range = /min:\s*(-?[\d.]+),\s*max:\s*([\d.]+|f64::MAX)/.exec(field.rule);
     assert.ok(range, field.name);
     return { kind: kind[1], min: Number(range[1]), max: range[2] === 'f64::MAX' ? Number.MAX_VALUE : Number(range[2]) };
   }
@@ -101,7 +101,7 @@ function field(name) {
 function assertRustFunctionDocs(source) {
   source = source.replaceAll('\r\n', '\n');
   const declared = [...source.matchAll(/\bfn\s+(\w+)(?:<[^\n]*>)?\s*\(/g)].map(match => match[1]);
-  const documented = [...source.matchAll(/(?:\/\/\/[^\n]*\n\s*)+(?:#\[[^\n]*\]\n\s*)*(?:pub(?:\([^)]*\))?\s+)?fn\s+(\w+)(?:<[^\n]*>)?\s*\(/g)].map(match => match[1]);
+  const documented = [...source.matchAll(/(?:\/\/\/[^\n]*\n\s*)+(?:#\[[^\n]*\]\n\s*)*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+(\w+)(?:<[^\n]*>)?\s*\(/g)].map(match => match[1]);
   assert.deepEqual(documented.sort(), declared.sort());
 }
 
@@ -204,9 +204,9 @@ test('mutators read and write current state inside one try_edit_result transacti
     assert.doesNotMatch(code, /\.edit\(|\.replace\(|\.migrate\(/, name);
   }
   assert.match(body(manager, 'editTheme'), /self\.dataStore\.try_edit_result\([\s\S]*edit\(preferences\)\?/);
-  assert.match(body(store, 'try_edit_result_internal'), /self\.lockTransaction\(\)[\s\S]*transform\(&mut preferences\)/);
+  assert.match(body(store, 'try_edit_result_internal'), /let transaction = self\.lockTransaction\(\)\.await;[\s\S]*self\.editOwned[\s\S]*\(transaction, transform, recordSyncOperations\)\.await/);
   assert.match(body(store, 'lockTransaction'), /sharedState[\s\S]*transaction[\s\S]*lock\(/);
-  assert.match(body(store, 'try_edit_result_internal'), /let result = transform\(&mut preferences\)\?/);
+  assert.match(body(store, 'editOwned'), /let result = transform\(&mut preferences\)\?/);
 });
 
 /// Requires active selection and full ordinary appearance to be committed together without a second ledger.
@@ -276,14 +276,14 @@ test('factory and manager use the actual runtime-bound ordinary preference host'
 test('watch derives coherent strict state from the shared dataFlow', () => {
   assert.match(body(manager, 'watch'), /self\.dataStore\s*\.dataFlow\(\)\s*\.mapResult\(\|preferences\| readState\(&preferences\)\)/);
   assert.match(body(store, 'dataFlow'), /preferencesDataStoreFlowObservation/);
-  assert.match(body(store, 'try_edit_result_internal'), /self\.notifyChanged\(\)/);
+  assert.match(body(store, 'editOwned'), /self\.notifyChanged\(\)/);
   assert.match(body(validator, 'writeThemePreferenceSnapshot'), /preferences\.remove\(&stringPreferencesKey\("use_system_theme"\)\)/);
 });
 
 /// Ensures all newly added functions are documented and the real-host Rust tests stay available for later execution.
 test('functions have English docs and real-host Rust integration tests remain present', () => {
   for (const source of [manager, validator, rustTests]) assertRustFunctionDocs(source);
-  assert.ok([...rustTests.matchAll(/^#\[test\]/gm)].length >= 18);
+  assert.ok([...rustTests.matchAll(/^#\[(?:tokio::)?test\]/gm)].length >= 18);
   assert.match(rustTests, /NativeRuntimeStorageHost::new/);
   assert.match(rustTests, /host_write_failure_preserves_committed_state/);
   assert.match(rustTests, /watch_observes_cross_context_commits_once/);

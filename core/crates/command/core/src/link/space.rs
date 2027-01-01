@@ -23,17 +23,17 @@ pub(super) async fn run(
             return Ok(());
         }
         [command, name] if command == "rename" => {
-            let space = service.renameDeviceSpace(name.clone())?;
+            let space = service.renameDeviceSpace(name.clone()).await?;
             output.push_stdout_line(format!("Device space renamed to {}", space.spaceName));
             json!(space)
         }
         [command, name] if command == "device-name" => {
-            let name = service.renameCurrentDevice(name.clone())?;
+            let name = service.renameCurrentDevice(name.clone()).await?;
             output.push_stdout_line(format!("Device renamed to {name}"));
             json!({"deviceName": name})
         }
         [command, name] if command == "user-name" => {
-            output.writeJson(json!(service.updateCurrentDeviceUserName(name.clone())?));
+            output.writeJson(json!(service.updateCurrentDeviceUserName(name.clone()).await?));
             return Ok(());
         }
         [command, device] if command == "status" => {
@@ -67,7 +67,7 @@ pub(super) async fn run(
         [command, direction] if command == "requests" => {
             let requests = match direction.as_str() {
                 "incoming" => service.incomingDeviceSpaceJoins().await?,
-                "outgoing" => service.outgoingDeviceSpaceJoins()?,
+                "outgoing" => service.outgoingDeviceSpaceJoins().await?,
                 _ => return Err("usage: link space requests <incoming|outgoing>".into()),
             };
             if requests.is_empty() {
@@ -81,7 +81,7 @@ pub(super) async fn run(
         [command, rest @ ..]
             if matches!(command.as_str(), "refresh" | "cancel") && rest.len() <= 1 =>
         {
-            let id = outgoing_request(service, rest.first().map(String::as_str))?;
+            let id = outgoing_request(service, rest.first().map(String::as_str)).await?;
             let request = if command == "refresh" {
                 service.refreshDeviceSpaceJoin(id).await?
             } else {
@@ -110,12 +110,12 @@ pub(super) async fn run(
         [command, node, key, value] if command == "preference-set" => {
             let value = serde_json::from_str(value)
                 .map_err(|error| format!("Invalid preference JSON: {error}"))?;
-            service.setDevicePreference(node.clone(), key.clone(), Some(value))?;
+            service.setDevicePreference(node.clone(), key.clone(), Some(value)).await?;
             output.push_stdout_line("Device preference updated");
             json!({"updated": true})
         }
         [command, node, key] if command == "preference-delete" => {
-            service.setDevicePreference(node.clone(), key.clone(), None)?;
+            service.setDevicePreference(node.clone(), key.clone(), None).await?;
             output.push_stdout_line("Device preference deleted");
             json!({"updated": true})
         }
@@ -133,7 +133,7 @@ pub(super) async fn run(
             json!({"synchronized": true})
         }
         [command] if command == "leave" => {
-            let space = service.leaveDeviceSpace()?;
+            let space = service.leaveDeviceSpace().await?;
             output.push_stdout_line(format!(
                 "Left device space; current space: {}",
                 space.spaceName
@@ -188,7 +188,7 @@ async fn change_device(
             Ok(json!({"disconnected": true, "restricted": true}))
         }
         "admit" => {
-            service.admitDeviceSpaceMember(id)?;
+            service.admitDeviceSpaceMember(id).await?;
             output.push_stdout_line(format!("Admitted device {label}; it may connect again"));
             Ok(json!({"admitted": true}))
         }
@@ -204,11 +204,11 @@ async fn change_device(
 }
 
 /// Selects the latest submission for a target using an exact request ID, name or terminal index.
-fn outgoing_request(
+async fn outgoing_request(
     service: &RuntimeRemoteLinkService,
     selector: Option<&str>,
 ) -> Result<String, String> {
-    let history = service.outgoingDeviceSpaceJoins()?;
+    let history = service.outgoingDeviceSpaceJoins().await?;
     let mut latest = BTreeMap::new();
     for request in &history {
         latest.insert(&request.targetDeviceId, request);

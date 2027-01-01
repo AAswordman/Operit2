@@ -94,10 +94,10 @@ async fn real_tcp_pairing_admission_expression_and_restart() {
     .await
     .unwrap();
     let original_id = first.device.node_id.clone();
-    let original_space = first.status().unwrap()["spaceId"].clone();
+    let original_space = first.status().await.unwrap()["spaceId"].clone();
     let paired = first
         .execute(Command::StartPairing {
-            address: second.status().unwrap()["address"].as_str().unwrap().into(),
+            address: second.status().await.unwrap()["address"].as_str().unwrap().into(),
         })
         .await
         .unwrap();
@@ -125,12 +125,12 @@ async fn real_tcp_pairing_admission_expression_and_restart() {
         })
         .await
         .unwrap();
-    assert_eq!(first.status().unwrap()["spaceId"], original_space);
+    assert_eq!(first.status().await.unwrap()["spaceId"], original_space);
     assert_eq!(
-        first.status().unwrap()["peers"].as_array().unwrap().len(),
+        first.status().await.unwrap()["peers"].as_array().unwrap().len(),
         1
     );
-    assert!(first.status().unwrap()["pendingPairing"].is_null());
+    assert!(first.status().await.unwrap()["pendingPairing"].is_null());
     let request = first
         .device
         .space
@@ -172,8 +172,8 @@ async fn real_tcp_pairing_admission_expression_and_restart() {
     .unwrap();
     assert_eq!(joined.status, SpaceJoinStatus::Joined);
     assert_eq!(
-        first.status().unwrap()["spaceId"],
-        second.status().unwrap()["spaceId"]
+        first.status().await.unwrap()["spaceId"],
+        second.status().await.unwrap()["spaceId"]
     );
     let response = first
         .device
@@ -182,7 +182,7 @@ async fn real_tcp_pairing_admission_expression_and_restart() {
         .call(
             &second.device.node_id,
             operit_edge_sdk::link::RoutedCoreRequest {
-                spaceId: first.status().unwrap()["spaceId"].as_str().unwrap().into(),
+                spaceId: first.status().await.unwrap()["spaceId"].as_str().unwrap().into(),
                 originNodeId: first.device.node_id.clone(),
                 targetNodeId: second.device.node_id.clone(),
                 ttl: 0,
@@ -200,14 +200,14 @@ async fn real_tcp_pairing_admission_expression_and_restart() {
         )
         .await;
     response.result.unwrap();
-    assert_eq!(second.status().unwrap()["expression"], "speaking");
+    assert_eq!(second.status().await.unwrap()["expression"], "speaking");
     first
         .execute(Command::Expression {
             expression: "listening".into(),
         })
         .await
         .unwrap();
-    assert_eq!(first.status().unwrap()["expression"], "listening");
+    assert_eq!(first.status().await.unwrap()["expression"], "listening");
     assert!(first
         .execute(Command::Expression {
             expression: "unregistered".into()
@@ -226,15 +226,15 @@ async fn real_tcp_pairing_admission_expression_and_restart() {
     .unwrap();
     assert_eq!(restarted.device.node_id, original_id);
     assert_eq!(
-        restarted.status().unwrap()["peers"]
+        restarted.status().await.unwrap()["peers"]
             .as_array()
             .unwrap()
             .len(),
         1
     );
     assert_eq!(
-        restarted.status().unwrap()["spaceId"],
-        second.status().unwrap()["spaceId"]
+        restarted.status().await.unwrap()["spaceId"],
+        second.status().await.unwrap()["spaceId"]
     );
     restarted.execute(Command::Stop).await.unwrap();
     second.execute(Command::Stop).await.unwrap();
@@ -245,7 +245,7 @@ async fn configure_pet(controller: &PhoneNode, watch: &PhoneNode, config: &Value
     controller.device.services.peers().call(
         &watch.device.node_id,
         RoutedCoreRequest {
-            spaceId: controller.status().unwrap()["spaceId"].as_str().unwrap().into(),
+            spaceId: controller.status().await.unwrap()["spaceId"].as_str().unwrap().into(),
             originNodeId: controller.device.node_id.clone(),
             targetNodeId: watch.device.node_id.clone(),
             ttl: 0,
@@ -262,10 +262,10 @@ async fn standard_space_invitation_and_watch_configuration() {
     let controller_directory = Directory::new();
     let watch = PhoneNode::start(watch_directory.0.clone(), "Watch".into(), "127.0.0.1:0".into(), false).await.unwrap();
     let controller = PhoneNode::start(controller_directory.0.clone(), "Controller".into(), "127.0.0.1:0".into(), false).await.unwrap();
-    let initial_space = watch.status().unwrap()["spaceId"].clone();
-    let controller_status = controller.status().unwrap();
+    let initial_space = watch.status().await.unwrap()["spaceId"].clone();
+    let controller_status = controller.status().await.unwrap();
     let controller_space = controller_status["spaceId"].as_str().unwrap();
-    let (invitation_id, secret) = controller.device.services.peers().pairingInvitation(controller_space).unwrap();
+    let (invitation_id, secret) = controller.device.services.peers().pairingInvitation(controller_space).await.unwrap();
     let code = PeerConnectionCode::encode(&ConnectionInvitation {
         info: PeerConnectionInfo {
             version: PeerConnectionCode::VERSION,
@@ -278,12 +278,12 @@ async fn standard_space_invitation_and_watch_configuration() {
     }).unwrap();
     let info = watch.execute(Command::InspectInvitation { code: code.clone() }).await.unwrap();
     assert_eq!(info["nodeId"], controller.device.node_id);
-    assert_eq!(watch.status().unwrap()["peers"].as_array().unwrap().len(), 0);
+    assert_eq!(watch.status().await.unwrap()["peers"].as_array().unwrap().len(), 0);
     let mut invitation = pairing::decode_invitation(&code, &watch.device.node_id).unwrap();
     invitation.info.addresses = vec![format!("tcp://{}", controller_status["address"].as_str().unwrap())];
     let paired = pairing::pair_invitation(watch.device.services.peers().as_ref(), invitation).await.unwrap();
     assert_eq!(paired.nodeId, controller.device.node_id);
-    assert_eq!(watch.status().unwrap()["spaceId"], initial_space);
+    assert_eq!(watch.status().await.unwrap()["spaceId"], initial_space);
 
     let config = json!({"version": 1, "accent": "peach", "haptics": false, "keepAwake": true});
     let error = configure_pet(&watch, &controller, &config).await.result.unwrap_err();
@@ -297,15 +297,15 @@ async fn standard_space_invitation_and_watch_configuration() {
             request = watch.device.space.refreshDeviceSpaceJoin(request.requestId.clone()).await.unwrap();
         }
     }).await.unwrap();
-    assert_eq!(watch.status().unwrap()["spaceId"], controller_space);
-    assert_eq!(controller.status().unwrap()["spaceId"], controller_space);
+    assert_eq!(watch.status().await.unwrap()["spaceId"], controller_space);
+    assert_eq!(controller.status().await.unwrap()["spaceId"], controller_space);
     configure_pet(&controller, &watch, &config).await.result.unwrap();
-    assert_eq!(watch.status().unwrap()["pet"], config);
+    assert_eq!(watch.status().await.unwrap()["pet"], config);
 
     watch.execute(Command::Stop).await.unwrap();
     drop(watch);
     let restarted = PhoneNode::start(watch_directory.0.clone(), "Watch".into(), "127.0.0.1:0".into(), false).await.unwrap();
-    assert_eq!(restarted.status().unwrap()["pet"], config);
+    assert_eq!(restarted.status().await.unwrap()["pet"], config);
     restarted.execute(Command::Stop).await.unwrap();
     controller.execute(Command::Stop).await.unwrap();
 }

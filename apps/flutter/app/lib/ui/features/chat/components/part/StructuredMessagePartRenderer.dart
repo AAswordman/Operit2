@@ -11,12 +11,14 @@ import '../../../../../core/bridge/OperitRuntimeBridge.dart'
     show ChatWatchInterrupted;
 import '../../../../../core/proxy/generated/CoreProxyModels.g.dart'
     as core_proxy;
+import '../../../../../data/preferences/UserPreferencesManager.dart';
 import '../../../../common/markdown/MarkdownNodeGrouper.dart';
 import '../../../../common/markdown/MarkdownInlineSpannable.dart';
 import '../../../../common/markdown/StreamMarkdownRenderer.dart';
 import '../../../../common/markdown/StreamMarkdownRendererState.dart';
 import '../../../../common/markdown/MarkdownSelectionArea.dart';
 import 'CustomXmlRenderer.dart';
+import 'ThinkToolsXmlNodeGrouper.dart';
 import 'ToolDisplayComponents.dart';
 
 typedef _PartView = ({
@@ -46,6 +48,50 @@ _PackageReceipt _readPackageReceipt(String content) {
   return ordinary;
 }
 
+/// Applies the shared display preference to both chat styles without replacing the live stream.
+Widget buildAssistantMessageContent({
+  required core_proxy.ChatMessage message,
+  required String rendererId,
+  required Color textColor,
+  required Color backgroundColor,
+  required bool showThinkingProcess,
+  required StreamMarkdownRendererState streamState,
+  required MarkdownContentSplitter? splitMarkdownContent,
+  required TextStyle markdownTypography,
+  void Function(String url)? onLinkClick,
+  bool initialThinkingExpanded = false,
+  bool allowExpandedThinkingFullHeight = false,
+  bool forceExpandGroups = false,
+}) => ValueListenableBuilder<ToolDisplayMode>(
+  valueListenable: UserPreferencesManager.toolDisplayMode,
+  builder: (context, mode, _) {
+    return StreamingStructuredMessageRenderer(
+      parts: message.parts,
+      contentStream: message.contentStream,
+      isComplete: message.completedAt > 0,
+      textColor: textColor,
+      backgroundColor: backgroundColor,
+      nodeGrouper: ThinkToolsXmlNodeGrouper(
+        showThinkingProcess: showThinkingProcess,
+        forceExpandGroups: forceExpandGroups,
+        mode: mode,
+        replyDuration: message.completedAt > 0
+            ? Duration(milliseconds: message.outputDurationMs)
+            : null,
+      ),
+      autoExpandFileDiffs: mode != ToolDisplayMode.detailed,
+      streamState: streamState,
+      onLinkClick: onLinkClick,
+      rendererId: rendererId,
+      showThinkingProcess: showThinkingProcess,
+      initialThinkingExpanded: initialThinkingExpanded,
+      allowExpandedThinkingFullHeight: allowExpandedThinkingFullHeight,
+      splitMarkdownContent: splitMarkdownContent,
+      markdownTypography: markdownTypography,
+    );
+  },
+);
+
 /// Renders live and completed assistant parts through one Markdown surface.
 class StreamingStructuredMessageRenderer extends StatefulWidget {
   const StreamingStructuredMessageRenderer({
@@ -61,6 +107,7 @@ class StreamingStructuredMessageRenderer extends StatefulWidget {
     required this.streamState,
     this.rendererId,
     this.onLinkClick,
+    this.autoExpandFileDiffs = true,
     this.initialThinkingExpanded = false,
     this.allowExpandedThinkingFullHeight = false,
     this.splitMarkdownContent,
@@ -78,6 +125,7 @@ class StreamingStructuredMessageRenderer extends StatefulWidget {
   final StreamMarkdownRendererState streamState;
   final String? rendererId;
   final void Function(String url)? onLinkClick;
+  final bool autoExpandFileDiffs;
   final bool initialThinkingExpanded;
   final bool allowExpandedThinkingFullHeight;
   final MarkdownContentSplitter? splitMarkdownContent;
@@ -129,6 +177,8 @@ class _StreamingStructuredMessageRendererState
   final List<_PartView> _presentations = [];
   Timer? _renderTimer;
   bool _layoutDirty = false;
+  bool _receivingSnapshot = false;
+  Set<String> _snapshotParts = const {};
   bool _done = false;
   Object? _error;
 
@@ -147,12 +197,20 @@ class _StreamingStructuredMessageRendererState
     if (oldWidget.textColor != widget.textColor ||
         oldWidget.backgroundColor != widget.backgroundColor ||
         oldWidget.showThinkingProcess != widget.showThinkingProcess ||
+        oldWidget.autoExpandFileDiffs != widget.autoExpandFileDiffs ||
         oldWidget.initialThinkingExpanded != widget.initialThinkingExpanded ||
         oldWidget.allowExpandedThinkingFullHeight !=
             widget.allowExpandedThinkingFullHeight ||
         oldWidget.onLinkClick != widget.onLinkClick ||
         oldWidget.splitMarkdownContent != widget.splitMarkdownContent) {
       _partWidgets.clear();
+    }
+    // An unfinished window placeholder does not end the active response.
+    if (!widget.isComplete &&
+        widget.contentStream == null &&
+        widget.parts.isEmpty &&
+        _source != null) {
+      return;
     }
     if (widget.isComplete || widget.contentStream == null) {
       _flushText();
@@ -169,8 +227,7 @@ class _StreamingStructuredMessageRendererState
       _textBuffers.clear();
       _dirtyText.clear();
       _done = true;
-    } else if (_source == null ||
-        _error != null && !identical(_source, widget.contentStream)) {
+    } else if (_source != widget.contentStream) {
       _attach(widget.contentStream);
     }
   }
@@ -180,21 +237,38 @@ class _StreamingStructuredMessageRendererState
     if (source == null || widget.isComplete) return;
     _subscription?.cancel();
     _source = source;
+    _receivingSnapshot = false;
     _done = false;
     _error = null;
-    _replaceParts(const []);
-    _clearPartViews();
-    _textBuffers.clear();
-    _dirtyText.clear();
-    for (final stream in _markdownStreams.values) {
-      stream.close();
-    }
-    _markdownStreams.clear();
-    _checkpoints.clear();
-    _activityStarts.clear();
-    _activityCompletedAtMs = null;
+    var first = true;
+    List<core_proxy.MarkdownStreamEvent>? replacement;
     _subscription = source.listen(
-      _onEvent,
+      (raw) {
+        final event = raw as core_proxy.MarkdownStreamEvent;
+        if (first || event.eventType == 'messageSnapshotStart') {
+          first = false;
+          // Only stage a replay when there is already a visible revision.
+          if (event.eventType == 'messageSnapshotStart' && _parts.isNotEmpty) {
+            replacement = [];
+            return;
+          }
+          _resetProjection();
+        }
+        final pending = replacement;
+        if (pending != null) {
+          if (event.eventType != 'messageSnapshotEnd') {
+            pending.add(event);
+            return;
+          }
+          replacement = null;
+          _resetProjection();
+          _receivingSnapshot = true;
+          for (final item in pending) {
+            _onEvent(item);
+          }
+        }
+        _onEvent(event);
+      },
       onError: (Object error) {
         _closeMarkdownStreams();
         if (mounted) {
@@ -213,9 +287,24 @@ class _StreamingStructuredMessageRendererState
     );
   }
 
+  /// Discards the prior projection only when its replacement can be applied.
+  void _resetProjection() {
+    _renderTimer?.cancel();
+    _renderTimer = null;
+    _snapshotParts = const {};
+    _replaceParts(const []);
+    _clearPartViews();
+    _textBuffers.clear();
+    _dirtyText.clear();
+    _closeMarkdownStreams();
+    _markdownStreams.clear();
+    _checkpoints.clear();
+    _activityStarts.clear();
+    _activityCompletedAtMs = null;
+  }
+
   /// Applies typed deltas; neither prose nor tool data is parsed for semantic tags.
-  void _onEvent(Object raw) {
-    final transport = raw as core_proxy.MarkdownStreamEvent;
+  void _onEvent(core_proxy.MarkdownStreamEvent transport) {
     final markdown = _markdownStreams[transport.chatId];
     if (markdown != null) {
       if (!markdown.isClosed) {
@@ -230,6 +319,20 @@ class _StreamingStructuredMessageRendererState
       return;
     }
     switch (transport.eventType) {
+      case 'messageSnapshotStart':
+        _receivingSnapshot = true;
+        return;
+      case 'messageSnapshotEnd':
+        _receivingSnapshot = false;
+        _flushText();
+        _snapshotParts = {for (final part in _parts) part.partId};
+        for (final stream in _markdownStreams.values) {
+          stream.markSnapshotEnd(transport);
+        }
+        _layoutDirty = false;
+        setState(() {});
+        const MarkdownSnapshotLayoutNotification().dispatch(context);
+        return;
       case 'messageEvent':
         final event = core_proxy.AiResponseEvent.fromJson(
           jsonDecode(transport.value!) as Map<String, Object?>,
@@ -333,6 +436,7 @@ class _StreamingStructuredMessageRendererState
 
   /// Rebuilds layout only for structural changes; text frames notify their own mounted surface.
   void _scheduleFrame() {
+    if (_receivingSnapshot) return;
     _renderTimer ??= Timer(markdownStreamRenderInterval, () {
       _renderTimer = null;
       _flushText();
@@ -516,12 +620,14 @@ class _StreamingStructuredMessageRendererState
               );
         return ToolCallRow(
           key: key,
+          autoExpandFileDiffs: widget.autoExpandFileDiffs,
           presentation: presentation,
           isStreaming: view.streaming,
         );
       case core_proxy.MessagePartKind.toolResult:
         return ToolCallRow(
           key: key,
+          autoExpandFileDiffs: widget.autoExpandFileDiffs,
           presentation: ToolPresentation.fromResult(
             part.toolName!,
             part.content,
@@ -581,6 +687,8 @@ class _StreamingStructuredMessageRendererState
   /// Renders every part by kind, matching tool results exclusively by call identity.
   @override
   Widget build(BuildContext context) {
+    // Parent rebuilds must not mount partially replayed parts between batches.
+    if (_receivingSnapshot && !_done) return const SizedBox.shrink();
     _flushText();
     final results = <String, core_proxy.MessagePart>{
       for (final part in _parts)
@@ -734,6 +842,7 @@ class _StreamingStructuredMessageRendererState
           scrollPadding: EdgeInsets.zero,
           nodeRenderer: _renderNodeAt,
           animateNewNodes: _source != null,
+          initiallyVisibleKeys: _snapshotParts,
         ),
       ),
     ];

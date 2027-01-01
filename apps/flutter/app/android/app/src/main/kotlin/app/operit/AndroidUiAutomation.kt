@@ -92,17 +92,17 @@ internal class AndroidUiAutomation(
             connection = null
             val intent = Intent().setComponent(ComponentName(BuildConfig.OPERIT_ACCESSIBILITY_PACKAGE, "app.operit.accessibility.UiAutomationBinderService"))
             check(context.bindService(intent, pending, Context.BIND_AUTO_CREATE)) {
-                context.getString(app.operit.R.string.operit_enable_accessibility_in_settings)
+                "UI_PERMISSION_DENIED: " + context.getString(app.operit.R.string.operit_enable_accessibility_in_settings)
             }
             connection = pending
             pending
         }
         try {
-            check(binding.ready.await(5, TimeUnit.SECONDS)) { "Operit2 Accessibility connection timed out" }
+            check(binding.ready.await(5, TimeUnit.SECONDS)) { "UI_TIMEOUT: Operit2 Accessibility connection timed out" }
             return synchronized(lock) {
                 check(!released && connection === binding) { "UI automation owner has been released" }
-                val service = binding.service ?: error("Operit2 Accessibility rejected the connection")
-                check(service.protocolVersion == 4) { "Update Operit2 Accessibility through the UI automation grant action" }
+                val service = binding.service ?: error("UI_PERMISSION_DENIED: Operit2 Accessibility rejected the connection")
+                check(service.protocolVersion == 4) { "UI_UNSUPPORTED: Update Operit2 Accessibility through the UI automation grant action" }
                 service
             }
         } catch (error: Exception) {
@@ -161,7 +161,7 @@ internal class AndroidUiAutomation(
                     displayVideo = video
                     video.description()
                 } else {
-                    check(!explicitDisplay) { "Remote secondary display capture requires authorized shell or Root access" }
+                    check(!explicitDisplay) { "UI_PERMISSION_DENIED: Remote secondary display capture requires authorized shell or Root access" }
                     val bounds = target?.let { id ->
                         val frame = readProviderResponse(JSONObject().put("operation", "get_window_frame")
                             .put("parameters", JSONObject().put("window_id", id)))
@@ -219,7 +219,7 @@ internal class AndroidUiAutomation(
         require(params.has("x") == params.has("y")) { "Scroll requires both coordinates" }
         val x = if (params.has("x")) params.getDouble("x") else width * 0.5
         val y = if (params.has("y")) params.getDouble("y") else height * 0.5
-        require(x >= 0 && x < width && y >= 0 && y < height) { "Scroll point outside the target" }
+        require(x >= 0 && x < width && y >= 0 && y < height) { "UI_INVALID_COORDINATES: Scroll point outside the target" }
         val (dx, dy) = when (params.getString("direction")) {
             "down" -> 0.0 to -height * 0.4
             "up" -> 0.0 to height * 0.4
@@ -249,7 +249,7 @@ internal class AndroidUiAutomation(
                 .put("systemKeys", systemKeys()).put("textMode", "insert")
         }
         if (operation == "begin_surface_control") {
-            check(manualControl == null) { "Another page already controls this device" }
+            check(manualControl == null) { "UI_BUSY: Another page already controls this device" }
             val privileged = uiServer.isAuthorized()
             readSelectedProvider(JSONObject().put("operation", if (privileged) "begin_surface_control" else "release_surface_input")
                 .put("parameters", JSONObject()), privileged)
@@ -271,14 +271,14 @@ internal class AndroidUiAutomation(
             return@synchronized executeSurfaceRequest(request)
         }
         if (manualControl != null && operation !in setOf("list_windows", "get_page_info", "capture_screenshot")) {
-            error("A user is controlling this device; release manual control before UI automation continues")
+            error("UI_BUSY: A user is controlling this device; release manual control before UI automation continues")
         }
         if (operation == "focus_window" && !parameters.has("window_id")) {
             if (parameters.optBoolean("close_windows", false)) uiServer.closeWindows()
             selectedWindowId = null
             return@synchronized JSONObject()
         }
-        if (operation == "capture_screenshot" && selectedWindowId == null && !uiServer.isAuthorized()) {
+        if (operation == "capture_screenshot" && !parameters.has("window_id") && selectedWindowId == null && !uiServer.isAuthorized()) {
             return@synchronized JSONObject().put("pngBase64", Base64.encodeToString(capturePrimary(), Base64.NO_WRAP))
         }
         val hosted = uiServer.windows().objects().associateBy { it.getInt("displayId") }
@@ -289,10 +289,18 @@ internal class AndroidUiAutomation(
             val chromeIds = hosted.values.map { it.getString("chromeWindowId") }.toSet()
             native.filter { !hosted.containsKey(it.getInt("displayId")) && it.getString("windowId") !in chromeIds }.forEach { window ->
                 window.remove("displayId")
+                window.remove("applicationLayer")
                 windows.put(window)
             }
             hosted.forEach { (displayId, overlay) ->
                 val active = native.filter { it.optInt("displayId", -1) == displayId }
+                // Keep the display's stable ID while an installer or chooser covers its owner.
+                active.filter { it.has("applicationLayer") }.maxByOrNull { it.getInt("applicationLayer") }?.let { top ->
+                    val pkg = top.optString("packageName")
+                    if (pkg.isNotBlank() && pkg != overlay.getString("packageName")) {
+                        overlay.put("packageName", pkg).put("title", top.optString("title").ifBlank { pkg })
+                    }
+                }
                 val width = overlay.getInt("sourceWidth")
                 val height = overlay.getInt("sourceHeight")
                 overlay.put("inputBounds", "[0,0][$width,$height]")
@@ -302,7 +310,14 @@ internal class AndroidUiAutomation(
                 overlay.remove("chromeWindowId")
                 windows.put(overlay)
             }
-            return@synchronized JSONObject().put("windows", windows)
+            val virtualDisplay = when {
+                hosted.values.any { it.getString("windowId") == selectedWindowId } -> "selected"
+                hosted.isNotEmpty() -> "open"
+                !uiServer.isAuthorized() -> "unavailable"
+                !android.provider.Settings.canDrawOverlays(context) -> "needsOverlay"
+                else -> "available"
+            }
+            return@synchronized JSONObject().put("windows", windows).put("virtualDisplay", virtualDisplay)
         }
         if (operation != "focus_window" && !parameters.has("window_id")) {
             selectedWindowId?.let { parameters.put("window_id", it) }
@@ -323,6 +338,11 @@ internal class AndroidUiAutomation(
         }
         val virtual = hosted.values.singleOrNull { it.getString("windowId") == targetId }
         if (virtual != null) {
+            // Hosted input and capture address the display directly, even without a focusable node.
+            if (operation == "focus_window") {
+                selectedWindowId = checkNotNull(targetId)
+                return@synchronized JSONObject()
+            }
             val displayId = virtual.getInt("displayId")
             parameters.remove("window_id")
             parameters.put("display_id", displayId)
@@ -354,7 +374,7 @@ internal class AndroidUiAutomation(
             if (target != null) {
                 val hosted = uiServer.windows().objects().singleOrNull { it.getString("windowId") == target }
                 if (target.startsWith("display:")) {
-                    check(uiServer.isAuthorized()) { "Remote secondary display access requires authorized shell or Root access" }
+                    check(uiServer.isAuthorized()) { "UI_PERMISSION_DENIED: Remote secondary display access requires authorized shell or Root access" }
                     put("display_id", target.substring(8).toInt())
                 } else if (hosted != null) put("display_id", hosted.getInt("displayId")) else put("window_id", target)
             }

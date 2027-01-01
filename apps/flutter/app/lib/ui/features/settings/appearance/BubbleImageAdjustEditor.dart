@@ -6,7 +6,33 @@ import 'package:operit2/l10n/AppLocalization.dart';
 import '../../chat/components/style/bubble/BubbleSurface.dart';
 import '../components/SettingsControlStyles.dart';
 
-const _minimumSliceGap = 0.0001;
+/// Repeat bounds enforced by the theme snapshot for both bubble axes.
+const _bubbleRepeatStartMin = 0.05;
+const _bubbleRepeatStartMax = 0.90;
+const _bubbleRepeatEndMax = 0.95;
+
+/// Keeps at least one percent of the cropped image between the cuts.
+double _bubbleRepeatEndMin(double start) => start + 0.01;
+
+/// Checks imported stretch markers against the same limits as the sliders.
+(double, double) bubbleRepeatRangeFromMarkers(List<int> marked, int innerSize) {
+  if (marked.isEmpty || innerSize <= 0) {
+    throw StateError('nine-patch bubble image is missing stretch markers');
+  }
+  final start = marked.first / innerSize;
+  final end = (marked.last + 1) / innerSize;
+  final span = marked.last + 1 - marked.first;
+  if (start < _bubbleRepeatStartMin ||
+      start > _bubbleRepeatStartMax ||
+      end > _bubbleRepeatEndMax ||
+      span * 100 < innerSize) {
+    throw const FormatException(
+      'Nine-patch markers must start at 5-90%, end by 95%, and span at least 1%.',
+    );
+  }
+  // An exact 1% pixel span can round just below start + 0.01 in doubles.
+  return (start, end.clamp(_bubbleRepeatEndMin(start), _bubbleRepeatEndMax));
+}
 
 /// Shows the zoomable original and live bubble preview while editing.
 class BubbleImageAdjustEditor extends StatefulWidget {
@@ -74,6 +100,8 @@ class _BubbleImageAdjustEditorState extends State<BubbleImageAdjustEditor> {
     double? scale,
   }) {
     setState(() {
+      final xStart = repeatStart ?? _style.repeatXStartRatio;
+      final yStart = repeatYStart ?? _style.repeatYStartRatio;
       _style = BubbleImageStyle(
         imagePath: _style.imagePath,
         renderMode: _style.renderMode,
@@ -81,10 +109,16 @@ class _BubbleImageAdjustEditorState extends State<BubbleImageAdjustEditor> {
         cropTopRatio: cropTop ?? _style.cropTopRatio,
         cropRightRatio: cropRight ?? _style.cropRightRatio,
         cropBottomRatio: cropBottom ?? _style.cropBottomRatio,
-        repeatXStartRatio: repeatStart ?? _style.repeatXStartRatio,
-        repeatXEndRatio: repeatEnd ?? _style.repeatXEndRatio,
-        repeatYStartRatio: repeatYStart ?? _style.repeatYStartRatio,
-        repeatYEndRatio: repeatYEnd ?? _style.repeatYEndRatio,
+        repeatXStartRatio: xStart,
+        repeatXEndRatio: (repeatEnd ?? _style.repeatXEndRatio).clamp(
+          _bubbleRepeatEndMin(xStart),
+          _bubbleRepeatEndMax,
+        ),
+        repeatYStartRatio: yStart,
+        repeatYEndRatio: (repeatYEnd ?? _style.repeatYEndRatio).clamp(
+          _bubbleRepeatEndMin(yStart),
+          _bubbleRepeatEndMax,
+        ),
         imageScale: scale ?? _style.imageScale,
       );
     });
@@ -249,42 +283,30 @@ class _BubbleImageAdjustEditorState extends State<BubbleImageAdjustEditor> {
                 _slider(
                   l10n.settingsAppearanceBubbleImageRepeatStart,
                   _style.repeatXStartRatio,
-                  (value) => _change(
-                    repeatStart: value,
-                    repeatEnd: _style.repeatXEndRatio.clamp(
-                      value + _minimumSliceGap,
-                      1.0,
-                    ),
-                  ),
-                  min: 0,
-                  max: 1 - _minimumSliceGap,
+                  (value) => _change(repeatStart: value),
+                  min: _bubbleRepeatStartMin,
+                  max: _bubbleRepeatStartMax,
                 ),
                 _slider(
                   l10n.settingsAppearanceBubbleImageRepeatEnd,
                   _style.repeatXEndRatio,
                   (value) => _change(repeatEnd: value),
-                  min: _style.repeatXStartRatio + _minimumSliceGap,
-                  max: 1,
+                  min: _bubbleRepeatEndMin(_style.repeatXStartRatio),
+                  max: _bubbleRepeatEndMax,
                 ),
                 _slider(
                   l10n.settingsAppearanceBubbleImageRepeatYStart,
                   _style.repeatYStartRatio,
-                  (value) => _change(
-                    repeatYStart: value,
-                    repeatYEnd: _style.repeatYEndRatio.clamp(
-                      value + _minimumSliceGap,
-                      1.0,
-                    ),
-                  ),
-                  min: 0,
-                  max: 1 - _minimumSliceGap,
+                  (value) => _change(repeatYStart: value),
+                  min: _bubbleRepeatStartMin,
+                  max: _bubbleRepeatStartMax,
                 ),
                 _slider(
                   l10n.settingsAppearanceBubbleImageRepeatYEnd,
                   _style.repeatYEndRatio,
                   (value) => _change(repeatYEnd: value),
-                  min: _style.repeatYStartRatio + _minimumSliceGap,
-                  max: 1,
+                  min: _bubbleRepeatEndMin(_style.repeatYStartRatio),
+                  max: _bubbleRepeatEndMax,
                 ),
               ], hint: l10n.settingsAppearanceBubbleImageGridHint),
               ListView(

@@ -1,3 +1,4 @@
+pub use crate::Transaction::chat_blocks::ChatSeal;
 use crate::PluginExtensions::{decodePluginExtensions, encodePluginExtensions};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -32,7 +33,16 @@ pub const CHAT_SYNC_DOMAIN: &str = "chat";
 /// Wire format for chat operations emitted by this store.
 pub const CHAT_SYNC_OPERATION_SCHEMA_VERSION: i32 = 9;
 
-const EXPORT_OPERATIONS_SQL: &str = "SELECT opId, originDeviceId, sequence, domain, entityType, entityId, operation, semantics, createdAt, schemaVersion FROM sync_sql_operations AS original WHERE domain=?1 AND originDeviceId=?2 AND sequence>=?3 AND (semantics!='entity_state' OR NOT EXISTS (SELECT 1 FROM sync_sql_operations AS newer WHERE newer.originDeviceId=original.originDeviceId AND newer.domain=original.domain AND newer.entityType=original.entityType AND newer.entityId=original.entityId AND newer.semantics='entity_state' AND newer.sequence>original.sequence)) ORDER BY sequence LIMIT ?4";
+const EXPORT_OPERATIONS_SQL: &str = "
+    SELECT opId, originDeviceId, sequence, domain, entityType, entityId, operation, semantics, createdAt, schemaVersion
+    FROM _operit_chat_live AS original
+    WHERE domain=?1 AND originDeviceId=?2 AND sequence>=?3
+      AND (semantics!='entity_state' OR NOT EXISTS (
+          SELECT 1 FROM _operit_chat_live AS newer
+          WHERE newer.originDeviceId=original.originDeviceId AND newer.domain=original.domain
+            AND newer.entityType=original.entityType AND newer.entityId=original.entityId
+            AND newer.semantics='entity_state' AND newer.sequence>original.sequence))
+    ORDER BY sequence LIMIT ?4";
 
 const DELETE_CHAT: &str = "chats";
 const DELETE_MESSAGE: &str = "messages";
@@ -96,21 +106,21 @@ pub struct SqlChatSyncStore {
     store: SqliteStore,
     syncOperationStore: SyncOperationStore,
     files: RuntimeFileSyncStore,
-    originDeviceId: String,
+    blobTransport: blob::Transport,
 }
 
 impl SqlChatSyncStore {
     /// Creates a SQL chat sync store recording through an explicit runtime storage host.
-    pub fn newWithStorage(
+    pub async fn newWithStorage(
         storageHost: std::sync::Arc<dyn RuntimeStorageHost>,
         paths: RuntimeStorePaths,
         database: &AppDatabase,
     ) -> Result<Self, SqlChatSyncStoreError> {
-        prepareChatSchema(database.store())?;
-        crate::Transaction::compaction::migrate_coverage(database.store())?;
-        database.store().transaction(|tx| {
+        prepareChatSchema(database.store()).await?;
+        crate::Transaction::compaction::migrate_coverage(database.store()).await?;
+        database.store().runTransaction(|tx| {
             if tx.queryOne("SELECT 1 FROM _operit_compaction_progress WHERE version=1",vec![])?.is_none() {
-                for row in tx.queryRows("SELECT * FROM sync_sql_operations ORDER BY createdAt,originDeviceId,sequence",vec![])? {
+                for row in tx.queryRows("SELECT * FROM _operit_chat_live ORDER BY createdAt,originDeviceId,sequence",vec![])? {
                     let operation = mapOperationMetadata(&row)?;
                     if let Ok(payload) = readPayload(&mut |sql,params|tx.queryRows(sql,params),&operation.opId) {
                         compactRecord(tx,&operation,payload,&[])?;
@@ -118,18 +128,21 @@ impl SqlChatSyncStore {
                 }
                 tx.execute("INSERT INTO _operit_compaction_progress VALUES(1)",vec![])?;
             }
-            compactHistoricalDeletions(tx)
-        })?;
+            compactHistoricalDeletions(tx)?;
+            crate::Transaction::receipt_index::install(tx.raw(), "sync_sql_operations", "originDeviceId", Some("opId"))?;
+            Ok(())
+        }).await?;
         let root = crate::RuntimeStorageHost::runtimeStoragePath(&paths.sync_dir());
         let files = RuntimeFileSyncStore::new(storageHost.clone(), root.clone());
+        let blobTransport = blob::Transport { host: storageHost.clone(), root: root.clone() };
         let syncOperationStore = SyncOperationStore::new(storageHost, root);
-        let deviceId = syncOperationStore.localDeviceId()?;
+        syncOperationStore.localDeviceId().await?;
         syncOperationStore.registerChatMaintenance(database.store());
         Ok(Self {
             store: database.store().clone(),
             syncOperationStore,
             files,
-            originDeviceId: format!("{deviceId}:sql"),
+            blobTransport,
         })
     }
 
@@ -138,80 +151,90 @@ impl SqlChatSyncStore {
             store: &self.store,
             owner: crate::Transaction::Owner { backend: crate::Transaction::Backend::Sql,
                 path: operit_util::RuntimeStorageLayout::SQLITE_DATABASE_PATH.into(), format: CHAT_SYNC_OPERATION_SCHEMA_VERSION as u32, layout: 1 },
-            node: self.originDeviceId.clone(),
+            node: self.syncOperationStore.sqlOrigin(),
             tables: &["chats", "messages", "message_variants", "message_parts", "sync_sql_versions"],
-            revisions: "SELECT opId,createdAt,originDeviceId,sequence FROM sync_sql_operations UNION SELECT id,business_time,origin,sequence FROM _operit_compacted",
+            revisions: "SELECT opId,createdAt,originDeviceId,sequence FROM sync_sql_operations UNION ALL SELECT id,business_time,origin,sequence FROM _operit_compacted",
             cleanup: "",
             migrations: &[CHAT_STRUCTURED_PARTS_MIGRATION],
             restore_schema: None,
         }
     }
 
-    pub fn syncSnapshot(&self) -> Result<crate::Transaction::Snapshot, SqlChatSyncStoreError> {
-        self.dataset().snapshot().map_err(SqlChatSyncStoreError::Message)
+    pub async fn syncSnapshot(&self) -> Result<crate::Transaction::Snapshot, SqlChatSyncStoreError> {
+        self.dataset().snapshot().await.map_err(SqlChatSyncStoreError::Message)
     }
 
     /// Reads the current indexed business state without staging conversation rows.
-    pub fn syncManifest(&self) -> Result<crate::Transaction::Manifest, String> {
-        self.dataset().manifest(|_| Ok(()))
+    pub async fn syncManifest(&self) -> Result<crate::Transaction::Manifest, String> {
+        self.dataset().manifest(|_| Ok(())).await
     }
 
     /// Read the chat partition index or materialize only the requested differences.
-    pub fn chatPartitions(&self, expected: &str, peer: Option<&crate::Transaction::sql_snapshot::Partitions>)
+    pub async fn chatPartitions(&self, expected: &str, peer: Option<&crate::Transaction::sql_snapshot::Partitions>)
         -> Result<(crate::Transaction::Snapshot, crate::Transaction::sql_snapshot::Partitions,
             Option<crate::Transaction::sql_snapshot::Reuse>), String> {
-        self.dataset().chat_partitions(expected, peer)
+        self.dataset().chat_partitions(expected, peer).await
     }
 
     /// Seal a verified correction and retire its covered originals atomically.
-    pub fn repairChatPartitions(&self, expected: &str, source: &crate::Transaction::Snapshot,
+    pub async fn repairChatPartitions(&self, expected: &str, source: &crate::Transaction::Snapshot,
         plan: &crate::Transaction::sql_snapshot::Reuse) -> Result<bool, String> {
-        self.dataset().repair_chat_partitions(expected, source, plan, |tx, snapshot| {
-            self.reconcileInitialization(tx, snapshot, false)
-        })
+        let store = self.clone();
+        self.dataset().repair_chat_partitions(expected, source, plan, move |tx, snapshot| {
+            store.reconcileInitialization(tx, snapshot, false)
+        }).await
     }
 
     /// Returns exact applied identities independently of the chat table contents.
-    pub fn syncCoverage(&self) -> Result<BTreeSet<String>, String> { self.dataset().coverage() }
+    pub async fn syncCoverage(&self) -> Result<BTreeSet<String>, String> { self.dataset().coverage().await }
 
     /// Hashes and counts synchronized chat contents independently of local row identities.
     pub fn snapshotContentSummary(snapshot: &crate::Transaction::Snapshot) -> Result<(String, u64), String> {
         crate::Transaction::sql_state::snapshot(snapshot, true).map(|summary| (summary.hash, summary.bytes))
     }
 
-    pub fn repairSyncedSnapshot(&self, expected: &str, source: &crate::Transaction::Snapshot) -> Result<bool, SqlChatSyncStoreError> {
-        self.dataset().repair_with(expected, source, None, |tx, snapshot| self.reconcileInitialization(tx, snapshot, false))
+    pub async fn repairSyncedSnapshot(&self, expected: &str, source: &crate::Transaction::Snapshot) -> Result<bool, SqlChatSyncStoreError> {
+        let store = self.clone();
+        self.dataset().repair_with(expected, source, None, move |tx, snapshot| store.reconcileInitialization(tx, snapshot, false)).await
             .map_err(SqlChatSyncStoreError::Message)
     }
 
-    /// Seals expired applied originals on the space's designated SQL archive writer.
-    pub fn sealExpiredTransactions(&self, cutoff: i64) -> Result<bool, String> {
-        self.dataset().seal_expired(cutoff,
-            "SELECT opId,originDeviceId,sequence,createdAt FROM sync_sql_operations WHERE createdAt<=?1",
-            "DELETE FROM sync_sql_operations WHERE createdAt<=?1", |_| Ok(None))
+    /// Build immutable carriers before taking the delivery lock. Publication rechecks the live state.
+    pub async fn prepareRetention(&self, cutoff: i64) -> Result<Option<ChatSeal<'_>>, String> {
+        ChatSeal::prepare(self.dataset(), cutoff, &self.files).await
+    }
+
+    /// Seal directly when the caller owns an isolated chat database.
+    #[cfg(test)]
+    async fn sealExpiredTransactions(&self, cutoff: i64) -> Result<bool, String> {
+        match self.prepareRetention(cutoff).await? {
+            Some(seal) => seal.commit().await,
+            None => Ok(false),
+        }
     }
 
     /// Reads the current restore lineage without reading any conversation records.
-    pub fn restoration(&self) -> Result<Option<crate::Transaction::Revision>, SqlChatSyncStoreError> {
-        Ok(self.store.transaction(restorationIn)?)
+    pub async fn restoration(&self) -> Result<Option<crate::Transaction::Revision>, SqlChatSyncStoreError> {
+        Ok(self.store.transaction(restorationIn).await?)
     }
 
     /// Starts a new authoritative lineage after the database file has been restored.
-    pub fn establishRestoreBaseline(&self, previous: Option<crate::Transaction::Revision>) -> Result<(), SqlChatSyncStoreError> {
+    pub async fn establishRestoreBaseline(&self, previous: Option<crate::Transaction::Revision>) -> Result<(), SqlChatSyncStoreError> {
         let createdAt = currentTimeMillis()?.max(previous.map_or(0, |revision| revision.createdAt.saturating_add(1)));
         let restoration = crate::Transaction::Revision {
             createdAt, originDeviceId: uuid::Uuid::new_v4().to_string(), sequence: 1,
         };
         self.dataset().rebase(restoration, &["sync_sql_versions", "_operit_compaction_scopes"], |tx| {
+            crate::Transaction::chat_blocks::invalidate_restored_index(tx)?;
             tx.execute("DELETE FROM sync_sql_operations", vec![])?;
             Ok(())
-        }).map_err(SqlChatSyncStoreError::Message)?;
+        }).await.map_err(SqlChatSyncStoreError::Message)?;
         publishSyncMutation();
         Ok(())
     }
 
     fn reconcileInitialization(&self, tx: &mut SqliteTransaction<'_>, snapshot: &crate::Transaction::Snapshot, replay: bool) -> Result<(), SqliteStoreError> {
-        let originals = tx.queryRows("SELECT * FROM sync_sql_operations",vec![])?.iter()
+        let originals = tx.queryRows("SELECT * FROM _operit_chat_live",vec![])?.iter()
             .map(mapOperationMetadata).collect::<Result<Vec<_>,_>>()?;
         let originals = crate::Transaction::ordered(originals, |op| &op.opId, crate::Transaction::Revision::fromOperation)
             .map_err(SqliteStoreError::Message)?;
@@ -230,50 +253,50 @@ impl SqlChatSyncStore {
     }
 
     /// Records a metadata-only upsert for a chat.
-    pub fn recordChatMetadata(&self, chatId: &str) -> Result<(), SqlChatSyncStoreError> {
-        self.commitLocalOperation("chat", chatId, "upsert", SyncOperationSemantics::EntityState, |tx| {
-            let Some(row) = tx.queryOne("SELECT * FROM chats WHERE id=?1", sqliteParams![chatId])? else { return Ok(None); };
+    pub async fn recordChatMetadata(&self, chatId: &str) -> Result<(), SqlChatSyncStoreError> {
+        let ownedChatId = chatId.to_owned();
+        let operation = self.localOperation("chat", chatId, "upsert", SyncOperationSemantics::EntityState)?;
+        self.commitLocalOperation(operation, false, move |tx| {
+            let Some(row) = tx.queryOne("SELECT * FROM chats WHERE id=?1", sqliteParams![ownedChatId])? else { return Ok(None); };
             let chat = crate::dao::ChatDao::mapChatEntity(&row)?;
             Ok(Some(((), ChatSyncPayload { chatRows: vec![chat], ..Default::default() })))
-        })?;
+        }).await?;
         Ok(())
     }
 
     /// Records a full chat snapshot including messages and variants.
-    pub fn recordChatSnapshot(&self, chatId: &str) -> Result<(), SqlChatSyncStoreError> {
-        self.recordSnapshot(chatId, None)
+    pub async fn recordChatSnapshot(&self, chatId: &str) -> Result<(), SqlChatSyncStoreError> {
+        self.recordSnapshot(chatId, None).await
     }
 
     /// Records a snapshot for one message and its variants.
-    pub fn recordMessageSnapshot(
+    pub async fn recordMessageSnapshot(
         &self,
         chatId: &str,
         timestamp: i64,
     ) -> Result<(), SqlChatSyncStoreError> {
-        self.recordSnapshot(chatId, Some(timestamp))
+        self.recordSnapshot(chatId, Some(timestamp)).await
     }
 
     /// Reads and records a chat or message snapshot in a single transaction.
-    fn recordSnapshot(&self, chatId: &str, timestamp: Option<i64>) -> Result<(), SqlChatSyncStoreError> {
-        if ChatDao::new(self.store.clone()).getChatById(chatId)?.is_none() {
+    async fn recordSnapshot(&self, chatId: &str, timestamp: Option<i64>) -> Result<(), SqlChatSyncStoreError> {
+        if ChatDao::new(self.store.clone()).getChatById(chatId).await?.is_none() {
             return Ok(());
         }
         let (entityType, entityId) = match timestamp {
             Some(timestamp) => ("message", format!("{chatId}:{timestamp}")),
             None => ("chat", chatId.to_owned()),
         };
-        self.commitLocalOperation(
-            entityType,
-            &entityId,
-            "upsert",
-            SyncOperationSemantics::EntityState,
-            |transaction| Ok(Some(((), extension_transactions::payloadInTransaction(transaction, chatId, timestamp)?))),
-        )?;
+        let chatId = chatId.to_owned();
+        let operation = self.localOperation(entityType, &entityId, "upsert", SyncOperationSemantics::EntityState)?;
+        self.commitLocalOperation(operation, false, move |transaction| {
+            Ok(Some(((), extension_transactions::payloadInTransaction(transaction, &chatId, timestamp)?)))
+        }).await?;
         Ok(())
     }
 
     /// Commits an assistant segment and its usage delta against transaction-local chat totals.
-    pub fn commitAssistantMessageSegment(
+    pub async fn commitAssistantMessageSegment(
         &self,
         chat: ChatEntity,
         message: MessageEntity,
@@ -310,16 +333,17 @@ impl SqlChatSyncStore {
             .map(|value| serde_json::from_value::<ChatMessagePresentation>(value.clone()))
             .transpose()?;
         let createdAt = currentTimeMillis()?;
-        self.store.transaction(|transaction| {
+        let originDeviceId = self.syncOperationStore.sqlOrigin();
+        self.store.runTransactionWithCommit(move |transaction| {
             let current = extension_transactions::payloadInTransaction(transaction, &chat.id, Some(message.timestamp))?;
             let variantRows = current.variantRows;
             let mut partRows = current.partRows.into_iter().filter(|part| part.variantIndex != 0).collect::<Vec<_>>();
             partRows.extend(baseParts);
 
-            let mut chat = chat.clone();
+            let mut chat = chat;
             let chatRow = transaction.queryOne("SELECT pluginExtensions, inputTokens, outputTokens, currentWindowSize FROM chats WHERE id = ?1", sqliteParams![chat.id])?.ok_or_else(|| SqliteStoreError::Message(format!("Chat does not exist: {}", chat.id)))?;
             chat.pluginExtensions = decodePluginExtensions(&chatRow.get::<_, String>(0)?)?;
-            let mut message = message.clone();
+            let mut message = message;
             let messageRow = transaction.queryOne("SELECT pluginExtensions, inputTokens, outputTokens FROM messages WHERE chatId = ?1 AND timestamp = ?2", sqliteParams![message.chatId, message.timestamp])?.ok_or_else(|| SqliteStoreError::Message("Assistant base record does not exist".to_string()))?;
             // The placeholder predates prompt resolution. Merge only the finalized host
             // baseline into the live map so concurrent plugin updates are preserved.
@@ -342,21 +366,14 @@ impl SqlChatSyncStore {
                 let row = transaction.queryOne("SELECT pluginExtensions FROM message_variants WHERE chatId = ?1 AND messageTimestamp = ?2 AND variantIndex = ?3", sqliteParams![variant.chatId, variant.messageTimestamp, variant.variantIndex])?.ok_or_else(|| SqliteStoreError::Message("Assistant variant record does not exist".to_string()))?;
                 variant.pluginExtensions = decodePluginExtensions(&row.get::<_, String>(0)?)?;
             }
-            let payload = ChatSyncPayload {
-                chatRows: vec![chat.clone()],
-                messageRows: vec![message.clone()],
-                partRows,
-                variantRows,
-                deletions: Vec::new(),
-            };
             upsertChat(transaction, &chat)?;
             upsertMessage(transaction, &message)?;
-            for variant in &payload.variantRows {
+            for variant in &variantRows {
                 upsertVariant(transaction, variant)?;
             }
-            replacePartRows(transaction, &payload.partRows)?;
+            replacePartRows(transaction, &partRows)?;
 
-            let origin = localOrigin(transaction, &self.originDeviceId)?;
+            let origin = localOrigin(transaction, &originDeviceId)?;
             let sequence = nextLocalSequence(transaction, &origin)?;
             let operation = SyncOperation {
                 opId: format!("{origin}:{sequence}"),
@@ -371,25 +388,29 @@ impl SqlChatSyncStore {
                 createdAt,
                 schemaVersion: CHAT_SYNC_OPERATION_SCHEMA_VERSION,
             };
-            insertOperation(transaction, &operation, payload)?;
+            insertOperation(transaction, &operation, ChatSyncPayload {
+                chatRows: vec![chat],
+                messageRows: vec![message],
+                partRows,
+                variantRows,
+                deletions: Vec::new(),
+            })?;
             observeOperation(transaction, &operation)?;
-            Ok(())
-        })?;
-        self.store.notifyInvalidated()?;
-        publishSyncMutation();
-        self.localClock()
+            Ok(((), true))
+        }, Self::notifySyncMutation).await?;
+        self.localClock().await
     }
 
     /// Reads the durable lifecycle tombstone independently of routing or current membership.
-    pub fn chatIsDeleted(&self, chatId: &str) -> Result<bool, SqlChatSyncStoreError> {
+    pub async fn chatIsDeleted(&self, chatId: &str) -> Result<bool, SqlChatSyncStoreError> {
         Ok(self.store.queryOne(
             "SELECT 1 FROM sync_sql_versions WHERE kind='delete:chats' AND chatId=?1 LIMIT 1",
             sqliteParams![chatId],
-        )?.is_some())
+        ).await?.is_some())
     }
 
     /// Atomically deletes an unlocked chat and journals its terminal lifecycle, including safe retries.
-    pub fn deleteChat(&self, chatId: &str) -> Result<bool, SqlChatSyncStoreError> {
+    pub async fn deleteChat(&self, chatId: &str) -> Result<bool, SqlChatSyncStoreError> {
         let payload = ChatSyncPayload {
             deletions: vec![ChatSyncDeletion {
                 tableName: DELETE_CHAT.to_string(),
@@ -400,17 +421,19 @@ impl SqlChatSyncStore {
             ..ChatSyncPayload::default()
         };
         let createdAt = currentTimeMillis()?;
-        let deleted = self.store.transaction(|transaction| {
+        let originDeviceId = self.syncOperationStore.sqlOrigin();
+        let deleted = self.store.runTransactionWithCommit(move |transaction| {
+            let chatId = payload.deletions[0].chatId.as_str();
             let chat = transaction.queryOne("SELECT locked FROM chats WHERE id=?1", sqliteParams![chatId])?;
             if chat.as_ref().map(|row| row.get::<_, bool>(0)).transpose()?.unwrap_or(false) {
-                return Ok(false);
+                return Ok((false, false));
             }
             if chatDeletedInTransaction(transaction, chatId)? {
-                return Ok(true);
+                return Ok((true, true));
             }
-            if chat.is_none() { return Ok(false); }
+            if chat.is_none() { return Ok((false, false)); }
             applyDeletion(transaction, &payload.deletions[0])?;
-            let origin = localOrigin(transaction, &self.originDeviceId)?;
+            let origin = localOrigin(transaction, &originDeviceId)?;
             let sequence = nextLocalSequence(transaction, &origin)?;
             let operation = SyncOperation {
                 opId: format!("{origin}:{sequence}"),
@@ -422,49 +445,45 @@ impl SqlChatSyncStore {
             };
             insertOperation(transaction, &operation, payload)?;
             observeOperation(transaction, &operation)?;
-            Ok(true)
-        })?;
-        if deleted {
-            self.store.notifyInvalidated()?;
-            publishSyncMutation();
-        }
+            Ok((true, true))
+        }, Self::notifySyncMutation).await?;
         Ok(deleted)
     }
 
     /// Deletes one message and its variants together with their sync deletion record.
-    pub fn recordMessageDeletion(
+    pub async fn recordMessageDeletion(
         &self,
         chatId: &str,
         timestamp: i64,
     ) -> Result<(), SqlChatSyncStoreError> {
-        self.commitMessageDeletion(chatId, "message", Some(timestamp), [DELETE_VARIANTS_FOR_MESSAGE, DELETE_MESSAGE])
+        self.commitMessageDeletion(chatId, "message", Some(timestamp), [DELETE_VARIANTS_FOR_MESSAGE, DELETE_MESSAGE]).await
     }
 
     /// Deletes messages from a timestamp and records their sync deletions atomically.
-    pub fn recordMessagesFromDeletion(
+    pub async fn recordMessagesFromDeletion(
         &self,
         chatId: &str,
         timestamp: i64,
     ) -> Result<(), SqlChatSyncStoreError> {
-        self.commitMessageDeletion(chatId, "messages", Some(timestamp), [DELETE_VARIANTS_FROM, DELETE_MESSAGES_FROM])
+        self.commitMessageDeletion(chatId, "messages", Some(timestamp), [DELETE_VARIANTS_FROM, DELETE_MESSAGES_FROM]).await
     }
 
     /// Clears message records and records their sync deletions atomically.
-    pub fn recordAllMessagesForChatDeletion(
+    pub async fn recordAllMessagesForChatDeletion(
         &self,
         chatId: &str,
     ) -> Result<(), SqlChatSyncStoreError> {
-        self.commitMessageDeletion(chatId, "messages", None, [DELETE_VARIANTS_FOR_CHAT, DELETE_MESSAGES_FOR_CHAT])
+        self.commitMessageDeletion(chatId, "messages", None, [DELETE_VARIANTS_FOR_CHAT, DELETE_MESSAGES_FOR_CHAT]).await
     }
 
     /// Reads the latest observed SQL chat sync clock.
-    pub fn localClock(&self) -> Result<SyncClock, SqlChatSyncStoreError> {
+    pub async fn localClock(&self) -> Result<SyncClock, SqlChatSyncStoreError> {
         let sequences = self
             .store
             .queryRows(
                 "SELECT originDeviceId, sequence FROM sync_sql_clocks ORDER BY originDeviceId",
                 sqliteParams![],
-            )?
+            ).await?
             .into_iter()
             .map(|row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)))
             .collect::<Result<BTreeMap<_, _>, SqliteStoreError>>()?;
@@ -472,36 +491,24 @@ impl SqlChatSyncStore {
     }
 
     /// Reads actual committed operation sequences without inferring missing SQL history.
-    pub fn receipt(&self) -> Result<SyncReceipt, SqlChatSyncStoreError> {
-        let mut receipt = SyncReceipt::default();
-        self.store.visitRows(
-            "SELECT originDeviceId,sequence FROM sync_sql_operations UNION SELECT origin,sequence FROM _operit_compacted ORDER BY originDeviceId,sequence",
-            Vec::new(), &mut |row| {
-                receipt.observe(&row.valueAt(0)?.asString()?, row.valueAt(1)?.asI64()?);
-                Ok(())
-            },
-        )?;
-        if let Some((_,origin,sequence)) = crate::Transaction::compaction::initialization_identity(&self.store)? {
-            receipt.observe(&origin,sequence);
-        }
-        crate::Transaction::compaction::observe_coverage(&self.store,&mut receipt)?;
-        Ok(receipt)
+    pub async fn receipt(&self) -> Result<SyncReceipt, SqlChatSyncStoreError> {
+        Ok(crate::Transaction::receipt_index::read(&self.store).await?)
     }
 
     /// Inventories retained SQL records using metadata and the same export floors as normal paging.
-    pub fn operationIdsSince<K: SyncOperationKnowledge>(
+    pub async fn operationIdsSince<K: SyncOperationKnowledge>(
         &self, clock: &K, domains: &[String],
     ) -> Result<BTreeSet<String>, SqlChatSyncStoreError> {
         if !domains.is_empty() && !domains.iter().any(|domain| domain == CHAT_SYNC_DOMAIN) {
             return Ok(BTreeSet::new());
         }
-        self.dataset().prepare_chat_export(clock).map_err(SqlChatSyncStoreError::Message)?;
+        self.dataset().prepare_chat_export(clock).await.map_err(SqlChatSyncStoreError::Message)?;
         let mut floors = BTreeMap::new();
         let mut ids = BTreeSet::new();
         for row in self.store.queryRows(
-            "SELECT opId,originDeviceId,sequence FROM sync_sql_operations WHERE domain=?1",
+            "SELECT opId,originDeviceId,sequence FROM _operit_chat_live WHERE domain=?1",
             sqliteParams![CHAT_SYNC_DOMAIN],
-        )? {
+        ).await? {
             let origin: String = row.get(1)?;
             let sequence: i64 = row.get(2)?;
             let floor = match floors.get(&origin) {
@@ -514,54 +521,54 @@ impl SqlChatSyncStore {
             };
             if sequence > floor && !clock.containsSequence(&origin, sequence) { ids.insert(row.get(0)?); }
         }
-        if let Some((id,_,_)) = crate::Transaction::compaction::initialization_for_peer(&self.store, clock, None)? {
+        if let Some((id,_,_)) = crate::Transaction::compaction::initialization_for_peer(&self.store, clock, None).await? {
             ids.insert(id);
         }
         Ok(ids)
     }
 
     /// Lists compacted SQL chat operations newer than the supplied clock.
-    pub fn operationsSince<K: SyncOperationKnowledge>(
+    pub async fn operationsSince<K: SyncOperationKnowledge>(
         &self,
         clock: &K,
         domains: &[String],
         limit: usize,
     ) -> Result<Vec<SyncOperation>, SqlChatSyncStoreError> {
-        self.operationsSinceWithBudget(clock, domains, limit, usize::MAX)
+        self.operationsSinceWithBudget(clock, domains, limit, usize::MAX).await
     }
 
     /// Selects metadata first and stops hydrating payloads at the shared byte budget.
-    pub fn operationsSinceWithBudget<K: SyncOperationKnowledge>(
+    pub async fn operationsSinceWithBudget<K: SyncOperationKnowledge>(
         &self, clock: &K, domains: &[String], limit: usize, maxBytes: usize,
     ) -> Result<Vec<SyncOperation>, SqlChatSyncStoreError> {
-        let (page, errors) = crate::SyncOperationStore::readPlannedSyncOperations(self.planExports(clock, domains, limit, None)?, limit, maxBytes, Ok)
+        let (page, errors) = crate::SyncOperationStore::readPlannedSyncOperations(self.planExports(clock, domains, limit, false).await?, limit, maxBytes, async |operation| Ok(operation)).await
             .map_err(SqlChatSyncStoreError::Message)?;
         if !errors.is_empty() { return Err(SqlChatSyncStoreError::Message(errors.join("; "))); }
         Ok(page)
     }
 
     /// Plans immutable identities without reading the relational payload tables.
-    pub fn planOperationsSince<K: SyncOperationKnowledge>(
+    pub async fn planOperationsSince<K: SyncOperationKnowledge>(
         &self, clock: &K, domains: &[String], limit: usize,
     ) -> Result<Vec<crate::SyncOperationStore::PlannedSyncOperation>, SqlChatSyncStoreError> {
-        self.planExports(clock, domains, limit, Some(&self.files))
+        self.planExports(clock, domains, limit, true).await
     }
 
     /// Defers reading each immutable body until the page selects its identity.
-    fn planExports<K: SyncOperationKnowledge>(
-        &self, clock: &K, domains: &[String], limit: usize, files: Option<&RuntimeFileSyncStore>,
+    async fn planExports<K: SyncOperationKnowledge>(
+        &self, clock: &K, domains: &[String], limit: usize, useTransport: bool,
     ) -> Result<Vec<crate::SyncOperationStore::PlannedSyncOperation>, SqlChatSyncStoreError> {
         if limit == 0 { return Ok(Vec::new()); }
         let domainSet = domains.iter().cloned().collect::<BTreeSet<_>>();
         if !domainSet.is_empty() && !domainSet.contains(CHAT_SYNC_DOMAIN) {
             return Ok(Vec::new());
         }
-        self.dataset().prepare_chat_export(clock).map_err(SqlChatSyncStoreError::Message)?;
+        self.dataset().prepare_chat_export(clock).await.map_err(SqlChatSyncStoreError::Message)?;
         let mut operations = Vec::new();
         for originRow in self.store.queryRows(
-            "SELECT DISTINCT originDeviceId FROM sync_sql_operations WHERE domain=?1",
+            "SELECT DISTINCT originDeviceId FROM _operit_chat_live WHERE domain=?1",
             sqliteParams![CHAT_SYNC_DOMAIN],
-        )? {
+        ).await? {
             let origin: String = originRow.get(0)?;
             let mut cursor = clock
                 .sequenceFor(&origin)
@@ -574,7 +581,7 @@ impl SqlChatSyncStore {
                 let rows = self.store.queryRows(
                     EXPORT_OPERATIONS_SQL,
                     sqliteParams![CHAT_SYNC_DOMAIN, origin, next, limit.min(256) as i64],
-                )?;
+                ).await?;
                 if rows.is_empty() {
                     break;
                 }
@@ -603,24 +610,27 @@ impl SqlChatSyncStore {
         operations.truncate(limit);
         let mut planned = operations.into_iter().map(|mut operation| {
             let store = self.store.clone();
-            let transport = files.filter(|_| blob::isSnapshot(&operation)).cloned();
+            let transport = (useTransport && blob::isSnapshot(&operation)).then(|| self.blobTransport.clone());
             crate::SyncOperationStore::PlannedSyncOperation {
                 sqlInitialization: false, id: operation.opId.clone(), revision: crate::Transaction::Revision::fromOperation(&operation),
-                read: Box::new(move |_| {
-                    if let Some(files) = transport {
-                        return blob::export(&store, &files, operation);
+                read: Box::new(move |_| Box::pin(async move {
+                    if let Some(transport) = transport {
+                        return blob::export(&store, &transport, operation).await;
                     }
-                    operation.payload = serde_json::to_value(readPayload(
-                        &mut |sql, params| store.queryRows(sql, params), &operation.opId,
-                    ).map_err(|error|error.to_string())?).map_err(|error|error.to_string())?;
-                    Ok(operation)
-                }),
+                    let id = operation.opId.clone();
+                    let payload = store.runTransaction(move |tx| {
+                        readPayload(&mut |sql, params| tx.queryRows(sql, params), &id)
+                    }).await.map_err(|error| error.to_string())?;
+                    if retired_original(&store, &operation).await? { return Ok(None); }
+                    operation.payload = serde_json::to_value(payload).map_err(|error| error.to_string())?;
+                    Ok(Some(operation))
+                })),
             }
         }).collect::<Vec<_>>();
         if limit > 0 && crate::Transaction::compaction::initialization_for_peer(
             &self.store, clock, Some(operit_util::RuntimeStorageLayout::SQLITE_DATABASE_PATH),
-        )?.is_some() {
-            if let Some(initialization) = self.dataset().initialization().map_err(SqlChatSyncStoreError::Message)? {
+        ).await?.is_some() {
+            if let Some(initialization) = self.dataset().initialization().await.map_err(SqlChatSyncStoreError::Message)? {
                 planned.insert(0,crate::SyncOperationStore::PlannedSyncOperation::ready(initialization));
                 planned.truncate(limit);
             }
@@ -629,54 +639,71 @@ impl SqlChatSyncStore {
     }
 
     /// Applies a remote SQL chat sync operation to the local database.
-    pub fn applyOperation(&self, operation: &SyncOperation) -> Result<(), SqlChatSyncStoreError> {
-        self.applyOperations(std::slice::from_ref(operation))
+    pub async fn applyOperation(&self, operation: &SyncOperation) -> Result<(), SqlChatSyncStoreError> {
+        self.applyOperations(std::slice::from_ref(operation)).await
     }
 
     /// Applies one Space bootstrap operation without local entity conflict filtering.
     #[allow(non_snake_case)]
-    pub fn applyBootstrapOperation(
+    pub async fn applyBootstrapOperation(
         &self,
         operation: &SyncOperation,
     ) -> Result<(), SqlChatSyncStoreError> {
-        self.applyOperationsInternal(std::slice::from_ref(operation), true)
+        self.applyOperationsInternal(std::slice::from_ref(operation), true).await
     }
 
     /// Commits contiguous increments together; initializations retain their ordering boundary.
-    pub fn applyOperations(&self, operations: &[SyncOperation]) -> Result<(), SqlChatSyncStoreError> {
-        self.applyOperationsInternal(operations, false)
+    pub async fn applyOperations(&self, operations: &[SyncOperation]) -> Result<(), SqlChatSyncStoreError> {
+        self.applyOperationsInternal(operations, false).await
     }
 
-    fn applyOperationsInternal(&self, operations: &[SyncOperation], bootstrap: bool) -> Result<(), SqlChatSyncStoreError> {
+    async fn applyOperationsInternal(&self, operations: &[SyncOperation], bootstrap: bool) -> Result<(), SqlChatSyncStoreError> {
         let isInitialization = |op: &SyncOperation| op.operation == "initialize" && op.entityType == "initialization";
         for batch in operations.split_inclusive(isInitialization) {
             let initialization = batch.last().filter(|op| isInitialization(op));
             let increments = &batch[..batch.len()-usize::from(initialization.is_some())];
             if !increments.is_empty() {
-                let changed = self.store.transaction(|transaction| {
+                // Lease immutable sources before taking the destination connection. The transaction
+                // decides whether an original needs its body, including when a source is missing.
+                let mut blobPaths = BTreeMap::new();
+                for operation in increments {
+                    if !blob::isSnapshot(operation) || operation.schemaVersion != CHAT_SYNC_OPERATION_SCHEMA_VERSION { continue; }
+                    let Some(reference) = crate::SyncBlobIo::transaction_reference(operation).map_err(SqlChatSyncStoreError::Message)? else { continue; };
+                    if !blobPaths.contains_key(&reference.contentHash) {
+                        let path = self.files.blobReadPath(&reference.contentHash).await;
+                        blobPaths.insert(reference.contentHash, path);
+                    }
+                }
+                let increments = increments.to_vec();
+                let host = self.blobTransport.host.clone();
+                self.store.runTransactionWithCommit(move |transaction| {
                     let mut changed = false;
-                    for operation in increments { changed |= self.applyIncrementalOperation(transaction, operation, bootstrap)?; }
-                    Ok(changed)
-                })?;
-                if changed { self.store.notifyInvalidated()?; publishSyncMutation(); }
+                    for operation in &increments {
+                        changed |= Self::applyIncrementalOperation(transaction, operation, bootstrap, &blobPaths, host.as_ref())?;
+                    }
+                    Ok(((), changed))
+                }, Self::notifySyncMutation).await?;
             }
             if let Some(operation) = initialization {
-                self.dataset().receive_initialization(operation, |tx,snapshot| self.reconcileInitialization(tx,snapshot,true))
+                let store = self.clone();
+                self.dataset().receive_initialization(operation, move |tx,snapshot| store.reconcileInitialization(tx,snapshot,true)).await
                     .map_err(SqlChatSyncStoreError::Message)?;
             }
         }
         Ok(())
     }
 
+    /// Applies one incremental original using its leased blob source when required.
     fn applyIncrementalOperation(
-        &self,
         transaction: &mut SqliteTransaction<'_>,
         operation: &SyncOperation,
         ignoreNewerEntityState: bool,
+        blobPaths: &BTreeMap<String, Result<String, String>>,
+        host: &dyn RuntimeStorageHost,
     ) -> Result<bool, SqliteStoreError> {
         if crate::Transaction::compaction::retired(transaction.raw(),operation)? { return Ok(false); }
         if let Some(row) = transaction.queryOne(
-            "SELECT * FROM sync_sql_operations WHERE opId = ?1", sqliteParams![operation.opId],
+            "SELECT * FROM _operit_chat_live WHERE opId = ?1", sqliteParams![operation.opId],
         )? {
             let mut existing = mapOperationMetadata(&row)?;
             if let Some(reference) = crate::SyncBlobIo::transaction_reference(operation).map_err(SqliteStoreError::Message)? {
@@ -699,8 +726,12 @@ impl SqlChatSyncStore {
                 return Err(SqliteStoreError::Message("Unsupported chat snapshot envelope".into()));
             }
             insertHeader(transaction, operation)?;
-            let original = self.files.decodeBlob(reference, |reader| blob::stage(reader, transaction, &operation.opId))
-                .map_err(SqliteStoreError::Message)?;
+            let path = blobPaths.get(&reference.contentHash)
+                .ok_or_else(|| SqliteStoreError::Message(format!("Missing leased snapshot source: {}", operation.opId)))?
+                .as_ref().map_err(|error| SqliteStoreError::Message(error.clone()))?;
+            let mut reader = crate::SyncBlobIo::reader(host, path, reference);
+            let original = blob::stage(&mut reader, transaction, &operation.opId).map_err(SqliteStoreError::Message)?;
+            crate::SyncBlobIo::verify_reader(reader, reference).map_err(SqliteStoreError::Message)?;
             if original.with_payload(()) != operation.with_payload(()) {
                 return Err(SqliteStoreError::Message("Transaction blob differs from its envelope".into()));
             }
@@ -747,54 +778,77 @@ impl SqlChatSyncStore {
     /// Marks local SQL operations before the Space join as unexportable.
     #[allow(non_snake_case)]
     pub async fn markLocalOperationsUnexportable(&self) -> Result<(), SqlChatSyncStoreError> {
-        let origin = self.store.transaction(|tx| localOrigin(tx, &self.originDeviceId))?;
-        let sequence = self.localClock()?.sequenceFor(&origin);
+        let origin = self.store.transaction(|tx| localOrigin(tx, &self.syncOperationStore.sqlOrigin())).await?;
+        let sequence = self.localClock().await?.sequenceFor(&origin);
         self.syncOperationStore
             .setExportFloor(&origin, sequence).await?;
         Ok(())
     }
 
-    /// Commits a mutation and its sync payload atomically, or skips both when the action returns None.
-    fn commitLocalOperation<T, F>(
-        &self,
-        entityType: &str,
-        entityId: &str,
-        operationName: &str,
+    /// Prepares the local envelope before the mutation, preserving its original timestamp.
+    fn localOperation(
+        &self, entityType: &str, entityId: &str, operationName: &str,
         semantics: SyncOperationSemantics,
+    ) -> Result<SyncOperation, SqlChatSyncStoreError> {
+        let createdAt = currentTimeMillis()?;
+        Ok(SyncOperation {
+            opId: String::new(),
+            originDeviceId: self.syncOperationStore.sqlOrigin(),
+            sequence: 0,
+            domain: CHAT_SYNC_DOMAIN.to_string(),
+            entityType: entityType.to_owned(),
+            entityId: entityId.to_owned(),
+            operation: operationName.to_owned(),
+            semantics,
+            payload: serde_json::Value::Null,
+            createdAt,
+            schemaVersion: CHAT_SYNC_OPERATION_SCHEMA_VERSION,
+        })
+    }
+
+    /// Allocates the final identity and records the payload in the same transaction as the mutation.
+    fn recordLocalPayload(
+        transaction: &mut SqliteTransaction<'_>, mut operation: SyncOperation, payload: ChatSyncPayload,
+    ) -> Result<(), SqliteStoreError> {
+        for chatId in payloadChatIds(&payload) { requireLiveChatId(transaction, chatId)?; }
+        operation.originDeviceId = localOrigin(transaction, &operation.originDeviceId)?;
+        operation.sequence = nextLocalSequence(transaction, &operation.originDeviceId)?;
+        operation.opId = format!("{}:{}", operation.originDeviceId, operation.sequence);
+        insertOperation(transaction, &operation, payload)?;
+        observeOperation(transaction, &operation)
+    }
+
+    /// Invalidates chat readers before publishing the committed synchronization change.
+    async fn notifySyncMutation(store: SqliteStore) -> Result<(), SqliteStoreError> {
+        let invalidated = store.notifyInvalidated().await;
+        publishSyncMutation();
+        invalidated
+    }
+
+    /// Commits a mutation and its sync payload atomically, or skips both when the action returns None.
+    async fn commitLocalOperation<T, F>(
+        &self,
+        operation: SyncOperation,
+        invalidate: bool,
         action: F,
     ) -> Result<Option<T>, SqlChatSyncStoreError>
     where
-        F: FnOnce(&mut SqliteTransaction<'_>) -> Result<Option<(T, ChatSyncPayload)>, SqliteStoreError>,
+        T: Send + 'static,
+        F: FnOnce(&mut SqliteTransaction<'_>) -> Result<Option<(T, ChatSyncPayload)>, SqliteStoreError> + Send + 'static,
     {
-        let createdAt = currentTimeMillis()?;
-        let result = self.store.transaction(|transaction| {
-            let Some((result, payload)) = action(transaction)? else { return Ok(None); };
-            for chatId in payloadChatIds(&payload) { requireLiveChatId(transaction, chatId)?; }
-            let origin = localOrigin(transaction, &self.originDeviceId)?;
-            let sequence = nextLocalSequence(transaction, &origin)?;
-            let operation = SyncOperation {
-                opId: format!("{origin}:{sequence}"),
-                originDeviceId: origin,
-                sequence,
-                domain: CHAT_SYNC_DOMAIN.to_string(),
-                entityType: entityType.to_string(),
-                entityId: entityId.to_string(),
-                operation: operationName.to_string(),
-                semantics,
-                payload: serde_json::Value::Null,
-                createdAt,
-                schemaVersion: CHAT_SYNC_OPERATION_SCHEMA_VERSION,
-            };
-            insertOperation(transaction, &operation, payload)?;
-            observeOperation(transaction, &operation)?;
-            Ok(Some(result))
-        })?;
-        if result.is_some() { publishSyncMutation(); }
-        Ok(result)
+        Ok(self.store.runTransactionWithCommit(move |transaction| {
+            let Some((result, payload)) = action(transaction)? else { return Ok((None, false)); };
+            Self::recordLocalPayload(transaction, operation, payload)?;
+            Ok((Some(result), true))
+        }, move |store| async move {
+            publishSyncMutation();
+            if invalidate { store.notifyInvalidated().await?; }
+            Ok(())
+        }).await?)
     }
 
-    /// Skips both persistence and sync recording when the transaction-local guard rejects a write.
-    pub(crate) fn mutateMessage<T, F>(
+    /// Skips both persistence and sync recording when the caller's transaction-local guard rejects a write.
+    pub(crate) async fn mutateMessage<T, F>(
         &self,
         chatId: &str,
         timestamp: i64,
@@ -803,21 +857,22 @@ impl SqlChatSyncStore {
     where
         F: FnOnce(&mut SqliteTransaction<'_>) -> Result<Option<T>, SqliteStoreError>,
     {
-        let result = self.commitLocalOperation(
-            "message", &format!("{chatId}:{timestamp}"), "upsert",
-            SyncOperationSemantics::EntityState,
-            |transaction| {
-                let Some(result) = action(transaction)? else { return Ok(None); };
-                let payload = extension_transactions::payloadInTransaction(transaction, chatId, Some(timestamp))?;
-                Ok(Some((result, payload)))
-            },
-        )?;
-        if result.is_some() { self.store.notifyInvalidated()?; }
+        let operation = self.localOperation("message", &format!("{chatId}:{timestamp}"), "upsert", SyncOperationSemantics::EntityState)?;
+        let result = self.store.transaction(|transaction| {
+            let Some(result) = action(transaction)? else { return Ok(None); };
+            let payload = extension_transactions::payloadInTransaction(transaction, chatId, Some(timestamp))?;
+            Self::recordLocalPayload(transaction, operation, payload)?;
+            Ok(Some(result))
+        }).await?;
+        if result.is_some() {
+            publishSyncMutation();
+            self.store.notifyInvalidated().await?;
+        }
         Ok(result)
     }
 
     /// Applies deletions and records their metadata and sync operation atomically.
-    fn commitMessageDeletion(
+    async fn commitMessageDeletion(
         &self,
         chatId: &str,
         entityType: &str,
@@ -829,35 +884,30 @@ impl SqlChatSyncStore {
             tableName: table.into(), chatId: chatId.into(), messageTimestamp: timestamp, variantIndex: None,
         }).to_vec();
         let updatedAt = currentTimeMillis()?;
-        self.commitLocalOperation(
-            entityType,
-            &entityId,
-            "delete",
-            SyncOperationSemantics::Transaction,
-            |transaction| {
-                for deletion in &deletions {
-                    applyDeletion(transaction, deletion)?;
-                }
-                transaction.execute(
-                    "UPDATE chats SET updatedAt = ?2 WHERE id = ?1",
-                    sqliteParams![chatId, updatedAt],
-                )?;
-                let chatRows = transaction
-                    .queryRows("SELECT * FROM chats WHERE id = ?1", sqliteParams![chatId])?
-                    .iter()
-                    .map(crate::dao::ChatDao::mapChatEntity)
-                    .collect::<Result<_, _>>()?;
-                Ok(Some((
-                    (),
-                    ChatSyncPayload {
-                        chatRows,
-                        deletions,
-                        ..ChatSyncPayload::default()
-                    },
-                )))
-            },
-        )?;
-        self.store.notifyInvalidated()?;
+        let chatId = chatId.to_owned();
+        let operation = self.localOperation(entityType, &entityId, "delete", SyncOperationSemantics::Transaction)?;
+        self.commitLocalOperation(operation, true, move |transaction| {
+            for deletion in &deletions {
+                applyDeletion(transaction, deletion)?;
+            }
+            transaction.execute(
+                "UPDATE chats SET updatedAt = ?2 WHERE id = ?1",
+                sqliteParams![chatId, updatedAt],
+            )?;
+            let chatRows = transaction
+                .queryRows("SELECT * FROM chats WHERE id = ?1", sqliteParams![chatId])?
+                .iter()
+                .map(crate::dao::ChatDao::mapChatEntity)
+                .collect::<Result<_, _>>()?;
+            Ok(Some((
+                (),
+                ChatSyncPayload {
+                    chatRows,
+                    deletions,
+                    ..ChatSyncPayload::default()
+                },
+            )))
+        }).await?;
         Ok(())
     }
 
@@ -960,12 +1010,23 @@ const PART_ROWS_SQL: &str = r#"
             ORDER BY chatId, messageTimestamp, variantIndex, sequence
             "#;
 
+/// A missing payload is safe to omit only when its exact immutable identity was retired.
+async fn retired_original(store: &SqliteStore, op: &SyncOperation) -> Result<bool, String> {
+    let row = store.queryOne("SELECT retired FROM _operit_compacted WHERE id=?1 AND origin=?2 AND sequence=?3",
+        sqliteParams![op.opId, op.originDeviceId, op.sequence]).await.map_err(|e| e.to_string())?;
+    let row = row.ok_or_else(|| format!("Missing chat operation identity: {}", op.opId))?;
+    Ok(row.get::<_, i64>(0).map_err(|e| e.to_string())? != 0)
+}
+
 mod blob {
     use super::*;
     use crate::Transaction::CanonicalValue;
-    use serde::{de::{self, DeserializeSeed, MapAccess, SeqAccess, Visitor}, ser::{SerializeSeq, Error as _}};
+    use serde::{de::{self, DeserializeSeed, MapAccess, SeqAccess, Visitor}, ser::SerializeSeq};
     use serde_json::Value;
-    use std::io::{BufReader, Read};
+    use operit_host_api::RuntimeStorageWriteSession;
+    use sha2::{Digest, Sha256};
+    use std::cell::Cell;
+    use std::io::{self, BufReader, BufWriter, Read, Write};
 
     /// Identifies the full history format owned by the chat store.
     pub(super) fn isSnapshot(op: &SyncOperation) -> bool {
@@ -974,56 +1035,181 @@ mod blob {
 
     impl SqlChatSyncStore {
         /// Defers snapshot decoding until the chat transaction owns the destination rows.
-        pub fn hydrateTransaction(files: &RuntimeFileSyncStore, op: SyncOperation) -> Result<SyncOperation, String> {
+        pub async fn hydrateTransaction(files: &RuntimeFileSyncStore, op: SyncOperation) -> Result<SyncOperation, String> {
             if isSnapshot(&op) && crate::SyncBlobIo::transaction_reference(&op)?.is_some() { return Ok(op); }
-            files.hydrateTransaction(op)
+            files.hydrateTransaction(op).await
         }
     }
 
-    struct Parts<'a> { store: &'a SqliteStore, id: &'a str }
+    const PART_PAGE_SQL: &str = "SELECT chatId, messageTimestamp, variantIndex, partId, sequence, kind, content,
+        toolCallId, toolName, attributesJson, argumentsJson, providerDataJson, incomplete FROM sync_sql_message_part_rows
+        WHERE opId=?1 AND (chatId,messageTimestamp,variantIndex,sequence)>(?2,?3,?4,?5)
+        ORDER BY chatId,messageTimestamp,variantIndex,sequence LIMIT 128";
 
-    impl Serialize for Parts<'_> {
-        /// Serializes one indexed outbox row at a time in canonical order.
+    #[derive(Clone)]
+    pub(super) struct Transport {
+        pub(super) host: std::sync::Arc<dyn RuntimeStorageHost>,
+        pub(super) root: String,
+    }
+
+    const INLINE_LIMIT: usize = 32 * 1024;
+
+    struct SnapshotWriter<'a> {
+        host: &'a dyn RuntimeStorageHost,
+        path: &'a str,
+        session: Option<Box<dyn RuntimeStorageWriteSession>>,
+        hash: Sha256,
+        size: u64,
+    }
+
+    impl Write for SnapshotWriter<'_> {
+        /// Opens the blob only when the original exceeds the inline buffer.
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            if self.session.is_none() {
+                self.session = Some(self.host.openWriteSession(self.path).map_err(io::Error::other)?
+                    .ok_or_else(|| io::Error::other("Storage host cannot stream synchronization blobs"))?);
+            }
+            self.session.as_mut().expect("open blob writer").writeChunk(bytes).map_err(io::Error::other)?;
+            self.hash.update(bytes);
+            self.size += bytes.len() as u64;
+            Ok(bytes.len())
+        }
+
+        /// The outer buffer sends chunks directly to the write session.
+        fn flush(&mut self) -> io::Result<()> { Ok(()) }
+    }
+
+    impl Drop for SnapshotWriter<'_> {
+        /// Discards an incomplete, cancelled, or unverified original.
+        fn drop(&mut self) {
+            if let Some(session) = self.session.take() { let _ = session.discard(); }
+        }
+    }
+
+    struct PartsSlot<'a> {
+        offset: &'a Cell<usize>,
+        start: &'a Cell<usize>,
+    }
+
+    impl Serialize for PartsSlot<'_> {
+        /// Records the position of the empty array while preserving the enclosing wire format.
         fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-            let mut sequence = serializer.serialize_seq(None)?;
-            self.store.visitRows(PART_ROWS_SQL, sqliteParams![self.id], &mut |row| {
-                let part = mapMessagePartEntity(&row).map_err(|error| operit_host_api::HostError::new(error.to_string()))?;
-                let value = serde_json::to_value(part).map_err(|error| operit_host_api::HostError::new(error.to_string()))?;
-                sequence.serialize_element(&CanonicalValue(&value)).map_err(|error| operit_host_api::HostError::new(error.to_string()))
-            }).map_err(S::Error::custom)?;
-            sequence.end()
+            self.start.set(self.offset.get());
+            serializer.serialize_seq(Some(0))?.end()
         }
     }
 
-    /// Confirms the original digest before publishing a reconstructed snapshot.
-    pub(super) fn export(store: &SqliteStore, files: &RuntimeFileSyncStore, mut operation: SyncOperation) -> Result<SyncOperation, String> {
+    /// Captures the serialized envelope around the part array without buffering any part bodies.
+    fn snapshotEnvelope(operation: &SyncOperation, metadata: &Value) -> Result<(Vec<u8>, usize), String> {
         #[derive(Serialize)]
         struct Export<'a> {
             chatRows: CanonicalValue<'a>,
             deletions: CanonicalValue<'a>,
             messageRows: CanonicalValue<'a>,
-            partRows: Parts<'a>,
+            partRows: PartsSlot<'a>,
             variantRows: CanonicalValue<'a>,
         }
-        let id = &operation.opId;
-        let metadata = readMetadata(&mut |sql, params| store.queryRows(sql, params), id).map_err(|error| error.to_string())?;
-        let value = serde_json::to_value(metadata).map_err(|error| error.to_string())?;
+        let mut bytes = Vec::new();
+        let offset = Cell::new(0);
+        let start = Cell::new(0);
         let wire = operation.with_payload(Export {
-            chatRows: CanonicalValue(&value["chatRows"]), deletions: CanonicalValue(&value["deletions"]),
-            messageRows: CanonicalValue(&value["messageRows"]), partRows: Parts { store, id },
-            variantRows: CanonicalValue(&value["variantRows"]),
+            chatRows: CanonicalValue(&metadata["chatRows"]),
+            deletions: CanonicalValue(&metadata["deletions"]),
+            messageRows: CanonicalValue(&metadata["messageRows"]),
+            partRows: PartsSlot { offset: &offset, start: &start },
+            variantRows: CanonicalValue(&metadata["variantRows"]),
         });
-        let (hash, size) = crate::Transaction::serialized_digest(&wire)?;
-        if store.queryOne("SELECT 1 FROM _operit_compacted WHERE id=?1 AND fingerprint=?2 AND retired=0", sqliteParams![id, hash]).map_err(|error| error.to_string())?.is_none() {
-            return Err(format!("Chat snapshot changed during export: {id}"));
+        serde_json::to_writer(EnvelopeWriter { bytes: &mut bytes, offset: &offset }, &wire)
+            .map_err(|error| error.to_string())?;
+        Ok((bytes, start.get()))
+    }
+
+    struct EnvelopeWriter<'a> {
+        bytes: &'a mut Vec<u8>,
+        offset: &'a Cell<usize>,
+    }
+
+    impl Write for EnvelopeWriter<'_> {
+        /// Tracks the exact byte offset used by the part array serializer.
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.bytes.extend_from_slice(bytes);
+            self.offset.set(self.bytes.len());
+            Ok(bytes.len())
         }
-        operation.payload = if size > 32 * 1024 {
-            let reference = files.storeJsonBlobWithDigest(&wire, hash, size)?;
-            serde_json::json!({"transactionBlob":reference})
-        } else {
-            serde_json::to_value(wire.payload).map_err(|error| error.to_string())?
+
+        /// The envelope lives in memory until the part array is streamed.
+        fn flush(&mut self) -> io::Result<()> { Ok(()) }
+    }
+
+    /// Streams the original array in indexed pages, releasing the database before encoding each page.
+    async fn writeParts(store: &SqliteStore, id: &str, writer: &mut impl Write) -> Result<(), String> {
+        let mut serializer = serde_json::Serializer::new(writer);
+        let mut sequence = serde::Serializer::serialize_seq(&mut serializer, None).map_err(|error| error.to_string())?;
+        let mut cursor = None;
+        loop {
+            let (sql, params) = match cursor.take() {
+                None => (format!("{PART_ROWS_SQL} LIMIT 128"), sqliteParams![id]),
+                Some((chat, time, variant, position)) => (PART_PAGE_SQL.to_owned(),
+                    sqliteParams![id, chat, time, variant, position]),
+            };
+            let rows = store.queryRows(&sql, params).await.map_err(|error| error.to_string())?;
+            let done = rows.len() < 128;
+            for row in rows {
+                let part = mapMessagePartEntity(&row).map_err(|error| error.to_string())?;
+                let value = serde_json::to_value(&part).map_err(|error| error.to_string())?;
+                sequence.serialize_element(&CanonicalValue(&value)).map_err(|error| error.to_string())?;
+                cursor = Some((part.chatId, part.messageTimestamp, part.variantIndex, part.sequence));
+            }
+            if done { break; }
+        }
+        sequence.end().map_err(|error| error.to_string())
+    }
+
+    /// Captures a selected snapshot and publishes only the bytes matching its original fingerprint.
+    async fn captureOriginal(store: &SqliteStore, transport: &Transport, operation: &SyncOperation,
+        fingerprint: &str, metadata: &Value) -> Result<Option<Value>, String> {
+        crate::SyncBlobIo::validateContentHash(fingerprint)?;
+        let path = format!("{}/blobs/{fingerprint}", transport.root);
+        let mut writer = BufWriter::with_capacity(INLINE_LIMIT + 1, SnapshotWriter {
+            host: transport.host.as_ref(), path: &path, session: None, hash: Sha256::new(), size: 0,
+        });
+        let (envelope, start) = snapshotEnvelope(operation, metadata)?;
+        writer.write_all(&envelope[..start]).map_err(|error| error.to_string())?;
+        writeParts(store, &operation.opId, &mut writer).await?;
+        writer.write_all(&envelope[start + b"[]".len()..]).map_err(|error| error.to_string())?;
+        if writer.get_ref().session.is_none() && writer.buffer().len() <= INLINE_LIMIT {
+            let (_, bytes) = writer.into_parts();
+            let bytes = bytes.map_err(|error| error.to_string())?;
+            if format!("{:x}", Sha256::digest(&bytes)) != fingerprint { return Ok(None); }
+            let original: SyncOperation = serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
+            return Ok(Some(original.payload));
+        }
+        let mut sink = writer.into_inner().map_err(|error| error.to_string())?;
+        if format!("{:x}", sink.hash.clone().finalize()) != fingerprint { return Ok(None); }
+        let reference = crate::RuntimeFileSyncStore::RuntimeFileSyncReference {
+            contentHash: fingerprint.to_owned(), size: sink.size as i64,
         };
-        Ok(operation)
+        sink.session.take().expect("streamed original").commit().map_err(|error| error.to_string())?;
+        Ok(Some(serde_json::json!({"transactionBlob": reference})))
+    }
+
+    /// Confirms the exact identity before and after reconstructing its snapshot.
+    pub(super) async fn export(store: &SqliteStore, transport: &Transport, mut operation: SyncOperation) -> Result<Option<SyncOperation>, String> {
+        let id = &operation.opId;
+        let row = store.queryOne("SELECT fingerprint,retired FROM _operit_compacted WHERE id=?1 AND origin=?2 AND sequence=?3",
+            sqliteParams![id, operation.originDeviceId, operation.sequence]).await.map_err(|error| error.to_string())?
+            .ok_or_else(|| format!("Missing chat snapshot identity: {id}"))?;
+        if row.get::<_, i64>(1).map_err(|error| error.to_string())? != 0 { return Ok(None); }
+        let fingerprint: String = row.get(0).map_err(|error| error.to_string())?;
+        let operationId = id.clone();
+        let metadata = store.runTransaction(move |tx| {
+            readMetadata(&mut |sql, params| tx.queryRows(sql, params), &operationId)
+        }).await.map_err(|error| error.to_string())?;
+        let value = serde_json::to_value(metadata).map_err(|error| error.to_string())?;
+        let payload = captureOriginal(store, transport, &operation, &fingerprint, &value).await?;
+        if retired_original(store, &operation).await? { return Ok(None); }
+        operation.payload = payload.ok_or_else(|| format!("Chat snapshot fingerprint mismatch: {id}"))?;
+        Ok(Some(operation))
     }
 
     /// Decodes metadata while staging the body in the same SQL transaction.
@@ -1213,9 +1399,9 @@ fn insertDetails(transaction: &mut SqliteTransaction<'_>, operation: &SyncOperat
     compactRecord(transaction,operation,payload,streamed)
 }
 
-pub(crate) fn prepareChatSchema(store: &SqliteStore) -> Result<(), SqliteStoreError> {
-    scopes::prepare(store)?;
-    store.executeBatch(crate::Transaction::compaction::SCHEMA)
+pub(crate) async fn prepareChatSchema(store: &SqliteStore) -> Result<(), SqliteStoreError> {
+    scopes::prepare(store).await?;
+    store.executeBatch(crate::Transaction::compaction::SCHEMA).await
 }
 
 /// Replay deletion metadata once, after scope indexing. No historical bodies are needed.
@@ -1229,7 +1415,8 @@ pub(crate) fn compactHistoricalDeletions(tx: &mut SqliteTransaction<'_>) -> Resu
         return Ok(());
     }
     for row in tx.queryRows("SELECT o.* FROM (SELECT DISTINCT opId FROM sync_sql_deletions) d
-        JOIN sync_sql_operations o ON o.opId=d.opId WHERE o.semantics='transaction'", vec![])? {
+        JOIN sync_sql_operations o ON o.opId=d.opId WHERE o.semantics='transaction'
+        AND NOT EXISTS(SELECT 1 FROM _operit_compacted WHERE id=o.opId AND retired=1)", vec![])? {
         let operation = mapOperationMetadata(&row)?;
         let deletions = readDeletions(&mut |sql,params|tx.queryRows(sql,params), &operation.opId)?;
         compactDeletions(tx, &operation, &deletions)?;

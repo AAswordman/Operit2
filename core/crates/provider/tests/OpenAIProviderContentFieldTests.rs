@@ -277,6 +277,67 @@ fn audio_and_video_links_are_converted_to_openai_multimodal_parts() {
     assert!(!body.to_string().contains("<link"));
 }
 
+/// Native results stay paired with the call, including on audio-disabled models.
+#[test]
+fn tool_result_audio_links_use_the_models_audio_capability() {
+    use crate::chat::llmprovider::MediaLinkBuilder::MediaLinkBuilder;
+    use crate::chat::llmprovider::OpenAIResponsesProvider::OpenAIResponsesProvider;
+    use crate::chat::llmprovider::ProviderMediaTestSupport::test_runtime_context;
+    use operit_util::MediaPoolManager::MediaPoolManager;
+
+    let audio_id = MediaPoolManager::add_media_bytes(b"audio", "audio/wav");
+    let video_id = MediaPoolManager::add_media_bytes(b"video", "video/mp4");
+    let prompt = format!("{}{}", MediaLinkBuilder::audio(&audio_id), MediaLinkBuilder::video(&video_id));
+    let history = vec![
+        PromptTurn::from_parts(PromptTurnKind::ASSISTANT, vec![MessagePart::nativeToolCall(
+            "call".into(),
+            "call-id".into(),
+            "read_file".into(),
+            operit_model::MessagePartData::ToolCallArguments::from_provider(
+                json!({"path":"/tmp/note.wav"}),
+            )
+            .unwrap(),
+        )]),
+        PromptTurn::from_parts(PromptTurnKind::TOOL_RESULT, vec![MessagePart::toolResult(
+            "result".into(),
+            0,
+            Some("call-id".into()),
+            "read_file".into(),
+            "success".into(),
+            prompt,
+        )]),
+    ];
+    let request = send_request(history);
+    let disabled = provider(false).create_request_body(&request).unwrap();
+    assert_eq!(disabled["messages"].as_array().unwrap().len(), 2);
+    assert_eq!(disabled["messages"][1]["content"], "[Audio/Video omitted]");
+
+    let mut chat = provider(false);
+    chat.supports_audio = true;
+    chat.supports_video = true;
+    let body = chat.create_request_body(&request).unwrap();
+    let responses = OpenAIResponsesProvider::new(
+        "https://example.test/v1/responses".into(), "test-key".to_string().into(),
+        "test-model".into(), "OPENAI_RESPONSES_GENERIC".into(), Vec::new(),
+        false, true, true, Vec::new(), true, test_runtime_context(),
+    ).create_request_body(&request).unwrap();
+    MediaPoolManager::remove_media(&audio_id);
+
+    MediaPoolManager::remove_media(&video_id);
+    assert_eq!(body["messages"][2]["content"][2]["type"], "video_url");
+    assert_eq!(responses["input"][2]["content"][2]["type"], "input_video");
+    assert_eq!(body["messages"][1]["role"], "tool");
+    assert_eq!(responses["input"][1]["type"], "function_call_output");
+    for messages in [&body["messages"], &responses["input"]] {
+        assert_eq!(messages.as_array().unwrap().len(), 3);
+        assert_eq!(messages[2]["role"], "user");
+        assert_eq!(messages[2]["content"][1], json!({
+            "type": "input_audio", "input_audio": {"format": "wav", "data": "YXVkaW8="},
+        }));
+        assert!(!messages.to_string().contains("<link"));
+    }
+}
+
 /// Tool results are identified by call IDs, including results synthesized for interrupted calls.
 #[test]
 fn tool_result_wire_messages_omit_unsupported_name_fields() {

@@ -283,6 +283,7 @@ class FloatingWindows {
     FloatingWindowLaunch launch,
     FloatingWindowOptions options, {
     bool? fill,
+    bool? backgroundBlur,
   }) async {
     if (fill == true && (options.hasBounds || options.draggable == true)) {
       throw ArgumentError('A fill window cannot set bounds or enable dragging');
@@ -290,7 +291,11 @@ class FloatingWindows {
     if (launch.onWindowCommand != null && options.screenBounds != null) {
       throw UnsupportedError('Native screen bounds require a system surface');
     }
-    final args = {...options.toMap(), if (fill != null) 'fill': fill};
+    final args = {
+      ...options.toMap(),
+      if (fill != null) 'fill': fill,
+      if (backgroundBlur != null) 'backgroundBlur': backgroundBlur,
+    };
     final command = launch.onWindowCommand;
     if (command != null) {
       await command('update', args);
@@ -354,6 +359,7 @@ class FloatingWindows {
     required Map<String, Object?> payload,
     FloatingWindowOptions options = const FloatingWindowOptions(),
     bool fill = false,
+    bool backgroundBlur = false,
     Duration startupTimeout = const Duration(seconds: 30),
     bool applicationOnly = false,
   }) async {
@@ -399,7 +405,10 @@ class FloatingWindows {
     late final FloatingWindow window;
     if (_android) {
       window = FloatingWindow._(
-        (await channel.invokeMethod<String>('create', {'arguments': encoded}))!,
+        (await channel.invokeMethod<String>('create', {
+          'arguments': encoded,
+          if (backgroundBlur) 'backgroundBlur': true,
+        }))!,
         fill: fill,
       );
     } else {
@@ -650,8 +659,13 @@ class FloatingWindow {
   const FloatingWindow._(this.id, {this.fill = false});
   final String id;
   final bool fill;
+
+  /// Reports the actual host scope of the opened surface.
+  bool get isApplicationWindow => id.startsWith('application:');
+
+  /// Delivers an operation to the owning surface.
   Future<Object?> _command(String method, [Object? arguments]) {
-    if (id.startsWith('application:')) {
+    if (isApplicationWindow) {
       final host = FloatingWindows._applicationHost;
       if (host == null)
         return Future.error(StateError('Application window host was disposed'));

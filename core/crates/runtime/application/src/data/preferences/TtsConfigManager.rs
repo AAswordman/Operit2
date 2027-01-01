@@ -4,6 +4,7 @@ use operit_store::PreferencesDataStore::{
 };
 use operit_store::RuntimeStorePaths::RuntimeStorePaths;
 use uuid::Uuid;
+use operit_util::TtsCleaner::TtsCleaner;
 
 use operit_local_models::LocalEngineManifest::LocalPlatformTarget;
 use operit_local_models::LocalModelManifest::{LocalModelDriver, LocalModelKind};
@@ -24,6 +25,37 @@ pub struct TtsConfigManager {
 }
 
 impl TtsConfigManager {
+    /// Reads the global speech rules, preserving an explicitly empty editor.
+    #[allow(non_snake_case)]
+    pub fn getTtsCleanerRules(&self) -> Result<String, String> {
+        let preferences = self.dataStore.dataFlow().first().map_err(|e| e.to_string())?;
+        let rules = preferences.getTyped::<String>(&stringPreferencesKey("tts_cleaner_rules"))
+            .map_err(|e| e.to_string())?;
+        Ok(rules.unwrap_or_else(|| TtsCleaner::DEFAULT_RULES.to_owned()))
+    }
+
+    /// Returns the built-in Markdown rules for the editor's reset action.
+    #[allow(non_snake_case)]
+    pub fn getDefaultTtsCleanerRules(&self) -> String {
+        TtsCleaner::DEFAULT_RULES.to_owned()
+    }
+
+    /// Validates the entire draft with the speech engine before committing it.
+    #[allow(non_snake_case)]
+    pub async fn setTtsCleanerRules(&self, rules: &str) -> Result<(), String> {
+        TtsCleaner::new(rules)?;
+        let rules = rules.to_owned();
+        self.dataStore.edit(|preferences| {
+            preferences.set(&stringPreferencesKey("tts_cleaner_rules"), rules);
+        }).await.map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    /// Applies the current global rules to a single utterance.
+    pub(crate) fn clean_speech(&self, text: &str) -> Result<String, String> {
+        Ok(TtsCleaner::new(&self.getTtsCleanerRules()?)?.clean(text))
+    }
+
     /// Opens this owner's versioned store through the supplied runtime storage host.
     pub(crate) fn preferenceStore(
         storage: std::sync::Arc<dyn operit_host_api::RuntimeStorageHost>,
@@ -87,7 +119,7 @@ impl TtsConfigManager {
 
     #[allow(non_snake_case)]
     /// Selects the active text-to-speech configuration by identifier.
-    pub fn setCurrentTtsConfigId(&self, id: &str) -> Result<String, String> {
+    pub async fn setCurrentTtsConfigId(&self, id: &str) -> Result<String, String> {
         let id = id.trim().to_string();
         if id.is_empty() {
             return Err("current tts config id is empty".to_string());
@@ -96,15 +128,15 @@ impl TtsConfigManager {
         self.dataStore
             .edit(|preferences| {
                 preferences.set(&TtsConfigManager::CURRENT_TTS_CONFIG_ID(), id.clone());
-            })
+            }).await
             .map_err(|error| error.to_string())?;
         Ok(id)
     }
 
     #[allow(non_snake_case)]
     /// Reads every configured text-to-speech provider or voice profile.
-    pub fn getAllTtsConfigs(&self) -> Result<Vec<TtsConfig>, String> {
-        let preferences = self.dataStore.data().map_err(|error| error.to_string())?;
+    pub async fn getAllTtsConfigs(&self) -> Result<Vec<TtsConfig>, String> {
+        let preferences = self.dataStore.data().await.map_err(|error| error.to_string())?;
         readConfigRecords(&preferences)
             .map_err(|error| error.to_string())?
             .into_iter()
@@ -137,7 +169,7 @@ impl TtsConfigManager {
 
     #[allow(non_snake_case)]
     /// Creates a text-to-speech configuration and assigns store timestamps.
-    pub fn createTtsConfig(&self, config: TtsConfig) -> Result<TtsConfig, String> {
+    pub async fn createTtsConfig(&self, config: TtsConfig) -> Result<TtsConfig, String> {
         let now = currentTimeMillis();
         let id = Uuid::new_v4().to_string();
         let config = normalizeConfig(TtsConfig {
@@ -152,7 +184,7 @@ impl TtsConfigManager {
                 assertTtsConfigVoiceDoesNotExist(preferences, &config, None)?;
                 writeTtsConfig(preferences, &config);
                 Ok(())
-            })
+            }).await
             .map_err(|error| error.to_string())?;
         Ok(config)
     }
@@ -183,12 +215,12 @@ impl TtsConfigManager {
             voiceConfig.voice,
             voiceConfig.responseFormat,
             voiceConfig.speed,
-        )
+        ).await
     }
 
     #[allow(non_snake_case)]
     /// Creates a voice configuration from custom model and voice values.
-    pub fn createCustomTtsVoice(
+    pub async fn createCustomTtsVoice(
         &self,
         providerConfigId: &str,
         model: String,
@@ -206,12 +238,12 @@ impl TtsConfigManager {
             voice,
             providerConfig.responseFormat.clone(),
             providerConfig.speed,
-        )
+        ).await
     }
 
     #[allow(non_snake_case)]
     /// Copies provider settings while replacing the selected model and voice.
-    fn createTtsVoiceFromProvider(
+    async fn createTtsVoiceFromProvider(
         &self,
         providerConfig: TtsConfig,
         model: String,
@@ -228,7 +260,7 @@ impl TtsConfigManager {
             createdAt: 0,
             updatedAt: 0,
             ..providerConfig
-        })
+        }).await
     }
 
     /// Lists voices exposed by one configured TTS provider.
@@ -305,7 +337,7 @@ impl TtsConfigManager {
 
     #[allow(non_snake_case)]
     /// Updates a text-to-speech configuration and preserves its creation timestamp.
-    pub fn updateTtsConfig(&self, config: TtsConfig) -> Result<TtsConfig, String> {
+    pub async fn updateTtsConfig(&self, config: TtsConfig) -> Result<TtsConfig, String> {
         let id = config.id.trim().to_string();
         if id.is_empty() {
             return Err("tts config id is empty".to_string());
@@ -329,14 +361,14 @@ impl TtsConfigManager {
                     },
                 );
                 Ok(())
-            })
+            }).await
             .map_err(|error| error.to_string())?;
         self.getTtsConfig(&id)
     }
 
     #[allow(non_snake_case)]
     /// Deletes a text-to-speech configuration and reports whether it existed.
-    pub fn deleteTtsConfig(&self, id: &str) -> Result<bool, String> {
+    pub async fn deleteTtsConfig(&self, id: &str) -> Result<bool, String> {
         let id = id.trim().to_string();
         if id.is_empty() {
             return Err("tts config id is empty".to_string());
@@ -367,7 +399,7 @@ impl TtsConfigManager {
                 let existed = preferences.contains(&configJsonKey(&id));
                 preferences.remove(&configJsonKey(&id));
                 Ok(existed)
-            })
+            }).await
             .map_err(|error| error.to_string())
     }
 
@@ -910,16 +942,16 @@ mod tests {
         store.edit(|preferences| {
             writeTtsConfig(preferences, &config("b", " second "));
             writeTtsConfig(preferences, &config("a", "first"));
-        }).unwrap();
+        }).await.unwrap();
         let manager = TtsConfigManager {
             dataStore: store,
             storage: host,
         };
-        let configs = manager.getAllTtsConfigs().unwrap();
+        let configs = manager.getAllTtsConfigs().await.unwrap();
         assert_eq!(configs.iter().map(|config| config.id.as_str()).collect::<Vec<_>>(), vec!["a", "b"]);
         assert_eq!(configs[1].voice, "second");
-        manager.dataStore.edit(|preferences| writeTtsConfig(preferences, &TtsConfig { name: String::new(), ..config("c", "third") })).unwrap();
-        assert!(manager.getAllTtsConfigs().unwrap_err().contains("name is empty"));
+        manager.dataStore.edit(|preferences| writeTtsConfig(preferences, &TtsConfig { name: String::new(), ..config("c", "third") })).await.unwrap();
+        assert!(manager.getAllTtsConfigs().await.unwrap_err().contains("name is empty"));
         let mut manifest = operit_local_models::LocalModelCatalog::LocalModelCatalog::sherpaOnnxVitsTts();
         let selected = manifest.registryKey();
         let mut registry = operit_local_models::LocalModelRegistry::LocalModelRegistrySnapshot::empty();

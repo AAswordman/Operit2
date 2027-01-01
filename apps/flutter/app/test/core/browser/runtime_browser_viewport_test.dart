@@ -54,27 +54,24 @@ void main() {
           jsonEncode({'type': 'surfaceStart', 'viewerId': 'consumer::viewer'}),
         );
         expect(calls.single.method, 'startSurfaceStream');
+        expect(calls.single.arguments, isNull);
         await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
           '$windowsWebViewChannelPrefix/123/events',
           const StandardMethodCodec().encodeSuccessEnvelope({
             'type': 'surfaceStreamFrame',
-            'value': jsonEncode({
-              'sessionId': 17,
-              'data': base64Encode([1, 2, 3]),
-              'metadata': {'deviceWidth': 1280, 'deviceHeight': 720},
-            }),
+            'data': Uint8List.fromList([1, 2, 3]),
+            'width': 1280,
+            'height': 720,
           }),
           (_) {},
         );
         await Future<void>.delayed(Duration.zero);
         expect(frames.single.data, [1, 2, 3]);
         expect(frames.single.width, 1280);
+        expect(frames.single.height, 720);
         expect(audiences.single, ['consumer::viewer']);
         expect(errors, isEmpty);
-        expect(calls.map((call) => call.method), [
-          'startSurfaceStream',
-          'ackSurfaceStream',
-        ]);
+        expect(calls.map((call) => call.method), ['startSurfaceStream']);
         await browser.dispatchSurfaceInteraction(
           jsonEncode({'type': 'surfaceStop', 'viewerId': 'consumer::viewer'}),
         );

@@ -1,6 +1,7 @@
 use operit_util::RuntimeStorageLayout::{RUNTIME_SPACE_CONTROL_PROJECTION_PATH, RUNTIME_SPACE_MEMBERS_DIR_PATH, RUNTIME_SPACE_DEVICE_PROFILES_DIR_PATH};
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Weak};
+use tokio::sync::Mutex;
 
 use operit_host_api::RuntimeStorageHost;
 use operit_util::RuntimeStorageLayout::RUNTIME_SYNC_DIR_PATH;
@@ -33,9 +34,9 @@ pub struct SpaceControlManifest {
 }
 
 /// Selects metadata or one explicit page from the same immutable export.
-enum ControlExportQuery<'a> {
+enum ControlExportQuery {
     Manifest,
-    Page { revision: Option<&'a str>, after: Option<&'a str> },
+    Page { revision: Option<String>, after: Option<String> },
 }
 
 /// Identifies only preference datasets explicitly retired into endpoint-local authority projections.
@@ -250,19 +251,7 @@ impl NetworkControlState {
 /// Owns the compact, auditable authorization policy for one synchronized Space.
 #[derive(Clone)]
 pub struct NetworkControlStore {
-    // TEMPORARY WASM EXCEPTION (build_platform_api_guard.rs, store_mutex_budget).
-    // The build warning remains intentional. Contention can still block execution.
-    // One writer orders authorization, command append and projection changes for
-    // all facades of a storage host. A peer replay may revoke the very permission
-    // being checked. Splitting the check from the append can admit a stale grant
-    // or allocate the same endpoint sequence twice. A reentrant listener must
-    // run after release, including when clock persistence fails after an append.
-    //
-    // Migration: reserve an asynchronous write turn before entering the command,
-    // join, bootstrap and replay paths. Create CommitNotices on the executing
-    // thread after admission and drop the turn before delivering notifications.
-    // Retire this exception after racing revocation against local commands and
-    // checking endpoint sequencing and replay after partial persistence.
+    // Orders authorization, durable append and projection across handles for one host.
     writer: Arc<Mutex<()>>,
     storage: Arc<dyn RuntimeStorageHost>,
     spaceStore: CoreSpaceStore,
@@ -274,11 +263,9 @@ pub struct NetworkControlStore {
 }
 
 impl NetworkControlStore {
-    /// Opens the Space control store over one runtime storage host.
+    /// Opens the Space control store using the committed local node identity.
     pub fn new(storage: Arc<dyn RuntimeStorageHost>) -> Result<Self, String> {
-        let localNodeId = CoreNodeIdentityStore::new(storage.clone())
-            .initialize()?
-            .nodeId;
+        let localNodeId = CoreNodeIdentityStore::new(storage.clone()).identity()?.nodeId;
         Ok(Self::withLocalNodeId(storage, localNodeId))
     }
 
@@ -289,6 +276,7 @@ impl NetworkControlStore {
         Self::withSpaceStore(storage, localNodeId, spaceStore, false)
     }
 
+    /// Builds a control handle for the chosen persistence scope.
     fn withSpaceStore(storage: Arc<dyn RuntimeStorageHost>, localNodeId: String,
         spaceStore: CoreSpaceStore, nodeLocalOnly: bool) -> Self {
         let syncOperationStore = SyncOperationStore::new(storage.clone(), RUNTIME_SYNC_DIR_PATH);
@@ -302,6 +290,13 @@ impl NetworkControlStore {
             nodeLocalOnly,
             localNodeId,
         }
+    }
+
+    /// Executes one write turn and releases ownership before delivering its commit callbacks.
+    async fn withWriter<T>(&self, write: impl std::future::Future<Output = T>) -> T {
+        let notices = crate::SyncOperationStore::CommitNotices::new();
+        let _writer = self.writer.lock().await;
+        Box::pin(notices.scope(write)).await
     }
 
     /// Opens the versioned local projection of synchronized control operations.
@@ -325,36 +320,43 @@ impl NetworkControlStore {
     /// Drops the endpoint's old projection by path, even if it cannot decode.
     /// Full Core journals are scoped by Space id and retain their business history.
     #[allow(non_snake_case)]
-    pub fn resetLocalProjection(&self) -> Result<(), String> {
-        let _notices = crate::SyncOperationStore::CommitNotices::begin();
-        let _lock = self.writer.lock().map_err(|error| error.to_string())?;
-        self.controlProjection.delete().map_err(|error| error.to_string())?;
-        self.syncOperationStore.replaceProjectedControlOperations(&self.controlProjection, self.nodeLocalOnly)
+    pub async fn resetLocalProjection(&self) -> Result<(), String> {
+        self.withWriter(async {
+            self.controlProjection.delete().await.map_err(|error| error.to_string())?;
+            self.syncOperationStore.replaceProjectedControlOperations(&self.controlProjection, self.nodeLocalOnly)
+        }).await
     }
 
     /// Endpoint authority is durable node-local control state, not a business
     /// replication journal. No sync clocks/device indices are created here.
     #[allow(non_snake_case)]
     pub fn newNodeLocal(storage: Arc<dyn RuntimeStorageHost>) -> Result<Self, String> {
-        let localNodeId = CoreNodeIdentityStore::new(storage.clone()).initialize()?.nodeId;
+        let localNodeId = CoreNodeIdentityStore::new(storage.clone()).identity()?.nodeId;
         let spaceStore = CoreSpaceStore::newNodeLocal(storage.clone());
         Ok(Self::withSpaceStore(storage, localNodeId, spaceStore, true))
     }
 
 
+    /// Finish any journal import before consulting authority during Core startup.
+    async fn prepareAuthority(&self) -> Result<(), String> {
+        if !self.nodeLocalOnly {
+            self.syncOperationStore.writeJournal(move |_| Ok(())).await.map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
     /// Creates the initial administrator command for a newly created single-device Space.
     #[allow(non_snake_case)]
-    pub fn bootstrapCurrentSpace(&self) -> Result<NetworkControlState, String> {
-        let _notices = crate::SyncOperationStore::CommitNotices::begin();
-        let _lock = self.writer
-            .lock()
-            .map_err(|error| format!("Network control mutation lock poisoned: {error}"))?;
-        self.bootstrapUnlocked(false)
+    pub async fn bootstrapCurrentSpace(&self) -> Result<NetworkControlState, String> {
+        self.prepareAuthority().await?;
+        self.withWriter(async {
+            self.bootstrapUnlocked(false).await
+        }).await
     }
 
     /// Rechecks membership and the durable policy in the same write turn as the bootstrap command.
-    fn bootstrapUnlocked(&self, allowExisting: bool) -> Result<NetworkControlState, String> {
-        let space = self.spaceStore.initialize()?;
+    async fn bootstrapUnlocked(&self, allowExisting: bool) -> Result<NetworkControlState, String> {
+        let space = self.spaceStore.initialize().await?;
         let state = self.stateForSpace(&space.spaceId)?;
         if allowExisting && state.initialized { return Ok(state); }
         if space.members.len() != 1 || space.members.first() != Some(&self.localNodeId) {
@@ -369,22 +371,22 @@ impl NetworkControlStore {
             NetworkControlCommand::Bootstrap {
                 initialAdminNodeId: self.localNodeId.clone(),
             },
-        )?;
+        ).await?;
         self.stateForSpace(&space.spaceId)
     }
 
     /// Returns the initialized Space control policy, bootstrapping only the creator's new Space.
     #[allow(non_snake_case)]
-    pub fn initializeCurrentSpace(&self) -> Result<NetworkControlState, String> {
-        let state = self.currentState()?;
+    pub async fn initializeCurrentSpace(&self) -> Result<NetworkControlState, String> {
+        self.prepareAuthority().await?;
+        let spaceId = self.spaceStore.initializeSpaceId().await?;
+        let state = self.stateForSpace(&spaceId)?;
         if state.initialized {
             return Ok(state);
         }
-        let space = self.spaceStore.initialize()?;
+        let space = self.spaceStore.space()?;
         if space.members.len() == 1 && space.members.first() == Some(&self.localNodeId) {
-            let _notices = crate::SyncOperationStore::CommitNotices::begin();
-            let _lock = self.writer.lock().map_err(|error| error.to_string())?;
-            return self.bootstrapUnlocked(true);
+            return self.withWriter(async { self.bootstrapUnlocked(true).await }).await;
         }
         Ok(state)
     }
@@ -398,7 +400,7 @@ impl NetworkControlStore {
     /// Reads one accepted Space policy. Only its bootstrap replica may rotate SQL baselines:
     /// other replicas must retain unexchanged SQL edits for replay on the next initialization.
     pub fn transaction_retention(&self, now: i64) -> Result<Option<(i64, bool)>, String> {
-        let space = self.spaceStore.initializeSpaceId()?;
+        let space = self.spaceStore.spaceId()?;
         let model = self.syncOperationStore.networkControlReadModel(self.nodeLocalOnly).map_err(|e| e.to_string())?;
         let state = model.state(&space)?;
         if !state.initialized || !state.memberNodeIds.contains(&self.localNodeId)
@@ -407,7 +409,11 @@ impl NetworkControlStore {
             return Ok(None);
         }
         let window = i64::from(state.transactionRetentionDays()) * 86_400_000;
-        Ok(Some((now.saturating_sub(window), model.bootstrap_node(&space)?.as_ref() == Some(&self.localNodeId))))
+        // Fixed half-open UTC blocks. Keep the current and the preceding block:
+        // even its youngest original must reach the configured minimum age.
+        let boundary = now.saturating_sub(now.rem_euclid(window));
+        let cutoff = boundary.saturating_sub(window).saturating_sub(1);
+        Ok(Some((cutoff, model.bootstrap_node(&space)?.as_ref() == Some(&self.localNodeId))))
     }
 
     /// Reads the accepted projection without copying its collections or loading command history.
@@ -417,7 +423,7 @@ impl NetworkControlStore {
 
     /// Checks live authorization against the local Space record and accepted immutable policy.
     pub fn withCurrentSpaceIdState<R>(&self, read: impl FnOnce(&str, &NetworkControlState) -> R) -> Result<R, String> {
-        let spaceId = self.spaceStore.initializeSpaceId()?;
+        let spaceId = self.spaceStore.spaceId()?;
         let model = self.syncOperationStore.networkControlReadModel(self.nodeLocalOnly).map_err(|error| error.to_string())?;
         let state = model.state(&spaceId)?;
         Ok(read(&spaceId, &state))
@@ -428,10 +434,9 @@ impl NetworkControlStore {
         self.spaceStore.containsInSpace(node, spaceId)
     }
 
-    /// Uses one Space read and a shared immutable policy snapshot. Release the
-    /// model lock before invoking callers, which may access storage or mutate policy.
+    /// Reads membership and an immutable policy snapshot before invoking the callback.
     pub fn withCurrentSpaceState<R>(&self, read: impl FnOnce(&CoreSpace, &NetworkControlState) -> R) -> Result<R, String> {
-        let space = self.spaceStore.initialize()?;
+        let space = self.spaceStore.space()?;
         let model = self.syncOperationStore.networkControlReadModel(self.nodeLocalOnly).map_err(|error| error.to_string())?;
         let state = model.state(&space.spaceId)?;
         Ok(read(&space, &state))
@@ -439,7 +444,7 @@ impl NetworkControlStore {
 
     /// Returns the complete accepted and rejected command audit for the current Space.
     pub fn audit(&self) -> Result<Vec<NetworkControlAuditRecord>, String> {
-        let space = self.spaceStore.initialize()?;
+        let space = self.spaceStore.space()?;
         self.materialize(&space.spaceId).map(|(_, audit)| audit)
     }
 
@@ -464,7 +469,7 @@ impl NetworkControlStore {
     /// Returns the current Space members explicitly permitted to carry a routed later hop.
     #[allow(non_snake_case)]
     pub fn relayNodeIds(&self) -> Result<BTreeSet<String>, String> {
-        let space = self.spaceStore.initialize()?;
+        let space = self.spaceStore.space()?;
         let state = self.stateForSpace(&space.spaceId)?;
         Ok(space
             .members
@@ -478,7 +483,7 @@ impl NetworkControlStore {
     pub fn routingPolicySnapshot(
         &self,
     ) -> Result<(CoreSpace, BTreeSet<String>, BTreeSet<String>), String> {
-        let space = self.spaceStore.initialize()?;
+        let space = self.spaceStore.space()?;
         let state = self.stateForSpace(&space.spaceId)?;
         let blockedNodeIds = state.disconnectedNodeIds.clone();
         let relayNodeIds = space
@@ -491,32 +496,32 @@ impl NetworkControlStore {
 
     /// Defines one custom role after checking that the issuer can define every requested ability.
     #[allow(non_snake_case)]
-    pub fn defineRole(&self, role: NetworkControlRole) -> Result<SyncOperation, String> {
-        self.submitLocalCommand(NetworkControlCommand::DefineRole { role })
+    pub async fn defineRole(&self, role: NetworkControlRole) -> Result<SyncOperation, String> {
+        self.submitLocalCommand(NetworkControlCommand::DefineRole { role }).await
     }
 
     /// Updates one existing custom role after checking that the issuer can define every requested ability.
     #[allow(non_snake_case)]
-    pub fn updateRole(&self, role: NetworkControlRole) -> Result<SyncOperation, String> {
-        self.submitLocalCommand(NetworkControlCommand::UpdateRole { role })
+    pub async fn updateRole(&self, role: NetworkControlRole) -> Result<SyncOperation, String> {
+        self.submitLocalCommand(NetworkControlCommand::UpdateRole { role }).await
     }
 
     /// Removes one custom role. Devices still holding the role fall back to
     /// the default user identity, mirroring the RevokeRole guard that keeps
     /// every member holding an identity at all times.
     #[allow(non_snake_case)]
-    pub fn removeRole(&self, roleId: String) -> Result<SyncOperation, String> {
+    pub async fn removeRole(&self, roleId: String) -> Result<SyncOperation, String> {
         validateIdentifier("role id", &roleId, 120)?;
-        self.submitLocalCommand(NetworkControlCommand::RemoveRole { roleId })
+        self.submitLocalCommand(NetworkControlCommand::RemoveRole { roleId }).await
     }
 
     /// Sets one existing identity on a device after checking capability limits.
     #[allow(non_snake_case)]
-    pub fn setIdentity(
+    pub async fn setIdentity(
         &self,
         assignment: NetworkControlIdentityAssignment,
     ) -> Result<SyncOperation, String> {
-        self.submitLocalCommand(NetworkControlCommand::GrantRole { grant: assignment })
+        self.submitLocalCommand(NetworkControlCommand::GrantRole { grant: assignment }).await
     }
 
     /// Resets one device's identity to the default user identity. Members
@@ -524,8 +529,8 @@ impl NetworkControlStore {
     /// every capability - including the ones its own UI depends on - with
     /// no in-band recovery path.
     #[allow(non_snake_case)]
-    pub fn clearIdentity(&self, nodeId: String) -> Result<SyncOperation, String> {
-        self.submitLocalCommand(NetworkControlCommand::RevokeRole { nodeId })
+    pub async fn clearIdentity(&self, nodeId: String) -> Result<SyncOperation, String> {
+        self.submitLocalCommand(NetworkControlCommand::RevokeRole { nodeId }).await
     }
 
     /// Forgets a member completely: every policy record for the device is
@@ -533,36 +538,36 @@ impl NetworkControlStore {
     /// approval. Replay is idempotent; capability and sole-administrator
     /// guards stay in the audited command replay.
     #[allow(non_snake_case)]
-    pub fn removeMember(&self, nodeId: String) -> Result<SyncOperation, String> {
+    pub async fn removeMember(&self, nodeId: String) -> Result<SyncOperation, String> {
         validateNodeId(&nodeId)?;
-        let _notices = crate::SyncOperationStore::CommitNotices::begin();
-        let _lock = self.writer.lock().map_err(|error| error.to_string())?;
-        // The removal revokes the generation this device announced while it
-        // was admitted; a stale local profile simply carries an older value.
-        let revokedIncarnation = self.spaceStore.deviceProfiles()?
-            .get(&nodeId).and_then(|profile| profile.pairingIncarnation.clone());
-        self.submitLocalCommandUnlocked(NetworkControlCommand::RemoveMember { nodeId, revokedIncarnation })
+        self.withWriter(async {
+            // The removal revokes the generation this device announced while it
+            // was admitted; a stale local profile simply carries an older value.
+            let revokedIncarnation = self.spaceStore.deviceProfiles()?
+                .get(&nodeId).and_then(|profile| profile.pairingIncarnation.clone());
+            self.submitLocalCommandUnlocked(NetworkControlCommand::RemoveMember { nodeId, revokedIncarnation }).await
+        }).await
     }
 
     /// Records a local exit before the node switches Spaces. Retrying an
     /// interrupted exit reuses its receipt; a later admission permits a new exit.
     #[allow(non_snake_case)]
-    pub fn leaveCurrentSpace(&self) -> Result<Option<SyncOperation>, String> {
-        let _notices = crate::SyncOperationStore::CommitNotices::begin();
-        let _lock = self.writer.lock().map_err(|error| error.to_string())?;
-        let space = self.spaceStore.initialize()?;
-        let state = self.stateForSpace(&space.spaceId)?;
-        if !state.memberNodeIds.contains(&self.localNodeId) {
-            return self.latestLocalDeparture(&space.spaceId);
-        }
-        self.appendLocalCommand(&space.spaceId, NetworkControlCommand::LeaveSpace).map(Some)
+    pub async fn leaveCurrentSpace(&self) -> Result<Option<SyncOperation>, String> {
+        self.withWriter(async {
+            let space = self.spaceStore.initialize().await?;
+            let state = self.stateForSpace(&space.spaceId)?;
+            if !state.memberNodeIds.contains(&self.localNodeId) {
+                return self.latestLocalDeparture(&space.spaceId);
+            }
+            self.appendLocalCommand(&space.spaceId, NetworkControlCommand::LeaveSpace).await.map(Some)
+        }).await
     }
 
     /// An exit still awaiting its local Space switch, rather than an older
     /// exit superseded by a subsequent admission or administrative removal.
     #[allow(non_snake_case)]
     pub fn committedLocalDeparture(&self) -> Result<Option<SyncOperation>, String> {
-        let space = self.spaceStore.initialize()?;
+        let space = self.spaceStore.space()?;
         if self.stateForSpace(&space.spaceId)?.memberNodeIds.contains(&self.localNodeId) { return Ok(None); }
         self.latestLocalDeparture(&space.spaceId)
     }
@@ -585,13 +590,13 @@ impl NetworkControlStore {
 
     /// Admits one authenticated device as a member of the current Space.
     #[allow(non_snake_case)]
-    pub fn admitMember(&self, nodeId: String) -> Result<SyncOperation, String> {
-        self.submitLocalCommand(NetworkControlCommand::AdmitMember { nodeId })
+    pub async fn admitMember(&self, nodeId: String) -> Result<SyncOperation, String> {
+        self.submitLocalCommand(NetworkControlCommand::AdmitMember { nodeId }).await
     }
 
     /// Approves every member of one source Space as one auditable policy command.
-    pub fn admitSpace(&self, sourceSpaceId: String, identities: BTreeMap<String, String>) -> Result<SyncOperation, String> {
-        self.submitLocalCommand(NetworkControlCommand::AdmitSpace { sourceSpaceId, identities })
+    pub async fn admitSpace(&self, sourceSpaceId: String, identities: BTreeMap<String, String>) -> Result<SyncOperation, String> {
+        self.submitLocalCommand(NetworkControlCommand::AdmitSpace { sourceSpaceId, identities }).await
     }
 
     /// Validates and replays a received policy without publishing any received operation.
@@ -632,42 +637,40 @@ impl NetworkControlStore {
     /// removing and later readmitting a member must still create a new command.
     #[allow(non_snake_case)]
     #[inline(never)]
-    pub fn admitSpaceForReview(&self, sourceSpaceId: String, identities: BTreeMap<String, String>, reviewKey: &str) -> Result<SyncOperation, String> {
-        let _notices = crate::SyncOperationStore::CommitNotices::begin();
-        let _lock = self.writer
-            .lock()
-            .map_err(|error| format!("Network control mutation lock poisoned: {error}"))?;
-        let space = self.spaceStore.initialize()?;
-        let state = self.stateForSpace(&space.spaceId)?;
-        let command = NetworkControlCommand::AdmitSpace { sourceSpaceId, identities };
-        authorizeCommand(&state, &self.localNodeId, &command)?;
-        drop(state);
-        let commandId = format!("control-review-{reviewKey}");
-        if let Some(operation) = self.spaceControlOperation(&space.spaceId, &commandId, &self.localNodeId)? {
-            let record = NetworkControlCommandRecord::deserialize(&operation.payload).map_err(|error| error.to_string())?;
-            if record.spaceId != space.spaceId || record.issuerNodeId != self.localNodeId || record.command != command {
-                return Err("Stored admission differs from the claimed review".into());
+    pub async fn admitSpaceForReview(&self, sourceSpaceId: String, identities: BTreeMap<String, String>, reviewKey: &str) -> Result<SyncOperation, String> {
+        self.withWriter(async {
+            let space = self.spaceStore.initialize().await?;
+            let state = self.stateForSpace(&space.spaceId)?;
+            let command = NetworkControlCommand::AdmitSpace { sourceSpaceId, identities };
+            authorizeCommand(&state, &self.localNodeId, &command)?;
+            drop(state);
+            let commandId = format!("control-review-{reviewKey}");
+            if let Some(operation) = self.spaceControlOperation(&space.spaceId, &commandId, &self.localNodeId).await? {
+                let record = NetworkControlCommandRecord::deserialize(&operation.payload).map_err(|error| error.to_string())?;
+                if record.spaceId != space.spaceId || record.issuerNodeId != self.localNodeId || record.command != command {
+                    return Err("Stored admission differs from the claimed review".into());
+                }
+                // The log append may have succeeded before clock/version metadata.
+                if !self.nodeLocalOnly {
+                    self.syncOperationStore.recoverAppendedOperation(&operation).await.map_err(|error| error.to_string())?;
+                }
+                return Ok(operation);
             }
-            // The log append may have succeeded before clock/version metadata.
-            if !self.nodeLocalOnly {
-                self.syncOperationStore.recoverAppendedOperation(&operation).map_err(|error| error.to_string())?;
-            }
-            return Ok(operation);
-        }
-        self.appendLocalCommandWithId(&space.spaceId, command, commandId)
+            self.appendLocalCommandWithId(&space.spaceId, command, commandId).await
+        }).await
     }
 
     /// Returns the current Space control commands in authorization order.
     #[allow(non_snake_case)]
     pub fn currentSpaceOperations(&self) -> Result<Vec<SyncOperation>, String> {
-        self.orderedCommands(&self.spaceStore.initializeSpaceId()?)
+        self.orderedCommands(&self.spaceStore.spaceId()?)
     }
 
     /// Looks up one review receipt without retaining the complete decoded log.
     /// Every immutable envelope and duplicate is still validated before returning.
     #[allow(non_snake_case)]
     #[inline(never)]
-    pub fn spaceControlOperation(&self, spaceId: &str, commandId: &str, issuer: &str) -> Result<Option<SyncOperation>, String> {
+    pub async fn spaceControlOperation(&self, spaceId: &str, commandId: &str, issuer: &str) -> Result<Option<SyncOperation>, String> {
         if !self.boundedStorage {
             return Ok(self.orderedCommands(spaceId)?.into_iter()
                 .find(|operation| operation.entityId == commandId && operation.originDeviceId == issuer));
@@ -679,51 +682,63 @@ impl NetworkControlStore {
                 found = Some(serde_json::from_str(json.get()).map_err(|error| error.to_string())?);
             }
             Ok(())
-        })?;
+        }).await?;
         Ok(found)
     }
 
     /// Reads the immutable export manifest without materializing an operation payload.
     #[allow(non_snake_case)]
-    pub fn spaceControlManifest(&self, spaceId: &str) -> Result<SpaceControlManifest, String> {
-        self.readSpaceControlProjection(spaceId, ControlExportQuery::Manifest).map(|(manifest, _)| manifest)
+    pub async fn spaceControlManifest(&self, spaceId: &str) -> Result<SpaceControlManifest, String> {
+        self.readSpaceControlProjection(spaceId, ControlExportQuery::Manifest).await.map(|(manifest, _)| manifest)
     }
 
     /// Exports one verified record after releasing the manifest scanner and its parsing frames.
     #[allow(non_snake_case)]
-    pub fn spaceControlExport(
+    pub async fn spaceControlExport(
         &self, spaceId: &str, revision: Option<&str>, after: Option<&str>,
     ) -> Result<SpaceControlExport, String> {
-        let (manifest, encoded) = self.readSpaceControlProjection(spaceId, ControlExportQuery::Page { revision, after })?;
-        let operation = encoded.map(|json| serde_json::from_str(json.get()))
-            .transpose().map_err(|error| error.to_string())?;
+        let query = ControlExportQuery::Page { revision: revision.map(str::to_owned), after: after.map(str::to_owned) };
+        let (manifest, operation) = self.readSpaceControlProjection(spaceId, query).await?;
         Ok(SpaceControlExport { revision: manifest.revision, count: manifest.count, operation })
     }
 
     /// Canonicalizes immutable identities once and derives the manifest from every original byte.
     #[allow(non_snake_case)]
     #[inline(never)]
-    fn readSpaceControlProjection(&self, spaceId: &str, query: ControlExportQuery<'_>)
-        -> Result<(SpaceControlManifest, Option<Box<serde_json::value::RawValue>>), String> {
-        use sha2::{Digest, Sha256};
+    async fn readSpaceControlProjection(&self, spaceId: &str, query: ControlExportQuery)
+        -> Result<(SpaceControlManifest, Option<SyncOperation>), String> {
         validateSpaceId(spaceId)?;
-        if self.nodeLocalOnly && self.storage.list("runtime/sync/").map_err(|error| error.to_string())?
-            .iter().any(|entry| !entry.isDirectory) {
-            return Err("SPACE_EXPORT_MIGRATION_REQUIRED: Endpoint journal is not retired".into());
+        if self.nodeLocalOnly {
+            let storage = self.storage.clone();
+            let hasLegacyJournal = crate::RuntimeStorageHost::storageOperation(self.storage.as_ref(), "space.control.export.check", move || {
+                storage.list("runtime/sync/").map(|entries| entries.iter().any(|entry| !entry.isDirectory))
+            }).await.map_err(|error| error.to_string())?.map_err(|error| error.to_string())?;
+            if hasLegacyJournal {
+                return Err("SPACE_EXPORT_MIGRATION_REQUIRED: Endpoint journal is not retired".into());
+            }
+            return self.controlProjection.visitEncodedEntries(
+                (spaceId.to_owned(), Vec::new()),
+                |(space, entries), _, json| {
+                    let (envelope, record, _) = decodeEncodedControlOperation(json)?;
+                    if record.spaceId == *space { entries.push((envelope.opId.into_owned(), json.to_owned())); }
+                    Ok(())
+                },
+                move |(space, entries)| Self::exportControlEntries(&space, query, entries),
+            ).await.map_err(|error| error.to_string());
         }
         let mut entries = Vec::new();
-        if self.nodeLocalOnly {
-            self.controlProjection.visitEncodedEntries(|_, json| {
-                let (envelope, record, _) = decodeEncodedControlOperation(json)?;
-                if record.spaceId == spaceId { entries.push((envelope.opId.into_owned(), json.to_owned())); }
-                Ok(())
-            }).map_err(|error| error.to_string())?;
-        } else {
-            for operation in self.spaceOperations(spaceId)? {
-                let json = serde_json::value::to_raw_value(&operation).map_err(|error| error.to_string())?;
-                entries.push((operation.opId, json));
-            }
+        for operation in self.spaceOperations(spaceId)? {
+            let json = serde_json::value::to_raw_value(&operation).map_err(|error| error.to_string())?;
+            entries.push((operation.opId, json));
         }
+        Self::exportControlEntries(spaceId, query, entries)
+    }
+
+    /// Builds the manifest and selected page from the exact original record bytes.
+    fn exportControlEntries(spaceId: &str, query: ControlExportQuery,
+        entries: Vec<(String, Box<serde_json::value::RawValue>)>,
+    ) -> Result<(SpaceControlManifest, Option<SyncOperation>), String> {
+        use sha2::{Digest, Sha256};
         let mut records: BTreeMap<String, Box<serde_json::value::RawValue>> = BTreeMap::new();
         for (id, json) in entries {
             if let Some(old) = records.get(&id) {
@@ -746,16 +761,19 @@ impl NetworkControlStore {
         let operation = match query {
             ControlExportQuery::Manifest => None,
             ControlExportQuery::Page { revision, after } => {
-                if revision.is_some_and(|expected| expected != manifest.revision) {
+                if revision.as_deref().is_some_and(|expected| expected != manifest.revision) {
                     return Err("SPACE_EXPORT_CHANGED: Restart the endpoint export".into());
                 }
-                if after.is_some_and(|id| !records.contains_key(id)) {
+                if after.as_deref().is_some_and(|id| !records.contains_key(id)) {
                     return Err("SPACE_EXPORT_CURSOR_INVALID: Unknown operation cursor".into());
                 }
-                let next = records.keys().find(|id| after.is_none_or(|previous| id.as_str() > previous)).cloned();
+                let next = records.keys().find(|id| after.as_deref().is_none_or(|previous| id.as_str() > previous)).cloned();
                 next.and_then(|id| records.remove(&id))
             }
         };
+        drop(records);
+        let operation = operation.map(|json| serde_json::from_str(json.get()))
+            .transpose().map_err(|error| error.to_string())?;
         Ok((manifest, operation))
     }
 
@@ -766,13 +784,8 @@ impl NetworkControlStore {
     /// changes through relaying and owes its peers a projection exchange.
     #[allow(non_snake_case)]
     pub fn projectionEntryCount(&self) -> Result<usize, String> {
-        Ok(self
-            .controlProjection
-            .data()
-            .map_err(|error| error.to_string())?
-            .iterEntries()
-            .filter(|(key, _)| *key != crate::PreferencesDataStore::PREFERENCES_SCHEMA_VERSION_KEY_NAME)
-            .count())
+        self.controlProjection.withEncodedEntries(|entries| entries.len())
+            .map_err(|error| error.to_string())
     }
 
     /// Reads an archived local policy without transmitting unrelated Spaces.
@@ -783,290 +796,275 @@ impl NetworkControlStore {
 
     /// Prevents a device from being used as a direct connection or transit route.
     #[allow(non_snake_case)]
-    pub fn disconnectNode(&self, nodeId: String) -> Result<SyncOperation, String> {
-        self.submitLocalCommand(NetworkControlCommand::DisconnectNode { nodeId })
+    pub async fn disconnectNode(&self, nodeId: String) -> Result<SyncOperation, String> {
+        self.submitLocalCommand(NetworkControlCommand::DisconnectNode { nodeId }).await
     }
 
     /// Updates one policy value after the issuer proves policy-management capability.
     #[allow(non_snake_case)]
-    pub fn updatePolicy(&self, policyId: String, value: String) -> Result<SyncOperation, String> {
-        self.submitLocalCommand(NetworkControlCommand::PolicyUpdate { policyId, value })
+    pub async fn updatePolicy(&self, policyId: String, value: String) -> Result<SyncOperation, String> {
+        self.submitLocalCommand(NetworkControlCommand::PolicyUpdate { policyId, value }).await
     }
 
     /// Applies one received control command without emitting a second local command.
     #[allow(non_snake_case)]
-    pub fn applySyncedOperation(&self, operation: &SyncOperation) -> Result<(), String> {
-        self.applySyncedOperations(std::slice::from_ref(operation))
+    pub async fn applySyncedOperation(&self, operation: &SyncOperation) -> Result<(), String> {
+        self.applySyncedOperations(std::slice::from_ref(operation)).await
     }
 
     /// Applies one Space's received commands with one durable control-clock publication.
-    pub fn applySyncedOperations(&self, operations: &[SyncOperation]) -> Result<(), String> {
-        let _notices = crate::SyncOperationStore::CommitNotices::begin();
-        let _lock = self.writer
-            .lock()
-            .map_err(|error| format!("Network control mutation lock poisoned: {error}"))?;
-        for operation in operations { validateControlOperation(operation)?; }
-        if self.nodeLocalOnly { return self.projectControlOperationsUnlocked(operations); }
-        self.syncOperationStore
-            .appendUnobservedOperations(operations)
-            .map_err(|error| error.to_string())?;
-        // Control acknowledgements cannot hide earlier business operations from the same origin.
-        self.syncOperationStore
-            .observeNetworkControlOperations(operations)
-            .map_err(|error| error.to_string())
+    #[allow(non_snake_case)]
+    pub async fn applySyncedOperations(&self, operations: &[SyncOperation]) -> Result<(), String> {
+        self.withWriter(async {
+            for operation in operations { validateControlOperation(operation)?; }
+            if self.nodeLocalOnly { return self.projectControlOperationsUnlocked(operations).await; }
+            self.syncOperationStore
+                .appendUnobservedOperations(operations).await
+                .map_err(|error| error.to_string())?;
+            // Control acknowledgements cannot hide earlier business operations from the same origin.
+            self.syncOperationStore
+                .observeNetworkControlOperations(operations).await
+                .map_err(|error| error.to_string())
+        }).await
     }
 
     /// Applies a bootstrap control command without local conflict filtering.
     #[allow(non_snake_case)]
-    pub fn applyBootstrapOperation(&self, operation: &SyncOperation) -> Result<(), String> {
-        if !self.nodeLocalOnly { return self.applySyncedOperation(operation); }
-        let _notices = crate::SyncOperationStore::CommitNotices::begin();
-        let _lock = self.writer.lock()
-            .map_err(|error| format!("Network control mutation lock poisoned: {error}"))?;
-        // An explicit bootstrap may install the validated destination policy
-        // before its membership is published. Ordinary peer projection remains
-        // restricted to the current Space and authenticated issuer below.
-        let spaceId = decodeControlOperation(operation)?.spaceId;
-        self.projectControlOperationsForSpaceUnlocked(std::slice::from_ref(operation), &spaceId)
+    pub async fn applyBootstrapOperation(&self, operation: &SyncOperation) -> Result<(), String> {
+        if !self.nodeLocalOnly { return self.applySyncedOperation(operation).await; }
+        self.withWriter(async {
+            // An explicit bootstrap may install the validated destination policy
+            // before its membership is published. Ordinary peer projection remains
+            // restricted to the current Space and authenticated issuer below.
+            let spaceId = decodeControlOperation(operation)?.spaceId;
+            self.projectControlOperationsForSpaceUnlocked(std::slice::from_ref(operation), &spaceId).await
+        }).await
     }
 
     /// Import authority facts without advancing a business replication clock.
     /// In particular, receiving a later role grant must not hide earlier chat
     /// or file operations if this device subsequently becomes a storage node.
     #[allow(non_snake_case)]
-    pub fn projectControlOperations(&self, operations: &[SyncOperation]) -> Result<(), String> {
-        let _notices = crate::SyncOperationStore::CommitNotices::begin();
-        let _lock = self.writer.lock()
-            .map_err(|error| format!("Network control mutation lock poisoned: {error}"))?;
-        self.projectControlOperationsUnlocked(operations)
+    pub async fn projectControlOperations(&self, operations: &[SyncOperation]) -> Result<(), String> {
+        self.withWriter(async {
+            self.projectControlOperationsUnlocked(operations).await
+        }).await
     }
 
     /// An authenticated non-administrator may repeat already known authority
     /// facts, but must not invent commands attributed to another device.
     #[allow(non_snake_case)]
-    pub fn projectPeerControlOperations(&self, peer: &str, operations: &[SyncOperation]) -> Result<(), String> {
-        let _notices = crate::SyncOperationStore::CommitNotices::begin();
-        let _lock = self.writer.lock()
-            .map_err(|error| format!("Network control mutation lock poisoned: {error}"))?;
-        let spaceId = self.spaceStore.space()?.spaceId;
-        let compact = self.nodeLocalOnly && self.boundedStorage;
-        let mut known = if compact {
-            // Normally empty after endpoint migration. Preserve compatibility
-            // with an endpoint that still has journal authority to reconcile.
-            let mut journal = self.syncOperationStore.archivedControlOperations(self.nodeLocalOnly).map_err(|error| error.to_string())?;
-            journal.reverse();
-            journal.sort_by(|left, right| left.opId.cmp(&right.opId));
-            journal.dedup_by(|left, right| left.opId == right.opId);
-            journal
-        } else { self.orderedCommands(&spaceId)? };
-        let state = if compact { self.stateForSpace(&spaceId)? }
-            else { self.replayCommands(&spaceId, &known, false)?.0 };
-        if !state.memberNodeIds.contains(peer)
-            || state.disconnectedNodeIds.contains(peer) { return Err("Control source is not an admitted member".into()); }
-        if compact {
-            known.retain(|operation| decodeControlOperation(operation).is_ok_and(|record| record.spaceId == spaceId));
-        }
-        let mut repeated: Vec<_> = operations.iter().map(|operation| known.iter().any(|old| old == operation)).collect();
-        if compact {
-            // Hold one decoded old record, rather than another complete log
-            // alongside the incoming batch. Match by immutable operation ID,
-            // including historical projections whose map key differs.
-            self.controlProjection.withEncodedEntries(|entries| {
-                for encoded in entries.values() {
-                    let (envelope, record, _) = decodeEncodedControlOperation(encoded)?;
-                    if record.spaceId != spaceId || !operations.iter().any(|operation| operation.opId == envelope.opId) { continue; }
-                    let old: SyncOperation = serde_json::from_str(encoded.get()).map_err(|error| error.to_string())?;
-                    for (index, incoming) in operations.iter().enumerate() {
-                        repeated[index] |= old == *incoming;
+    pub async fn projectPeerControlOperations(&self, peer: &str, operations: &[SyncOperation]) -> Result<(), String> {
+        self.withWriter(async {
+            let spaceId = self.spaceStore.space()?.spaceId;
+            let compact = self.nodeLocalOnly && self.boundedStorage;
+            let mut known = if compact {
+                // Normally empty after endpoint migration. Preserve compatibility
+                // with an endpoint that still has journal authority to reconcile.
+                let mut journal = self.syncOperationStore.archivedControlOperations(self.nodeLocalOnly).await.map_err(|error| error.to_string())?;
+                journal.reverse();
+                journal.sort_by(|left, right| left.opId.cmp(&right.opId));
+                journal.dedup_by(|left, right| left.opId == right.opId);
+                journal
+            } else { self.orderedCommands(&spaceId)? };
+            let state = if compact { self.stateForSpace(&spaceId)? }
+                else { self.replayCommands(&spaceId, &known, false)?.0 };
+            if !state.memberNodeIds.contains(peer)
+                || state.disconnectedNodeIds.contains(peer) { return Err("Control source is not an admitted member".into()); }
+            if compact {
+                known.retain(|operation| decodeControlOperation(operation).is_ok_and(|record| record.spaceId == spaceId));
+            }
+            let mut repeated: Vec<_> = operations.iter().map(|operation| known.iter().any(|old| old == operation)).collect();
+            if compact {
+                // Hold one decoded old record, rather than another complete log
+                // alongside the incoming batch. Match by immutable operation ID,
+                // including historical projections whose map key differs.
+                self.controlProjection.withEncodedEntries(|entries| {
+                    for encoded in entries.values() {
+                        let (envelope, record, _) = decodeEncodedControlOperation(encoded)?;
+                        if record.spaceId != spaceId || !operations.iter().any(|operation| operation.opId == envelope.opId) { continue; }
+                        let old: SyncOperation = serde_json::from_str(encoded.get()).map_err(|error| error.to_string())?;
+                        for (index, incoming) in operations.iter().enumerate() {
+                            repeated[index] |= old == *incoming;
+                        }
                     }
-                }
-                Ok::<_, String>(())
-            }).map_err(|error| error.to_string())??;
-        }
-        let canRelayAuthority = hasCapability(&state, peer, "*", None);
-        for (index, operation) in operations.iter().enumerate() {
-            if repeated[index] { continue; }
-            let record = decodeControlOperation(operation)?;
-            if matches!(record.command, NetworkControlCommand::Bootstrap { .. }) {
-                return Err("An admitted member cannot replace the Space authority root".into());
+                    Ok::<_, String>(())
+                }).map_err(|error| error.to_string())??;
             }
-            if !canRelayAuthority {
-                if operation.originDeviceId != peer || record.issuerNodeId != peer {
-                    return Err("Control source cannot introduce another issuer's authority command".into());
+            let canRelayAuthority = hasCapability(&state, peer, "*", None);
+            for (index, operation) in operations.iter().enumerate() {
+                if repeated[index] { continue; }
+                let record = decodeControlOperation(operation)?;
+                if matches!(record.command, NetworkControlCommand::Bootstrap { .. }) {
+                    return Err("An admitted member cannot replace the Space authority root".into());
                 }
-                // Replay order must not let a formerly privileged member use a
-                // backdated command to resurrect authority revoked in the present.
-                authorizeAndApplyCommand(&mut state.clone(), &record, &operation.originDeviceId, isLegacyAdmission(operation))?;
+                if !canRelayAuthority {
+                    if operation.originDeviceId != peer || record.issuerNodeId != peer {
+                        return Err("Control source cannot introduce another issuer's authority command".into());
+                    }
+                    // Replay order must not let a formerly privileged member use a
+                    // backdated command to resurrect authority revoked in the present.
+                    authorizeAndApplyCommand(&mut state.clone(), &record, &operation.originDeviceId, isLegacyAdmission(operation))?;
+                }
             }
-        }
-        // Authorization is complete. Do not retain the decoded old log beside
-        // the incoming log while reading membership and staging publication.
-        drop(known);
-        drop(state);
-        self.projectControlOperationsUnlocked(operations)
+            // Authorization is complete. Do not retain the decoded old log beside
+            // the incoming log while reading membership and staging publication.
+            drop(known);
+            drop(state);
+            self.projectControlOperationsUnlocked(operations).await
+        }).await
     }
 
     /// One-time retirement of the old endpoint's replica machinery. Validate
     /// every journal first, durably preserve all authority, then remove exact
     /// journal/metadata keys only. Never touch credentials or business records.
     #[allow(non_snake_case)]
-    pub fn migrateNodeLocalProjection(&self, storage: &dyn RuntimeStorageHost) -> Result<(), String> {
+    pub async fn migrateNodeLocalProjection(&self, storage: &dyn RuntimeStorageHost) -> Result<(), String> {
         if !self.nodeLocalOnly { return Err("Replica retirement is endpoint-only".into()); }
-        let _notices = crate::SyncOperationStore::CommitNotices::begin();
-        let _lock = self.writer.lock()
-            .map_err(|error| format!("Network control mutation lock poisoned: {error}"))?;
-        let entries = storage.list("runtime/sync/").map_err(|error| error.to_string())?;
-        let hasJournal = self.syncOperationStore.hasTransactionJournal().map_err(|e|e.to_string())?;
-        if entries.is_empty() && !hasJournal { return Ok(()); }
-        let mut preferences = self.controlProjection.data().map_err(|error| error.to_string())?;
-        if hasJournal {
-            for operation in self.syncOperationStore.retirementOperations().map_err(|e|e.to_string())? {
-                if operation.domain == NETWORK_CONTROL_SYNC_DOMAIN {
-                    validateControlOperation(&operation)?;
-                    let key = stringPreferencesKey(&operation.opId);
-                    let encoded = serde_json::to_value(&operation).map_err(|e|e.to_string())?;
-                    if preferences.get(&key).is_some_and(|old| old != &encoded) { return Err("Conflicting legacy authority command".into()); }
-                    preferences.set(&key, encoded);
-                } else {
-                    let record = crate::PreferencesDataStore::PreferencesSyncedEntry::fromOperation(&operation)
-                        .map_err(|_| "Endpoint journal contains business operations; refusing automatic retirement")?;
-                    if !endpointProjectionPreferencePath(record.storagePath()) { return Err("Endpoint journal contains business operations; refusing automatic retirement".into()); }
-                }
-            }
-            for (path, encrypted) in self.syncOperationStore.preferenceDatasets().map_err(|e|e.to_string())? {
-                if encrypted || !endpointProjectionPreferencePath(&path) { return Err("Endpoint outbox contains business operations; refusing automatic retirement".into()); }
-            }
-        }
-        for entry in &entries {
-            if entry.isDirectory || entry.path.starts_with("runtime/sync/transactions.sqlite") { continue; }
-            if entry.path.starts_with("runtime/sync/operations/") && entry.path.ends_with(".jsonl") {
-                let bytes = storage.readBytes(&entry.path).map_err(|error| error.to_string())?;
-                let raw = std::str::from_utf8(&bytes).map_err(|error| error.to_string())?;
-                for line in raw.lines().filter(|line| !line.trim().is_empty()) {
-                    let operation: SyncOperation = serde_json::from_str(line).map_err(|error| error.to_string())?;
+        self.withWriter(async {
+            let entries = storage.list("runtime/sync/").map_err(|error| error.to_string())?;
+            let hasJournal = self.syncOperationStore.hasTransactionJournal().map_err(|e|e.to_string())?;
+            if entries.is_empty() && !hasJournal { return Ok(()); }
+            let mut preferences = self.controlProjection.data().await.map_err(|error| error.to_string())?;
+            if hasJournal {
+                for operation in self.syncOperationStore.retirementOperations().await.map_err(|e|e.to_string())? {
                     if operation.domain == NETWORK_CONTROL_SYNC_DOMAIN {
                         validateControlOperation(&operation)?;
                         let key = stringPreferencesKey(&operation.opId);
-                        if let Some(old) = preferences.get(&key) {
-                            let old: SyncOperation = SyncOperation::deserialize(old).map_err(|error| error.to_string())?;
-                            if old != operation { return Err("Conflicting legacy authority command".into()); }
-                        } else { preferences.set(&key, serde_json::to_value(&operation).map_err(|error| error.to_string())?); }
+                        let encoded = serde_json::to_value(&operation).map_err(|e|e.to_string())?;
+                        if preferences.get(&key).is_some_and(|old| old != &encoded) { return Err("Conflicting legacy authority command".into()); }
+                        preferences.set(&key, encoded);
                     } else {
                         let record = crate::PreferencesDataStore::PreferencesSyncedEntry::fromOperation(&operation)
                             .map_err(|_| "Endpoint journal contains business operations; refusing automatic retirement")?;
-                        let path = record.storagePath();
-                        if !endpointProjectionPreferencePath(path) {
-                            return Err("Endpoint journal contains business operations; refusing automatic retirement".into());
+                        if !endpointProjectionPreferencePath(record.storagePath()) { return Err("Endpoint journal contains business operations; refusing automatic retirement".into()); }
+                    }
+                }
+                for (path, encrypted) in self.syncOperationStore.preferenceDatasets().await.map_err(|e|e.to_string())? {
+                    if encrypted || !endpointProjectionPreferencePath(&path) { return Err("Endpoint outbox contains business operations; refusing automatic retirement".into()); }
+                }
+            }
+            for entry in &entries {
+                if entry.isDirectory || entry.path.starts_with("runtime/sync/transactions.sqlite") { continue; }
+                if entry.path.starts_with("runtime/sync/operations/") && entry.path.ends_with(".jsonl") {
+                    let bytes = storage.readBytes(&entry.path).map_err(|error| error.to_string())?;
+                    let raw = std::str::from_utf8(&bytes).map_err(|error| error.to_string())?;
+                    for line in raw.lines().filter(|line| !line.trim().is_empty()) {
+                        let operation: SyncOperation = serde_json::from_str(line).map_err(|error| error.to_string())?;
+                        if operation.domain == NETWORK_CONTROL_SYNC_DOMAIN {
+                            validateControlOperation(&operation)?;
+                            let key = stringPreferencesKey(&operation.opId);
+                            if let Some(old) = preferences.get(&key) {
+                                let old: SyncOperation = SyncOperation::deserialize(old).map_err(|error| error.to_string())?;
+                                if old != operation { return Err("Conflicting legacy authority command".into()); }
+                            } else { preferences.set(&key, serde_json::to_value(&operation).map_err(|error| error.to_string())?); }
+                        } else {
+                            let record = crate::PreferencesDataStore::PreferencesSyncedEntry::fromOperation(&operation)
+                                .map_err(|_| "Endpoint journal contains business operations; refusing automatic retirement")?;
+                            let path = record.storagePath();
+                            if !endpointProjectionPreferencePath(path) {
+                                return Err("Endpoint journal contains business operations; refusing automatic retirement".into());
+                            }
                         }
                     }
-                }
-            } else if entry.path == "runtime/sync/preference_outboxes.json" {
-                let registry: BTreeMap<String, bool> = serde_json::from_slice(&storage.readBytes(&entry.path).map_err(|error| error.to_string())?)
-                    .map_err(|error| error.to_string())?;
-                for (path, encrypted) in registry {
-                    if encrypted || !endpointProjectionPreferencePath(&path) {
-                        return Err("Endpoint outbox contains business operations; refusing automatic retirement".into());
+                } else if entry.path == "runtime/sync/preference_outboxes.json" {
+                    let registry: BTreeMap<String, bool> = serde_json::from_slice(&storage.readBytes(&entry.path).map_err(|error| error.to_string())?)
+                        .map_err(|error| error.to_string())?;
+                    for (path, encrypted) in registry {
+                        if encrypted || !endpointProjectionPreferencePath(&path) {
+                            return Err("Endpoint outbox contains business operations; refusing automatic retirement".into());
+                        }
                     }
+                } else if !["runtime/sync/clocks.json", "runtime/sync/devices.json", "runtime/sync/entity_versions.jsonl",
+                    "runtime/sync/local_device_id", "runtime/sync/export_floors.json"].contains(&entry.path.as_str()) {
+                    return Err("Unknown endpoint sync record; refusing automatic retirement".into());
                 }
-            } else if !["runtime/sync/clocks.json", "runtime/sync/devices.json", "runtime/sync/entity_versions.jsonl",
-                "runtime/sync/local_device_id", "runtime/sync/export_floors.json"].contains(&entry.path.as_str()) {
-                return Err("Unknown endpoint sync record; refusing automatic retirement".into());
             }
-        }
-        // The authority copy must be durable before the first deletion; a failed
-        // migration can be retried without losing membership or reviewer rights.
-        self.controlProjection.replaceRecoverably(preferences).map_err(|error| error.to_string())?;
-        self.syncOperationStore.replaceProjectedControlOperations(&self.controlProjection, false)?;
-        if hasJournal { self.syncOperationStore.retireTransactionJournal().map_err(|e|e.to_string())?; }
-        for entry in entries.into_iter().filter(|entry| !entry.isDirectory && !entry.path.starts_with("runtime/sync/transactions.sqlite")) {
-            storage.delete(&entry.path, false).map_err(|error| error.to_string())?;
-        }
-        self.syncOperationStore.replaceProjectedControlOperations(&self.controlProjection, true)?;
-        Ok(())
+            // The authority copy must be durable before the first deletion; a failed
+            // migration can be retried without losing membership or reviewer rights.
+            self.controlProjection.replaceRecoverably(preferences).await.map_err(|error| error.to_string())?;
+            self.syncOperationStore.replaceProjectedControlOperations(&self.controlProjection, false)?;
+            if hasJournal { self.syncOperationStore.retireTransactionJournal().await.map_err(|e|e.to_string())?; }
+            for entry in entries.into_iter().filter(|entry| !entry.isDirectory && !entry.path.starts_with("runtime/sync/transactions.sqlite")) {
+                storage.delete(&entry.path, false).map_err(|error| error.to_string())?;
+            }
+            self.syncOperationStore.replaceProjectedControlOperations(&self.controlProjection, true)?;
+            Ok(())
+        }).await
     }
 
     /// Endpoint projections are caches for the current Space, not archives of
     /// retired Spaces. Keep every current authority command; full Core's audit
     /// and synchronization journal remain untouched.
-    pub fn pruneNodeLocalProjection(&self) -> Result<(), String> {
+    pub async fn pruneNodeLocalProjection(&self) -> Result<(), String> {
         if !self.nodeLocalOnly { return Ok(()); }
-        let _notices = crate::SyncOperationStore::CommitNotices::begin();
-        let _lock = self.writer.lock().map_err(|e| e.to_string())?;
-        let spaceId = self.spaceStore.space()?.spaceId;
-        let mut preferences = self.controlProjection.data().map_err(|e| e.to_string())?;
-        let mut retired = Vec::new();
-        for (id, encoded) in preferences.iterEntries() {
-            if id == crate::PreferencesDataStore::PREFERENCES_SCHEMA_VERSION_KEY_NAME { continue; }
-            let operation: SyncOperation = serde_json::from_value(encoded.clone()).map_err(|e| e.to_string())?;
-            if decodeControlOperation(&operation)?.spaceId != spaceId { retired.push(id.to_owned()); }
-        }
-        if !retired.is_empty() {
-            for id in retired { preferences.remove(&stringPreferencesKey(&id)); }
-            self.controlProjection.replaceRecoverably(preferences).map_err(|e| e.to_string())?;
-            self.syncOperationStore.replaceProjectedControlOperations(&self.controlProjection, false)?;
-        }
-        Ok(())
+        self.withWriter(async {
+            let spaceId = self.spaceStore.space()?.spaceId;
+            let mut preferences = self.controlProjection.data().await.map_err(|e| e.to_string())?;
+            let mut retired = Vec::new();
+            for (id, encoded) in preferences.iterEntries() {
+                if id == crate::PreferencesDataStore::PREFERENCES_SCHEMA_VERSION_KEY_NAME { continue; }
+                let operation: SyncOperation = serde_json::from_value(encoded.clone()).map_err(|e| e.to_string())?;
+                if decodeControlOperation(&operation)?.spaceId != spaceId { retired.push(id.to_owned()); }
+            }
+            if !retired.is_empty() {
+                for id in retired { preferences.remove(&stringPreferencesKey(&id)); }
+                self.controlProjection.replaceRecoverably(preferences).await.map_err(|e| e.to_string())?;
+                self.syncOperationStore.replaceProjectedControlOperations(&self.controlProjection, false)?;
+            }
+            Ok(())
+        }).await
     }
 
-    fn projectControlOperationsUnlocked(&self, operations: &[SyncOperation]) -> Result<(), String> {
+    /// Merge the current Space into the device-local projection under the restore writer.
+    pub(crate) async fn preserveSnapshotAuthority(&self, operations: Vec<SyncOperation>) -> Result<(), String> {
+        let path = format!("{RUNTIME_SPACE_MEMBERS_DIR_PATH}/{}.preferences.json", self.localNodeId);
+        if !self.storage.exists(&path).map_err(|e| e.to_string())? { return Ok(()); }
+        let space = self.spaceStore.spaceId()?;
+        let mut projection = self.controlProjection.data().await.map_err(|e| e.to_string())?;
+        for op in operations {
+            if op.payload.get("spaceId").and_then(|id| id.as_str()) != Some(&space) { continue; }
+            decodeControlOperation(&op)?;
+            projection.set(&stringPreferencesKey(&op.opId), serde_json::to_value(&op).map_err(|e| e.to_string())?);
+        }
+        self.controlProjection.replaceRecoverably(projection).await.map_err(|e| e.to_string())
+    }
+
+    async fn projectControlOperationsUnlocked(&self, operations: &[SyncOperation]) -> Result<(), String> {
         if operations.is_empty() { return Ok(()); }
         let spaceId = self.spaceStore.space()?.spaceId;
-        self.projectControlOperationsForSpaceUnlocked(operations, &spaceId)
+        self.projectControlOperationsForSpaceUnlocked(operations, &spaceId).await
     }
 
+    /// Validates and publishes immutable authority for one exact Space.
     #[inline(never)]
-    fn projectControlOperationsForSpaceUnlocked(&self, operations: &[SyncOperation], spaceId: &str) -> Result<(), String> {
-        // Validate the full batch before one atomic merge. Encoded history is
-        // borrowed, and existing commands are decoded one at a time for equality.
-        if self.boundedStorage {
-            for operation in operations {
-                validateControlOperation(operation)?;
-                if decodeControlOperation(operation)?.spaceId != spaceId {
-                    return Err("Control projection belongs to another Space".into());
-                }
-            }
-            let incoming: Vec<_> = operations.iter().map(|operation| (operation.opId.as_str(), operation)).collect();
-            self.controlProjection.mergeImmutableEntries(&incoming).map_err(|error| error.to_string())?;
-            self.syncOperationStore.replaceProjectedControlOperations(&self.controlProjection, false)?;
-            return Ok(());
-        }
-        let mut preferences = self.controlProjection.data().map_err(|error| error.to_string())?;
-        let mut changed = false;
+    async fn projectControlOperationsForSpaceUnlocked(&self, operations: &[SyncOperation], spaceId: &str) -> Result<(), String> {
         for operation in operations {
-            validateControlOperation(operation)?;
-            let record = decodeControlOperation(operation)?;
-            if record.spaceId != spaceId { return Err("Control projection belongs to another Space".into()); }
-            let key = stringPreferencesKey(&operation.opId);
-            if let Some(old) = preferences.get(&key) {
-                let old = SyncOperation::deserialize(old).map_err(|error| error.to_string())?;
-                if old != *operation { return Err("Conflicting immutable Space control operation".into()); }
-            } else {
-                let encoded = serde_json::to_value(operation).map_err(|error| error.to_string())?;
-                preferences.set(&key, encoded);
-                changed = true;
+            if decodeControlOperation(operation)?.spaceId != spaceId {
+                return Err("Control projection belongs to another Space".into());
             }
         }
-        if changed {
-            self.controlProjection.replaceRecoverably(preferences).map_err(|error| error.to_string())?;
+        let before = self.controlProjection.revision();
+        let incoming: Vec<_> = operations.iter().map(|op| (op.opId.as_str(), op)).collect();
+        self.controlProjection.mergeImmutableEntries(&incoming).await.map_err(|e| e.to_string())?;
+        if self.boundedStorage || self.controlProjection.revision() != before {
             self.syncOperationStore.replaceProjectedControlOperations(&self.controlProjection, false)?;
-            crate::SyncOperationStore::publishSyncMutation();
+            if !self.boundedStorage { crate::SyncOperationStore::publishSyncMutation(); }
         }
         Ok(())
     }
 
     /// Submits a local command after materializing the latest Space policy under one lock.
     #[allow(non_snake_case)]
-    fn submitLocalCommand(&self, command: NetworkControlCommand) -> Result<SyncOperation, String> {
-        let _notices = crate::SyncOperationStore::CommitNotices::begin();
-        let _lock = self.writer
-            .lock()
-            .map_err(|error| format!("Network control mutation lock poisoned: {error}"))?;
-        self.submitLocalCommandUnlocked(command)
+    async fn submitLocalCommand(&self, command: NetworkControlCommand) -> Result<SyncOperation, String> {
+        self.withWriter(async {
+            self.submitLocalCommandUnlocked(command).await
+        }).await
     }
 
     /// Validates the target and issuer against the same ordered policy used for the append.
-    fn submitLocalCommandUnlocked(&self, command: NetworkControlCommand) -> Result<SyncOperation, String> {
-        let space = self.spaceStore.initialize()?;
+    async fn submitLocalCommandUnlocked(&self, command: NetworkControlCommand) -> Result<SyncOperation, String> {
+        let space = self.spaceStore.initialize().await?;
         let state = self.stateForSpace(&space.spaceId)?;
         let target = match &command {
             NetworkControlCommand::GrantRole { grant } => Some(&grant.nodeId),
@@ -1082,22 +1080,22 @@ impl NetworkControlStore {
         }
         authorizeCommand(&state, &self.localNodeId, &command)?;
         drop(state);
-        self.appendLocalCommand(&space.spaceId, command)
+        self.appendLocalCommand(&space.spaceId, command).await
     }
 
     /// Appends one issuer-bound command into the common synchronization operation log.
     #[allow(non_snake_case)]
-    fn appendLocalCommand(
+    async fn appendLocalCommand(
         &self,
         spaceId: &str,
         command: NetworkControlCommand,
     ) -> Result<SyncOperation, String> {
-        self.appendLocalCommandWithId(spaceId, command, format!("control-{}", Uuid::new_v4().simple()))
+        self.appendLocalCommandWithId(spaceId, command, format!("control-{}", Uuid::new_v4().simple())).await
     }
 
     #[allow(non_snake_case)]
     #[inline(never)]
-    fn appendLocalCommandWithId(&self, spaceId: &str, command: NetworkControlCommand, commandId: String) -> Result<SyncOperation, String> {
+    async fn appendLocalCommandWithId(&self, spaceId: &str, command: NetworkControlCommand, commandId: String) -> Result<SyncOperation, String> {
         let record = NetworkControlCommandRecord {
             commandId,
             spaceId: spaceId.to_string(),
@@ -1111,22 +1109,16 @@ impl NetworkControlStore {
         if self.nodeLocalOnly {
             // Reserve the author's identity before publication. The projection
             // is pruned on Space exit; the node identity survives that pruning.
-            let author = CoreNodeStateStore::newWithStorage(self.storage.clone(),
-                operit_util::RuntimeStorageLayout::RUNTIME_LINK_ACCESS_IDENTITY_PATH);
-            let mut sequence = match author.typedEntry::<serde_json::Value>("controlSequence")
-                .map_err(|error| error.to_string())? {
-                Some(value) => value.as_i64().filter(|sequence| *sequence >= 0)
-                    .ok_or("Invalid endpoint author sequence")?,
-                None => 0,
-            };
+            let author = CoreNodeIdentityStore::new(self.storage.clone()).dataStore();
+            let mut sequence = author.typedEntry::<i64>("controlSequence").map_err(|e| e.to_string())?.unwrap_or(0);
+            if sequence < 0 { return Err("Invalid endpoint author sequence".into()); }
             self.visitEncodedCommands(spaceId, |json| {
                 let (operation, _, _) = decodeEncodedControlOperation(json)?;
                 if operation.originDeviceId == self.localNodeId { sequence = sequence.max(operation.sequence); }
                 Ok(())
-            })?;
+            }).await?;
             let sequence = sequence.checked_add(1).ok_or("Space control sequence exhausted")?;
-            author.setTypedEntry("controlSequence", &serde_json::Value::from(sequence))
-                .map_err(|error| error.to_string())?;
+            author.setTypedEntry("controlSequence", &sequence).await.map_err(|e| e.to_string())?;
             let operation = SyncOperation {
                 opId: format!("{}:{}", self.localNodeId, sequence), originDeviceId: self.localNodeId.clone(), sequence,
                 domain: NETWORK_CONTROL_SYNC_DOMAIN.into(), entityType: NETWORK_CONTROL_ENTITY_TYPE.into(),
@@ -1135,7 +1127,7 @@ impl NetworkControlStore {
                 payload: serde_json::to_value(record).map_err(|error| error.to_string())?,
                 createdAt: operit_host_api::TimeUtils::currentTimeMillis(), schemaVersion: 1,
             };
-            self.projectControlOperationsForSpaceUnlocked(std::slice::from_ref(&operation), spaceId)?;
+            self.projectControlOperationsForSpaceUnlocked(std::slice::from_ref(&operation), spaceId).await?;
             return Ok(operation);
         }
         self.syncOperationStore
@@ -1149,7 +1141,7 @@ impl NetworkControlStore {
                     semantics: SyncOperationSemantics::Transaction,
                     payload: serde_json::to_value(record).map_err(|error| error.to_string())?,
                 },
-            )
+            ).await
             .map_err(|error| error.to_string())
     }
 
@@ -1161,7 +1153,7 @@ impl NetworkControlStore {
 
     /// Order borrowed encoded records once, decoding at most one payload at a time.
     #[inline(never)]
-    fn visitEncodedCommands(&self, spaceId: &str,
+    async fn visitEncodedCommands(&self, spaceId: &str,
         mut visit: impl FnMut(&serde_json::value::RawValue) -> Result<(), String>) -> Result<(), String> {
         validateSpaceId(spaceId)?;
         struct Encoded<'a> {
@@ -1176,7 +1168,7 @@ impl NetworkControlStore {
                 createdAt: operation.createdAt, originDeviceId: operation.originDeviceId.into_owned(), sequence: operation.sequence,
             }, space: record.spaceId, json })
         }
-        let mut journal = self.syncOperationStore.archivedControlOperations(self.nodeLocalOnly).map_err(|error| error.to_string())?;
+        let mut journal = self.syncOperationStore.archivedControlOperations(self.nodeLocalOnly).await.map_err(|error| error.to_string())?;
         journal.reverse();
         journal.sort_by(|left, right| left.opId.cmp(&right.opId));
         journal.dedup_by(|left, right| left.opId == right.opId);

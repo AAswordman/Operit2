@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Security.Principal;
 using System.Web.Script.Serialization;
 using WixToolset.Dtf.WindowsInstaller;
 
@@ -14,6 +15,15 @@ namespace Operit.Installer
         {
             try
             {
+                string updateUserSid = session["OPERIT_UPDATE_USER_SID"];
+                if (!string.IsNullOrEmpty(updateUserSid))
+                {
+                    using (var identity = WindowsIdentity.GetCurrent())
+                    {
+                        if (!string.Equals(updateUserSid, identity.User?.Value, StringComparison.Ordinal))
+                            throw new InvalidOperationException("请使用当前 Windows 用户的管理员权限更新 Operit2。使用其他账户会更改安装所属的用户。");
+                    }
+                }
                 var resources = session.Database.ExecuteStringQuery("SELECT `File` FROM `File`")
                     .Select(id => session.Format("[#" + id + "]")).ToList();
                 string previous = session["OPERIT_PREVIOUS_INSTALLFOLDER"];

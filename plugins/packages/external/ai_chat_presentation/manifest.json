@@ -1,7 +1,10 @@
 {
   "schema_version": 1,
   "toolpkg_id": "com.operit.ai_chat_presentation",
-  "version": "0.3.2",
+  "version": "0.3.4",
+  "deprecated": true,
+  "replacement": "com.operit.waifu",
+  "supported_platforms": ["android", "ios", "ohos", "windows", "macos", "linux", "web"],
   "api_version": "2.0.0",
   "main": "dist/main.js",
   "display_name": {
@@ -9,8 +12,9 @@
     "en": "AI Segmented Chat", "ru": "Ответы по репликам"
   },
   "description": {
-    "zh": "在选定对话中由 AI 决定展示内容和消息分段，原始子对话保留完整执行记录。",
-    "en": "Let AI choose message content and segments in selected chats, with the complete original conversation in a child chat.", "ru": "В выбранных чатах ИИ может разбить ответ на несколько сообщений. Исходная беседа целиком остаётся в дочернем чате."
+    "zh": "已废弃。请停用此插件，在 Waifu 模式中为角色卡、角色组或模型对话重新选择「AI 自主分段」并开启工具。旧子对话和记录原样保留。",
+    "en": "Deprecated. Disable this plugin, enable tools and select “AI decides” in Waifu Mode for each character card, group or model chat. Existing child chats and their histories stay intact.",
+    "ru": "Плагин устарел. Отключите его, включите инструменты и выберите «Решает ИИ» в режиме Waifu для каждой карточки персонажа, группы или чата с моделью. Старые дочерние чаты и их история сохранятся без изменений."
   },
   "enabled_by_default": false,
   "optional_requires": [

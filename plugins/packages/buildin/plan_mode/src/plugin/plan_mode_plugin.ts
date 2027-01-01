@@ -343,7 +343,7 @@ export async function onSystemPromptCompose(
   try {
     const payload = event.eventPayload;
     const stage = payload.stage === undefined ? event.eventName : payload.stage;
-    if (stage !== "after_compose_system_prompt" || !usesChatPrompt(payload)) {
+    if (stage !== "after_compose_system_prompt" || payload.toolsEnabled === false || !usesChatPrompt(payload)) {
       return null;
     }
 
@@ -418,7 +418,7 @@ async function buildPromptFinalizeResult(
 ): Promise<ToolPkg.PromptHookObjectResult | null> {
   const chatId = payload.chatId;
   const preparedHistory = payload.preparedHistory;
-  if (chatId === undefined || preparedHistory === undefined || !usesChatPrompt(payload)) {
+  if (payload.toolsEnabled === false || chatId === undefined || preparedHistory === undefined || !usesChatPrompt(payload)) {
     return null;
   }
   const useEnglish = payload.useEnglish === true;

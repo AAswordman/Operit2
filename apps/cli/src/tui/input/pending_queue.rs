@@ -206,6 +206,7 @@ impl OperitTui {
             || matches!(
                 &self.current_chat_input_processing_state_cache,
                 InputProcessingState::Connecting { .. }
+                    | InputProcessingState::Retrying { .. }
                     | InputProcessingState::ExecutingTool { .. }
                     | InputProcessingState::ToolProgress { .. }
                     | InputProcessingState::Processing { .. }

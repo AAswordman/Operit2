@@ -232,6 +232,14 @@ pub(crate) fn render_core_proxy_dispatch(objects: &[SourceObject]) -> String {
             assert_owned_shared_methods(object);
         }
     }
+    let mut constructors = objects.iter().filter(|object| object.access.is_constructible())
+        .map(|object| (object, render_object_constructor(object, objects)))
+        .collect::<Vec<_>>();
+    constructors.sort_by_key(|(object, _)| match object.access {
+        ObjectAccess::FactoryMethodConstruct { .. } => 0,
+        ObjectAccess::StringNewConstruct => 1,
+        _ => 2,
+    });
     let mut output = String::new();
     output.push_str("#[allow(unused_mut, unused_variables)]\n");
     output.push_str("async fn generated_dispatch_core_proxy_call(proxy: &LocalCoreProxy, request: operit_link::CoreCallRequest) -> Result<operit_link::CoreValue, operit_link::CoreLinkError> {\n");
@@ -276,12 +284,10 @@ pub(crate) fn render_core_proxy_dispatch(objects: &[SourceObject]) -> String {
         .iter()
         .find(|object| object.access == ObjectAccess::Application && object.has_call_dispatch())
     {
-        // Blob probes only use the shared storage host. Keep the ordinary generated
-        // argument and reply codecs without queuing these reads behind page application.
+        // Replication captures shared handles directly, even while another command owns application.
         output.push_str(&format!(
-            "    if request.target == {:?} && matches!(request.methodName.as_str(), \"syncBlobExists\" | \"syncBlobOffsets\") {{\n        let mut storage = proxy.applicationServices.sharedCoreCommandRuntime();\n        return {};\n    }}\n",
-            application.object_id,
-            render_shared_sync_call_expression(application, "&mut storage")
+            "    if LocalCoreProxy::isSynchronizationCall(&request) {{\n        let mut storage = proxy.applicationServices.sharedCoreCommandRuntime();\n        let pending = generated_dispatch_{}_capture(&mut storage, request)?;\n        return pending.await;\n    }}\n",
+            application.dispatch_name,
         ));
         let owned_pattern = render_owned_call_method_pattern(application);
         if !owned_pattern.is_empty() {
@@ -318,44 +324,21 @@ pub(crate) fn render_core_proxy_dispatch(objects: &[SourceObject]) -> String {
         ));
     }
     output.push_str("    match request.target.as_str() {\n");
-    for object in objects
-        .iter()
-        .filter(|object| object.has_call_dispatch())
-        .filter(|object| matches!(object.access, ObjectAccess::FactoryMethodConstruct { .. }))
-    {
-        output.push_str(&render_factory_constructible_dispatch(
-            object,
-            DispatchMode::Call,
-        ));
-    }
-    for object in objects
-        .iter()
-        .filter(|object| object.has_call_dispatch())
-        .filter(|object| object.access == ObjectAccess::StringNewConstruct)
-    {
-        output.push_str(&render_string_constructible_dispatch(
-            object,
-            DispatchMode::Call,
-        ));
-    }
-    for object in objects.iter().filter(|object| {
-        object.has_call_dispatch()
-            && object.access.is_constructible()
-            && object.access != ObjectAccess::StringNewConstruct
-            && !matches!(object.access, ObjectAccess::FactoryMethodConstruct { .. })
-    }) {
-        output.push_str(&format!(
-            "        {} => {{\n{}{}        }}\n",
-            format!("{:?}", object.object_id),
-            render_object_constructor(object),
-            render_constructed_dispatch(object, DispatchMode::Call)
-        ));
+    for (object, constructor) in &constructors {
+        if object.has_call_dispatch() {
+            output.push_str(&render_constructor_dispatch(object, constructor, DispatchMode::Call));
+        }
     }
     output.push_str(
         "        _ => Err(operit_link::CoreLinkError::methodNotFound(&request.registryKey())),\n",
     );
     output.push_str("    }\n}\n\n");
 
+    constructors.sort_by_key(|(object, _)| match object.access {
+        ObjectAccess::StringNewConstruct => 0,
+        ObjectAccess::FactoryMethodConstruct { .. } => 1,
+        _ => 2,
+    });
     output.push_str("#[allow(unused_mut, unused_variables)]\n");
     output.push_str("async fn generated_dispatch_core_proxy_watch_snapshot_async(proxy: &LocalCoreProxy, request: operit_link::CoreWatchRequest) -> Result<operit_link::CoreEvent, operit_link::CoreLinkError> {\n");
     output.push_str(&render_routed_watch_dispatch(objects, true));
@@ -384,6 +367,7 @@ pub(crate) fn render_core_proxy_dispatch(objects: &[SourceObject]) -> String {
             format!("{:?}", application.object_id), application.dispatch_name
         ));
     }
+    output.push_str(&render_async_constructor_watches(&constructors, DispatchMode::WatchSnapshot));
     output.push_str("    generated_dispatch_core_proxy_watch_snapshot(proxy, request)\n");
     output.push_str("}\n\n");
 
@@ -418,6 +402,7 @@ pub(crate) fn render_core_proxy_dispatch(objects: &[SourceObject]) -> String {
             format!("{:?}", application.object_id), application.dispatch_name
         ));
     }
+    output.push_str(&render_async_constructor_watches(&constructors, DispatchMode::Watch));
     output.push_str("    generated_dispatch_core_proxy_watch(proxy, request)\n");
     output.push_str("}\n\n");
 
@@ -450,35 +435,10 @@ pub(crate) fn render_core_proxy_dispatch(objects: &[SourceObject]) -> String {
             format!("{:?}", application.object_id), application.dispatch_name
         ));
     }
-    for object in objects
-        .iter()
-        .filter(|object| object.access == ObjectAccess::StringNewConstruct)
-    {
-        output.push_str(&render_string_constructible_dispatch(
-            object,
-            DispatchMode::WatchSnapshot,
-        ));
-    }
-    for object in objects
-        .iter()
-        .filter(|object| matches!(object.access, ObjectAccess::FactoryMethodConstruct { .. }))
-    {
-        output.push_str(&render_factory_constructible_dispatch(
-            object,
-            DispatchMode::WatchSnapshot,
-        ));
-    }
-    for object in objects.iter().filter(|object| {
-        object.access.is_constructible()
-            && object.access != ObjectAccess::StringNewConstruct
-            && !matches!(object.access, ObjectAccess::FactoryMethodConstruct { .. })
-    }) {
-        output.push_str(&format!(
-            "        {} => {{\n{}{}        }}\n",
-            format!("{:?}", object.object_id),
-            render_object_constructor(object),
-            render_constructed_dispatch(object, DispatchMode::WatchSnapshot)
-        ));
+    for (object, constructor) in &constructors {
+        if !constructor.is_async {
+            output.push_str(&render_constructor_dispatch(object, constructor, DispatchMode::WatchSnapshot));
+        }
     }
     output.push_str("        _ => return Err(operit_link::CoreLinkError::watchNotFound(&request.registryKey())),\n");
     output.push_str("    };\n");
@@ -514,35 +474,10 @@ pub(crate) fn render_core_proxy_dispatch(objects: &[SourceObject]) -> String {
             format!("{:?}", application.object_id), application.dispatch_name
         ));
     }
-    for object in objects
-        .iter()
-        .filter(|object| object.access == ObjectAccess::StringNewConstruct)
-    {
-        output.push_str(&render_string_constructible_dispatch(
-            object,
-            DispatchMode::Watch,
-        ));
-    }
-    for object in objects
-        .iter()
-        .filter(|object| matches!(object.access, ObjectAccess::FactoryMethodConstruct { .. }))
-    {
-        output.push_str(&render_factory_constructible_dispatch(
-            object,
-            DispatchMode::Watch,
-        ));
-    }
-    for object in objects.iter().filter(|object| {
-        object.access.is_constructible()
-            && object.access != ObjectAccess::StringNewConstruct
-            && !matches!(object.access, ObjectAccess::FactoryMethodConstruct { .. })
-    }) {
-        output.push_str(&format!(
-            "        {} => {{\n{}{}        }}\n",
-            format!("{:?}", object.object_id),
-            render_object_constructor(object),
-            render_constructed_dispatch(object, DispatchMode::Watch)
-        ));
+    for (object, constructor) in &constructors {
+        if !constructor.is_async {
+            output.push_str(&render_constructor_dispatch(object, constructor, DispatchMode::Watch));
+        }
     }
     output.push_str(
         "        _ => Err(operit_link::CoreLinkError::watchNotFound(&request.registryKey())),\n",
@@ -606,301 +541,159 @@ fn render_constructed_dispatch(object: &SourceObject, mode: DispatchMode) -> Str
     }
 }
 
-fn render_string_constructible_dispatch(object: &SourceObject, mode: DispatchMode) -> String {
-    let dispatch = render_constructed_dispatch(object, mode);
+struct ObjectConstructor {
+    setup: String,
+    is_async: bool,
+}
+
+/// Renders dispatch after constructing the requested object.
+fn render_constructor_dispatch(object: &SourceObject, constructor: &ObjectConstructor, mode: DispatchMode) -> String {
     format!(
-        "        {} => {{\n{}{}        }}\n",
-        format!("{:?}", object.object_id),
-        render_object_constructor(object),
-        dispatch
+        "        {:?} => {{\n{}{}        }}\n",
+        object.object_id,
+        constructor.setup,
+        render_constructed_dispatch(object, mode),
     )
 }
 
-/// Renders a factory dispatch arm for the selected protocol operation.
-fn render_factory_constructible_dispatch(object: &SourceObject, mode: DispatchMode) -> String {
-    if !matches!(object.access, ObjectAccess::FactoryMethodConstruct { .. }) {
-        return String::new();
-    }
-    let dispatch = render_constructed_dispatch(object, mode);
-    format!(
-        "        {} => {{\n{}{}        }}\n",
-        format!("{:?}", object.object_id),
-        render_object_constructor(object),
-        dispatch
-    )
-}
-
-/// Constructs service objects independently of the protocol dispatch operation.
-fn render_object_constructor(object: &SourceObject) -> String {
-    match &object.access {
-        ObjectAccess::RuntimeStorageConstruct | ObjectAccess::StorePathsRuntimeStorageConstruct
-        | ObjectAccess::RuntimeStorageSqliteConstruct | ObjectAccess::ResultRuntimeStorageSqlitePathsConstruct => {
-            render_object_constructor_for_access("object", &object.full_type, &object.access)
-        }
-        ObjectAccess::DefaultConstruct => {
-            format!(
-                "            let mut object = {}::default();\n",
-                object.full_type
-            )
-        }
-        ObjectAccess::GetInstanceConstruct => {
-            format!(
-                "            let mut object = {}::getInstance();\n",
-                object.full_type
-            )
-        }
-        ObjectAccess::ResultGetInstanceConstruct => {
-            format!(
-                "            let mut object = {}::getInstance().map_err(|error| operit_link::CoreLinkError::internal(error.to_string()))?;\n",
-                object.full_type
-            )
-        }
-        ObjectAccess::NewConstruct => {
-            format!(
-                "            let mut object = {}::new();\n",
-                object.full_type
-            )
-        }
-        ObjectAccess::StringNewConstruct => {
-            format!(
-                "            let mut __core_constructor_args = operit_rslink_runtime::object_args(request.args.clone())?;\n            let __core_instance_id: String = operit_rslink_runtime::decode_core_arg(&mut __core_constructor_args, \"__core_instance_id\")?;\n            let mut object = {}::new(__core_instance_id);\n",
-                object.full_type
-            )
-        }
-        ObjectAccess::ContextGetInstanceConstruct => {
-            format!(
-                "            let mut object = {}::getInstance(proxy.hostManager.clone());\n",
-                object.full_type
-            )
-        }
-        ObjectAccess::ContextRefGetInstanceConstruct => {
-            format!(
-                "            let mut object = {}::getInstance(&proxy.hostManager);\n",
-                object.full_type
-            )
-        }
-        ObjectAccess::ResultContextGetInstanceConstruct => {
-            format!(
-                "            let mut object = {}::getInstance(proxy.hostManager.clone()).map_err(|error| operit_link::CoreLinkError::internal(error.to_string()))?;\n",
-                object.full_type
-            )
-        }
-        ObjectAccess::ResultContextRefGetInstanceConstruct => {
-            format!(
-                "            let mut object = {}::getInstance(&proxy.hostManager).map_err(|error| operit_link::CoreLinkError::internal(error.to_string()))?;\n",
-                object.full_type
-            )
-        }
-        ObjectAccess::ContextGetInstanceArcSwapConstruct => {
-            format!(
-                "            let object = {}::getInstance(proxy.hostManager.clone());\n",
-                object.full_type
-            )
-        }
-        ObjectAccess::ContextRefGetInstanceArcSwapConstruct => {
-            format!(
-                "            let object = {}::getInstance(&proxy.hostManager);\n",
-                object.full_type
-            )
-        }
-        ObjectAccess::CoreProxyConstruct => {
-            format!(
-                "            let mut object = {}::new(proxy.clone());\n",
-                object.full_type
-            )
-        }
-        ObjectAccess::CoreNodeLocalRuntimeConstruct => {
-            render_core_node_local_runtime_constructor("object", &object.full_type)
-        }
-        ObjectAccess::ResultCoreNodeLocalRuntimeConstruct => {
-            format!("            let mut object = {}::new(proxy.coreNodeLocalRuntime()).map_err(|error| operit_link::CoreLinkError::internal(error.to_string()))?;\n", object.full_type)
-        }
-        ObjectAccess::StorePathsConstruct => {
-            format!(
-                "            let mut object = {}::new(operit_store::RuntimeStorePaths::RuntimeStorePaths::default());\n",
-                object.full_type
-            )
-        }
-        ObjectAccess::ResultStorePathsConstruct => {
-            format!(
-                "            let mut object = {}::new(operit_store::RuntimeStorePaths::RuntimeStorePaths::default()).map_err(|error| operit_link::CoreLinkError::internal(error.to_string()))?;\n",
-                object.full_type
-            )
-        }
-        ObjectAccess::FactoryMethodConstruct {
-            parent_full_type,
-            parent_access,
-            factory_method,
-            factory_arg_types,
-            returns_result,
-            returns_arc_swap,
-            ..
-        } => render_factory_object_constructor(
-            object,
-            parent_full_type,
-            parent_access,
-            factory_method,
-            factory_arg_types,
-            *returns_result,
-            *returns_arc_swap,
-        ),
-        ObjectAccess::Application | ObjectAccess::ResolvedHolder { .. } => String::new(),
-    }
-}
-
-/// Resolves factories through their original shared service owner.
-fn render_factory_object_constructor(
-    object: &SourceObject,
-    parent_full_type: &str,
-    parent_access: &ObjectAccess,
-    factory_method: &str,
-    factory_arg_types: &[String],
-    returns_result: bool,
-    returns_arc_swap: bool,
-) -> String {
+/// Opens watches for asynchronous constructors from the asynchronous entry points.
+fn render_async_constructor_watches(constructors: &[(&SourceObject, ObjectConstructor)], mode: DispatchMode) -> String {
     let mut output = String::new();
-    for (index, _) in factory_arg_types.iter().enumerate() {
-        if index == 0 {
-            output.push_str(
-                "            let mut __core_constructor_args = operit_rslink_runtime::object_args(request.args.clone())?;\n",
-            );
+    for (object, constructor) in constructors.iter().filter(|(_, constructor)| constructor.is_async) {
+        if !object.methods.iter().any(|method| method.watch_protocol().is_some()) {
+            continue;
         }
-        output.push_str(&format!(
-            "            let __core_factory_arg_{index}: String = operit_rslink_runtime::decode_core_arg(&mut __core_constructor_args, \"__core_factory_arg_{index}\")?;\n"
-        ));
+        let name = &object.dispatch_name;
+        let receiver = if object_uses_arc_swap_instance(&object.access) {
+            "&mut snapshot"
+        } else {
+            "&mut object"
+        };
+        output.push_str(&format!("    if request.target == {:?} {{\n{}", object.object_id, constructor.setup));
+        if object_uses_arc_swap_instance(&object.access) {
+            output.push_str("        let mut snapshot = (**object.load()).clone();\n");
+        }
+        match mode {
+            DispatchMode::WatchSnapshot => output.push_str(&format!(
+                "        let value = generated_dispatch_{name}_watch_snapshot_async({receiver}, &request).await?;\n        return Ok(operit_link::CoreEvent {{ requestId: Some(request.requestId), target: request.target, propertyName: request.propertyName, kind: operit_link::CoreEventKind::Snapshot, value }});\n"
+            )),
+            DispatchMode::Watch => output.push_str(&format!(
+                "        return generated_dispatch_{name}_watch_async({receiver}, request, proxy.streamAttachmentAdopter()).await;\n"
+            )),
+            DispatchMode::Call => unreachable!(),
+        }
+        output.push_str("    }\n");
     }
-    if returns_arc_swap {
-        output.push_str("            let object = {\n");
-    } else {
-        output.push_str("            let mut object = {\n");
-    }
-    output.push_str(&render_object_constructor_for_access(
-        "__core_parent_object",
-        parent_full_type,
-        parent_access,
-    ));
-    let factory_args = factory_arg_types
-        .iter()
-        .enumerate()
-        .map(|(index, ty)| match ty.as_str() {
-            "&str" => format!("&__core_factory_arg_{index}"),
-            "String" => format!("__core_factory_arg_{index}.clone()"),
-            _ => format!("__core_factory_arg_{index}.clone()"),
-        })
-        .collect::<Vec<_>>()
-        .join(", ");
-    if object_uses_arc_swap_instance(parent_access) {
-        output.push_str("            let mut __core_parent_object = (**__core_parent_object.load()).clone();\n");
-    }
-    output.push_str(&format!(
-        "                __core_parent_object.{factory_method}({factory_args})"
-    ));
-    if returns_result {
-        output
-            .push_str(".map_err(|error| operit_link::CoreLinkError::internal(error.to_string()))?");
-    }
-    output.push('\n');
-    output.push_str("            };\n");
     output
 }
 
-/// Uses the shared service view only for factories, not application operations.
-fn render_object_constructor_for_access(
-    variable_name: &str,
-    full_type: &str,
-    access: &ObjectAccess,
-) -> String {
-    match access {
-        ObjectAccess::RuntimeStorageConstruct | ObjectAccess::StorePathsRuntimeStorageConstruct
-        | ObjectAccess::RuntimeStorageSqliteConstruct | ObjectAccess::ResultRuntimeStorageSqlitePathsConstruct => {
-            let storage = "proxy.hostManager.runtimeStorageHost.clone().ok_or_else(|| operit_link::CoreLinkError::internal(\"Runtime storage host is required\"))?";
-            let sqlite = "proxy.hostManager.runtimeSqliteHost.clone().ok_or_else(|| operit_link::CoreLinkError::internal(\"Runtime SQLite host is required\"))?";
-            let constructor = match access {
-                ObjectAccess::RuntimeStorageConstruct => format!("withStorage({storage})"),
-                ObjectAccess::RuntimeStorageSqliteConstruct => format!("new({storage}, {sqlite})"),
-                ObjectAccess::ResultRuntimeStorageSqlitePathsConstruct => format!("getInstanceWithStorage({storage}, {sqlite}, operit_store::RuntimeStorePaths::RuntimeStorePaths::default()).map_err(|error| operit_link::CoreLinkError::internal(error.to_string()))?"),
-                ObjectAccess::StorePathsRuntimeStorageConstruct => format!("newWithStorage(operit_store::RuntimeStorePaths::RuntimeStorePaths::default(), {storage})"),
-                _ => unreachable!(),
-            };
-            format!("            let mut {variable_name} = {full_type}::{constructor};\n")
-        }
-        ObjectAccess::Application => format!(
-            "            let {variable_name} = proxy.applicationServices.as_ref();\n"
-        ),
-        ObjectAccess::DefaultConstruct => {
-            format!("            let mut {variable_name} = {full_type}::default();\n")
-        }
-        ObjectAccess::GetInstanceConstruct => {
-            format!("            let mut {variable_name} = {full_type}::getInstance();\n")
-        }
-        ObjectAccess::ResultGetInstanceConstruct => {
-            format!(
-                "            let mut {variable_name} = {full_type}::getInstance().map_err(|error| operit_link::CoreLinkError::internal(error.to_string()))?;\n"
-            )
-        }
-        ObjectAccess::NewConstruct => {
-            format!("            let mut {variable_name} = {full_type}::new();\n")
-        }
-        ObjectAccess::ContextGetInstanceConstruct => {
-            format!(
-                "            let mut {variable_name} = {full_type}::getInstance(proxy.hostManager.clone());\n"
-            )
-        }
-        ObjectAccess::ContextRefGetInstanceConstruct => {
-            format!(
-                "            let mut {variable_name} = {full_type}::getInstance(&proxy.hostManager);\n"
-            )
-        }
-        ObjectAccess::ResultContextGetInstanceConstruct => {
-            format!(
-                "            let mut {variable_name} = {full_type}::getInstance(proxy.hostManager.clone()).map_err(|error| operit_link::CoreLinkError::internal(error.to_string()))?;\n"
-            )
-        }
-        ObjectAccess::ResultContextRefGetInstanceConstruct => {
-            format!(
-                "            let mut {variable_name} = {full_type}::getInstance(&proxy.hostManager).map_err(|error| operit_link::CoreLinkError::internal(error.to_string()))?;\n"
-            )
-        }
-        ObjectAccess::ContextGetInstanceArcSwapConstruct => {
-            format!(
-                "            let {variable_name} = {full_type}::getInstance(proxy.hostManager.clone());\n"
-            )
-        }
-        ObjectAccess::ContextRefGetInstanceArcSwapConstruct => {
-            format!(
-                "            let {variable_name} = {full_type}::getInstance(&proxy.hostManager);\n"
-            )
-        }
-        ObjectAccess::CoreProxyConstruct => {
-            format!("            let mut {variable_name} = {full_type}::new(proxy.clone());\n")
-        }
-        ObjectAccess::CoreNodeLocalRuntimeConstruct => {
-            render_core_node_local_runtime_constructor(variable_name, full_type)
-        }
-        ObjectAccess::ResultCoreNodeLocalRuntimeConstruct => {
-            format!("            let mut {variable_name} = {full_type}::new(proxy.coreNodeLocalRuntime()).map_err(|error| operit_link::CoreLinkError::internal(error.to_string()))?;\n")
-        }
-        ObjectAccess::StorePathsConstruct => {
-            format!(
-                "            let mut {variable_name} = {full_type}::new(operit_store::RuntimeStorePaths::RuntimeStorePaths::default());\n"
-            )
-        }
-        ObjectAccess::ResultStorePathsConstruct => {
-            format!(
-                "            let mut {variable_name} = {full_type}::new(operit_store::RuntimeStorePaths::RuntimeStorePaths::default()).map_err(|error| operit_link::CoreLinkError::internal(error.to_string()))?;\n"
-            )
-        }
-        ObjectAccess::StringNewConstruct
-        | ObjectAccess::FactoryMethodConstruct { .. }
-        | ObjectAccess::ResolvedHolder { .. } => String::new(),
+/// Resolves the constructor selected by the scan before emitting its Rust call.
+fn render_object_constructor(object: &SourceObject, objects: &[SourceObject]) -> ObjectConstructor {
+    if let ObjectAccess::FactoryMethodConstruct { parent_schema_key, .. } = &object.access {
+        let parent = objects.iter().find(|parent| &parent.schema_key == parent_schema_key)
+            .expect("factory parent must be present in the scan");
+        let signature = parent.methods.iter().find(|method| method.factory_protocol()
+            .is_some_and(|factory| factory.target_schema_key == object.schema_key))
+            .expect("factory signature must be present in the scan");
+        return render_factory_object_constructor(object, parent, signature.is_async);
     }
+    render_associated_constructor("object", object)
 }
 
-/// Builds the local server capability container required by server-owned services.
-fn render_core_node_local_runtime_constructor(variable_name: &str, full_type: &str) -> String {
-    format!(
-        "            let mut {variable_name} = {full_type}::new(proxy.coreNodeLocalRuntime());\n"
-    )
+/// Resolves an instance factory using the shared service view or an owned parent object.
+fn render_factory_object_constructor(object: &SourceObject, parent: &SourceObject, is_async: bool) -> ObjectConstructor {
+    let ObjectAccess::FactoryMethodConstruct {
+        factory_method, factory_arg_types, returns_result, returns_arc_swap, ..
+    } = &object.access else { unreachable!() };
+    let mut setup = String::new();
+    for (index, _) in factory_arg_types.iter().enumerate() {
+        if index == 0 {
+            setup.push_str(
+                "            let mut __core_constructor_args = operit_rslink_runtime::object_args(request.args.clone())?;\n",
+            );
+        }
+        setup.push_str(&format!(
+            "            let __core_factory_arg_{index}: String = operit_rslink_runtime::decode_core_arg(&mut __core_constructor_args, \"__core_factory_arg_{index}\")?;\n"
+        ));
+    }
+    if *returns_arc_swap {
+        setup.push_str("            let object = {\n");
+    } else {
+        setup.push_str("            let mut object = {\n");
+    }
+    let parent_constructor = if parent.access == ObjectAccess::Application {
+        ObjectConstructor {
+            setup: "            let __core_parent_object = proxy.applicationServices.as_ref();\n".into(),
+            is_async: false,
+        }
+    } else {
+        render_associated_constructor("__core_parent_object", parent)
+    };
+    setup.push_str(&parent_constructor.setup);
+    let args = factory_arg_types.iter().enumerate().map(|(index, ty)| {
+        if ty == "&str" { format!("&__core_factory_arg_{index}") }
+        else { format!("__core_factory_arg_{index}.clone()") }
+    }).collect::<Vec<_>>().join(", ");
+    if object_uses_arc_swap_instance(&parent.access) {
+        setup.push_str("            let mut __core_parent_object = (**__core_parent_object.load()).clone();\n");
+    }
+    let suffix = constructor_suffix(is_async, *returns_result);
+    setup.push_str(&format!("                __core_parent_object.{factory_method}({args}){suffix}\n            }};\n"));
+    ObjectConstructor { setup, is_async: is_async || parent_constructor.is_async }
+}
+
+/// Calls the associated function selected by the scanner's access strategy.
+fn render_associated_constructor(variable: &str, object: &SourceObject) -> ObjectConstructor {
+    let host = "proxy.hostManager.clone()";
+    let host_ref = "&proxy.hostManager";
+    let paths = "operit_store::RuntimeStorePaths::RuntimeStorePaths::default()";
+    let storage = "proxy.hostManager.runtimeStorageHost.clone().ok_or_else(|| operit_link::CoreLinkError::internal(\"Runtime storage host is required\"))?";
+    let sqlite = "proxy.hostManager.runtimeSqliteHost.clone().ok_or_else(|| operit_link::CoreLinkError::internal(\"Runtime SQLite host is required\"))?";
+    let (function, args, returns_result): (&str, &[&str], bool) = match object.access {
+        ObjectAccess::DefaultConstruct => ("default", &[], false),
+        ObjectAccess::GetInstanceConstruct => ("getInstance", &[], false),
+        ObjectAccess::ResultGetInstanceConstruct => ("getInstance", &[], true),
+        ObjectAccess::NewConstruct => ("new", &[], false),
+        ObjectAccess::StringNewConstruct => ("new", &["__core_instance_id"], false),
+        ObjectAccess::ContextGetInstanceConstruct | ObjectAccess::ContextGetInstanceArcSwapConstruct => ("getInstance", &[host], false),
+        ObjectAccess::ContextRefGetInstanceConstruct | ObjectAccess::ContextRefGetInstanceArcSwapConstruct => ("getInstance", &[host_ref], false),
+        ObjectAccess::ResultContextGetInstanceConstruct => ("getInstance", &[host], true),
+        ObjectAccess::ResultContextRefGetInstanceConstruct => ("getInstance", &[host_ref], true),
+        ObjectAccess::CoreProxyConstruct => ("new", &["proxy.clone()"], false),
+        ObjectAccess::CoreNodeLocalRuntimeConstruct => ("new", &["proxy.coreNodeLocalRuntime()"], false),
+        ObjectAccess::ResultCoreNodeLocalRuntimeConstruct => ("new", &["proxy.coreNodeLocalRuntime()"], true),
+        ObjectAccess::StorePathsConstruct => ("new", &[paths], false),
+        ObjectAccess::ResultStorePathsConstruct => ("new", &[paths], true),
+        ObjectAccess::RuntimeStorageConstruct => ("withStorage", &[storage], false),
+        ObjectAccess::StorePathsRuntimeStorageConstruct => ("newWithStorage", &[paths, storage], false),
+        ObjectAccess::RuntimeStorageSqliteConstruct => ("new", &[storage, sqlite], false),
+        ObjectAccess::ResultRuntimeStorageSqlitePathsConstruct => ("getInstanceWithStorage", &[storage, sqlite, paths], true),
+        _ => unreachable!(),
+    };
+    let mut signatures = object.methods.iter().filter(|method| {
+        method.name == function && method.args.len() == args.len()
+    });
+    let signature = signatures.next().unwrap_or_else(|| panic!("missing scanned constructor {}::{function}", object.full_type));
+    let is_async = signature.is_async;
+    assert!(signatures.all(|method| method.is_async == is_async),
+        "conflicting async signatures for {}::{function}", object.full_type);
+    let suffix = constructor_suffix(is_async, returns_result);
+    let binding = if object_uses_arc_swap_instance(&object.access) { "let" } else { "let mut" };
+    let mut setup = String::new();
+    if object.access == ObjectAccess::StringNewConstruct {
+        setup.push_str("            let mut __core_constructor_args = operit_rslink_runtime::object_args(request.args.clone())?;\n            let __core_instance_id: String = operit_rslink_runtime::decode_core_arg(&mut __core_constructor_args, \"__core_instance_id\")?;\n");
+    }
+    setup.push_str(&format!("            {binding} {variable} = {}::{function}({}){suffix};\n", object.full_type, args.join(", ")));
+    ObjectConstructor { setup, is_async }
+}
+
+/// Awaits asynchronous construction before unwrapping a fallible result.
+fn constructor_suffix(is_async: bool, returns_result: bool) -> String {
+    let await_suffix = if is_async { ".await" } else { "" };
+    let result_suffix = if returns_result {
+        ".map_err(|error| operit_link::CoreLinkError::internal(error.to_string()))?"
+    } else { "" };
+    format!("{await_suffix}{result_suffix}")
 }
 
 /// Returns the holder field and resolver declared by one generic holder-backed access strategy.
@@ -1375,18 +1168,6 @@ mod routed_watch_tests;
 
 #[cfg(test)]
 mod owned_json_response_tests {
-    /// Both preference constructor forms must bind to the Core handling this request.
-    #[test]
-    fn storage_constructors_use_the_dispatch_owners_host() {
-        use operit_rslink_codegen::ObjectAccess;
-        for access in [ObjectAccess::RuntimeStorageConstruct, ObjectAccess::StorePathsRuntimeStorageConstruct] {
-            let generated = super::render_object_constructor_for_access("config", "Config", &access);
-            assert!(generated.contains("proxy.hostManager.runtimeStorageHost.clone()"));
-            assert!(generated.contains("CoreLinkError::internal"));
-            assert!(!generated.contains("defaultRuntimeStorageHost"));
-        }
-    }
-
     #[test]
     fn json_response_moves_owned_value_for_direct_and_async_dispatch() {
         assert_eq!(super::render_core_value_result("serde_json::Value", "pending.await?"),

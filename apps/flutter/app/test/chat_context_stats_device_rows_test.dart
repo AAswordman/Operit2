@@ -26,9 +26,9 @@ void main() {
   const captureDir = String.fromEnvironment('SYNC_ROUTE_SCREENSHOT_DIR');
   setUpAll(() async {
     if (captureDir.isEmpty) return;
-    await _loadScreenshotFont('Screenshot UI', [
-      'C:/Windows/Fonts/msyh.ttc',
-      'C:/Windows/Fonts/msyhbd.ttc',
+    await _loadScreenshotFont('HarmonyOS Sans SC', [
+      for (final weight in ['Thin', 'Light', 'Regular', 'Medium', 'Bold'])
+        'assets/fonts/HarmonyOS_Sans_SC_$weight.ttf',
     ]);
     await _loadScreenshotFont('MaterialIcons', [
       'build/unit_test_assets/fonts/MaterialIcons-Regular.otf',
@@ -38,32 +38,56 @@ void main() {
   testWidgets(
     'local route progress opens details and errors without switching nodes',
     (tester) async {
-      tester.view.physicalSize = const Size(440, 585);
+      tester.view.physicalSize = const Size(440, 780);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
       final bridge = _syncBridge();
       addTearDown(bridge.syncEvents.close);
+      addTearDown(bridge.fileEvents.close);
       final disableShadows = debugDisableShadows;
       if (captureDir.isNotEmpty) debugDisableShadows = false;
       try {
         final boundary = GlobalKey();
-        await tester.pumpWidget(
-          _syncScreenshotApp(bridge, boundary, captureDir.isNotEmpty),
-        );
+        await tester.pumpWidget(_syncScreenshotApp(tester, bridge, boundary));
         bridge.syncEvents.add([_syncProgress('relay')]);
         await tester.pumpAndSettle();
         expect(find.byIcon(Icons.sync_rounded), findsOneWidget);
         await tester.tap(find.byType(TopBarDynamicCapsule));
-        await tester.pumpAndSettle();
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
         expect(find.text('64%'), findsOneWidget);
-        await tester.tap(find.text('64%'));
-        await tester.pumpAndSettle();
-        expect(find.text('正在交换数据记录'), findsOneWidget);
-        expect(find.text('128 / 200 条 · 64%'), findsOneWidget);
-        expect(find.text('正在检查数据差异'), findsNothing);
-        expect(find.text('正在传输并校验文件'), findsNothing);
-        expect(find.textContaining('待应用'), findsNothing);
+        expect(find.byIcon(Icons.sync_rounded), findsOneWidget);
+        await _captureSyncScreen(
+          tester,
+          boundary,
+          captureDir,
+          'sync-quiet.png',
+        );
+        await tester.tap(find.byType(SyncRouteMarker));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+        expect(find.text('64%'), findsNWidgets(2));
+        expect(find.text('正在应用数据记录'), findsOneWidget);
+        expect(find.text('128 / 200 条'), findsNothing);
+        expect(find.text('正在核对设备空间和同步权限'), findsNothing);
+        expect(find.text('正在传输文件'), findsNothing);
+        expect(find.text('待应用 2 条'), findsNothing);
+        const document = 'workspaces/Operit2/docs/同步设计.md';
+        bridge.fileEvents.add(
+          WorkspaceSyncActivity(path: document, applying: true),
+        );
+        await tester.pump();
+        await tester.pump();
+        expect(find.text('本机正在应用文件事务'), findsOneWidget);
+        expect(
+          find.descendant(
+            of: find.byType(SpaceSyncRouteDetails),
+            matching: find.byTooltip(document),
+          ),
+          findsOneWidget,
+        );
+        expect(find.text('回执 · 记录'), findsNothing);
         expect(bridge.switchCalls, isEmpty);
         await _captureSyncScreen(
           tester,
@@ -72,9 +96,72 @@ void main() {
           'sync-in-progress.png',
         );
 
+        const mb = 1024 * 1024;
+        final transfer = _syncProgress('relay').toJson()
+          ..addAll({
+            'stage': SpaceSyncStage.baselineFiles.value,
+            'completedChecks': [
+              SpaceSyncStage.checking,
+              SpaceSyncStage.receipts,
+              SpaceSyncStage.inventory,
+              SpaceSyncStage.fileList,
+              SpaceSyncStage.chatHistory,
+            ].map((stage) => stage.value).toList(),
+            'fileBytes': 512 * mb,
+            'fileSize': 1024 * mb,
+            'verifiedFileCount': 64,
+            'batchFileCount': 1,
+            'verifiedFileBytes': 64 * mb,
+            'batchReusedBytes': 256 * mb,
+            'transferredBytes': 320 * mb,
+            'bytesPerSecond': 8 * mb,
+            'pendingRecords': 0,
+          });
+        const scan = 'workspaces/Operit2/lib/main.dart';
+        bridge.fileEvents.add(
+          WorkspaceSyncActivity(path: scan, applying: false),
+        );
+        bridge.syncEvents.add([SpaceSyncProgress.fromJson(transfer)]);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+        expect(find.text('58%'), findsNWidgets(2));
+        expect(find.text('本机正在扫描差异'), findsOneWidget);
+        expect(
+          find.descendant(
+            of: find.byType(SpaceSyncRouteDetails),
+            matching: find.byTooltip(scan),
+          ),
+          findsOneWidget,
+        );
+        expect(find.byTooltip(document), findsNothing);
+        expect(find.text('本批预计剩余 01:04'), findsOneWidget);
+        expect(find.text('同步明细'), findsNothing);
+        expect(find.text('已检查'), findsNothing);
+        expect(find.text('64 / 65'), findsNothing);
+        await _captureSyncScreen(
+          tester,
+          boundary,
+          captureDir,
+          'sync-transfer.png',
+        );
+        bridge.fileEvents.add(null);
+        transfer['status'] = SpaceSyncStatus.waiting.value;
+        transfer['retryAt'] = 300;
+        bridge.syncEvents.add([SpaceSyncProgress.fromJson(transfer)]);
+        await tester.pumpAndSettle();
+        expect(find.text('8.0 MB/s'), findsNothing);
+        expect(find.textContaining('本批预计剩余'), findsNothing);
+        expect(find.byTooltip(scan), findsNothing);
+        await _captureSyncScreen(
+          tester,
+          boundary,
+          captureDir,
+          'sync-paused.png',
+        );
+
         const error =
             '传输文件时，等待 Mac mini 响应超时。\nfile transfer: peer response timed out';
-        await tester.tap(find.byType(TopBarDynamicCapsule));
+        await tester.tapAt(const Offset(8, 28));
         await tester.pumpAndSettle();
         bridge.syncEvents.add([
           _syncProgress('relay', error: error, retry: true),
@@ -88,6 +175,7 @@ void main() {
         await tester.tap(find.byType(TopBarDynamicCapsule));
         await tester.pumpAndSettle();
         expect(find.byIcon(Icons.pause_rounded), findsOneWidget);
+        expect(find.text('62%'), findsNothing);
         expect(find.byType(SpaceSyncRouteDetails), findsNothing);
         bridge.syncEvents.add([_syncProgress('relay', error: error)]);
         await tester.pumpAndSettle();
@@ -99,9 +187,10 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.text('同步失败'), findsOneWidget);
         expect(find.text('传输文件时，等待 Mac mini 响应超时。'), findsOneWidget);
-        expect(find.text('正在传输并校验文件'), findsOneWidget);
-        expect(find.text('18.0 MB / 40.0 MB'), findsOneWidget);
-        expect(find.text('正在交换数据记录'), findsNothing);
+        expect(find.text('中断步骤 · 文件传输'), findsOneWidget);
+        expect(find.text('18.0 MB / 40.0 MB'), findsNothing);
+        expect(find.text('62%'), findsOneWidget);
+        expect(find.text('正在应用数据记录'), findsNothing);
         expect(find.textContaining('下次重试'), findsNothing);
         await _captureSyncScreen(
           tester,
@@ -142,6 +231,7 @@ void main() {
     (tester) async {
       final bridge = _syncBridge();
       addTearDown(bridge.syncEvents.close);
+      addTearDown(bridge.fileEvents.close);
       bridge.observations = [
         SpaceSyncObservation(
           deviceId: 'relay',
@@ -149,9 +239,7 @@ void main() {
           hasError: false,
         ),
       ];
-      await tester.pumpWidget(
-        _syncScreenshotApp(bridge, GlobalKey(), captureDir.isNotEmpty),
-      );
+      await tester.pumpWidget(_syncScreenshotApp(tester, bridge, GlobalKey()));
       await tester.pumpAndSettle();
       expect(bridge.observationCalls, 0);
       expect(find.byIcon(Icons.sync_rounded), findsNothing);
@@ -159,7 +247,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(bridge.observationCalls, 1);
       expect(find.text('其他设备的同步'), findsOneWidget);
-      await tester.tap(find.text('64%'));
+      await tester.tap(find.byType(SyncRouteMarker));
       await tester.pumpAndSettle();
       expect(find.text('Mac mini · Studio PC'), findsOneWidget);
       expect(find.byType(SpaceSyncRouteDetails), findsOneWidget);
@@ -495,33 +583,34 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  testWidgets('a summary read already in flight stays quiet during compaction', (
-    tester,
-  ) async {
-    final gate = Completer<void>();
-    final bridge = _DeviceStatsBridge('local')..summaryGate = gate;
-    final processingState = ValueNotifier<InputProcessingState>(
-      InputProcessingState.idle(),
-    );
-    addTearDown(processingState.dispose);
+  testWidgets(
+    'a summary read already in flight stays quiet during compaction',
+    (tester) async {
+      final gate = Completer<void>();
+      final bridge = _DeviceStatsBridge('local')..summaryGate = gate;
+      final processingState = ValueNotifier<InputProcessingState>(
+        InputProcessingState.idle(),
+      );
+      addTearDown(processingState.dispose);
 
-    await tester.pumpWidget(_app(bridge, processingState: processingState));
-    await tester.pump();
-    expect(bridge.summaryCalls, 1);
-    processingState.value = InputProcessingState.summarizing(
-      message: 'chat_compressing_history',
-    );
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 1));
-    await tester.tap(find.byType(TopBarDynamicCapsule));
-    await tester.pump();
-    await tester.pump(const Duration(seconds: 5));
-    await tester.pump();
+      await tester.pumpWidget(_app(bridge, processingState: processingState));
+      await tester.pump();
+      expect(bridge.summaryCalls, 1);
+      processingState.value = InputProcessingState.summarizing(
+        message: 'chat_compressing_history',
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 1));
+      await tester.tap(find.byType(TopBarDynamicCapsule));
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pump();
 
-    expect(find.text('无法加载上下文信息'), findsNothing);
-    gate.complete();
-    await tester.pumpWidget(const SizedBox.shrink());
-  });
+      expect(find.text('无法加载上下文信息'), findsNothing);
+      gate.complete();
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
 
   testWidgets(
     'top bar capsule keeps its bounds across short and long statuses on phones',
@@ -875,6 +964,7 @@ class _DeviceStatsBridge extends OperitRuntimeBridge {
   ContextWindowBreakdown? breakdown;
   List<RuntimeDeviceSpaceDevice> devices = _devices;
   final syncEvents = StreamController<List<SpaceSyncProgress>>.broadcast();
+  final fileEvents = StreamController<WorkspaceSyncActivity?>.broadcast();
   List<SpaceSyncObservation> observations = const [];
   int observationCalls = 0;
 
@@ -946,6 +1036,9 @@ class _DeviceStatsBridge extends OperitRuntimeBridge {
   Stream<CoreEvent> watchStream(CoreWatchRequest request) =>
       switch (request.propertyName) {
         'chatContextRevisionFlow' => _revisions(request),
+        'workspaceSyncActivityFlow' => fileEvents.stream.map(
+          (item) => _event(request, item?.toJson()),
+        ),
         'spaceSyncProgressFlow' => syncEvents.stream.map(
           (items) =>
               _event(request, items.map((item) => item.toJson()).toList()),
@@ -1016,6 +1109,12 @@ SpaceSyncProgress _syncProgress(
   String? error,
   bool retry = false,
 }) => SpaceSyncProgress(
+  completedChecks: const [SpaceSyncStage.receipts, SpaceSyncStage.inventory],
+  verifiedFileBytes: 0,
+  verifiedFileCount: 0,
+  batchFileCount: error == null ? 0 : 1,
+  batchReusedBytes: 0,
+  bytesPerSecond: 0,
   spaceId: 'space',
   peerNodeId: peer,
   startedAt: 100,
@@ -1034,46 +1133,45 @@ SpaceSyncProgress _syncProgress(
   errorDetails: null,
 );
 
-/// Mounts the production menu and palette in a minimal native Flutter frame.
+/// Use the application theme, typography and zoom for the menu preview.
 Widget _syncScreenshotApp(
+  WidgetTester tester,
   _DeviceStatsBridge bridge,
   GlobalKey boundary,
-  bool capture,
-) => RepaintBoundary(
-  key: boundary,
-  child: MaterialApp(
-    debugShowCheckedModeBanner: false,
-    locale: const Locale('zh'),
-    localizationsDelegates: AppLocalizations.localizationsDelegates,
-    supportedLocales: AppLocalizations.supportedLocales,
-    theme: ThemeData(
-      colorScheme: operitColorScheme(
-        Brightness.light,
-        UserPreferencesManager.defaultThemePreferenceSnapshot,
-      ),
-      fontFamily: capture ? 'Screenshot UI' : null,
-    ),
-    home: Scaffold(
-      appBar: AppBar(
-        leading: const Icon(Icons.menu_rounded),
-        title: const Text('新对话'),
-        actions: [
-          ChatContextStatsTopBarButton(
-            viewModel: ChatViewModel(bridge: bridge),
-            currentChatId: 'chat',
-          ),
-          const SizedBox(width: 8),
-          const Padding(
-            padding: EdgeInsets.symmetric(horizontal: 14),
-            child: Icon(Icons.space_dashboard_outlined),
-          ),
-        ],
+) {
+  final dispatcher = tester.binding.platformDispatcher;
+  dispatcher.localesTestValue = const [Locale('zh')];
+  addTearDown(dispatcher.clearLocalesTestValue);
+  return RepaintBoundary(
+    key: boundary,
+    child: OperitTheme(
+      initialThemePreferenceSnapshot:
+          UserPreferencesManager.defaultThemePreferenceSnapshot,
+      initialThemeIsReady: false,
+      unconfiguredChildEnabled: true,
+      hostInteractionHostsEnabled: false,
+      child: Scaffold(
+        appBar: AppBar(
+          leading: const Icon(Icons.menu_rounded),
+          title: const Text('新对话'),
+          actions: [
+            ChatContextStatsTopBarButton(
+              viewModel: ChatViewModel(bridge: bridge),
+              currentChatId: 'chat',
+            ),
+            const SizedBox(width: 8),
+            const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 14),
+              child: Icon(Icons.space_dashboard_outlined),
+            ),
+          ],
+        ),
       ),
     ),
-  ),
-);
+  );
+}
 
-/// Loads the system fonts normally supplied by the platform runner.
+/// Load bundled faces into the Flutter test engine.
 Future<void> _loadScreenshotFont(String family, List<String> paths) async {
   final loader = FontLoader(family);
   for (final path in paths) {

@@ -9,18 +9,23 @@ use operit_tools::tools::AIToolHandler::AIToolHandler;
 use serde::{Deserialize, Serialize};
 
 use super::MarketInstallSupport::{self, MarketInstallMarker};
-use super::OperitApplication::OperitApplication;
 
 /// Runs catalog I/O without occupying application locks or coordination workers.
-pub(super) fn run<T: Send + 'static>(
+pub(super) fn run<T, F>(
     tools: AIToolHandler,
     name: &'static str,
-    operation: impl FnOnce(&AIToolHandler) -> Result<T, String> + Send + 'static,
-) -> impl std::future::Future<Output = Result<T, String>> + 'static {
+    operation: impl FnOnce(AIToolHandler) -> F + Send + 'static,
+) -> impl std::future::Future<Output = Result<T, String>> + 'static
+where
+    T: Send + 'static,
+    F: std::future::Future<Output = Result<T, String>> + 'static,
+{
     async move {
         let (sender, receiver) = tokio::sync::oneshot::channel();
         tools.getContext().hostRuntimeTaskSchedulerHost.ok_or("Extension catalog requires a runtime scheduler")?
-            .scheduleHostRuntimeTask(name, Box::new(move || { let _ = sender.send(operation(&tools)); }))
+            .scheduleHostRuntimeAsyncTask(name, Box::new(move || Box::pin(async move {
+                let _ = sender.send(operation(tools).await);
+            })))
             .map_err(|error| error.to_string())?;
         receiver.await.map_err(|error| error.to_string())?
     }
@@ -35,6 +40,12 @@ pub struct ExtensionCatalogEntry {
     pub source: String,
     pub display_name: String,
     pub description: String,
+    /// Marks a plugin as deprecated without changing activation or dependencies.
+    #[serde(default)]
+    pub deprecated: bool,
+    /// Identifies the recommended successor by its exact ToolPkg ID.
+    #[serde(default)]
+    pub replacement: Option<String>,
     pub version: String,
     pub authors: Vec<String>,
     pub category: String,
@@ -63,15 +74,25 @@ pub struct ExtensionCatalogCandidate {
     pub kind: String,
     pub display_name: String,
     pub description: String,
+    /// Marks a plugin as deprecated without changing activation or dependencies.
+    #[serde(default)]
+    pub deprecated: bool,
+    /// Identifies the recommended successor by its exact ToolPkg ID.
+    #[serde(default)]
+    pub replacement: Option<String>,
     pub version: String,
     pub authors: Vec<String>,
     pub category: String,
     pub required_scope: Option<String>,
     pub tool_count: usize,
+    #[serde(default)]
+    pub supported_platforms: Vec<String>,
+    #[serde(default)]
+    pub api_version: String,
     pub subpackage_count: usize,
 }
 
-/// A load failure or nonfatal installation warning shown alongside valid rows.
+/// A load failure shown alongside valid rows.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExtensionCatalogDiagnostic {
@@ -84,6 +105,13 @@ pub struct ExtensionCatalogDiagnostic {
     pub can_delete: bool,
 }
 
+/// A device installation excluded from loading by its device-space counterpart.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShadowedExtension {
+    pub kind: String,
+    pub id: String,
+}
+
 /// The complete local extension catalog used by the redesigned manager UI.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -92,6 +120,7 @@ pub struct ExtensionCatalogSnapshot {
     pub installed: Vec<ExtensionCatalogEntry>,
     pub bundled_available: Vec<ExtensionCatalogCandidate>,
     pub diagnostics: Vec<ExtensionCatalogDiagnostic>,
+    pub shadowed: Vec<ShadowedExtension>,
 }
 
 /// The result of checking one installed marketplace entry against its latest version.
@@ -142,34 +171,31 @@ fn catalog_entry(
 }
 
 /// Projects loaded package metadata without enumerating exportable source files.
-pub(super) fn snapshot(tools: &AIToolHandler) -> Result<ExtensionCatalogSnapshot, String> {
-    let package_scopes = extension_scopes(tools, "package")?;
+pub(super) async fn snapshot(tools: &AIToolHandler) -> Result<ExtensionCatalogSnapshot, String> {
+    let package_scopes = extension_scopes(tools, "package").await?;
     let skill_repository = operit_tools::tools::skill_runtime::SkillRepository::SkillRepository::getInstance(&tools.getContext(), tools.runtimeSupport());
-    let (skills, skill_errors) = skill_repository.getAvailableSkillPackagesSnapshot();
-    let skill_records = extension_store(tools).activeRecords("skill")?;
+    let (skills, skill_errors) = skill_repository.getAvailableSkillPackagesSnapshot().await;
+    let skill_records = extension_store(tools).activeRecords("skill").await?;
     let skill_scopes = skill_records.iter().map(|r| (r.id.clone(), r.scope.clone())).collect();
     let skill_settings = skill_records.iter().map(|r| (r.id.as_str(), &r.settings)).collect::<BTreeMap<_, _>>();
-    let mcp_scopes = extension_scopes(tools, "mcp")?;
-    let market_origins = MarketInstallSupport::installed_marker_origins(tools, &skills)?;
+    let mcp_scopes = extension_scopes(tools, "mcp").await?;
+    let market_origins = MarketInstallSupport::installed_marker_origins(tools, &skills).await?;
 
-    let mut bundled_updates = BTreeSet::<String>::new();
+    let mut bundled_updates = BTreeMap::new();
     let mut bundled_available = Vec::<ExtensionCatalogCandidate>::new();
 
     let packageManager = tools.getOrCreatePackageManager();
     let mut manager = (*packageManager.load_full()).clone();
     let plugin_runtimes = manager.getToolPkgContainerRuntimes();
     let packages = manager.getExecutableAvailablePackages();
-    let enabled_names = BTreeSet::from_iter(manager.getEnabledPackageNames());
-    let customized_names = BTreeSet::from_iter(manager.getCustomizedPackageNames()?);
+    let enabled_names = BTreeSet::from_iter(manager.getEnabledPackageNames().await);
+    let customized_names = BTreeSet::from_iter(manager.getCustomizedPackageNames().await?);
     let bundled_candidates = manager.getBundledExternalPackageCandidates();
-    let load_issues = manager
-        .getToolPkgLoadIssues()
-        .into_iter()
-        .map(|issue| {
-            let can_delete = manager.canDeleteToolPkgLoadIssue(&issue)?;
-            Ok((issue, can_delete))
-        })
-        .collect::<Result<Vec<_>, String>>()?;
+    let mut load_issues = Vec::new();
+    for issue in manager.getToolPkgLoadIssues().into_iter().filter(|issue| issue.code != "duplicate_scope") {
+        let can_delete = manager.canDeleteToolPkgLoadIssue(&issue).await?;
+        load_issues.push((issue, can_delete));
+    }
     drop(manager);
 
     let plugin_owned_names = plugin_runtimes
@@ -179,7 +205,7 @@ pub(super) fn snapshot(tools: &AIToolHandler) -> Result<ExtensionCatalogSnapshot
 
     for candidate in &bundled_candidates {
         if package_scopes.contains_key(&candidate.packageName) {
-            bundled_updates.insert(candidate.packageName.clone());
+            bundled_updates.insert(&candidate.packageName, candidate);
             continue;
         }
         bundled_available.push(ExtensionCatalogCandidate {
@@ -187,12 +213,16 @@ pub(super) fn snapshot(tools: &AIToolHandler) -> Result<ExtensionCatalogSnapshot
             kind: if candidate.isToolPkg { "toolpkg" } else { "script" }.into(),
             display_name: candidate.displayName.resolve(false),
             description: candidate.description.resolve(false),
+            deprecated: candidate.deprecated,
+            replacement: candidate.replacement.clone(),
             version: candidate.version.clone(),
             authors: candidate.author.clone(),
             category: candidate.category.clone(),
             required_scope: candidate.requiredInstallationScope.clone(),
             tool_count: candidate.toolCount,
             subpackage_count: candidate.subpackageCount,
+            supported_platforms: candidate.supportedPlatforms.clone(),
+            api_version: candidate.apiVersion.clone(),
         });
     }
 
@@ -206,7 +236,7 @@ pub(super) fn snapshot(tools: &AIToolHandler) -> Result<ExtensionCatalogSnapshot
             ToolPkgSourceType::EXTERNAL => {
                 if customized_names.contains(&runtime.packageName) {
                     "builtin"
-                } else if bundled_updates.contains(&runtime.packageName) {
+                } else if bundled_updates.contains_key(&runtime.packageName) {
                     "bundled"
                 } else {
                     "manual"
@@ -214,7 +244,17 @@ pub(super) fn snapshot(tools: &AIToolHandler) -> Result<ExtensionCatalogSnapshot
             }
         };
         let enabled = enabled_names.contains(&runtime.packageName);
+        let failures = runtime.dependencyIssues.iter().filter(|issue| {
+            enabled && !matches!(issue.code.as_str(), "suspended" | "suspended_by")
+        }).count();
+        // Show the retirement notice before users install a pending bundled update.
+        let (deprecated, replacement) = match bundled_updates.get(&runtime.packageName) {
+            Some(update) if update.deprecated => (true, update.replacement.clone()),
+            _ => (runtime.deprecated, runtime.replacement.clone()),
+        };
         installed.push(ExtensionCatalogEntry {
+            deprecated,
+            replacement,
             source: source.into(),
             display_name: runtime.displayName.resolve(false),
             description: runtime.description.resolve(false),
@@ -222,11 +262,13 @@ pub(super) fn snapshot(tools: &AIToolHandler) -> Result<ExtensionCatalogSnapshot
             authors: runtime.author.clone(),
             category: "ToolPkg".into(),
             activation_state: if enabled { "enabled" } else { "disabled" }.into(),
-            runtime_state: if runtime.dependencyIssues.is_empty() {
-                "ready".into()
+            runtime_state: if failures > 0 {
+                "error"
+            } else if enabled && !runtime.dependencyIssues.is_empty() {
+                "paused"
             } else {
-                "error".into()
-            },
+                "ready"
+            }.into(),
             is_customized: customized_names.contains(&runtime.packageName),
             logo_resource_key: runtime.logoResource.as_ref().map(|resource| resource.key.clone()),
             logo_mime_type: runtime
@@ -243,10 +285,10 @@ pub(super) fn snapshot(tools: &AIToolHandler) -> Result<ExtensionCatalogSnapshot
                 .filter(|entry| entry.surface == "chat_sidebar_tabs")
                 .map(|entry| entry.id.clone())
                 .collect(),
-            dependency_issue_count: runtime.dependencyIssues.len(),
+            dependency_issue_count: failures,
             ..catalog_entry(
                 &runtime.packageName, "toolpkg", &package_scopes,
-                market_marker, bundled_updates.contains(&runtime.packageName),
+                market_marker, bundled_updates.contains_key(&runtime.packageName),
             )
         });
     }
@@ -260,7 +302,7 @@ pub(super) fn snapshot(tools: &AIToolHandler) -> Result<ExtensionCatalogSnapshot
             "builtin"
         } else if market_marker.is_some() {
             "market"
-        } else if bundled_updates.contains(&package.name) {
+        } else if bundled_updates.contains_key(&package.name) {
             "bundled"
         } else {
             "manual"
@@ -284,7 +326,7 @@ pub(super) fn snapshot(tools: &AIToolHandler) -> Result<ExtensionCatalogSnapshot
             tool_count: package.tools.len(),
             ..catalog_entry(
                 &package.name, "script", &package_scopes,
-                market_marker, bundled_updates.contains(&package.name),
+                market_marker, bundled_updates.contains_key(&package.name),
             )
         });
     }
@@ -325,9 +367,9 @@ pub(super) fn snapshot(tools: &AIToolHandler) -> Result<ExtensionCatalogSnapshot
     }
 
     let repository = operit_tools::tools::a2a::A2ARepository::A2ARepository::new(tools.getContext())?;
-    let a2a_scopes = extension_scopes(tools, "a2a")?;
-    for record in repository.records()? {
-        let loaded = repository.config(&record.id);
+    let a2a_scopes = extension_scopes(tools, "a2a").await?;
+    for record in repository.records().await? {
+        let loaded = repository.config(&record.id).await;
         let valid = loaded.is_ok();
         let config = loaded.unwrap_or_else(|_| serde_json::from_value(record.settings["agent"].clone()).unwrap_or_default());
         let marker = market_origins.get(&("a2a".into(), record.id.clone()));
@@ -344,9 +386,9 @@ pub(super) fn snapshot(tools: &AIToolHandler) -> Result<ExtensionCatalogSnapshot
         });
     }
 
-    let mcp = MCPLocalServer::getInstance(&tools.getContext());
-    let servers = mcp.getAllMCPServersChecked()?;
-    let metadata = mcp.getAllPluginMetadata();
+    let mcp = MCPLocalServer::getInstance(&tools.getContext()).await;
+    let servers = mcp.getAllMCPServersChecked().await?;
+    let metadata = mcp.getAllPluginMetadata().await;
     let statuses = mcp.getAllServerStatus();
     for (server_id, server) in servers {
         let runtime = MCPBridge::getInstance(&tools.getContext()).getServiceInfo(&server_id).unwrap_or_default();
@@ -415,19 +457,13 @@ pub(super) fn snapshot(tools: &AIToolHandler) -> Result<ExtensionCatalogSnapshot
         }
     }));
     let store = extension_store(tools);
+    let mut shadowed = Vec::new();
     for kind in ["package", "skill", "mcp", "a2a"] {
-        for record in store.selection(kind)?.shadowed {
-            diagnostics.push(ExtensionCatalogDiagnostic {
-                source_path: ExtensionStore::recordPath(kind, &record.id, &record.scope)?,
-                package_id: Some(record.id.clone()),
-                display_name: record.id.clone(),
-                code: "duplicate_scope".into(),
-                message: format!("重复安装：{} 已使用 space 版本，local 版本已跳过，本地数据保留。", record.id),
-                package_kind: kind.into(),
-                can_delete: false,
-            });
+        for record in store.selection(kind).await?.shadowed {
+            shadowed.push(ShadowedExtension { kind: record.kind, id: record.id });
         }
     }
+    shadowed.sort_by(|a, b| a.id.cmp(&b.id).then(a.kind.cmp(&b.kind)));
     diagnostics.sort_by_cached_key(|entry| (entry.display_name.to_lowercase(), entry.source_path.clone()));
 
     Ok(ExtensionCatalogSnapshot {
@@ -435,6 +471,7 @@ pub(super) fn snapshot(tools: &AIToolHandler) -> Result<ExtensionCatalogSnapshot
         installed,
         bundled_available,
         diagnostics,
+        shadowed,
     })
 }
 
@@ -444,8 +481,8 @@ pub(super) async fn check_updates(
     let mut results = Vec::new();
     let mut checked_entry_ids = BTreeSet::new();
     let api = operit_providers::market::MarketStatsApiService::MarketStatsApiService::new(std::sync::Arc::new(crate::data::preferences::GitHubAuthPreferences::GitHubAuthPreferences::withStorage(tools.getContext().runtimeStorageHost.clone().ok_or("Marketplace requires runtime storage")?)), tools.getContext().httpHost.clone().ok_or("Marketplace requires HTTP")?);
-    let skills = operit_tools::tools::skill_runtime::SkillRepository::SkillRepository::getInstance(&tools.getContext(), tools.runtimeSupport()).getAvailableSkillPackages();
-    for marker in MarketInstallSupport::installed_marker_origins(tools, &skills)?.into_values()
+    let skills = operit_tools::tools::skill_runtime::SkillRepository::SkillRepository::getInstance(&tools.getContext(), tools.runtimeSupport()).getAvailableSkillPackages().await;
+    for marker in MarketInstallSupport::installed_marker_origins(tools, &skills).await?.into_values()
         .filter(|marker| checked_entry_ids.insert(marker.entry_id.clone()))
     {
         let entry = api.get_entry_by_id(&marker.entry_id).await?;
@@ -478,12 +515,12 @@ pub(super) async fn delete_diagnostic(
         message: diagnostic.message,
         packageKind: diagnostic.package_kind,
     };
-    operit_tools::tools::packTool::RuntimePackageManager::RuntimePackageManager::edit(manager, |owner| owner.deleteToolPkgLoadIssue(issue)).await?;
+    manager.load_full().deleteToolPkgLoadIssue(issue).await?;
     Ok(true)
 }
 
 /// Reads scope ownership using runtime capabilities without borrowing the application.
-pub(super) fn extension_scopes(tools: &AIToolHandler, kind: &str) -> Result<BTreeMap<String, String>, String> {
+pub(super) async fn extension_scopes(tools: &AIToolHandler, kind: &str) -> Result<BTreeMap<String, String>, String> {
     let packageOwners = match kind {
         "package" => {
             let manager = tools.getOrCreatePackageManager();
@@ -496,14 +533,14 @@ pub(super) fn extension_scopes(tools: &AIToolHandler, kind: &str) -> Result<BTre
             )
         }
         "skill" => {
-            operit_tools::tools::skill_runtime::SkillRepository::SkillRepository::getInstance(&tools.getContext(), tools.runtimeSupport()).getAvailableSkillPackages();
+            operit_tools::tools::skill_runtime::SkillRepository::SkillRepository::getInstance(&tools.getContext(), tools.runtimeSupport()).getAvailableSkillPackages().await;
             None
         }
         "mcp" | "a2a" => None,
         _ => return Err(format!("Unknown extension kind: {kind}")),
     };
     let mut result = BTreeMap::new();
-    for record in extension_store(tools).activeRecords(kind)? {
+    for record in extension_store(tools).activeRecords(kind).await? {
         // Stale owners and rejected packages must not invalidate the loaded catalog's scopes.
         if packageOwners
             .as_ref()

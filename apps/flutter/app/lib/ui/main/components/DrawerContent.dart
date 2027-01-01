@@ -91,25 +91,21 @@ class DrawerContent extends StatefulWidget {
 class _DrawerContentState extends State<DrawerContent> {
   static const int _previewLimit = 4;
   static const int _previewStep = 10;
-  static final Set<String> _rememberedCollapsedWorkspaces = <String>{};
+  late _DrawerHistoryIndex _historyIndex = _DrawerHistoryIndex(widget.histories);
   final ScrollController _historyScrollController = ScrollController();
   final TextEditingController _searchController = TextEditingController();
-  final Set<String> _collapsedWorkspaces = Set<String>.of(
-    _rememberedCollapsedWorkspaces,
-  );
+  Set<String> _collapsedSections = const {};
   // Null identifies the recent list, separate from every directory.
   final _previewExtras = <String?, int>{};
   final Set<String> _expandedChatBranches = <String>{};
-  final Set<String> _collapsedGroups = <String>{};
   Set<SidebarDirectory> _pinnedDirectories = const <SidebarDirectory>{};
   bool _searchExpanded = false;
-  bool _recentHistoryCollapsed = false;
   String? _errorMessage;
   bool _groupMutationPending = false;
   List<core_proxy.Workspace> _workspaces = const <core_proxy.Workspace>[];
   int _workspaceLoadGeneration = 0;
   StreamSubscription<List<core_proxy.Workspace>>? _workspacesSubscription;
-  StreamSubscription<Set<SidebarDirectory>>? _directoryPinsSubscription;
+  late final StreamSubscription<SidebarDirectoryState> _directorySubscription;
 
   late final StreamSubscription<Map<String, String>> _repliesSubscription;
   Set<String> _unreadChatIds = const {};
@@ -133,7 +129,6 @@ class _DrawerContentState extends State<DrawerContent> {
       (replies) => setState(() => _unreadChatIds = replies.keys.toSet()),
       onError: (Object error) => debugPrint('Failed to watch chat replies: $error'),
     );
-    if (widget.conversationsOnly) _collapsedWorkspaces.clear();
     _searchController.addListener(_onSearchChanged);
     unawaited(_loadWorkspaces());
     _workspacesSubscription = _clients.repositoryWorkspacePreferenceStore
@@ -149,18 +144,19 @@ class _DrawerContentState extends State<DrawerContent> {
             debugPrint('Failed to watch workspaces: $error');
           },
         );
-    _directoryPinsSubscription = _directoryPreferences
-        .watchDirectoryPins()
-        .listen(
-          (directories) {
-            if (!mounted) return;
-            setState(() => _pinnedDirectories = directories);
-          },
-          onError: (Object error) {
-            debugPrint('Failed to watch sidebar directory pins: $error');
-            if (mounted) setState(() => _errorMessage = error.toString());
-          },
-        );
+    _directorySubscription = _directoryPreferences.watchDirectories().listen(
+      (directories) {
+        if (!mounted) return;
+        setState(() {
+          _pinnedDirectories = directories.pinned;
+          _collapsedSections = directories.collapsed;
+        });
+      },
+      onError: (Object error) {
+        debugPrint('Failed to watch sidebar directories: $error');
+        if (mounted) _showGroupError(error);
+      },
+    );
   }
 
   /// Clears local errors only after fresh canonical drawer state arrives.
@@ -168,29 +164,29 @@ class _DrawerContentState extends State<DrawerContent> {
   void didUpdateWidget(covariant DrawerContent oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.errorMessage != widget.errorMessage) _errorMessage = null;
-    if (oldWidget.conversationsOnly != widget.conversationsOnly) {
-      _collapsedWorkspaces
-        ..clear()
-        ..addAll(
-          widget.conversationsOnly
-              ? const <String>{}
-              : _rememberedCollapsedWorkspaces,
-        );
-    }
-    if (_workspaceMembershipFingerprint(oldWidget.histories) !=
-        _workspaceMembershipFingerprint(widget.histories)) {
-      unawaited(_loadWorkspaces());
+    if (!identical(oldWidget.histories, widget.histories)) {
+      _historyIndex = _DrawerHistoryIndex(widget.histories);
+      if (_workspaceMembershipChanged(oldWidget.histories)) {
+        unawaited(_loadWorkspaces());
+      }
     }
   }
 
-  String _workspaceMembershipFingerprint(
-    List<core_proxy.ChatHistoryListItem> histories,
-  ) => histories
-      .map(
-        (history) =>
-            '${history.id}:${history.workspaceId ?? ''}:${history.workspaceName ?? ''}',
-      )
-      .join('|');
+  /// Checks the immutable snapshots without allocating two full history strings.
+  bool _workspaceMembershipChanged(List<core_proxy.ChatHistoryListItem> before) {
+    final after = widget.histories;
+    if (before.length != after.length) return true;
+    for (var i = 0; i < after.length; i++) {
+      final a = before[i];
+      final b = after[i];
+      if (a.id != b.id ||
+          a.workspaceId != b.workspaceId ||
+          a.workspaceName != b.workspaceName) {
+        return true;
+      }
+    }
+    return false;
+  }
 
   Future<void> _loadWorkspaces() async {
     final generation = ++_workspaceLoadGeneration;
@@ -213,7 +209,7 @@ class _DrawerContentState extends State<DrawerContent> {
   @override
   void dispose() {
     unawaited(_workspacesSubscription?.cancel());
-    unawaited(_directoryPinsSubscription?.cancel());
+    unawaited(_directorySubscription.cancel());
     _searchController.removeListener(_onSearchChanged);
     _repliesSubscription.cancel();
     _searchController.dispose();
@@ -392,7 +388,8 @@ class _DrawerContentState extends State<DrawerContent> {
   );
 
   /// Provides the group destination even before the first unbound chat exists.
-  _WorkspaceSection _unboundSection() => _WorkspaceSection(
+  _WorkspaceSection _unboundSection({ChatHistoryTree? tree}) => _WorkspaceSection(
+    tree: tree,
     key: 'workspace:unbound',
     label: context.l10n.uiDrawerContentWorkspaceLabel,
     canCreate: true,
@@ -606,12 +603,14 @@ class _DrawerContentState extends State<DrawerContent> {
         SidebarDirectory.workspace(workspaceId),
         false,
       );
+      for (final layout in ['mobile', 'desktop']) {
+        await _directoryPreferences.setSectionCollapsed(
+          '$layout:${section.key}',
+          false,
+        );
+      }
       if (!mounted) return;
-      setState(() {
-        _collapsedWorkspaces.remove(section.key);
-        _rememberedCollapsedWorkspaces.remove(section.key);
-        _previewExtras.remove(section.key);
-      });
+      setState(() => _previewExtras.remove(section.key));
       await _loadWorkspaces();
     });
   }
@@ -765,61 +764,43 @@ class _DrawerContentState extends State<DrawerContent> {
           .contains(query) ||
       _workspaceLabel(history).toLowerCase().contains(query);
 
-  /// Projects persisted workspaces first, then places canonical chats inside them.
-  List<_WorkspaceSection> _workspaceSections({bool filter = true}) {
+  /// Projects workspaces in display order, filtering branches only during search.
+  List<_WorkspaceSection> _workspaceSections() {
     final query = _searchController.text.trim().toLowerCase();
-    final historiesByWorkspace =
-        <String?, List<core_proxy.ChatHistoryListItem>>{};
-    for (final history in widget.histories) {
-      final workspaceId = history.workspaceId?.trim();
-      historiesByWorkspace
-          .putIfAbsent(
-            workspaceId == null || workspaceId.isEmpty ? null : workspaceId,
-            () => <core_proxy.ChatHistoryListItem>[],
-          )
-          .add(history);
+    final historiesByWorkspace = _historyIndex.byWorkspace;
+
+    /// Keeps each match's ancestors and preserves the original row order.
+    ChatHistoryTree? visibleTree(ChatHistoryTree? tree) {
+      if (query.isEmpty || tree == null) return tree;
+      final ids = tree.matching((history) => _matchesHistory(history, query));
+      if (ids.isEmpty) return null;
+      if (ids.length == tree.histories.length) return tree;
+      return ChatHistoryTree([
+        for (final history in tree.histories)
+          if (ids.contains(history.id)) history,
+      ]);
     }
 
-    // Retain matching descendants' ancestors before splitting chats into groups.
-    final matchingIds = <String>{};
-    for (final histories in historiesByWorkspace.values) {
-      matchingIds.addAll(
-        ChatHistoryTree(
-          histories,
-        ).matching((history) => !filter || _matchesHistory(history, query)),
-      );
-    }
     final sections = <_WorkspaceSection>[];
-    final unbound =
-        historiesByWorkspace[null] ?? const <core_proxy.ChatHistoryListItem>[];
-    if (unbound.any((history) => matchingIds.contains(history.id))) {
-      final section = _unboundSection();
-      section.histories.addAll(
-        unbound.where((history) => matchingIds.contains(history.id)),
-      );
-      sections.add(section);
-    }
+    final unbound = visibleTree(historiesByWorkspace[null]);
+    if (unbound != null) sections.add(_unboundSection(tree: unbound));
 
     final knownWorkspaceIds = <String>{};
     for (final workspace in _workspaces) {
       final workspaceId = workspace.id.trim();
       if (workspaceId.isEmpty) continue;
       knownWorkspaceIds.add(workspaceId);
-      final histories =
-          historiesByWorkspace[workspaceId] ??
-          const <core_proxy.ChatHistoryListItem>[];
+      final tree = historiesByWorkspace[workspaceId];
       final workspaceMatches =
-          !filter ||
           query.isEmpty ||
           workspace.name.toLowerCase().contains(query) ||
           workspace.folders.any(
             (folder) => folder.path.toLowerCase().contains(query),
           );
-      final visibleHistories = workspaceMatches
-          ? histories
-          : histories.where((history) => matchingIds.contains(history.id));
-      if (!workspaceMatches && visibleHistories.isEmpty) continue;
+      final visible = workspaceMatches ? tree : visibleTree(tree);
+      if (!workspaceMatches && visible == null) continue;
       final section = _WorkspaceSection(
+        tree: visible,
         key: 'workspace:$workspaceId',
         label: workspace.name,
         workspace: workspace,
@@ -829,7 +810,6 @@ class _DrawerContentState extends State<DrawerContent> {
             : workspace.folders.first.path,
         canCreate: true,
       );
-      section.histories.addAll(visibleHistories);
       sections.add(section);
     }
 
@@ -838,18 +818,16 @@ class _DrawerContentState extends State<DrawerContent> {
       if (workspaceId == null || knownWorkspaceIds.contains(workspaceId)) {
         continue;
       }
-      final visibleHistories = entry.value.where(
-        (history) => matchingIds.contains(history.id),
-      );
-      if (visibleHistories.isEmpty) continue;
-      final first = entry.value.first;
+      final visible = visibleTree(entry.value);
+      if (visible == null) continue;
+      final first = entry.value.histories.first;
       final section = _WorkspaceSection(
+        tree: visible,
         key: _workspaceKey(first),
         label: _workspaceLabel(first),
         workspaceId: workspaceId,
         canCreate: false,
       );
-      section.histories.addAll(visibleHistories);
       sections.add(section);
     }
     return [
@@ -869,15 +847,24 @@ class _DrawerContentState extends State<DrawerContent> {
   void _showGroupError(Object error) =>
       setState(() => _errorMessage = error.toString());
 
-  /// Remembers workspace expansion without retaining deleted domain grouping state.
-  void _toggleWorkspace(String key) => setState(() {
-    if (!_collapsedWorkspaces.remove(key)) _collapsedWorkspaces.add(key);
-    if (!widget.conversationsOnly) {
-      _rememberedCollapsedWorkspaces
-        ..clear()
-        ..addAll(_collapsedWorkspaces);
+  /// Keeps desktop and mobile headings independent across drawer recreation.
+  String _sectionKey(String id) =>
+      widget.conversationsOnly ? 'desktop:$id' : 'mobile:$id';
+
+  /// Reads the saved state independently of temporary search results.
+  bool _isCollapsed(String id) => _collapsedSections.contains(_sectionKey(id));
+
+  /// The preference subscription publishes the committed state to the drawer.
+  Future<void> _toggleSection(String id) async {
+    try {
+      await _directoryPreferences.setSectionCollapsed(
+        _sectionKey(id),
+        !_isCollapsed(id),
+      );
+    } catch (error) {
+      if (mounted) _showGroupError(error);
     }
-  });
+  }
 
   /// Reveals one more page or resets the preview after the last page.
   void _advancePreview(String? key, bool complete) => setState(() {
@@ -886,15 +873,6 @@ class _DrawerContentState extends State<DrawerContent> {
     } else {
       _previewExtras[key] = (_previewExtras[key] ?? 0) + _previewStep;
     }
-  });
-
-  /// Stores group expansion outside the recycled row widgets.
-  void _toggleGroup(String key) => setState(() {
-    if (!_collapsedGroups.remove(key)) _collapsedGroups.add(key);
-  });
-
-  void _toggleRecentHistory() => setState(() {
-    _recentHistoryCollapsed = !_recentHistoryCollapsed;
   });
 
   /// Limits native reordering to conversations within the same workspace.
@@ -1089,6 +1067,15 @@ class _DrawerContentState extends State<DrawerContent> {
         : header;
   }
 
+  /// Separates the phone drawer's major sections using the active sidebar palette.
+  Widget _sectionDivider({double height = 20}) => Divider(
+    height: height,
+    thickness: 1,
+    indent: 20,
+    endIndent: 20,
+    color: widget.appearance.dividerColor,
+  );
+
   /// Adds plugin navigation to the native workspace's existing scrolling surface.
   List<Widget> _pluginNavigationSlivers() => <Widget>[
     if (!widget.conversationsOnly && widget.pluginEntries.isNotEmpty)
@@ -1099,7 +1086,7 @@ class _DrawerContentState extends State<DrawerContent> {
   Widget _pluginNavigationContent() => Column(
     mainAxisSize: MainAxisSize.min,
     children: <Widget>[
-      const SizedBox(height: 10),
+      _sectionDivider(height: 24),
       for (final entry in widget.pluginEntries)
         PluginNavigationDrawerItem(
           key: ValueKey(entry.entryId),
@@ -1250,7 +1237,8 @@ class _DrawerContentState extends State<DrawerContent> {
                 : null,
           ),
         ),
-        if (!widget.conversationsOnly)
+        if (!widget.conversationsOnly) ...<Widget>[
+          _sectionDivider(height: 1),
           Padding(
             padding: const EdgeInsets.fromLTRB(14, 8, 14, 16),
             child: Row(
@@ -1293,6 +1281,7 @@ class _DrawerContentState extends State<DrawerContent> {
               ],
             ),
           ),
+        ],
       ],
     );
   }
@@ -1408,6 +1397,7 @@ class _WorkspaceSection {
     required this.label,
     this.workspaceId,
     this.workspace,
+    this.tree,
     this.subtitle,
     required this.canCreate,
   });
@@ -1417,8 +1407,7 @@ class _WorkspaceSection {
   final core_proxy.Workspace? workspace;
   final String? subtitle;
   final bool canCreate;
-  final List<core_proxy.ChatHistoryListItem> histories =
-      <core_proxy.ChatHistoryListItem>[];
+  final ChatHistoryTree? tree;
 }
 
 enum _WorkspaceQuickAction {
@@ -1480,22 +1469,12 @@ class _WorkspaceHeader extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Padding(
-    padding: EdgeInsetsDirectional.only(
-      start: flat ? 14 : 18,
-      end: 12,
-      top: flat ? 0 : 8,
-      bottom: flat ? 0 : 4,
-    ),
+    padding: const EdgeInsetsDirectional.only(start: 14, end: 12),
     child: InkWell(
       borderRadius: BorderRadius.circular(8),
       onTap: onToggleExpanded,
       child: Padding(
-        padding: EdgeInsetsDirectional.fromSTEB(
-          flat ? 8 : 2,
-          flat ? 4 : 3,
-          flat ? 6 : 4,
-          flat ? 4 : 3,
-        ),
+        padding: const EdgeInsetsDirectional.fromSTEB(8, 4, 6, 4),
         child: Row(
           children: <Widget>[
             if (!unbound && !flat) ...<Widget>[
@@ -1516,8 +1495,8 @@ class _WorkspaceHeader extends StatelessWidget {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: Theme.of(context).textTheme.labelLarge?.copyWith(
-                    color: flat ? appearance.titleColor : appearance.itemColor,
-                    fontSize: flat ? 12.5 : null,
+                    color: appearance.titleColor,
+                    fontSize: 12.5,
                     fontWeight: OperitFontWeight.medium,
                   ),
                 ),
@@ -1609,76 +1588,48 @@ class _HistoryLimitButton extends StatelessWidget {
     super.key,
     required this.icon,
     required this.label,
-    required this.workspaceStyle,
-    this.flat = false,
+    required this.desktop,
     required this.appearance,
     required this.onClick,
   });
 
   final IconData icon;
   final String label;
-  final bool workspaceStyle;
-  final bool flat;
+  final bool desktop;
   final NavigationDrawerAppearance appearance;
   final VoidCallback onClick;
 
   /// Renders the reversible preview toggle inline with its conversation group.
   @override
   Widget build(BuildContext context) {
-    if (flat) {
-      return Padding(
-        padding: const EdgeInsetsDirectional.only(start: 28.5, end: 12),
-        child: TextButton(
-          onPressed: onClick,
-          style: TextButton.styleFrom(
-            padding: EdgeInsets.zero,
-            alignment: AlignmentDirectional.centerStart,
-            minimumSize: const Size(0, 26),
-            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-            foregroundColor: appearance.itemColor.withValues(alpha: 0.6),
-            textStyle: Theme.of(context).textTheme.labelSmall?.copyWith(
-              fontSize: 11,
-              fontWeight: OperitFontWeight.regular,
-            ),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Flexible(
-                child: Text(
-                  label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ),
-              const SizedBox(width: 3),
-              Icon(icon, size: 14),
-            ],
-          ),
-        ),
-      );
-    }
     return Padding(
-      padding: EdgeInsetsDirectional.only(
-        start: workspaceStyle ? 22 : 56,
-        end: 12,
-        top: 2,
-      ),
-      child: TextButton.icon(
+      padding: EdgeInsetsDirectional.only(start: desktop ? 28.5 : 38, end: 12),
+      child: TextButton(
         onPressed: onClick,
-        icon: Icon(
-          icon,
-          size: 18,
-          color: appearance.itemColor.withValues(alpha: 0.72),
-        ),
-        label: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
         style: TextButton.styleFrom(
           padding: EdgeInsets.zero,
-          alignment: Alignment.centerLeft,
-          foregroundColor: appearance.itemColor.withValues(alpha: 0.72),
-          textStyle: Theme.of(context).textTheme.labelMedium?.copyWith(
-            fontWeight: OperitFontWeight.medium,
+          alignment: AlignmentDirectional.centerStart,
+          minimumSize: Size(0, desktop ? 26 : 30),
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          foregroundColor: appearance.itemColor.withValues(alpha: 0.6),
+          textStyle: Theme.of(context).textTheme.labelSmall?.copyWith(
+            fontSize: 11,
+            fontWeight: OperitFontWeight.regular,
           ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Flexible(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+            const SizedBox(width: 3),
+            Icon(icon, size: 14),
+          ],
         ),
       ),
     );

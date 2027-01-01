@@ -304,7 +304,7 @@ struct State {
     invitation: arc_swap::ArcSwapOption<PairingInvitation>,
     iceQr: AsyncMutex<Option<Arc<ice_qr::Exchange>>>,
     /// 本节点的配对/撤销持久化操作串行化，不持锁执行网络 I/O。
-    mutation: Mutex<()>,
+    mutation: AsyncMutex<()>,
 }
 #[derive(Clone)]
 pub struct HostRuntimePeerService { state: Arc<State> }
@@ -396,7 +396,7 @@ impl HostRuntimePeerService {
                 pairingThrottle: AsyncMutex::new(PairingThrottle::default()),
                 invitation: Default::default(),
                 iceQr: AsyncMutex::new(None),
-                mutation: Mutex::new(()),
+                mutation: AsyncMutex::new(()),
             }),
         });
         service.startAvailabilityWorker().map_err(|error| error.to_string())?;
@@ -413,7 +413,7 @@ impl HostRuntimePeerService {
             "pairing.start local={:?} target={:?} transport={transport:?} qr={} protocol=v{}",
             self.state.nodeId, target.nodeId, invitationId.is_some(), crate::PeerProtocol::VERSION));
         if !target.nodeId.is_empty() {
-            let _guard = self.state.mutation.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let _guard = self.state.mutation.lock().await;
             self.ensureDeviceUnpaired(&target.nodeId)?;
         }
         // A bare `ip:port` input pairs without a user-picked carrier: classify
@@ -447,14 +447,14 @@ impl HostRuntimePeerService {
             }
         };
         raw.close().await;
-        self.savePendingOutbound(id, node, info, root, address, transport, invitationId)
+        self.savePendingOutbound(id, node, info, root, address, transport, invitationId).await
     }
 
     /// Records an authenticated start handshake for the shared PAKE confirmation.
-    fn savePendingOutbound(&self, id: String, node: String, info: LinkDeviceInfo, root: Vec<u8>,
+    async fn savePendingOutbound(&self, id: String, node: String, info: LinkDeviceInfo, root: Vec<u8>,
         address: String, transport: PeerTransport, invitationId: Option<&str>) -> Result<PendingPairing, CoreLinkError> {
         {
-            let _guard = self.state.mutation.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let _guard = self.state.mutation.lock().await;
             self.ensureDeviceUnpaired(&node)?;
             self.state
                 .store
@@ -478,7 +478,7 @@ impl HostRuntimePeerService {
                     },
                     currentTimeMillis(),
                     self.state.limits.pendingPairings,
-                )
+                ).await
                 .map_err(error)?;
         }
         self.changed(); Ok(PendingPairing { pairingId: id, peerNodeId: node, displayName: info.displayName() })
@@ -513,11 +513,11 @@ impl HostRuntimePeerService {
         });
     }
     /// Loads one owned confirmation transaction without copying it into callers.
-    fn pending(&self, inbound: bool, id: &str) -> Result<Box<Pending>, CoreLinkError> {
+    async fn pending(&self, inbound: bool, id: &str) -> Result<Box<Pending>, CoreLinkError> {
         let path = if inbound { RUNTIME_LINK_ACCESS_PENDING_PAIRINGS_PATH } else { RUNTIME_LINK_ACCESS_PENDING_OUTBOUND_PAIRINGS_PATH };
         let p = self.pendingRecords(path)?.remove(id)
             .ok_or_else(|| CoreLinkError::new("PAIRING_NOT_FOUND", "PAIRING_NOT_FOUND"))?;
-        if p.expires <= currentTimeMillis() { self.state.store.deleteRecord(path, id).map_err(error)?; return Err(CoreLinkError::new("PAIRING_EXPIRED", "PAIRING_EXPIRED")); }
+        if p.expires <= currentTimeMillis() { self.state.store.deleteRecord(path, id).await.map_err(error)?; return Err(CoreLinkError::new("PAIRING_EXPIRED", "PAIRING_EXPIRED")); }
         Ok(Box::new(p))
     }
     fn inboundCredential(&self, sessionId: &str) -> Result<Option<StoredInbound>, CoreLinkError> {
@@ -541,9 +541,9 @@ impl HostRuntimePeerService {
     }
     /// Credential cleanup shared by upstream local unpair and confirmed renewal.
     /// The caller holds mutation, so cancellation cannot interleave with writes.
-    fn forgetPairingRecordsLocked(&self, nodeIds: &[String]) -> Result<(), CoreLinkError> {
+    async fn forgetPairingRecordsLocked(&self, nodeIds: &[String]) -> Result<(), CoreLinkError> {
         for nodeId in nodeIds {
-            self.state.store.removePairedPeer(nodeId).map_err(error)?;
+            self.state.store.removePairedPeer(nodeId).await.map_err(error)?;
             self.clearPeerProtocolFailure(nodeId);
         }
         Ok(())
@@ -803,7 +803,7 @@ impl HostRuntimePeerService {
     fn hasLiveChannel(&self, node: &str) -> bool { self.peerChannel(node).is_some() }
 
     /// Updates the sole outbound pairing record under the caller's mutation lock.
-    fn updateOutboundEndpointLocked(
+    async fn updateOutboundEndpointLocked(
         &self, node: &str, parsed: &OperatorEndpoint, transport: Option<PeerTransport>,
     ) -> Result<(), CoreLinkError> {
         let records = self.state.store.records::<StoredOutbound>(RUNTIME_LINK_ACCESS_OUTBOUND_SESSIONS_PATH).map_err(error)?;
@@ -813,7 +813,7 @@ impl HostRuntimePeerService {
         let mut record = record.clone();
         if let Some(transport) = parsed.transport.or(transport) { record.transport = transportName(transport).into(); }
         record.endpoint = parsed.rendered.clone();
-        self.state.store.putRecord(RUNTIME_LINK_ACCESS_OUTBOUND_SESSIONS_PATH, id, &record).map_err(error)
+        self.state.store.putRecord(RUNTIME_LINK_ACCESS_OUTBOUND_SESSIONS_PATH, id, &record).await.map_err(error)
     }
 
     /// Starts the same authenticated reader and dispatcher for every Host transport.
@@ -836,7 +836,7 @@ impl HostRuntimePeerService {
     /// Completes one outbound pairing on the Host peer worker, preserving transaction boundaries.
     async fn confirmOutboundPairing(&self, id: &str, code: &str) -> Result<PairedPeer, CoreLinkError> {
         let _connection = self.reserveConnection()?;
-        let pending = self.beginPairingConfirmation(id, code)?;
+        let pending = self.beginPairingConfirmation(id, code).await?;
         let endpoints = [(pending.endpoint.clone(), pending.transport)];
         let root = &pending.root;
         // The shared deadline includes the encrypted commit acknowledgement.
@@ -844,19 +844,19 @@ impl HostRuntimePeerService {
             self.confirmPairing(&raw, id, code, root).await
         }).await?;
         raw.close().await;
-        self.commitPairingConfirmation(id, pending, secret)
+        self.commitPairingConfirmation(id, pending, secret).await
     }
 
     /// Reserves one confirmation attempt under the durable pairing mutation lock.
-    fn beginPairingConfirmation(&self, id: &str, code: &str) -> Result<Box<Pending>, CoreLinkError> {
-        let _guard = self.state.mutation.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let mut pending = self.pending(false, id)?;
+    async fn beginPairingConfirmation(&self, id: &str, code: &str) -> Result<Box<Pending>, CoreLinkError> {
+        let _guard = self.state.mutation.lock().await;
+        let mut pending = self.pending(false, id).await?;
         self.ensureDeviceUnpaired(&pending.peerNodeId)?;
         if pending.attempts >= PAIRING_MAX_ATTEMPTS {
             return Err(CoreLinkError::new("PAIRING_RATE_LIMITED", "PAIRING_RATE_LIMITED"));
         }
         pending.attempts += 1;
-        self.state.store.putRecord(RUNTIME_LINK_ACCESS_PENDING_OUTBOUND_PAIRINGS_PATH, id, &pending).map_err(error)?;
+        self.state.store.putRecord(RUNTIME_LINK_ACCESS_PENDING_OUTBOUND_PAIRINGS_PATH, id, &pending).await.map_err(error)?;
         if pending.invitationId.is_none() && (code.len() != 6 || !code.bytes().all(|c| c.is_ascii_digit())) {
             return Err(CoreLinkError::new("PAIRING_CODE_INVALID", "PAIRING_CODE_INVALID"));
         }
@@ -880,21 +880,21 @@ impl HostRuntimePeerService {
     }
 
     /// Publishes the credential only while the original transaction is still authorized.
-    fn commitPairingConfirmation(&self, id: &str, pending: Box<Pending>, secret: Vec<u8>) -> Result<PairedPeer, CoreLinkError> {
+    async fn commitPairingConfirmation(&self, id: &str, pending: Box<Pending>, secret: Vec<u8>) -> Result<PairedPeer, CoreLinkError> {
         {
-            let _guard = self.state.mutation.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            self.pending(false, id)?;
+            let _guard = self.state.mutation.lock().await;
+            self.pending(false, id).await?;
             self.ensureDeviceUnpaired(&pending.peerNodeId)?;
             let space = self.router()?.spaceChannelScope(&pending.peerNodeId)?;
             if let Some(space) = space {
-                self.state.store.setAutomaticConnectionBlocked(&pending.peerNodeId, &space, false).map_err(error)?;
+                self.state.store.setAutomaticConnectionBlocked(&pending.peerNodeId, &space, false).await.map_err(error)?;
             }
             self.state.store.putRecord(RUNTIME_LINK_ACCESS_OUTBOUND_SESSIONS_PATH, id, &StoredOutbound {
                 endpoint: pending.endpoint, sessionId: id.into(), deviceId: self.state.nodeId.clone(), peerNodeId: pending.peerNodeId.clone(),
                 peerDeviceInfo: pending.info.clone(), pairingServiceVersion: PAIRING_SERVICE_VERSION,
                 sessionSecret: BASE64.encode(&secret), transport: transportName(pending.transport).into(),
-            }).map_err(error)?;
-            self.state.store.deleteRecord(RUNTIME_LINK_ACCESS_PENDING_OUTBOUND_PAIRINGS_PATH, id).map_err(error)?;
+            }).await.map_err(error)?;
+            self.state.store.deleteRecord(RUNTIME_LINK_ACCESS_PENDING_OUTBOUND_PAIRINGS_PATH, id).await.map_err(error)?;
             self.setPeerActive(&pending.peerNodeId, true);
         }
         self.changed();
@@ -960,8 +960,11 @@ impl HostRuntimePeerService {
             }).await;
             if let Err(failure) = &connection { self.recordPeerProtocolFailure(node, failure); }
             let ((channel, _, _, _, _), raw, address, transport) = connection?;
-            if let Err(failure) = self.requirePeerConnectionAllowed(node)
-                .and_then(|_| self.saveAuthenticatedEndpoint(node, &record, &address, transport)) {
+            let authorized = async {
+                self.requirePeerConnectionAllowed(node)?;
+                self.saveAuthenticatedEndpoint(node, &record, &address, transport).await
+            }.await;
+            if let Err(failure) = authorized {
                 raw.close().await;
                 return Err(failure);
             }
@@ -1033,7 +1036,7 @@ impl HostRuntimePeerService {
         // 沿用持久化的 sessionId/sessionSecret；配对事务仍受过期时间和尝试上限保护。
         let saved = match hello.purpose.as_str() {
             "start" => None,
-            "finish" => match self.pending(true, &hello.sessionId) {
+            "finish" => match self.pending(true, &hello.sessionId).await {
                 Ok(p) if p.clientDeviceId == hello.nodeId && qr.as_ref().is_none_or(|qr| p.invitationId.as_deref() == Some(qr.invitation)) => {
                     if p.qrJoinConsent.as_ref().is_some_and(|consent| consent.expiresAt <= currentTimeMillis()) {
                         return sendError(&raw, helloRequest.requestId, error("QR invitation expired; refresh the QR code")).await;
@@ -1102,10 +1105,10 @@ impl HostRuntimePeerService {
             return sendError(&raw, request.requestId, e).await;
         }
         let mut confirmation = None;
-        let admission = (|| {
+        let admission = async {
             match hello.purpose.as_str() {
                 "start" => {
-                    let _guard = self.state.mutation.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                    let _guard = self.state.mutation.lock().await;
                     // The initiator may have forgotten this one-way pairing. A new
                     // challenge is allowed, but must not revoke the old credential.
                     self.state.store.putPending(RUNTIME_LINK_ACCESS_PENDING_PAIRINGS_PATH, &id, &Pending {
@@ -1115,19 +1118,19 @@ impl HostRuntimePeerService {
                         confirmationCode: Some(match &invitation { Some(invitation) => invitation.secret.clone(), None => crypto::pairingCode()? }),
                         qrJoinConsent: invitation.as_ref().map(|invitation| invitation.consent.clone()),
                         invitationId: hello.invitationId.clone(),
-                    }, currentTimeMillis(), self.state.limits.pendingPairings).map_err(error)?;
+                    }, currentTimeMillis(), self.state.limits.pendingPairings).await.map_err(error)?;
                     self.changed();
                 }
                 "finish" => {
-                    let _guard = self.state.mutation.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-                    let mut pending = self.pending(true, &id)?;
+                    let _guard = self.state.mutation.lock().await;
+                    let mut pending = self.pending(true, &id).await?;
                     if pending.attempts >= PAIRING_MAX_ATTEMPTS {
                         return Err(CoreLinkError::new("PAIRING_RATE_LIMITED", "PAIRING_RATE_LIMITED"));
                     }
                     // Persist the guess before running the PAKE so a crash or a
                     // concurrent confirmation cannot refund attempts.
                     pending.attempts += 1;
-                    self.state.store.putRecord(RUNTIME_LINK_ACCESS_PENDING_PAIRINGS_PATH, &id, &pending).map_err(error)?;
+                    self.state.store.putRecord(RUNTIME_LINK_ACCESS_PENDING_PAIRINGS_PATH, &id, &pending).await.map_err(error)?;
                     let code = pending.confirmationCode.as_deref()
                         .ok_or_else(|| error("Receiver confirmation missing"))?;
                     let clientMessage = authorization.spake.as_deref().ok_or_else(|| CoreLinkError::new(
@@ -1141,7 +1144,7 @@ impl HostRuntimePeerService {
                 _ => {},
             }
             Ok(())
-        })();
+        }.await;
         if let Err(e) = admission { return sendError(&raw, request.requestId, e).await; }
         let (spakeMessage, sessionSecret) = match confirmation {
             Some((message, secret)) => (Some(message), Some(secret)),
@@ -1165,9 +1168,10 @@ impl HostRuntimePeerService {
             let proof: Vec<u8> = fromCoreValue(request.args).map_err(|e| error(e.to_string()))?;
             let sessionSecret = sessionSecret.ok_or_else(|| error("Pairing confirmation secret is missing"))?;
             let mut replacing = false;
-            let result = (|| {
-                let _guard = self.state.mutation.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-                let pending = self.pending(true, &id)?;
+            let joinMutation = crate::NodeSpaceService::space_join::MUTATION.lock().await;
+            let result = async {
+                let _guard = self.state.mutation.lock().await;
+                let pending = self.pending(true, &id).await?;
                 if let Some(invitationId) = &pending.invitationId {
                     let invitation = self.state.invitation.load_full();
                     if !invitation.as_ref().is_some_and(|invite| &invite.id == invitationId && invite.consent.expiresAt > currentTimeMillis()) {
@@ -1186,20 +1190,21 @@ impl HostRuntimePeerService {
                     Ok(()) => {},
                     Err(e) if e.code == "PEER_ALREADY_PAIRED" => {
                         replacing = true;
-                        self.forgetPairingRecordsLocked(std::slice::from_ref(&hello.nodeId))?;
+                        self.forgetPairingRecordsLocked(std::slice::from_ref(&hello.nodeId)).await?;
                     }
                     Err(e) => return Err(e),
                 }
-                self.state.store.putRecord(RUNTIME_LINK_ACCESS_INBOUND_SESSIONS_PATH, &id, &record).map_err(error)?;
+                self.state.store.putRecord(RUNTIME_LINK_ACCESS_INBOUND_SESSIONS_PATH, &id, &record).await.map_err(error)?;
                 if let Some(space) = self.router()?.spaceChannelScope(&hello.nodeId)? {
-                    self.state.store.setAutomaticConnectionBlocked(&hello.nodeId, &space, false).map_err(error)?;
+                    self.state.store.setAutomaticConnectionBlocked(&hello.nodeId, &space, false).await.map_err(error)?;
                 }
-                self.state.store.deleteRecord(RUNTIME_LINK_ACCESS_PENDING_PAIRINGS_PATH, &id).map_err(error)?;
+                self.state.store.deleteRecord(RUNTIME_LINK_ACCESS_PENDING_PAIRINGS_PATH, &id).await.map_err(error)?;
                 if pending.invitationId.is_some() {
                     self.state.invitation.store(None);
                 }
                 Ok(CoreValue::Null)
-            })();
+            }.await;
+            drop(joinMutation);
             if replacing {
                 // The confirmation channel is intentionally not tracked yet;
                 // disconnect only old business channels before acknowledging.
@@ -1299,8 +1304,8 @@ impl RuntimePeerService for HostRuntimePeerService {
     fn automaticPeerNodeIds(&self) -> BTreeSet<String> { self.automaticPeers() }
 
     /// Keeps adjacency publication owned by connection lifecycle rather than business replication.
-    fn publishConnectionState(&self) -> Result<(), CoreLinkError> {
-        if self.publishConnectionTopology()? {
+    async fn publishConnectionState(&self) -> Result<(), CoreLinkError> {
+        if self.publishConnectionTopology().await? {
             self.state.updateMesh(|mesh| mesh.topologyDirty = true);
         }
         Ok(())
@@ -1310,9 +1315,9 @@ impl RuntimePeerService for HostRuntimePeerService {
     fn connectingPeerNodeIds(&self) -> BTreeSet<String> { self.connectingSpacePeers() }
 
     /// Persists an operator's edge decision without changing Space policy for other members.
-    fn blockAutomaticConnection(&self, node: &str) -> Result<(), CoreLinkError> {
+    async fn blockAutomaticConnection(&self, node: &str) -> Result<(), CoreLinkError> {
         if let Some(space) = self.router()?.spaceChannelScope(node)? {
-            self.state.store.setAutomaticConnectionBlocked(node, &space, true).map_err(error)?;
+            self.state.store.setAutomaticConnectionBlocked(node, &space, true).await.map_err(error)?;
         }
         Ok(())
     }
@@ -1398,12 +1403,12 @@ impl RuntimePeerService for HostRuntimePeerService {
         let _lifecycle = self.state.lifecycle.lock().await;
         if server.trim().is_empty() {
             {
-                let _mutation = self.state.mutation.lock().unwrap_or_else(|p| p.into_inner());
+                let _mutation = self.state.mutation.lock().await;
                 self.state.invitation.store(None);
             }
             let listener = self.state.listeners.lock().await.remove(&PeerTransport::Relay);
             if let Some(listener) = listener { listener.close().await; }
-            self.state.store.saveRelayConfig(&None).map_err(error)?;
+            self.state.store.saveRelayConfig(&None).await.map_err(error)?;
             self.changed();
             return Ok(());
         }
@@ -1422,12 +1427,12 @@ impl RuntimePeerService for HostRuntimePeerService {
         if previous.as_ref().is_some_and(|old| old.server == config.server && old.accessToken == config.accessToken && old.discoveryToken == config.discoveryToken)
             && self.state.listeners.lock().await.contains_key(&PeerTransport::Relay) { return Ok(()); }
         {
-            let _mutation = self.state.mutation.lock().unwrap_or_else(|p| p.into_inner());
+            let _mutation = self.state.mutation.lock().await;
             self.state.invitation.store(None);
         }
         if let Some(old) = self.state.listeners.lock().await.remove(&PeerTransport::Relay) { old.close().await; }
         self.startRelayReceiver(&config).await?;
-        if let Err(failure) = self.state.store.saveRelayConfig(&Some(config)) {
+        if let Err(failure) = self.state.store.saveRelayConfig(&Some(config)).await {
             if let Some(listener) = self.state.listeners.lock().await.remove(&PeerTransport::Relay) { listener.close().await; }
             return Err(error(failure));
         }
@@ -1446,8 +1451,8 @@ impl RuntimePeerService for HostRuntimePeerService {
     }
 
     /// Rotates the QR invitation and binds it to the displayed Space for five minutes.
-    fn pairingInvitation(&self, spaceId: &str) -> Result<(String, String), CoreLinkError> {
-        let _mutation = self.state.mutation.lock().unwrap_or_else(|p| p.into_inner());
+    async fn pairingInvitation(&self, spaceId: &str) -> Result<(String, String), CoreLinkError> {
+        let _mutation = self.state.mutation.lock().await;
         let id = uuid::Uuid::new_v4().to_string();
         let secret = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(crypto::random()?);
         let consent = QrJoinConsent { spaceId: spaceId.into(), expiresAt: currentTimeMillis() + PAIRING_LIFETIME_MS };
@@ -1480,8 +1485,8 @@ impl RuntimePeerService for HostRuntimePeerService {
         receiver.await.map_err(|_| error("Peer confirmation task ended without a result"))?
     }
     async fn cancelPairing(&self, id: &str) -> Result<(), CoreLinkError> {
-        let _guard = self.state.mutation.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        self.state.store.deleteRecord(RUNTIME_LINK_ACCESS_PENDING_OUTBOUND_PAIRINGS_PATH, id).map_err(error)?;
+        let _guard = self.state.mutation.lock().await;
+        self.state.store.deleteRecord(RUNTIME_LINK_ACCESS_PENDING_OUTBOUND_PAIRINGS_PATH, id).await.map_err(error)?;
         self.changed(); Ok(())
     }
     /// Reports the operation capabilities supplied by this node's actual Host providers.
@@ -1579,7 +1584,7 @@ impl RuntimePeerService for HostRuntimePeerService {
             }
             if config.bindAddress != previousAddress {
                 config.updatedAt = currentTimeMillis();
-                self.state.store.saveHostConfig(&config).map_err(error)?;
+                self.state.store.saveHostConfig(&config).await.map_err(error)?;
                 operit_util::AppLogger::AppLogger::i("RuntimePeerService", &format!("Listener bound to {}", config.bindAddress));
             }
             Ok::<_, CoreLinkError>(advertisements)
@@ -1677,8 +1682,8 @@ impl RuntimePeerService for HostRuntimePeerService {
     ) -> Result<(), CoreLinkError> {
         let parsed = parseOperatorEndpoint(endpoint)?;
         {
-            let _guard = self.state.mutation.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            self.updateOutboundEndpointLocked(node, &parsed, transport)?;
+            let _guard = self.state.mutation.lock().await;
+            self.updateOutboundEndpointLocked(node, &parsed, transport).await?;
         }
         operit_util::AppLogger::AppLogger::i("RuntimePeerService", &format!(
             "Dial endpoint updated by operator peer={node} endpoint={}", parsed.rendered));
@@ -1714,16 +1719,19 @@ impl RuntimePeerService for HostRuntimePeerService {
         self.setPeerActive(node, false); self.changed(); Ok(())
     }
     async fn removePairedPeer(&self, node: &str) -> Result<(), CoreLinkError> {
-        self.blockAutomaticConnection(node)?;
-        self.forgetPairingRecords(&[node.to_string()])?;
+        self.blockAutomaticConnection(node).await?;
+        {
+            let joinMutation = crate::NodeSpaceService::space_join::MUTATION.lock().await;
+            self.forgetPairingRecords(&joinMutation, &[node.to_string()]).await?;
+        }
         self.disconnectPeer(node).await
     }
 
-    fn forgetPairingRecords(&self, nodeIds: &[String]) -> Result<(), CoreLinkError> {
+    async fn forgetPairingRecords(&self, _joinMutation: &tokio::sync::MutexGuard<'_, ()>, nodeIds: &[String]) -> Result<(), CoreLinkError> {
         if nodeIds.is_empty() { return Ok(()); }
         {
-            let _guard = self.state.mutation.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            self.forgetPairingRecordsLocked(nodeIds)?;
+            let _guard = self.state.mutation.lock().await;
+            self.forgetPairingRecordsLocked(nodeIds).await?;
         }
         self.changed();
         Ok(())
@@ -2036,7 +2044,7 @@ mod single_channel_tests {
             automaticSlots: Arc::new(tokio::sync::Semaphore::new(4)), mesh: Default::default(),
             active: Default::default(), changes: broadcast::channel(32).0,
             availability: Default::default(), reconnect: Arc::default(),
-            lifecycle: AsyncMutex::new(()), mutation: Mutex::new(()),
+            lifecycle: AsyncMutex::new(()), mutation: AsyncMutex::new(()),
             connectLocks: Default::default(),
             protocolFailures: Default::default(),
             discovery: discovery::DiscoveryState::default(),
@@ -2188,7 +2196,7 @@ mod single_channel_tests {
             pairingServiceVersion: PAIRING_SERVICE_VERSION, sessionSecret: BASE64.encode([9u8; 32]),
             transport: "ws".into(),
         };
-        service.state.store.putRecord(RUNTIME_LINK_ACCESS_OUTBOUND_SESSIONS_PATH, "s1", &record).unwrap();
+        service.state.store.putRecord(RUNTIME_LINK_ACCESS_OUTBOUND_SESSIONS_PATH, "s1", &record).await.unwrap();
         let channel = callableChannel();
         service.registerChannel("p1", &channel).unwrap();
         service.updatePeerEndpoint("p1", " https://peer.example:8443/operit/link ", Some(PeerTransport::Tcp)).await.unwrap();
@@ -2360,7 +2368,7 @@ mod single_channel_tests {
         service.state.store.putRecord(RUNTIME_LINK_ACCESS_INBOUND_SESSIONS_PATH, "pairing", &StoredInbound { qrJoinConsent: None,
             deviceId: "p1".into(), deviceInfo: service.state.info.clone(),
             pairingServiceVersion: PAIRING_SERVICE_VERSION, sessionSecret: BASE64.encode([7; 32]),
-        }).unwrap();
+        }).await.unwrap();
         let (requests, incoming) = tokio::sync::mpsc::unbounded_channel();
         let (responses, mut received) = tokio::sync::mpsc::unbounded_channel();
         let server = std::thread::spawn(move || {
@@ -2443,7 +2451,7 @@ mod single_channel_tests {
         service.state.store.putRecord(RUNTIME_LINK_ACCESS_INBOUND_SESSIONS_PATH, "pairing", &StoredInbound { qrJoinConsent: None,
             deviceId: "p1".into(), deviceInfo: service.state.info.clone(),
             pairingServiceVersion: PAIRING_SERVICE_VERSION, sessionSecret: BASE64.encode([7; 32]),
-        }).unwrap();
+        }).await.unwrap();
         let (requests, incoming) = tokio::sync::mpsc::unbounded_channel();
         let writing = Arc::new(tokio::sync::Notify::new());
         let gate = Arc::new(tokio::sync::Semaphore::new(0));
@@ -2490,7 +2498,7 @@ mod single_channel_tests {
         service.state.store.putRecord(RUNTIME_LINK_ACCESS_INBOUND_SESSIONS_PATH, "pairing", &StoredInbound { qrJoinConsent: None,
             deviceId: "p1".into(), deviceInfo: service.state.info.clone(),
             pairingServiceVersion: PAIRING_SERVICE_VERSION, sessionSecret: BASE64.encode([7; 32]),
-        }).unwrap();
+        }).await.unwrap();
         let (atx, arx) = tokio::sync::mpsc::unbounded_channel();
         let (btx, brx) = tokio::sync::mpsc::unbounded_channel();
         let channel = |tx, rx, client| Channel::new(Arc::new(MemoryPeer {

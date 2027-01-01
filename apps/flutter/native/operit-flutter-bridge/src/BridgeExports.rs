@@ -42,7 +42,7 @@ use crate::PlatformRuntimeAbi::RuntimeBootstrapStore::{
 
 /// Creates a reference-counted runtime using the platform storage roots.
 #[no_mangle]
-#[cfg(not(any(target_env = "ohos", target_os = "android")))]
+#[cfg(any(windows, target_os = "macos", all(target_os = "linux", not(target_env = "ohos"))))]
 pub extern "C" fn operit_flutter_bridge_create() -> *mut OperitFlutterBridge {
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(OperitFlutterBridge::new)) {
         Ok(Ok(bridge)) => Arc::into_raw(Arc::new(bridge)) as *mut OperitFlutterBridge,
@@ -62,7 +62,7 @@ pub extern "C" fn operit_flutter_bridge_create() -> *mut OperitFlutterBridge {
 
 /// Creates a C-hosted runtime; Android creation is owned by its JNI host entry point.
 #[no_mangle]
-#[cfg(not(any(target_env = "ohos", target_os = "android")))]
+#[cfg(any(windows, target_os = "macos", all(target_os = "linux", not(target_env = "ohos"))))]
 pub unsafe extern "C" fn operit_flutter_bridge_create_with_storage_roots(
     runtime_root: *const c_char,
     workspace_root: *const c_char,
@@ -109,10 +109,82 @@ pub unsafe extern "C" fn operit_flutter_bridge_create_with_storage_roots(
     }
 }
 
-/// Creates an OpenHarmony bridge with immutable owner-supplied startup metadata.
+#[cfg(any(target_os = "ios", target_env = "ohos"))]
+type BridgeStartCompletion = unsafe extern "C" fn(
+    context: *mut std::ffi::c_void,
+    handle: *mut OperitFlutterBridge,
+    error: *mut c_char,
+);
+
+/// Copies a C startup argument before the caller returns.
+#[cfg(any(target_os = "ios", target_env = "ohos"))]
+unsafe fn copy_startup_argument(value: *const c_char, label: &str) -> Result<String, String> {
+    if value.is_null() {
+        return Err(format!("{label} pointer is null"));
+    }
+    CStr::from_ptr(value)
+        .to_str()
+        .map(str::to_owned)
+        .map_err(|error| format!("{label} is not valid UTF-8: {error}"))
+}
+
+/// Resolves a native startup completion on validation, admission, or initialization.
+#[cfg(any(target_os = "ios", target_env = "ohos"))]
+fn complete_embedded_start<F>(
+    context: *mut std::ffi::c_void,
+    complete: BridgeStartCompletion,
+    prepared: Result<impl FnOnce() -> F + Send + 'static, String>,
+) where
+    F: std::future::Future<Output = Result<OperitFlutterBridge, String>> + 'static,
+{
+    let context = context as usize;
+    let start = prepared.and_then(|task| {
+        crate::PlatformRuntimeFactory::scheduleEmbeddedOperation("operit-flutter-start", move || async move {
+            let result = embedded_lifecycle_result(async move { task().await }).await;
+            let (handle, error) = match result {
+                Ok(bridge) => (Arc::into_raw(Arc::new(bridge)).cast_mut(), std::ptr::null_mut()),
+                Err(error) => (std::ptr::null_mut(), string_to_ptr(error)),
+            };
+            unsafe { complete(context as *mut _, handle, error) };
+        })
+    });
+    if let Err(error) = start {
+        unsafe { complete(context as *mut _, std::ptr::null_mut(), string_to_ptr(error)) };
+    }
+}
+
+/// Converts a panic in an embedded lifecycle task to an owner-facing error.
+#[cfg(any(target_os = "ios", target_env = "ohos"))]
+async fn embedded_lifecycle_result<T>(
+    task: impl std::future::Future<Output = Result<T, String>>,
+) -> Result<T, String> {
+    use futures_util::FutureExt;
+    std::panic::AssertUnwindSafe(task).catch_unwind().await.map_err(|payload| {
+        format!("FATAL_CORE_PANIC: {}", panic_payload_message(payload.as_ref()))
+    })?
+}
+
+/// Creates an iOS runtime and completes after its embedded Core is ready.
+#[no_mangle]
+#[cfg(target_os = "ios")]
+pub unsafe extern "C" fn operit_flutter_bridge_create_with_storage_roots_async(
+    runtime_root: *const c_char,
+    workspace_root: *const c_char,
+    context: *mut std::ffi::c_void,
+    complete: BridgeStartCompletion,
+) {
+    let prepared = (|| {
+        let runtime = PathBuf::from(copy_startup_argument(runtime_root, "Runtime storage root")?);
+        let workspace = PathBuf::from(copy_startup_argument(workspace_root, "Workspace storage root")?);
+        Ok(move || OperitFlutterBridge::new_with_storage_roots(runtime, workspace))
+    })();
+    complete_embedded_start(context, complete, prepared);
+}
+
+/// Creates an OpenHarmony runtime using its owner-provided roots and bundled resources.
 #[no_mangle]
 #[cfg(target_env = "ohos")]
-pub unsafe extern "C" fn operit_flutter_bridge_create_ohos_with_bundle(
+pub unsafe extern "C" fn operit_flutter_bridge_create_ohos_with_bundle_async(
     runtime_root: *const c_char,
     workspace_root: *const c_char,
     system_language_code: *const c_char,
@@ -120,105 +192,27 @@ pub unsafe extern "C" fn operit_flutter_bridge_create_ohos_with_bundle(
     bundle_name: *const c_char,
     files_dir: *const c_char,
     resource_manager: *mut std::ffi::c_void,
-) -> *mut OperitFlutterBridge {
-    let resources = match operit_host_ohos_native::OhosBundledResourceHost::new(resource_manager) {
-        Ok(resources) => resources,
-        Err(error) => {
-            set_last_create_error(error.to_string());
-            return std::ptr::null_mut();
+    context: *mut std::ffi::c_void,
+    complete: BridgeStartCompletion,
+) {
+    let prepared = (|| {
+        let resources = operit_host_ohos_native::OhosBundledResourceHost::new(resource_manager)
+            .map_err(|error| error.to_string())?;
+        let runtime = PathBuf::from(copy_startup_argument(runtime_root, "Runtime storage root")?);
+        let workspace = PathBuf::from(copy_startup_argument(workspace_root, "Workspace storage root")?);
+        let language = copy_startup_argument(system_language_code, "System language code")?;
+        let model = copy_startup_argument(device_model, "Device model")?;
+        let bundle = copy_startup_argument(bundle_name, "OpenHarmony bundle name")?;
+        let files = PathBuf::from(copy_startup_argument(files_dir, "OpenHarmony files directory")?);
+        if language.trim().is_empty() || model.trim().is_empty() || files.as_os_str().is_empty() {
+            return Err("OpenHarmony startup requires a language code, device model and files directory".to_string());
         }
-    };
-    operit_host_api::HostManager::setDefaultBundledResourceHost(Arc::new(resources));
-    if runtime_root.is_null() {
-        set_last_create_error("runtime storage root pointer is null".to_string());
-        return std::ptr::null_mut();
-    }
-    if workspace_root.is_null() {
-        set_last_create_error("workspace storage root pointer is null".to_string());
-        return std::ptr::null_mut();
-    }
-    if system_language_code.is_null() {
-        set_last_create_error("system language code pointer is null".to_string());
-        return std::ptr::null_mut();
-    }
-    let runtime_root = match CStr::from_ptr(runtime_root).to_str() {
-        Ok(value) => PathBuf::from(value),
-        Err(error) => {
-            set_last_create_error(format!("runtime storage root is not valid UTF-8: {error}"));
-            return std::ptr::null_mut();
-        }
-    };
-    let workspace_root = match CStr::from_ptr(workspace_root).to_str() {
-        Ok(value) => PathBuf::from(value),
-        Err(error) => {
-            set_last_create_error(format!(
-                "workspace storage root is not valid UTF-8: {error}"
-            ));
-            return std::ptr::null_mut();
-        }
-    };
-    let system_language_code = match CStr::from_ptr(system_language_code).to_str() {
-        Ok(value) if !value.trim().is_empty() => value.to_string(),
-        Ok(_) => {
-            set_last_create_error("system language code is empty".to_string());
-            return std::ptr::null_mut();
-        }
-        Err(error) => {
-            set_last_create_error(format!("system language code is not valid UTF-8: {error}"));
-            return std::ptr::null_mut();
-        }
-    };
-    if device_model.is_null() {
-        set_last_create_error("device model pointer is null".to_string());
-        return std::ptr::null_mut();
-    }
-    let device_model = match CStr::from_ptr(device_model).to_str() {
-        Ok(value) if !value.trim().is_empty() => value.to_string(),
-        Ok(_) => {
-            set_last_create_error("device model is empty".to_string());
-            return std::ptr::null_mut();
-        }
-        Err(error) => {
-            set_last_create_error(format!("device model is not valid UTF-8: {error}"));
-            return std::ptr::null_mut();
-        }
-    };
-    if bundle_name.is_null() {
-        set_last_create_error("OpenHarmony bundle name pointer is null".to_string());
-        return std::ptr::null_mut();
-    }
-    let bundle_name = match CStr::from_ptr(bundle_name).to_str() {
-        Ok(value) => value.to_string(),
-        Err(error) => {
-            set_last_create_error(format!("OpenHarmony bundle name is not valid UTF-8: {error}"));
-            return std::ptr::null_mut();
-        }
-    };
-    if files_dir.is_null() {
-        set_last_create_error("OpenHarmony files directory pointer is null".to_string());
-        return std::ptr::null_mut();
-    }
-    let files_dir = match CStr::from_ptr(files_dir).to_str() {
-        Ok(value) if !value.is_empty() => PathBuf::from(value),
-        _ => {
-            set_last_create_error("OpenHarmony files directory is empty or invalid UTF-8".to_string());
-            return std::ptr::null_mut();
-        }
-    };
-    match OperitFlutterBridge::new_with_storage_roots(
-        runtime_root,
-        workspace_root,
-        system_language_code,
-        device_model,
-        bundle_name,
-        files_dir,
-    ) {
-        Ok(bridge) => Arc::into_raw(Arc::new(bridge)) as *mut OperitFlutterBridge,
-        Err(error) => {
-            set_last_create_error(error);
-            std::ptr::null_mut()
-        }
-    }
+        Ok(move || async move {
+            operit_host_api::HostManager::setDefaultBundledResourceHost(Arc::new(resources));
+            OperitFlutterBridge::new_with_storage_roots(runtime, workspace, language, model, bundle, files).await
+        })
+    })();
+    complete_embedded_start(context, complete, prepared);
 }
 
 #[no_mangle]
@@ -431,10 +425,7 @@ pub unsafe extern "C" fn operit_flutter_bridge_emit_runtime_event(
     string_to_ptr((*handle).emitRuntimeEvent(eventJson))
 }
 
-/// Re-points the attached gateway client at the identity named by the runtime
-/// root, without restarting the frontend process. Only the desktop
-/// gateway-client runtime supports this; other runtimes return an error so
-/// the caller keeps its restart-based identity switch.
+/// Admits the selected identity without replacing the frontend's native handle.
 #[no_mangle]
 #[cfg(any(windows, target_os = "macos", all(target_os = "linux", not(target_env = "ohos"))))]
 pub unsafe extern "C" fn operit_flutter_bridge_switch_identity(
@@ -484,7 +475,7 @@ pub unsafe extern "C" fn operit_flutter_bridge_switch_identity(
     }
     let result = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let workspace = CStr::from_ptr(workspace_root).to_str().map_err(|error| error.to_string())?;
-        crate::PlatformRuntimeFactory::switch_gateway_identity(&*handle, &runtime_root, std::path::Path::new(workspace))
+        crate::PlatformRuntimeFactory::switch_identity(&*handle, &runtime_root, std::path::Path::new(workspace))
     })) {
         Ok(Ok(identity_id)) => serde_json::json!({
             "ok": true,
@@ -500,6 +491,44 @@ pub unsafe extern "C" fn operit_flutter_bridge_switch_identity(
         }),
     };
     string_to_ptr(result.to_string())
+}
+
+/// Completes an iOS or OpenHarmony identity change after the new Core is ready.
+#[no_mangle]
+#[cfg(any(target_os = "ios", target_env = "ohos"))]
+pub unsafe extern "C" fn operit_flutter_bridge_switch_identity_async(
+    handle: *mut OperitFlutterBridge,
+    runtime_root: *const c_char,
+    workspace_root: *const c_char,
+    context: *mut std::ffi::c_void,
+    complete: unsafe extern "C" fn(*mut std::ffi::c_void, *mut c_char),
+) {
+    let context = context as usize;
+    let report = move |result: Result<String, String>| {
+        let response = match result {
+            Ok(identity_id) => serde_json::json!({"ok": true, "identityId": identity_id}),
+            Err(error) => serde_json::json!({"ok": false, "error": error}),
+        };
+        unsafe { complete(context as *mut _, string_to_ptr(response.to_string())) };
+    };
+    let scheduled = (|| {
+        if handle.is_null() {
+            return Err("runtime bridge is not initialized".to_string());
+        }
+        let runtime = PathBuf::from(copy_startup_argument(runtime_root, "Runtime storage root")?);
+        let workspace = PathBuf::from(copy_startup_argument(workspace_root, "Workspace storage root")?);
+        Arc::increment_strong_count(handle);
+        let bridge = Arc::from_raw(handle);
+        crate::PlatformRuntimeFactory::scheduleEmbeddedOperation("operit-flutter-switch-identity", move || async move {
+            let result = embedded_lifecycle_result(crate::PlatformRuntimeFactory::switch_embedded_identity(
+                &bridge, &runtime, &workspace,
+            )).await;
+            report(result);
+        })
+    })();
+    if let Err(error) = scheduled {
+        report(Err(error));
+    }
 }
 
 /// Asks the attached desktop identity gateway to shut down. Plain frontend
@@ -551,10 +580,11 @@ pub struct OperitFlutterBridgeWasm {
 #[cfg(target_arch = "wasm32")]
 #[wasm_bindgen]
 impl OperitFlutterBridgeWasm {
-    #[wasm_bindgen(constructor)]
-    pub fn new() -> Result<OperitFlutterBridgeWasm, JsValue> {
+    /// Creates the browser bridge after its embedded Core has initialized.
+    pub async fn create() -> Result<OperitFlutterBridgeWasm, JsValue> {
         install_browser_runtime_panic_hook();
         OperitFlutterBridge::new()
+            .await
             .map(|inner| OperitFlutterBridgeWasm { inner })
             .map_err(|error| JsValue::from_str(&error))
     }

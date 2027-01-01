@@ -28,6 +28,7 @@ function objectStorage() {
       /** Applies the complete batch only after every optimistic precondition passes. */
       async commit(mutations) {
         for (const item of mutations) {
+          if (item.op === 'put') assert.deepEqual(structuredClone(item.value), plain(item.value), 'Storage cannot persist undefined fields');
           if (Object.hasOwn(item, 'expectedVersion') && item.expectedVersion !== (get(item.collection, item.key)?.version ?? null)) throw new Error('Storage version conflict');
         }
         const version = String(++sequence);

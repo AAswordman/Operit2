@@ -160,8 +160,11 @@ class CodeEditorViewportScope extends InheritedWidget {
   final bool panEnabled;
   final bool pinching;
 
-  ScrollPhysics? get physics =>
-      panEnabled || pinching ? const NeverScrollableScrollPhysics() : null;
+  /// Allows thumb drags during panning and suspends them while pinching.
+  ScrollPhysics? get physics {
+    if (pinching) return const NeverScrollableScrollPhysics();
+    return panEnabled ? const CodeEditorPanPhysics() : null;
+  }
 
   static CodeEditorViewportScope? maybeOf(BuildContext context) =>
       context.dependOnInheritedWidgetOfExactType<CodeEditorViewportScope>();

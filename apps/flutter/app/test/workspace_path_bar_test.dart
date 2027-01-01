@@ -18,8 +18,10 @@ void main() {
       testWidgets('path editor fits text at width $width and scale $scale', (
         tester,
       ) async {
-        await tester.binding.setSurfaceSize(Size(width, 700));
-        addTearDown(() => tester.binding.setSurfaceSize(null));
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = Size(width, 700);
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
         final listed = <String>[];
         final snapshot = UserPreferencesManager.defaultThemePreferenceSnapshot;
         await tester.pumpWidget(
@@ -72,6 +74,7 @@ void main() {
           reason: 'The input viewport must fit a complete line of path text.',
         );
         final inputRect = tester.getRect(find.byType(TextField));
+        expect(inputRect.width, lessThanOrEqualTo(width));
         final textRect = editable.localToGlobal(Offset.zero) & editable.size;
         expect(textRect.top, greaterThanOrEqualTo(inputRect.top));
         expect(textRect.bottom, lessThanOrEqualTo(inputRect.bottom));

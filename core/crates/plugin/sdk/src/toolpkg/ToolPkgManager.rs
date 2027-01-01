@@ -8,7 +8,7 @@ use arc_swap::{ArcSwap, Guard};
 use operit_vfs::VisualFileSystem::VisualFileSystem;
 use serde_json::Value;
 
-use crate::javascript::{JsExecutionFuture, JsExecutionEngine, ToolPkgExecutionContext, ToolPkgTextResourceHost};
+use crate::javascript::{JsExecutionCompletion, JsExecutionFuture, JsExecutionEngine, ToolPkgExecutionContext, ToolPkgTextResourceHost};
 use crate::package::ToolPackage;
 use crate::toolpkg::ToolPkgHooks::{ToolPkgHookDispatcher, ToolPkgHookInvocation};
 use crate::toolpkg::ToolPkgParser::{
@@ -33,14 +33,14 @@ pub type ToolPkgRuntimeChangeListener = Arc<dyn Fn(Vec<ToolPkgContainerRuntime>)
 pub trait ToolPkgExecutionEngineFactory: Send + Sync {
     /// Creates one isolated JavaScript engine without a ToolPkg package environment.
     #[allow(non_snake_case)]
-    fn createExecutionEngine(&self) -> Result<Arc<dyn JsExecutionEngine>, String>;
+    fn createExecutionEngine(&self) -> JsExecutionCompletion<Result<Arc<dyn JsExecutionEngine>, String>>;
 
     /// Creates one isolated JavaScript engine for a ToolPkg execution context.
     #[allow(non_snake_case)]
     fn createToolPkgExecutionEngine(
         &self,
         context: ToolPkgExecutionContext,
-    ) -> Result<Arc<dyn JsExecutionEngine>, String>;
+    ) -> JsExecutionCompletion<Result<Arc<dyn JsExecutionEngine>, String>>;
 
     /// Acquires an isolated prepared engine for a package through asynchronous scheduling.
     #[allow(non_snake_case)]
@@ -552,7 +552,7 @@ impl ToolPkgManager {
         let mut suspendedBy = BTreeMap::new();
         for runtime in pending.values().filter(|runtime| !runtime.suspends.is_empty()
             && self.isRequestedToolPkgContainer(&runtime.packageName, enabledPackageNames)) {
-            for target in &runtime.suspends {
+            for target in runtime.suspends.iter().filter(|id| enabled.contains(*id)) {
                 suspendedBy.insert(target.clone(), runtime.packageName.clone());
             }
         }
@@ -609,6 +609,23 @@ impl ToolPkgManager {
                     enabled: enabled.contains(id),
                 });
             }
+        }
+        // A pause propagates only when it explains every outstanding requirement.
+        // Never classify a cycle or a missing dependency as a temporary pause.
+        loop {
+            let paused = pending.values().filter(|runtime| runtime.dependencyIssues.iter()
+                .all(|issue| matches!(issue.code.as_str(), "suspended" | "suspended_by")))
+                .map(|runtime| runtime.packageName.clone()).collect::<BTreeSet<_>>();
+            let mut changed = false;
+            for runtime in pending.values_mut() {
+                for issue in &mut runtime.dependencyIssues {
+                    if issue.code == "unresolved" && paused.contains(&issue.id) {
+                        issue.code = "suspended".into();
+                        changed = true;
+                    }
+                }
+            }
+            if !changed { break; }
         }
         ordered.extend(pending.into_values());
         ordered
@@ -710,44 +727,44 @@ impl ToolPkgManager {
 
     /// Returns a cached execution engine or creates one with explicit container ownership.
     #[allow(non_snake_case)]
-    pub fn getToolPkgExecutionEngine(
+    pub async fn getToolPkgExecutionEngine(
         &self,
         contextKey: &str,
         containerPackageName: &str,
     ) -> Result<Arc<dyn JsExecutionEngine>, String> {
-        self.executionEngineWithLease(contextKey, containerPackageName, false, false)
+        self.executionEngineWithLease(contextKey, containerPackageName, false, false).await
     }
 
     /// Acquires one counted lease for a ToolPkg JavaScript execution context.
     #[allow(non_snake_case)]
-    pub fn acquireToolPkgExecutionEngine(&self, contextKey: &str, containerPackageName: &str) -> Result<(), String> {
-        self.executionEngineWithLease(contextKey, containerPackageName, true, false).map(|_| ())
+    pub async fn acquireToolPkgExecutionEngine(&self, contextKey: &str, containerPackageName: &str) -> Result<(), String> {
+        self.executionEngineWithLease(contextKey, containerPackageName, true, false).await.map(|_| ())
     }
 
     /// Acquires an execution lease whose lifetime is coupled to the caller's asynchronous work.
     #[allow(non_snake_case)]
-    pub fn leaseToolPkgExecutionEngine(
+    pub async fn leaseToolPkgExecutionEngine(
         &self,
         contextKey: &str,
         containerPackageName: &str,
     ) -> Result<(Arc<dyn JsExecutionEngine>, ToolPkgExecutionEngineLease), String> {
-        self.leaseExecutionEngine(contextKey, containerPackageName, false)
+        self.leaseExecutionEngine(contextKey, containerPackageName, false).await
     }
 
     /// Main hooks, public APIs and package calls share the container-owned main realm.
     #[allow(non_snake_case)]
-    pub fn leaseToolPkgMainExecutionEngine(
+    pub async fn leaseToolPkgMainExecutionEngine(
         &self, containerPackageName: &str,
     ) -> Result<(Arc<dyn JsExecutionEngine>, ToolPkgExecutionEngineLease), String> {
         let contextKey = format!("toolpkg_main:{}", containerPackageName.trim());
-        self.leaseExecutionEngine(&contextKey, containerPackageName, true)
+        self.leaseExecutionEngine(&contextKey, containerPackageName, true).await
     }
 
     #[allow(non_snake_case)]
-    fn leaseExecutionEngine(
+    async fn leaseExecutionEngine(
         &self, contextKey: &str, containerPackageName: &str, containerOwned: bool,
     ) -> Result<(Arc<dyn JsExecutionEngine>, ToolPkgExecutionEngineLease), String> {
-        let engine = self.executionEngineWithLease(contextKey, containerPackageName, true, containerOwned)?;
+        let engine = self.executionEngineWithLease(contextKey, containerPackageName, true, containerOwned).await?;
         Ok((
             engine.clone(),
             ToolPkgExecutionEngineLease {
@@ -761,7 +778,7 @@ impl ToolPkgManager {
 
     /// Creates the worker between capturing and validating its execution generation.
     #[allow(non_snake_case)]
-    fn executionEngineWithLease(
+    async fn executionEngineWithLease(
         &self,
         contextKey: &str,
         containerPackageName: &str,
@@ -771,7 +788,7 @@ impl ToolPkgManager {
         let (existing, generation) = self.cachedExecutionEngine(contextKey, containerPackageName, acquireLease, containerOwned)?;
         if let Some(engine) = existing { return Ok(engine); }
         let context = self.executionContext(contextKey, containerPackageName)?;
-        let created = self.executionEngineFactory.createToolPkgExecutionEngine(context)?;
+        let created = self.executionEngineFactory.createToolPkgExecutionEngine(context).await?;
         self.publishExecutionEngine(contextKey, containerPackageName, acquireLease, containerOwned, generation, created)
     }
 
@@ -1081,9 +1098,15 @@ impl ToolPkgHookDispatcher for ToolPkgManager {
         crate::execution_result::JsExecutionResult<Option<String>>,
     > {
         let prepared = self.prepareToolPkgHook(enabledPackageNames, &invocation);
+        let manager = self.clone();
         Box::pin(async move {
-            let (engine, script, params, _lease) =
-                prepared.map_err(crate::execution_result::JsExecutionError::invalid_request)?;
+            let invalid_request = crate::execution_result::JsExecutionError::invalid_request;
+            let (context_key, package, script, params) = prepared.map_err(invalid_request)?;
+            let (engine, _lease) = if context_key == format!("toolpkg_main:{package}") {
+                manager.leaseToolPkgMainExecutionEngine(&package).await
+            } else {
+                manager.leaseToolPkgExecutionEngine(&context_key, &package).await
+            }.map_err(invalid_request)?;
             match invocation.timeoutMillis {
                 Some(timeout) => {
                     engine
@@ -1134,10 +1157,10 @@ impl ToolPkgManager {
         enabledPackageNames: &[String],
         invocation: &ToolPkgHookInvocation,
     ) -> Result<(
-        Arc<dyn JsExecutionEngine>,
+        String,
+        String,
         String,
         BTreeMap<String, Value>,
-        ToolPkgExecutionEngineLease,
     ), String> {
         let containerPackageName = invocation.containerPackageName.trim();
         let runtime = self
@@ -1252,12 +1275,7 @@ impl ToolPkgManager {
         }
 
         let contextKey = resolveToolPkgExecutionContextKey(&runtime.packageName, &params);
-        let (engine, lease) = if contextKey == format!("toolpkg_main:{}", runtime.packageName) {
-            self.leaseToolPkgMainExecutionEngine(&runtime.packageName)?
-        } else {
-            self.leaseToolPkgExecutionEngine(&contextKey, &runtime.packageName)?
-        };
-        Ok((engine, script, params, lease))
+        Ok((contextKey, runtime.packageName.clone(), script, params))
     }
 }
 
@@ -1574,8 +1592,11 @@ mod tests {
     impl ToolPkgExecutionEngineFactory for RecordingExecutionEngineFactory {
         /// Creates one generic recording execution engine.
         #[allow(non_snake_case)]
-        fn createExecutionEngine(&self) -> Result<Arc<dyn JsExecutionEngine>, String> {
-            Ok(Arc::new(RecordingExecutionEngine::default()))
+        fn createExecutionEngine(&self) -> JsExecutionCompletion<Result<Arc<dyn JsExecutionEngine>, String>> {
+            let result = (|| -> Result<Arc<dyn JsExecutionEngine>, String> {
+                Ok(Arc::new(RecordingExecutionEngine::default()))
+            })();
+            Box::pin(std::future::ready(result))
         }
 
         /// Creates one recording execution engine with its ToolPkg context.
@@ -1583,20 +1604,23 @@ mod tests {
         fn createToolPkgExecutionEngine(
             &self,
             context: ToolPkgExecutionContext,
-        ) -> Result<Arc<dyn JsExecutionEngine>, String> {
-            if let Some(error) = self.creationError.lock().unwrap().clone() { return Err(error); }
-            let callback = self.onCreate.lock().unwrap().clone();
-            if let Some(callback) = callback { callback(); }
-            let engine = Arc::new(RecordingExecutionEngine::default());
-            self.contexts
-                .lock()
-                .expect("recording context factory mutex poisoned")
-                .push(context);
-            self.engines
-                .lock()
-                .expect("recording engine factory mutex poisoned")
-                .push(engine.clone());
-            Ok(engine)
+        ) -> JsExecutionCompletion<Result<Arc<dyn JsExecutionEngine>, String>> {
+            let result = (|| -> Result<Arc<dyn JsExecutionEngine>, String> {
+                if let Some(error) = self.creationError.lock().unwrap().clone() { return Err(error); }
+                let callback = self.onCreate.lock().unwrap().clone();
+                if let Some(callback) = callback { callback(); }
+                let engine = Arc::new(RecordingExecutionEngine::default());
+                self.contexts
+                    .lock()
+                    .expect("recording context factory mutex poisoned")
+                    .push(context);
+                self.engines
+                    .lock()
+                    .expect("recording engine factory mutex poisoned")
+                    .push(engine.clone());
+                Ok(engine)
+            })();
+            Box::pin(std::future::ready(result))
         }
 
         /// Completes the asynchronous factory contract with this consumer's explicit engine implementation.
@@ -1604,8 +1628,7 @@ mod tests {
         fn acquireToolPkgExecutionEngine(
             &self, context: ToolPkgExecutionContext,
         ) -> crate::javascript::JsExecutionFuture<Result<Arc<dyn JsExecutionEngine>, String>> {
-            let result = self.createToolPkgExecutionEngine(context);
-            Box::pin(async move { result })
+            self.createToolPkgExecutionEngine(context)
         }
     }
 
@@ -1814,9 +1837,9 @@ mod tests {
     #[test]
     fn explicit_container_removal_revokes_active_contexts() {
         let (mut manager, factory) = recordingManager();
-        let (_, main_lease) = manager.leaseToolPkgMainExecutionEngine("package_a").unwrap();
-        let (_, page_lease) = manager.leaseToolPkgExecutionEngine("sidebar", "package_a").unwrap();
-        let (other, other_lease) = manager.leaseToolPkgMainExecutionEngine("package_b").unwrap();
+        let (_, main_lease) = finishImmediateAcquisition(manager.leaseToolPkgMainExecutionEngine("package_a")).unwrap();
+        let (_, page_lease) = finishImmediateAcquisition(manager.leaseToolPkgExecutionEngine("sidebar", "package_a")).unwrap();
+        let (other, other_lease) = finishImmediateAcquisition(manager.leaseToolPkgMainExecutionEngine("package_b")).unwrap();
         let old_runtime = manager.removeToolPkgContainer("package_a").unwrap();
         assert!(factory.engines.lock().unwrap()[0].destroyed.load(Ordering::Acquire));
         assert!(factory.engines.lock().unwrap()[1].destroyed.load(Ordering::Acquire));
@@ -1827,7 +1850,7 @@ mod tests {
             containerRuntime: old_runtime,
             ..Default::default()
         });
-        let (replacement, replacement_lease) = manager.leaseToolPkgMainExecutionEngine("package_a").unwrap();
+        let (replacement, replacement_lease) = finishImmediateAcquisition(manager.leaseToolPkgMainExecutionEngine("package_a")).unwrap();
         drop(main_lease);
         drop(page_lease);
         assert!(Arc::ptr_eq(&replacement, &manager.findToolPkgExecutionEngine("toolpkg_main:package_a", "package_a").unwrap()));
@@ -1880,6 +1903,13 @@ mod tests {
         coding.push("coding".into());
         assert_eq!(manager.getEnabledToolPkgContainerRuntimes(&coding).iter()
             .map(|runtime| runtime.packageName.as_str()).collect::<Vec<_>>(), ["coding", "terminal"]);
+        let disabled = manager.resolveToolPkgDependencies(&["coding".into()]);
+        assert!(disabled.iter().find(|r| r.packageName == "characters").unwrap().dependencyIssues.is_empty());
+        let resolved = manager.resolveToolPkgDependencies(&coding);
+        for (name, code) in [("characters", "suspended_by"), ("waifu", "suspended"), ("voice", "suspended")] {
+            let runtime = resolved.iter().find(|r| r.packageName == name).unwrap();
+            assert_eq!(runtime.dependencyIssues[0].code, code);
+        }
         for owner in ["characters", "waifu", "voice"] {
             assert!(!manager.isEnabledToolPkgContainer(owner, &coding));
             assert!(manager.getToolPkgMainScriptInternal(owner, &coding).is_none());
@@ -2032,16 +2062,16 @@ mod tests {
     #[test]
     fn rejectsContextOwnershipMismatch() {
         let (manager, _) = recordingManager();
-        manager.getToolPkgExecutionEngine("opaque-main-context", "package_a").unwrap();
-        assert_eq!(manager.getToolPkgExecutionEngine("opaque-main-context", "package_b").err().unwrap(), "ToolPkg execution context belongs to a different container");
+        finishImmediateAcquisition(manager.getToolPkgExecutionEngine("opaque-main-context", "package_a")).unwrap();
+        assert_eq!(finishImmediateAcquisition(manager.getToolPkgExecutionEngine("opaque-main-context", "package_b")).err().unwrap(), "ToolPkg execution context belongs to a different container");
     }
 
     /// Verifies each acquired context lease keeps the engine alive until released.
     #[test]
     fn retainsExecutionEngineUntilEveryLeaseIsReleased() {
         let (manager, factory) = recordingManager();
-        manager.acquireToolPkgExecutionEngine("shared-ui-context", "package_a");
-        manager.acquireToolPkgExecutionEngine("shared-ui-context", "package_a");
+        finishImmediateAcquisition(manager.acquireToolPkgExecutionEngine("shared-ui-context", "package_a"));
+        finishImmediateAcquisition(manager.acquireToolPkgExecutionEngine("shared-ui-context", "package_a"));
 
         manager.releaseToolPkgExecutionEngine("shared-ui-context", "package_a");
 
@@ -2073,12 +2103,12 @@ mod tests {
     #[test]
     fn workerStartupDoesNotHoldExecutionRegistryLock() {
         let (manager, factory) = recordingManager();
-        manager.acquireToolPkgExecutionEngine("old-sidebar", "package_a");
+        finishImmediateAcquisition(manager.acquireToolPkgExecutionEngine("old-sidebar", "package_a"));
         let duringStartup = manager.clone();
         *factory.onCreate.lock().unwrap() = Some(Arc::new(move || {
             duringStartup.releaseToolPkgExecutionEngine("old-sidebar", "package_a");
         }));
-        manager.acquireToolPkgExecutionEngine("new-sidebar", "package_a");
+        finishImmediateAcquisition(manager.acquireToolPkgExecutionEngine("new-sidebar", "package_a"));
         assert!(manager.findToolPkgExecutionEngine("old-sidebar", "package_a").is_none());
         assert!(manager.findToolPkgExecutionEngine("new-sidebar", "package_a").is_some());
         *factory.onCreate.lock().unwrap() = None;
@@ -2095,7 +2125,7 @@ mod tests {
         std::thread::scope(|scope| {
             for _ in 0..2 {
                 let manager = manager.clone();
-                scope.spawn(move || manager.acquireToolPkgExecutionEngine("same-sidebar", "package_a"));
+                scope.spawn(move || finishImmediateAcquisition(manager.acquireToolPkgExecutionEngine("same-sidebar", "package_a")));
             }
         });
         *factory.onCreate.lock().unwrap() = None;
@@ -2119,12 +2149,12 @@ mod tests {
     #[test]
     fn catalogScanPreservesMainRealmsAndLeasedContexts() {
         let (manager, factory) = recordingManager();
-        manager.acquireToolPkgExecutionEngine("package-a-sidebar", "package_a").unwrap();
+        finishImmediateAcquisition(manager.acquireToolPkgExecutionEngine("package-a-sidebar", "package_a")).unwrap();
         let sidebar = manager.findToolPkgExecutionEngine("package-a-sidebar", "package_a").unwrap();
-        manager.getToolPkgExecutionEngine("package-a-main", "package_a").unwrap();
-        manager.acquireToolPkgExecutionEngine("package-b-provider", "package_b").unwrap();
+        finishImmediateAcquisition(manager.getToolPkgExecutionEngine("package-a-main", "package_a")).unwrap();
+        finishImmediateAcquisition(manager.acquireToolPkgExecutionEngine("package-b-provider", "package_b")).unwrap();
         let provider = manager.findToolPkgExecutionEngine("package-b-provider", "package_b").unwrap();
-        manager.getToolPkgExecutionEngine("package-b-main", "package_b").unwrap();
+        finishImmediateAcquisition(manager.getToolPkgExecutionEngine("package-b-main", "package_b")).unwrap();
 
         rescanRuntimeCatalog(&mut manager.clone());
 
@@ -2160,9 +2190,9 @@ mod tests {
         let snapshot = serde_json::to_value(&containers).unwrap();
         let subpackages = manager.getToolPkgSubpackageRuntimeMap();
         manager.replaceRuntimeMaps(containers, subpackages.clone());
-        manager.acquireToolPkgExecutionEngine("character-sidebar", "package_a").unwrap();
+        finishImmediateAcquisition(manager.acquireToolPkgExecutionEngine("character-sidebar", "package_a")).unwrap();
         let sidebar = manager.findToolPkgExecutionEngine("character-sidebar", "package_a").unwrap();
-        let (_, mainLease) = manager.leaseToolPkgMainExecutionEngine("package_a").unwrap();
+        let (_, mainLease) = finishImmediateAcquisition(manager.leaseToolPkgMainExecutionEngine("package_a")).unwrap();
         drop(mainLease);
         for _ in 0..32 {
             let rescanned = serde_json::from_value(snapshot.clone()).unwrap();
@@ -2187,8 +2217,8 @@ mod tests {
     #[test]
     fn catalogReplacementKeepsLeasedContextUntilLastRelease() {
         let (mut manager, factory) = recordingManager();
-        manager.acquireToolPkgExecutionEngine("shared-sidebar", "package_a").unwrap();
-        manager.acquireToolPkgExecutionEngine("shared-sidebar", "package_a").unwrap();
+        finishImmediateAcquisition(manager.acquireToolPkgExecutionEngine("shared-sidebar", "package_a")).unwrap();
+        finishImmediateAcquisition(manager.acquireToolPkgExecutionEngine("shared-sidebar", "package_a")).unwrap();
         let engine = manager.findToolPkgExecutionEngine("shared-sidebar", "package_a").unwrap();
         let containers = manager.getToolPkgContainerRuntimeMap();
         let subpackages = manager.getToolPkgSubpackageRuntimeMap();
@@ -2212,9 +2242,9 @@ mod tests {
     #[test]
     fn containerRevocationIncludesLeasesAndPreservesOtherOwners() {
         let (manager, factory) = recordingManager();
-        manager.getToolPkgExecutionEngine("package-a-main", "package_a");
-        manager.acquireToolPkgExecutionEngine("package-a-xml-node", "package_a").unwrap();
-        manager.getToolPkgExecutionEngine("package-b-provider", "package_b");
+        finishImmediateAcquisition(manager.getToolPkgExecutionEngine("package-a-main", "package_a"));
+        finishImmediateAcquisition(manager.acquireToolPkgExecutionEngine("package-a-xml-node", "package_a")).unwrap();
+        finishImmediateAcquisition(manager.getToolPkgExecutionEngine("package-b-provider", "package_b"));
 
         manager.revokeContainerExecutionContexts("package_a");
 
@@ -2403,7 +2433,7 @@ mod tests {
     }
 
     /// Polls the recording factory's immediate asynchronous acquisition exactly once.
-    fn finishImmediateAcquisition(future: impl std::future::Future<Output = Result<(), String>>) -> Result<(), String> {
+    fn finishImmediateAcquisition<T>(future: impl std::future::Future<Output = T>) -> T {
         let waker = std::task::Waker::from(Arc::new(AcquisitionTestWaker));
         let mut context = std::task::Context::from_waker(&waker);
         let mut future = std::pin::pin!(future);
@@ -2457,11 +2487,11 @@ mod tests {
     fn failedInitializationDoesNotRegisterAnEngineOrLease() {
         let (manager, factory) = recordingManager();
         *factory.creationError.lock().unwrap() = Some("duplicate tool catalog".into());
-        assert_eq!(manager.acquireToolPkgExecutionEngine("failed-sidebar", "package_a").unwrap_err(), "duplicate tool catalog");
+        assert_eq!(finishImmediateAcquisition(manager.acquireToolPkgExecutionEngine("failed-sidebar", "package_a")).unwrap_err(), "duplicate tool catalog");
         assert!(manager.findToolPkgExecutionEngine("failed-sidebar", "package_a").is_none());
         assert!(factory.engines.lock().unwrap().is_empty());
         *factory.creationError.lock().unwrap() = None;
-        manager.acquireToolPkgExecutionEngine("failed-sidebar", "package_a").unwrap();
+        finishImmediateAcquisition(manager.acquireToolPkgExecutionEngine("failed-sidebar", "package_a")).unwrap();
         manager.releaseToolPkgExecutionEngine("failed-sidebar", "package_a");
         assert!(manager.findToolPkgExecutionEngine("failed-sidebar", "package_a").is_none());
         assert!(factory.engines.lock().unwrap()[0].destroyed.load(Ordering::Acquire));
@@ -2475,11 +2505,11 @@ mod tests {
         let weakFactory = Arc::downgrade(&factory);
         *factory.onCreate.lock().unwrap() = Some(Arc::new(move || {
             weakFactory.upgrade().unwrap().onCreate.lock().unwrap().take();
-            competing.acquireToolPkgExecutionEngine("raced-sidebar", "package_b").unwrap();
+            finishImmediateAcquisition(competing.acquireToolPkgExecutionEngine("raced-sidebar", "package_b")).unwrap();
         }));
-        assert_eq!(manager.acquireToolPkgExecutionEngine("raced-sidebar", "package_a").unwrap_err(),
+        assert_eq!(finishImmediateAcquisition(manager.acquireToolPkgExecutionEngine("raced-sidebar", "package_a")).unwrap_err(),
             "ToolPkg execution context belongs to a different container");
-        assert_eq!(manager.getToolPkgExecutionEngine("raced-sidebar", "package_a").err().unwrap(),
+        assert_eq!(finishImmediateAcquisition(manager.getToolPkgExecutionEngine("raced-sidebar", "package_a")).err().unwrap(),
             "ToolPkg execution context belongs to a different container");
         assert!(manager.findToolPkgExecutionEngine("raced-sidebar", "package_b").is_some());
         let engines = factory.engines.lock().unwrap().clone();
@@ -2493,11 +2523,11 @@ mod tests {
     #[test]
     fn mainInvocationsKeepRealmAfterCompletionAndCancellation() {
         let (mut manager, factory) = recordingManager();
-        let (first, lease) = manager.leaseToolPkgMainExecutionEngine("package_a").unwrap();
+        let (first, lease) = finishImmediateAcquisition(manager.leaseToolPkgMainExecutionEngine("package_a")).unwrap();
         drop(lease);
         rescanRuntimeCatalog(&mut manager);
         for _ in 0..3 {
-            let (next, lease) = manager.leaseToolPkgMainExecutionEngine("package_a").unwrap();
+            let (next, lease) = finishImmediateAcquisition(manager.leaseToolPkgMainExecutionEngine("package_a")).unwrap();
             assert!(Arc::ptr_eq(&first, &next));
             // Dropping the future cancels the call; the container still owns the realm.
             drop(async move { let _lease = lease; std::future::pending::<()>().await });
@@ -2511,8 +2541,8 @@ mod tests {
     #[test]
     fn transientLeaseDestroysRealmWhenLastCallEnds() {
         let (manager, factory) = recordingManager();
-        let (_, first) = manager.leaseToolPkgExecutionEngine("temporary", "package_a").unwrap();
-        let (_, second) = manager.leaseToolPkgExecutionEngine("temporary", "package_a").unwrap();
+        let (_, first) = finishImmediateAcquisition(manager.leaseToolPkgExecutionEngine("temporary", "package_a")).unwrap();
+        let (_, second) = finishImmediateAcquisition(manager.leaseToolPkgExecutionEngine("temporary", "package_a")).unwrap();
         drop(first);
         assert!(!factory.engines.lock().unwrap()[0].destroyed.load(Ordering::Acquire));
         drop(second);
@@ -2522,9 +2552,9 @@ mod tests {
     #[test]
     fn staleLeaseCannotReleaseReplacementRealm() {
         let (manager, factory) = recordingManager();
-        let (_, stale) = manager.leaseToolPkgExecutionEngine("same-key", "package_a").unwrap();
+        let (_, stale) = finishImmediateAcquisition(manager.leaseToolPkgExecutionEngine("same-key", "package_a")).unwrap();
         manager.revokeContainerExecutionContexts("package_a");
-        let (_, current) = manager.leaseToolPkgExecutionEngine("same-key", "package_a").unwrap();
+        let (_, current) = finishImmediateAcquisition(manager.leaseToolPkgExecutionEngine("same-key", "package_a")).unwrap();
         drop(stale);
         assert!(!factory.engines.lock().unwrap()[1].destroyed.load(Ordering::Acquire));
         drop(current);
@@ -2534,9 +2564,9 @@ mod tests {
     #[test]
     fn changedCatalogRevokesMainAndActivePageOnlyForChangedOwner() {
         let (mut manager, factory) = recordingManager();
-        let (_, stale) = manager.leaseToolPkgMainExecutionEngine("package_a").unwrap();
-        let (_, page) = manager.leaseToolPkgExecutionEngine("sidebar", "package_a").unwrap();
-        let (other, otherLease) = manager.leaseToolPkgMainExecutionEngine("package_b").unwrap();
+        let (_, stale) = finishImmediateAcquisition(manager.leaseToolPkgMainExecutionEngine("package_a")).unwrap();
+        let (_, page) = finishImmediateAcquisition(manager.leaseToolPkgExecutionEngine("sidebar", "package_a")).unwrap();
+        let (other, otherLease) = finishImmediateAcquisition(manager.leaseToolPkgMainExecutionEngine("package_b")).unwrap();
         drop(otherLease);
         let mut containers = manager.getToolPkgContainerRuntimeMap();
         containers.get_mut("package_a").unwrap().mainEntry = "dist/updated-main.js".into();
@@ -2545,7 +2575,7 @@ mod tests {
         assert!(factory.engines.lock().unwrap()[0].destroyed.load(Ordering::Acquire));
         assert!(factory.engines.lock().unwrap()[1].destroyed.load(Ordering::Acquire));
         assert!(Arc::ptr_eq(&other, &manager.findToolPkgExecutionEngine("toolpkg_main:package_b", "package_b").unwrap()));
-        let (_, replacement) = manager.leaseToolPkgMainExecutionEngine("package_a").unwrap();
+        let (_, replacement) = finishImmediateAcquisition(manager.leaseToolPkgMainExecutionEngine("package_a")).unwrap();
         drop(stale);
         drop(page);
         drop(replacement);
@@ -2617,13 +2647,13 @@ mod tests {
                 containerPackage: ToolPackage { name: "package_a".into(), ..ToolPackage::default() },
                 containerRuntime: runtime, ..ToolPkgLoadResult::default()
             });
-            let (_, stale) = manager.leaseToolPkgMainExecutionEngine("package_a").unwrap();
+            let (_, stale) = finishImmediateAcquisition(manager.leaseToolPkgMainExecutionEngine("package_a")).unwrap();
             rescanRuntimeCatalog(&mut manager);
             assert!(!factory.engines.lock().unwrap()[0].destroyed.load(Ordering::Acquire));
             fs.files.lock().unwrap().insert(file.clone(), b"new-code".to_vec());
             rescanRuntimeCatalog(&mut manager);
             assert!(factory.engines.lock().unwrap()[0].destroyed.load(Ordering::Acquire));
-            let (_, current) = manager.leaseToolPkgMainExecutionEngine("package_a").unwrap();
+            let (_, current) = finishImmediateAcquisition(manager.leaseToolPkgMainExecutionEngine("package_a")).unwrap();
             drop(stale);
             drop(current);
             assert!(!factory.engines.lock().unwrap()[1].destroyed.load(Ordering::Acquire));
@@ -2636,13 +2666,13 @@ mod tests {
     #[test]
     fn coreShutdownDestroysAllRealmsAndRejectsLateCalls() {
         let (manager, factory) = recordingManager();
-        let (_, main) = manager.leaseToolPkgMainExecutionEngine("package_a").unwrap();
-        let (_, page) = manager.leaseToolPkgExecutionEngine("sidebar", "package_b").unwrap();
+        let (_, main) = finishImmediateAcquisition(manager.leaseToolPkgMainExecutionEngine("package_a")).unwrap();
+        let (_, page) = finishImmediateAcquisition(manager.leaseToolPkgExecutionEngine("sidebar", "package_b")).unwrap();
         manager.shutdownExecutionEngines();
         assert!(factory.engines.lock().unwrap().iter().all(|engine| engine.destroyed.load(Ordering::Acquire)));
         drop(main);
         drop(page);
-        assert_eq!(manager.leaseToolPkgMainExecutionEngine("package_a").err().unwrap(),
+        assert_eq!(finishImmediateAcquisition(manager.leaseToolPkgMainExecutionEngine("package_a")).err().unwrap(),
             "ToolPkg execution owner has shut down");
         manager.shutdownExecutionEngines();
     }

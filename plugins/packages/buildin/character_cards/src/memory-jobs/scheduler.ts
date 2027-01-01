@@ -1,3 +1,4 @@
+import { memoryIssue, LookupUnavailable } from "./failures";
 import type { CharacterRepository, CharacterRepositoryOwner } from "../canonical";
 import { memoryJobProducer } from "./producer";
 import type { MemoryCandidate, MemoryChatMessage, MemoryRebuild, MemoryRebuildProgress, MemoryRebuildTask } from "../model";
@@ -184,7 +185,9 @@ async function processRebuildWindow(ownerKey: string, taskId: string, owner: Cha
           const space = await repository.readMemoryJobState(ownerKey);
           if (space.rebuildTask === null || space.rebuildTask.id !== taskId) throw new Error("Failed rebuild task identity changed");
           if (space.rebuildProgress.status === "cancelled") return;
-          space.rebuildProgress.failedWindows += 1; space.rebuildProgress.lastError = errorText(error);
+          space.rebuildProgress.failedWindows += 1;
+          space.rebuildProgress.lastError = errorText(error);
+          space.rebuildProgress.issue = memoryIssue(error);
           advanceRebuildWindow(space.rebuildTask, space.rebuildProgress);
           await repository.writeMemoryJobState(ownerKey, space);
         },
@@ -198,8 +201,11 @@ const CANDIDATE_PROCESSING_LEASE_MS = 30 * 60 * 1000;
 const AUTO_CONTEXT_MESSAGES = 48;
 
 /** Retains one failed candidate with its exact cause and the time it was processed. */
-function failCandidate(candidate: MemoryCandidate, error: string): void {
-  candidate.status = "failed"; candidate.lastError = error; candidate.updatedAt = Date.now();
+function failCandidate(candidate: MemoryCandidate, error: unknown): void {
+  candidate.status = "failed";
+  candidate.lastError = errorText(error);
+  candidate.issue = memoryIssue(error);
+  candidate.updatedAt = Date.now();
 }
 
 /** Extracts valid candidates while retaining individual source failures and isolating batch errors. */
@@ -257,7 +263,7 @@ async function processCandidates(ownerKey: string, candidates: MemoryCandidate[]
       },
     );
   } catch (error) {
-    for (const candidate of candidates) if (!failures.has(candidate.id)) failures.set(candidate.id, errorText(error));
+    const batchIds = new Set(candidates.map(candidate => candidate.id));
     await publishJobFailure(error,
       /** Commits this batch's failures before continuing independent batches and owners. */
       () => owner.run(
@@ -265,14 +271,42 @@ async function processCandidates(ownerKey: string, candidates: MemoryCandidate[]
         async repository => {
           const space = await repository.readMemoryJobState(ownerKey);
           for (const candidate of space.candidates) {
+            if (!batchIds.has(candidate.id)) continue;
             const failure = failures.get(candidate.id);
             if (failure !== undefined) failCandidate(candidate, failure);
+            else if (error instanceof LookupUnavailable && candidate.attemptCount === 1) {
+              candidate.status = "pending";
+              candidate.updatedAt = Date.now();
+              candidate.lastError = error.message;
+            } else failCandidate(candidate, error);
           }
           await repository.writeMemoryJobState(ownerKey, space);
         },
       ),
     );
   }
+}
+
+/** Batches due work per chat, preserving the twenty-message cap and the selected/automatic partition. */
+function candidateBatches(pending: MemoryCandidate[]): MemoryCandidate[][] {
+  const grouped = new Map<string, MemoryCandidate[]>();
+  for (const candidate of pending) {
+    // Let retries finish small batches without admitting unrelated new messages early.
+    if (pending.length < 5 && candidate.attemptCount === 0) continue;
+    const chat = grouped.get(candidate.chatId);
+    if (chat) chat.push(candidate);
+    else grouped.set(candidate.chatId, [candidate]);
+  }
+  const batches: MemoryCandidate[][] = [];
+  for (const chat of grouped.values()) {
+    chat.sort((a, b) => a.triggerMessageTimestamp - b.triggerMessageTimestamp || a.createdAt - b.createdAt);
+    const due = chat.slice(0, 20);
+    for (const type of ["selected_user_message", "reply_finalized_auto"]) {
+      const batch = due.filter(candidate => candidate.sourceType === type);
+      if (batch.length) batches.push(batch);
+    }
+  }
+  return batches;
 }
 
 interface MemoryJobReport {
@@ -338,8 +372,7 @@ export class MemoryJobRunner {
         if (changed) await repository.writeMemoryJobState(ownerKey, space);
         return {
           taskId: active && task?.producerNodeId === producerNodeId ? task.id : null,
-          hasPending: space.candidates.some(candidate =>
-            candidate.producerNodeId === producerNodeId && candidate.status === "pending"),
+          hasPending: space.candidates.some(candidate => candidate.producerNodeId === producerNodeId && candidate.status === "pending"),
         };
       },
     );
@@ -349,35 +382,14 @@ export class MemoryJobRunner {
     }
     if (!hasPending) return;
     const batches = await this.owner.run(
-      /** Claims only due pending records; failed attempts are never automatically retried. */
+      /** Selects due work while retaining terminal model and source failures. */
       async repository => {
         if (!(await repository.readGlobalMemoryPreferences()).autoUpdateEnabled) return [] as MemoryCandidate[][];
         const space = await repository.readMemoryJobState(ownerKey), now = Date.now();
         if (space.settings.autoSaveIntervalMinutes === 0 || now < space.settings.nextAutoSaveRunAtMs) return [] as MemoryCandidate[][];
-        const pending = space.candidates.filter(
-          /** Selects genuinely pending records, not terminal failures. */
-          candidate => candidate.producerNodeId === producerNodeId && candidate.status === "pending",
-        );
-        const batches: MemoryCandidate[][] = [];
-        if (pending.length >= 5) {
-          const grouped = new Map<string, MemoryCandidate[]>();
-          for (const candidate of pending) { const list = grouped.get(candidate.chatId); if (list === undefined) grouped.set(candidate.chatId, [candidate]); else list.push(candidate); }
-          for (const records of grouped.values()) {
-            const capped = records.sort(
-              /** Applies the Kotlin oldest-source order before the per-chat twenty-record cap. */
-              (left, right) => left.triggerMessageTimestamp - right.triggerMessageTimestamp || left.createdAt - right.createdAt,
-            ).slice(0, 20);
-            for (const sourceType of ["selected_user_message", "reply_finalized_auto"] as const) {
-              const batch = capped.filter(
-                /** Preserves the original selected/automatic source partition. */
-                candidate => candidate.sourceType === sourceType,
-              );
-              if (batch.length !== 0) batches.push(batch);
-            }
-          }
-        }
+        const pending = space.candidates.filter(candidate => candidate.producerNodeId === producerNodeId && candidate.status === "pending");
         await writeNextAutoSaveRun(ownerKey, now + space.settings.autoSaveIntervalMinutes * 60000);
-        return batches;
+        return candidateBatches(pending);
       },
     );
     for (const batch of batches) {
@@ -390,7 +402,12 @@ export class MemoryJobRunner {
           let count = 0;
           for (const candidate of space.candidates) if (ids.has(candidate.id)) {
             if (candidate.producerNodeId !== producerNodeId || candidate.status !== "pending") throw new Error("Candidate is no longer pending on this device: " + candidate.id);
-            candidate.status = "processing"; candidate.attemptCount += 1; candidate.updatedAt = Date.now(); count += 1;
+            candidate.status = "processing";
+            candidate.lastError = "";
+            delete candidate.issue;
+            candidate.attemptCount += 1;
+            candidate.updatedAt = Date.now();
+            count += 1;
           }
           if (count !== batch.length) throw new Error("A selected candidate no longer exists");
           await repository.writeMemoryJobState(ownerKey, space); return true;

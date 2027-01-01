@@ -11,12 +11,15 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+pub mod desktop;
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Identity {
-    id: String,
-    name: String,
-    created_at: i64,
+pub struct Identity {
+    pub id: String,
+    pub name: String,
+    pub created_at: i64,
 }
 
 #[derive(PartialEq, Serialize, Deserialize)]
@@ -118,33 +121,41 @@ fn decode(default_runtime: &Path, bytes: &[u8]) -> Result<Registry, String> {
     let mut value: Value = serde_json::from_slice(bytes).map_err(text)?;
     map_roots(default_runtime, &mut value, false)?;
     let record: Registry = serde_json::from_value(value).map_err(text)?;
-    let mut ids = BTreeSet::new();
-    for identity in &record.identities {
-        if !valid_id(&identity.id)
-            || !ids.insert(&identity.id)
-            || identity.created_at <= 0
-            || identity.name.trim().encode_utf16().count() > 80
-        {
-            return Err("Invalid runtime identity registry".into());
-        }
-    }
-    if !ids.contains(&record.active_identity_id)
-        || (record.confirmed && (!record.runtime_root.is_absolute() || !record.workspace_root.is_absolute()))
-    {
-        return Err("Invalid runtime identity or storage roots".into());
-    }
-    if record
-        .settings
-        .get("startupThemeMode")
-        .is_some_and(|v| !v.is_null() && !matches!(v.as_str(), Some("dark" | "light" | "system")))
-        || record
-            .settings
-            .get("chatBackupDirectory")
-            .is_some_and(|v| !v.is_null() && !v.is_string())
-    {
-        return Err("Invalid runtime bootstrap settings".into());
-    }
+    record.validate()?;
     Ok(record)
+}
+
+impl Registry {
+    /// Enforces the same identity and root contract for device imports and client writes.
+    fn validate(&self) -> Result<(), String> {
+        let mut ids = BTreeSet::new();
+        for identity in &self.identities {
+            if !valid_id(&identity.id)
+                || !ids.insert(&identity.id)
+                || identity.created_at <= 0
+                || identity.name.trim().encode_utf16().count() > 80
+            {
+                return Err("Invalid runtime identity registry".into());
+            }
+        }
+        if !ids.contains(&self.active_identity_id)
+            || (self.confirmed && (!self.runtime_root.is_absolute() || !self.workspace_root.is_absolute()))
+        {
+            return Err("Invalid runtime identity or storage roots".into());
+        }
+        if self
+            .settings
+            .get("startupThemeMode")
+            .is_some_and(|v| !v.is_null() && !matches!(v.as_str(), Some("dark" | "light" | "system")))
+            || self
+                .settings
+                .get("chatBackupDirectory")
+                .is_some_and(|v| !v.is_null() && !v.is_string())
+        {
+            return Err("Invalid runtime bootstrap settings".into());
+        }
+        Ok(())
+    }
 }
 
 /// Resolves an identity database through the same path constant as the native runtime.
@@ -219,13 +230,13 @@ impl Registry {
     }
 
     /// Writes descriptors for existing databases and explicitly created identities only.
-    fn save_identities(&self, created: &BTreeSet<&str>, only: Option<&str>) -> Result<(), String> {
+    fn save_identities(&self, created: &BTreeSet<&str>, include: impl Fn(&Identity) -> bool) -> Result<(), String> {
         if !self.confirmed {
             return Ok(());
         }
         let host = NativeRuntimeStorageHost::new(self.runtime_root.clone(), self.workspace_root.clone());
         for identity in &self.identities {
-            if only.is_some_and(|id| id != identity.id) { continue; }
+            if !include(identity) { continue; }
             let relative = format!("identities/{}", identity.id);
             let root = checked_descendant(&self.runtime_root, &relative)?;
             let previous = descriptor(&root, &identity.id)?;
@@ -283,15 +294,27 @@ pub fn check_startup(default_runtime: &Path) -> Result<(), String> {
     }
 }
 
+/// Serializes registry changes and descriptor repairs across processes, including atomic replaces.
+fn registry_lock(default_runtime: &Path) -> Result<fs::File, String> {
+    let root = super::application_root(default_runtime)?;
+    fs::create_dir_all(&root).map_err(text)?;
+    let path = checked_descendant(&root, ".operit-identities.lock")?;
+    let file = super::private_file(&path, false)?;
+    fs2::FileExt::try_lock_exclusive(&file)
+        .map_err(|error| format!("Cannot lock the identity registry: {error}"))?;
+    Ok(file)
+}
+
 /// Loads a safe selection and migrates legacy on-disk records only after validating ownership.
 pub fn read(default_runtime: &Path) -> Result<Option<String>, String> {
+    let _lock = registry_lock(default_runtime)?;
     let Some(bytes) = raw(default_runtime)? else {
         require_first_run(default_runtime)?;
         return Ok(None);
     };
     let record = decode(default_runtime, &bytes)?;
     record.validate_selection(default_runtime)?;
-    record.save_identities(&BTreeSet::new(), None)?;
+    record.save_identities(&BTreeSet::new(), |item| item.id == record.active_identity_id)?;
     #[cfg(target_os = "ios")]
     {
         let original: Value = serde_json::from_slice(&bytes).map_err(text)?;
@@ -306,12 +329,23 @@ pub fn read(default_runtime: &Path) -> Result<Option<String>, String> {
 
 /// Permits new storage only on first confirmation or explicit addition to a valid registry.
 pub fn write(default_runtime: &Path, content: &str) -> Result<(), String> {
-    let next = decode(default_runtime, content.as_bytes())?;
+    let _lock = registry_lock(default_runtime)?;
+    let mut next = decode(default_runtime, content.as_bytes())?;
     let saved = raw(default_runtime)?
         .map(|bytes| decode(default_runtime, &bytes))
         .transpose()?;
+    if let Some(expected) = next.settings.remove("expectedUpdatedAt") {
+        if expected != json!(saved.as_ref().map(|record| record.updated_at)) {
+            return Err("The identity registry changed. Reload before saving.".into());
+        }
+    }
+    commit(default_runtime, saved.as_ref(), &next)
+}
+
+/// Checks ownership and publishes a validated change while the caller holds the registry lock.
+fn commit(default_runtime: &Path, saved: Option<&Registry>, next: &Registry) -> Result<(), String> {
     let mut created = BTreeSet::new();
-    if let Some(previous) = saved.as_ref().filter(|r| r.confirmed) {
+    if let Some(previous) = saved.filter(|r| r.confirmed) {
         if !next.confirmed {
             return Err("Cannot reset a confirmed registry during startup".into());
         }
@@ -339,7 +373,13 @@ pub fn write(default_runtime: &Path, content: &str) -> Result<(), String> {
     if next.confirmed && !created.contains(next.active_identity_id.as_str()) {
         next.validate_selection(default_runtime)?;
     }
-    next.save_identities(&created, None)?;
+    // An unchanged inactive identity must not prevent a healthy identity from saving settings.
+    next.save_identities(&created, |item| {
+        item.id == next.active_identity_id || saved.is_none_or(|previous| {
+            previous.runtime_root != next.runtime_root || previous.workspace_root != next.workspace_root
+                || !previous.identities.contains(item)
+        })
+    })?;
     next.persist(default_runtime)
 }
 
@@ -426,7 +466,7 @@ pub(super) fn recover(default_runtime: &Path, roots: RescueRoots, id: &str, scop
         let copy = format!("runtime/link/local_runtime_storage.{}.json", uuid::Uuid::new_v4());
         publish(&client(default_runtime)?, &copy, &previous)?;
     }
-    record.save_identities(&BTreeSet::new(), scoped.then_some(id))?;
+    record.save_identities(&BTreeSet::new(), |item| !scoped || item.id == id)?;
     record.persist(default_runtime)?;
     Ok(json!({"activeIdentityId": id}))
 }
@@ -447,6 +487,49 @@ fn confirmed_registry(default_runtime: &Path) -> Result<Registry, String> {
         return Err("No confirmed runtime identity".into());
     }
     Ok(registry)
+}
+
+/// Changes the next startup identity without loading Core or reading unrelated descriptors.
+pub(super) fn manage_identity(default_runtime: &Path, request: &Value) -> Result<Value, String> {
+    let _lock = registry_lock(default_runtime)?;
+    let mut registry = confirmed_registry(default_runtime)?;
+    let now = millis(SystemTime::now())?;
+    let mut created = BTreeSet::new();
+    match request["operation"].as_str() {
+        Some("createIdentity") => {
+            let identity: Identity = serde_json::from_value(request["identity"].clone()).map_err(text)?;
+            if !valid_id(&identity.id) { return Err("Invalid new identity identifier".into()); }
+            for base in [&registry.runtime_root, &registry.workspace_root] {
+                let path = checked_descendant(base, &format!("identities/{}", identity.id))?;
+                if path.try_exists().map_err(text)? { return Err("Identity storage already exists".into()); }
+            }
+            registry.active_identity_id = identity.id.clone();
+            registry.identities.push(identity);
+            created.insert(registry.active_identity_id.as_str());
+        }
+        Some("switchIdentity" | "deleteIdentity") => {
+            let id = request["identityId"].as_str().ok_or("Missing identity selection")?;
+            if !registry.identities.iter().any(|item| item.id == id) { return Err("Unknown identity".into()); }
+            if request["operation"] == "deleteIdentity" {
+                if id == registry.active_identity_id { return Err("Switch identities before removing the startup identity".into()); }
+                registry.identities.retain(|item| item.id != id);
+                for key in ["chatBackupDirectories", "chatBackupRetentionCounts"] {
+                    if let Some(Value::Object(entries)) = registry.settings.get_mut(key) { entries.remove(id); }
+                }
+            } else {
+                registry.active_identity_id = id.to_owned();
+                registry.validate_selection(default_runtime)?;
+            }
+        }
+        _ => return Err("Unknown identity operation".into()),
+    }
+    registry.updated_at = now.max(registry.updated_at.saturating_add(1));
+    registry.validate()?;
+    if request["operation"] != "deleteIdentity" {
+        registry.save_identities(&created, |item| item.id == registry.active_identity_id)?;
+    }
+    registry.persist(default_runtime)?;
+    Ok(json!({"identities":registry.identities, "activeIdentityId":registry.active_identity_id}))
 }
 
 /// Describes registry selections without opening a database or repairing descriptors.

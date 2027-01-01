@@ -3,15 +3,16 @@ use crate::javascript_engine::NativeHostJavaScriptRuntime;
 use operit_host_api::{
     HostError, HostJavaScriptBootstrap, HostJavaScriptCodeCache, HostJavaScriptExecutionInterrupt,
     HostJavaScriptRuntime, HostJavaScriptRuntimeHost, HostJavaScriptRuntimeStateAsyncTask,
-    HostJavaScriptRuntimeStateFactory, HostJavaScriptRuntimeStateHandle,
-    HostJavaScriptRuntimeStateOutput, HostJavaScriptRuntimeStateOutputFuture,
-    HostJavaScriptRuntimeStateTask, HostResult,
+    HostJavaScriptRuntimeStateCreationFuture, HostJavaScriptRuntimeStateFactory,
+    HostJavaScriptRuntimeStateHandle, HostJavaScriptRuntimeStateOutput,
+    HostJavaScriptRuntimeStateOutputFuture, HostResult,
 };
 use serde_json::Value as JsonValue;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use tokio::sync::oneshot;
 
 enum NativeJavaScriptStateRequest {
     Enqueue {
@@ -19,14 +20,9 @@ enum NativeJavaScriptStateRequest {
         interrupt: HostJavaScriptExecutionInterrupt,
     },
     Execute {
-        task: HostJavaScriptRuntimeStateTask,
-        interrupt: HostJavaScriptExecutionInterrupt,
-        response: mpsc::Sender<HostResult<HostJavaScriptRuntimeStateOutput>>,
-    },
-    ExecuteAsync {
         task: HostJavaScriptRuntimeStateAsyncTask,
         interrupt: HostJavaScriptExecutionInterrupt,
-        response: tokio::sync::oneshot::Sender<HostResult<HostJavaScriptRuntimeStateOutput>>,
+        response: oneshot::Sender<HostResult<HostJavaScriptRuntimeStateOutput>>,
     },
     Shutdown,
 }
@@ -100,88 +96,69 @@ impl HostJavaScriptRuntimeHost for JavaScriptRuntimeHost {
         taskName: &str,
         kind: operit_host_api::HostJavaScriptRuntimeStateKind,
         factory: HostJavaScriptRuntimeStateFactory,
-    ) -> HostResult<HostJavaScriptRuntimeStateHandle> {
-        let stateId = self.nextStateId.fetch_add(1, Ordering::Relaxed) + 1;
-        let (requestSender, mut requestReceiver) =
-            tokio::sync::mpsc::unbounded_channel::<NativeJavaScriptStateRequest>();
-        let (createdSender, createdReceiver) = mpsc::channel::<HostResult<()>>();
-        crate::NativeHostRuntimeTaskSchedulerHost::new().scheduleJavaScriptStateTask(
-            taskName,
-            kind,
-            Box::new(move || {
-                Box::pin(async move {
-                    let mut state = match factory() {
-                        Ok(state) => {
-                            let _ = createdSender.send(Ok(()));
-                            state
-                        }
-                        Err(error) => {
-                            let _ = createdSender.send(Err(error));
+    ) -> HostJavaScriptRuntimeStateCreationFuture {
+        let host = self.clone();
+        let taskName = taskName.to_owned();
+        Box::pin(async move {
+            let stateId = host.nextStateId.fetch_add(1, Ordering::Relaxed) + 1;
+            let (requestSender, mut requestReceiver) =
+                tokio::sync::mpsc::unbounded_channel::<NativeJavaScriptStateRequest>();
+            let (createdSender, createdReceiver) = oneshot::channel::<HostResult<()>>();
+            crate::NativeHostRuntimeTaskSchedulerHost::new().scheduleJavaScriptStateTask(
+                &taskName,
+                kind,
+                Box::new(move || {
+                    Box::pin(async move {
+                        if createdSender.is_closed() {
                             return;
                         }
-                    };
-                    while let Some(request) = requestReceiver.recv().await {
-                        match request {
-                            NativeJavaScriptStateRequest::Enqueue { task, interrupt } => {
-                                if let Err(error) = task(state.as_mut(), interrupt).await {
-                                    operit_host_api::logHostError(
-                                        "JavaScriptRuntime",
-                                        &error.to_string(),
-                                    );
+                        let mut state = match factory() {
+                            Ok(state) => {
+                                if createdSender.send(Ok(())).is_err() {
+                                    return;
                                 }
+                                state
                             }
-                            NativeJavaScriptStateRequest::Execute {
-                                task,
-                                interrupt,
-                                response,
-                            } => {
-                                let _ = response.send(task(state.as_mut(), interrupt));
+                            Err(error) => {
+                                let _ = createdSender.send(Err(error));
+                                return;
                             }
-                            NativeJavaScriptStateRequest::ExecuteAsync {
-                                task,
-                                interrupt,
-                                response,
-                            } => {
-                                let result = task(state.as_mut(), interrupt).await;
-                                let _ = response.send(result);
+                        };
+                        while let Some(request) = requestReceiver.recv().await {
+                            match request {
+                                NativeJavaScriptStateRequest::Enqueue { task, interrupt } => {
+                                    if let Err(error) = task(state.as_mut(), interrupt).await {
+                                        operit_host_api::logHostError(
+                                            "JavaScriptRuntime",
+                                            &error.to_string(),
+                                        );
+                                    }
+                                }
+                                NativeJavaScriptStateRequest::Execute {
+                                    task,
+                                    interrupt,
+                                    response,
+                                } => {
+                                    let result = task(state.as_mut(), interrupt).await;
+                                    let _ = response.send(result);
+                                }
+                                NativeJavaScriptStateRequest::Shutdown => break,
                             }
-                            NativeJavaScriptStateRequest::Shutdown => break,
                         }
-                    }
-                })
-            }),
-        )?;
-        createdReceiver.recv().map_err(|error| {
-            HostError::new(format!(
-                "JavaScript runtime state creation disconnected: {error}"
-            ))
-        })??;
-        self.stateWorkers
-            .lock()
-            .expect("native JavaScript state registry mutex poisoned")
-            .insert(stateId, requestSender);
-        Ok(HostJavaScriptRuntimeStateHandle { id: stateId })
-    }
-
-    /// Executes one blocking operation on a native JavaScript state thread.
-    fn executeHostJavaScriptRuntimeStateTask(
-        &self,
-        handle: HostJavaScriptRuntimeStateHandle,
-        interrupt: HostJavaScriptExecutionInterrupt,
-        task: HostJavaScriptRuntimeStateTask,
-    ) -> HostResult<HostJavaScriptRuntimeStateOutput> {
-        let worker = self.stateWorker(handle)?;
-        let (response, receiver) = mpsc::channel();
-        worker
-            .send(NativeJavaScriptStateRequest::Execute {
-                task,
-                interrupt: interrupt.clone(),
-                response,
-            })
-            .map_err(|error| HostError::new(error.to_string()))?;
-        receiver
-            .recv()
-            .map_err(|_| HostError::new("JavaScript runtime state worker disconnected"))?
+                    })
+                }),
+            )?;
+            createdReceiver.await.map_err(|error| {
+                HostError::new(format!(
+                    "JavaScript runtime state creation disconnected: {error}"
+                ))
+            })??;
+            host.stateWorkers
+                .lock()
+                .expect("native JavaScript state registry mutex poisoned")
+                .insert(stateId, requestSender);
+            Ok(HostJavaScriptRuntimeStateHandle { id: stateId })
+        })
     }
 
     /// Posts directly to the existing affine owner without a pool task or completion channel.
@@ -207,9 +184,9 @@ impl HostJavaScriptRuntimeHost for JavaScriptRuntimeHost {
         let worker = self.stateWorker(handle);
         Box::pin(async move {
             let worker = worker?;
-            let (response, receiver) = tokio::sync::oneshot::channel();
+            let (response, receiver) = oneshot::channel();
             worker
-                .send(NativeJavaScriptStateRequest::ExecuteAsync {
+                .send(NativeJavaScriptStateRequest::Execute {
                     task,
                     interrupt,
                     response,

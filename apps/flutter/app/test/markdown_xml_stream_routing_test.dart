@@ -145,7 +145,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 250));
     final snapshot = state.renderNodes.single;
 
-    final addition = '${' long streaming text' * 160} latest thought';
+    final addition = '${' long streaming text' * 320} latest thought';
     controller.add(_event('chunk', value: addition));
     controller.add(
       _event(
@@ -173,11 +173,51 @@ void main() {
     );
     await tester.pump();
     final position = tester
-        .widget<SingleChildScrollView>(find.byType(SingleChildScrollView).first)
+        .widget<ListView>(find.byType(ListView))
         .controller!
         .position;
     expect(position.maxScrollExtent, greaterThan(0));
     expect(position.pixels, position.maxScrollExtent);
+
+    // Only the viewport and its cache should mount Markdown paragraphs.
+    for (var id = 3; id <= 102; id++) {
+      controller.add(_event('markdownBlockStart', blockId: id, parent: 1));
+      controller.add(
+        _event('markdownInlineStart', blockId: id, inlineId: 1, parent: 1),
+      );
+      controller.add(
+        _event(
+          'markdownInlineChunk',
+          blockId: id,
+          inlineId: 1,
+          parent: 1,
+          value: 'paragraph $id.',
+        ),
+      );
+      controller.add(_event('markdownBlockEnd', blockId: id, parent: 1));
+    }
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 250));
+    await tester.pump();
+    await tester.pump();
+    expect(
+      find.textContaining('paragraph 102.', findRichText: true),
+      findsWidgets,
+    );
+    expect(
+      find.textContaining('paragraph 50.', findRichText: true),
+      findsNothing,
+    );
+    position.jumpTo(0);
+    await tester.pump();
+    expect(
+      find.textContaining('latest thought', findRichText: true),
+      findsWidgets,
+    );
+    expect(
+      find.textContaining('paragraph 102.', findRichText: true),
+      findsNothing,
+    );
 
     await tester.tap(header);
     await tester.pump();

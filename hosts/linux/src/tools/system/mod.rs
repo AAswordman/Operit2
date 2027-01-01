@@ -26,6 +26,8 @@ impl LinuxSystemOperationHost {
 
 #[operit_host_api::async_trait]
 impl SystemOperationHost for LinuxSystemOperationHost {
+    fn supports_app_management(&self) -> bool { true }
+    fn screenshot_scope(&self) -> &'static str { "display" }
     /// Selects the existing Linux portable application package.
     fn applicationUpdateTarget(
         &self,

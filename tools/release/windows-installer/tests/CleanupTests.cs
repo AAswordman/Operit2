@@ -151,6 +151,28 @@ public static class CleanupTests
                 another.Write("Error", "cannot write");
             Require(another.LoggingError != null && another.Describe().Contains("诊断日志写入失败"));
             Require(another.Describe().Contains("file in use by process 123"));
+            var repair = new SetupDiagnostics(root, "test", "test.msi", "");
+            repair.StartAction("RollbackCleanup", "");
+            Require(!repair.RecordMsiError(1926, @"D:\Config.Msi\first.rbf", fatal: false));
+            Require(!repair.RecordMsiError(1926, @"D:\Config.Msi\second.rbf", fatal: false));
+            repair.StartAction("OperitInstallCompleted", "");
+            Require(repair.Complete(1, false) && repair.CleanupWarningCount == 2);
+            Require(repair.Describe().Contains("清理警告") && !repair.HasErrors);
+            var log = File.ReadAllText(repair.LogPath);
+            Require(log.Contains("first.rbf") && log.Contains("second.rbf") && log.Contains("[Result] 操作完成"));
+
+            var failed = new SetupDiagnostics(root, "test", "test.msi", "");
+            failed.StartAction("RollbackCleanup", "");
+            Require(!failed.RecordMsiError(2911, "backup folder", fatal: false));
+            Require(!failed.Complete(3, false));
+
+            var denied = new SetupDiagnostics(root, "test", "test.msi", "");
+            denied.StartAction("InstallFiles", "");
+            Require(denied.RecordMsiError(1926, "application file", fatal: false));
+            denied.StartAction("RollbackCleanup", "");
+            Require(denied.RecordMsiError(1926, "fatal error", fatal: true));
+            Require(!denied.Complete(1, false) && denied.Describe().Contains("application file"));
+
             var blocked = new SetupDiagnostics(root, "test", "test.msi", "");
             blocked.AddFailure(0, "file locked", filesInUse: true);
             Require(blocked.Problem().Title == "Operit2 还在运行");

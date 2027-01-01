@@ -100,7 +100,7 @@ class UiAccessibilityService : AccessibilityService() {
                             val key = when (usage) {
                                 41 -> "BACK"
                                 74 -> "HOME"
-                                else -> error("Android Accessibility supports navigation keys and explicit text input; physical keyboard injection requires a privileged input provider")
+                                else -> error("UI_UNSUPPORTED_KEY: Android Accessibility supports navigation keys and explicit text input; physical keyboard injection requires a privileged input provider")
                             }
                             execute(JSONObject().put("operation", "press_key").put("parameters", JSONObject(params.toString()).put("key_code", key)))
                         }
@@ -126,7 +126,7 @@ class UiAccessibilityService : AccessibilityService() {
                 return JSONObject().put("windows", result)
             }
             "get_page_info" -> return withWindow(windowId, displayId) { window ->
-                val root = window.root ?: error("The selected Android window has no accessible root")
+                val root = window.root ?: error("UI_NOT_READY: The selected Android window has no accessible root")
                 try {
                     JSONObject().put("windowId", window.id.toString())
                         .put("displayId", displayIdOf(window))
@@ -144,7 +144,8 @@ class UiAccessibilityService : AccessibilityService() {
                 captureSurface(displayIdOf(window), if (windowId != null) Rect().also { window.getBoundsInScreen(it) } else null,
                     if (windowId != null) window.id else null)
             }
-            "focus_window" -> focusWindow(windowId, displayId)
+            // Selection validates identity only. Manual keyboard routing still uses focusWindow.
+            "focus_window" -> withWindow(windowId, displayId) { Unit }
             "tap", "long_press", "swipe" -> {
                 val origin = withWindow(windowId, displayId) { window -> windowOrigin(window, windowId != null) }
                 if (windowId != null) {
@@ -152,7 +153,7 @@ class UiAccessibilityService : AccessibilityService() {
                     coordinates.forEach { (xKey, yKey) ->
                         require(params.getDouble(xKey) >= 0 && params.getDouble(xKey) < origin.width() &&
                             params.getDouble(yKey) >= 0 && params.getDouble(yKey) < origin.height()) {
-                            "Input coordinate is outside the selected window"
+                            "UI_INVALID_COORDINATES: Input coordinate is outside the selected window"
                         }
                     }
                 }
@@ -169,20 +170,34 @@ class UiAccessibilityService : AccessibilityService() {
                     duration = if (operation == "tap") 50 else 600
                 }
                 require(duration in 1..60000) { "Gesture duration must be between 1 and 60000 milliseconds" }
-                val targetDisplay = withWindow(windowId, displayId, ::displayIdOf)
+                val targetDisplay = withWindow(windowId, displayId) { window ->
+                    if (windowId != null) {
+                        val bounds = Rect().also { window.getBoundsInScreen(it) }
+                        check(bounds == origin) { "UI_INPUT_REJECTED: The selected window moved before input" }
+                        if (Build.VERSION.SDK_INT >= 30) {
+                            val visible = android.graphics.Region().also { window.getRegionInScreen(it) }
+                            val x = if (operation == "swipe") "start_x" else "x"
+                            val y = if (operation == "swipe") "start_y" else "y"
+                            check(visible.contains(origin.left + params.getDouble(x).toInt(), origin.top + params.getDouble(y).toInt())) {
+                                "UI_INPUT_REJECTED: The selected window is obscured at the gesture start"
+                            }
+                        }
+                    }
+                    displayIdOf(window)
+                }
                 performGesture(path, duration, targetDisplay)
             }
             "set_input_text" -> withWindow(windowId, displayId) { window ->
-                val root = window.root ?: error("The active Android window has no accessible root")
+                val root = window.root ?: error("UI_NOT_READY: The active Android window has no accessible root")
                 try {
                     val matches = mutableListOf<AccessibilityNodeInfo>()
                     try {
                         findInputs(root, if (params.has("resource_id")) params.getString("resource_id") else null, matches)
-                        check(matches.size == 1) { "Select one unique editable input by resource_id or input focus" }
+                        check(matches.size == 1) { "UI_INPUT_TARGET: Select one unique editable input by resource_id or input focus" }
                         val arguments = Bundle().apply {
                             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, params.getString("text"))
                         }
-                        check(matches.single().performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, arguments)) { "Android rejected text input" }
+                        check(matches.single().performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, arguments)) { "UI_INPUT_REJECTED: Android rejected text input" }
                     } finally { matches.forEach { it.recycle() } }
                 } finally { root.recycle() }
             }
@@ -199,16 +214,16 @@ class UiAccessibilityService : AccessibilityService() {
                     editSurfaceText(windowId, displayId, usage = editKey)
                     return JSONObject()
                 }
-                check(withWindow(windowId, displayId, ::displayIdOf) == Display.DEFAULT_DISPLAY) { "Global keys require the primary display" }
+                check(withWindow(windowId, displayId, ::displayIdOf) == Display.DEFAULT_DISPLAY) { "UI_UNSUPPORTED_KEY: Global keys require the primary display" }
                 val action = when (params.getString("key_code").uppercase()) {
                     "BACK", "KEYCODE_BACK" -> GLOBAL_ACTION_BACK
                     "HOME", "KEYCODE_HOME" -> GLOBAL_ACTION_HOME
                     "RECENTS" -> GLOBAL_ACTION_RECENTS
                     "NOTIFICATIONS" -> GLOBAL_ACTION_NOTIFICATIONS
                     "QUICK_SETTINGS" -> GLOBAL_ACTION_QUICK_SETTINGS
-                    else -> error("Android supports BACK, HOME, RECENTS, NOTIFICATIONS and QUICK_SETTINGS global keys")
+                    else -> error("UI_UNSUPPORTED_KEY: Android supports BACK, HOME, RECENTS, NOTIFICATIONS and QUICK_SETTINGS global keys")
                 }
-                check(performGlobalAction(action)) { "Android rejected the global key action" }
+                check(performGlobalAction(action)) { "UI_INPUT_REJECTED: Android rejected the global key action" }
             }
             else -> error("Unknown UI operation: $operation")
         }
@@ -218,12 +233,12 @@ class UiAccessibilityService : AccessibilityService() {
     /** Inserts at the focused caret and preserves text outside the current selection. */
     private fun editSurfaceText(windowId: String?, displayId: Int, text: String = "", usage: Int? = null) {
         withWindow(windowId, displayId) { window ->
-            val root = window.root ?: error("The selected Android window has no accessible root")
+            val root = window.root ?: error("UI_NOT_READY: The selected Android window has no accessible root")
             try {
                 val node = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
-                    ?: error("Select an editable field on the controlled device")
+                    ?: error("UI_INPUT_TARGET: Select an editable field on the controlled device")
                 try {
-                    check(node.isEditable) { "The focused Android element is not editable" }
+                    check(node.isEditable) { "UI_INPUT_TARGET: The focused Android element is not editable" }
                     if (usage == 40) {
                         check(Build.VERSION.SDK_INT >= 30) { "Remote IME actions require Android 11 or later" }
                         check(node.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)) { "Android rejected the Enter action" }
@@ -293,7 +308,7 @@ class UiAccessibilityService : AccessibilityService() {
                 displayId == Display.DEFAULT_DISPLAY -> entries.singleOrNull { it.isActive && displayIdOf(it) == displayId }
                 else -> entries.filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION && displayIdOf(it) == displayId }
                     .maxByOrNull { it.layer }
-            } ?: error("The selected Android window is unavailable or ambiguous; refresh list_windows")
+            } ?: error("UI_WINDOW_UNAVAILABLE: The selected Android window is unavailable or ambiguous; refresh list_windows")
             return action(selected)
         } finally { entries.forEach { it.recycle() } }
     }
@@ -342,7 +357,7 @@ class UiAccessibilityService : AccessibilityService() {
     /** Captures the exact native display and crops only explicitly selected primary windows. */
     @Synchronized
     private fun captureSurface(displayId: Int, frame: Rect?, windowId: Int?, encoding: JSONObject? = null): JSONObject {
-        check(Build.VERSION.SDK_INT >= 30) { "Native display screenshots require Android 11 or later" }
+        check(Build.VERSION.SDK_INT >= 30) { "UI_UNSUPPORTED: Native display screenshots require Android 11 or later" }
         val wait = 350 - (SystemClock.uptimeMillis() - lastScreenshotAt)
         if (wait > 0) SystemClock.sleep(wait)
         lastScreenshotAt = SystemClock.uptimeMillis()
@@ -424,7 +439,7 @@ class UiAccessibilityService : AccessibilityService() {
                 override fun onCancelled(gestureDescription: GestureDescription?) { finished.countDown() }
             }, null)) finished.countDown()
         }) { "Android's input thread is unavailable" }
-        check(finished.await(5, TimeUnit.SECONDS) && succeeded) { "Android rejected or cancelled remote touch input" }
+        check(finished.await(5, TimeUnit.SECONDS) && succeeded) { "UI_INPUT_REJECTED: Android rejected or cancelled remote touch input" }
         surfaceStroke = if (ongoing) stroke else null
         surfacePoint = if (ongoing) point else null
         surfaceDisplay = displayId
@@ -451,14 +466,14 @@ class UiAccessibilityService : AccessibilityService() {
         if (id == null) awaitDisplayWindow(displayId)
         withWindow(id, displayId) { window ->
             if (!window.isFocused) {
-                val root = window.root ?: error("The selected Android window has no accessible root")
+                val root = window.root ?: error("UI_NOT_READY: The selected Android window has no accessible root")
                 try { check(focusInput(root)) { "Android rejected input focus for the selected window" } }
                 finally { root.recycle() }
             }
         }
         val deadline = SystemClock.uptimeMillis() + 2000
         while (!withWindow(id, displayId) { it.isFocused }) {
-            check(SystemClock.uptimeMillis() < deadline) { "The selected Android window did not gain input focus" }
+            check(SystemClock.uptimeMillis() < deadline) { "UI_FOCUS_REQUIRED: The selected Android window did not gain input focus" }
             SystemClock.sleep(20)
         }
     }
@@ -471,7 +486,7 @@ class UiAccessibilityService : AccessibilityService() {
             val available = try { entries.any { it.type == AccessibilityWindowInfo.TYPE_APPLICATION && displayIdOf(it) == displayId } }
                 finally { entries.forEach { it.recycle() } }
             if (available) return
-            check(SystemClock.uptimeMillis() < deadline) { "The selected Android display did not expose an application window" }
+            check(SystemClock.uptimeMillis() < deadline) { "UI_NOT_READY: The selected Android display did not expose an application window" }
             SystemClock.sleep(20)
         }
     }

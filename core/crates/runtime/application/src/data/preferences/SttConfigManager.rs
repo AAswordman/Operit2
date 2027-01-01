@@ -66,29 +66,33 @@ impl SttConfigManager {
     }
 
     /// Reads every configured STT provider profile.
-    pub fn getAllSttConfigs(&self) -> Result<Vec<SttConfig>, String> {
+    pub async fn getAllSttConfigs(&self) -> Result<Vec<SttConfig>, String> {
         let ids = self
             .sttConfigListFlow()
             .first()
             .map_err(|error| error.to_string())?;
-        ids.into_iter().map(|id| self.getSttConfig(&id)).collect()
+        let mut configs = Vec::with_capacity(ids.len());
+        for id in ids {
+            configs.push(self.getSttConfig(&id).await?);
+        }
+        Ok(configs)
     }
 
     /// Reads one STT configuration by id.
-    pub fn getSttConfig(&self, id: &str) -> Result<SttConfig, String> {
-        let preferences = self.dataStore.data().map_err(|error| error.to_string())?;
+    pub async fn getSttConfig(&self, id: &str) -> Result<SttConfig, String> {
+        let preferences = self.dataStore.data().await.map_err(|error| error.to_string())?;
         readExistingConfig(&preferences, id).map_err(|error| error.to_string())
     }
 
     /// Reads the current STT configuration id.
-    pub fn getCurrentSttConfigId(&self) -> Result<String, String> {
-        self.getSelectedSttConfigId()?
+    pub async fn getCurrentSttConfigId(&self) -> Result<String, String> {
+        self.getSelectedSttConfigId().await?
             .ok_or_else(|| "current STT config is not selected".to_string())
     }
 
     /// Reads the selected STT configuration id when a selection exists.
-    pub fn getSelectedSttConfigId(&self) -> Result<Option<String>, String> {
-        let preferences = self.dataStore.data().map_err(|error| error.to_string())?;
+    pub async fn getSelectedSttConfigId(&self) -> Result<Option<String>, String> {
+        let preferences = self.dataStore.data().await.map_err(|error| error.to_string())?;
         let Some(id) = preferences
             .getTyped::<String>(&Self::currentConfigIdKey())
             .map_err(|error| error.to_string())?
@@ -98,33 +102,33 @@ impl SttConfigManager {
         if id.trim().is_empty() {
             return Err("selected STT config id is empty".to_string());
         }
-        self.getSttConfig(&id)?;
+        self.getSttConfig(&id).await?;
         Ok(Some(id.to_string()))
     }
 
     /// Reads the current STT configuration.
-    pub fn getCurrentSttConfig(&self) -> Result<SttConfig, String> {
-        let id = self.getCurrentSttConfigId()?;
-        self.getSttConfig(&id)
+    pub async fn getCurrentSttConfig(&self) -> Result<SttConfig, String> {
+        let id = self.getCurrentSttConfigId().await?;
+        self.getSttConfig(&id).await
     }
 
     /// Selects the current STT configuration by id.
-    pub fn setCurrentSttConfigId(&self, id: &str) -> Result<String, String> {
+    pub async fn setCurrentSttConfigId(&self, id: &str) -> Result<String, String> {
         let id = id.trim();
         if id.is_empty() {
             return Err("current STT config id is empty".to_string());
         }
-        self.getSttConfig(id)?;
+        self.getSttConfig(id).await?;
         self.dataStore
             .edit(|preferences| {
                 preferences.set(&Self::currentConfigIdKey(), id.to_string());
-            })
+            }).await
             .map_err(|error| error.to_string())?;
         Ok(id.to_string())
     }
 
     /// Creates and persists one STT provider configuration.
-    pub fn createSttConfig(&self, config: SttConfig) -> Result<SttConfig, String> {
+    pub async fn createSttConfig(&self, config: SttConfig) -> Result<SttConfig, String> {
         let now = currentTimeMillis();
         let config = normalizeConfig(SttConfig {
             id: Uuid::new_v4().to_string(),
@@ -137,14 +141,14 @@ impl SttConfigManager {
             .try_edit_result(|preferences| -> Result<(), PreferencesDataStoreError> {
                 writeConfig(preferences, &config)?;
                 Ok(())
-            })
+            }).await
             .map_err(|error| error.to_string())?;
         Ok(config)
     }
 
     /// Updates one existing STT provider configuration.
-    pub fn updateSttConfig(&self, config: SttConfig) -> Result<SttConfig, String> {
-        let existing = self.getSttConfig(&config.id)?;
+    pub async fn updateSttConfig(&self, config: SttConfig) -> Result<SttConfig, String> {
+        let existing = self.getSttConfig(&config.id).await?;
         let config = normalizeConfig(SttConfig {
             createdAt: existing.createdAt,
             updatedAt: currentTimeMillis(),
@@ -154,15 +158,15 @@ impl SttConfigManager {
         self.dataStore
             .try_edit_result(|preferences| -> Result<(), PreferencesDataStoreError> {
                 writeConfig(preferences, &config)
-            })
+            }).await
             .map_err(|error| error.to_string())?;
         Ok(config)
     }
 
     /// Deletes one STT provider configuration.
-    pub fn deleteSttConfig(&self, id: &str) -> Result<bool, String> {
+    pub async fn deleteSttConfig(&self, id: &str) -> Result<bool, String> {
         let id = id.trim();
-        self.getSttConfig(id)?;
+        self.getSttConfig(id).await?;
         self.dataStore
             .try_edit_result(|preferences| -> Result<(), PreferencesDataStoreError> {
                 preferences.remove(&configKey(id));
@@ -174,7 +178,7 @@ impl SttConfigManager {
                     preferences.remove(&Self::currentConfigIdKey());
                 }
                 Ok(())
-            })
+            }).await
             .map_err(|error| error.to_string())?;
         Ok(true)
     }

@@ -168,7 +168,7 @@ impl ChatConfigurationApi {
         {
             return Ok(configuration);
         }
-        self.modelDisplay(&request)
+        self.modelDisplay(&request).await
     }
 
     /// Resolves a send with the plugin, or uses the exact native path without plugin-owned selection data.
@@ -182,7 +182,7 @@ impl ChatConfigurationApi {
                 return Ok(configuration);
             }
         }
-        nativeModelExecution(self.modelProfile(&request)?)
+        nativeModelExecution(self.modelProfile(&request).await?)
     }
 
     /// A failed participant invalidates the whole plugin estimate; never mix native and plugin contexts.
@@ -241,7 +241,7 @@ impl ChatConfigurationApi {
         {
             return Ok(configuration);
         }
-        self.modelDisplay(&request)
+        self.modelDisplay(&request).await
     }
 
     pub async fn commitDraft(&self, chatId: &str) -> Result<(), String> {
@@ -275,13 +275,12 @@ impl ChatConfigurationApi {
     }
 
     /// Reads the exact configured model through the runtime's platform-neutral host-backed manager.
-    fn modelProfile(&self, request: &ChatConfigurationRequest) -> Result<ChatParticipantProfile, String> {
-        let support = RuntimeProviderSupport::fromParts(
-            self.toolHandler.clone(),
-            self.storageHost.clone(),
-        );
+    async fn modelProfile(&self, request: &ChatConfigurationRequest) -> Result<ChatParticipantProfile, String> {
         let binding = &request.defaultModelBinding;
-        let model = support.resolvedModelConfig(&binding.providerId, &binding.modelId)?;
+        let model = ModelConfigManager::withStorage(self.storageHost.clone())
+            .getResolvedModelConfig(&binding.providerId, &binding.modelId)
+            .await
+            .map_err(|error| error.to_string())?;
         if request.defaultTtsConfigId.trim().is_empty() {
             return Err("Model conversation speech configuration is empty".into());
         }
@@ -306,13 +305,13 @@ impl ChatConfigurationApi {
     }
 
     /// Presents the saved model binding independently of execution readiness.
-    fn modelDisplay(&self, request: &ChatConfigurationRequest) -> Result<ChatConfigurationDisplayResult, String> {
+    async fn modelDisplay(&self, request: &ChatConfigurationRequest) -> Result<ChatConfigurationDisplayResult, String> {
         let binding = &request.defaultModelBinding;
         let storage = self.toolHandler.getContext().runtimeStorageHost.clone()
             .ok_or("Chat display requires runtime storage")?;
         nativeModelDisplay(
             &binding.modelId,
-            ModelConfigManager::withStorage(storage).getProviderProfile(&binding.providerId),
+            ModelConfigManager::withStorage(storage).getProviderProfile(&binding.providerId).await,
         )
     }
 }
@@ -537,10 +536,13 @@ impl RuntimeProviderSupport {
 
 impl ProviderRuntimeSupport for RuntimeProviderSupport {
     /// Records request usage in this provider runtime's own ledger.
-    fn recordProviderModelRequest(&self, capture: operit_store::repository::UsageStatisticsStore::UsageRequestCapture) -> Result<operit_store::repository::UsageStatisticsStore::UsageRequestRecord, String> {
-        operit_store::repository::UsageStatisticsStore::UsageStatisticsStore::new(self.chatStorageHost(), self.chatSqliteHost()).recordProviderModelRequestDetailed(capture)
+    fn recordProviderModelRequest(&self, capture: operit_store::repository::UsageStatisticsStore::UsageRequestCapture) -> ProviderRuntimeSupportFuture<'_, Result<operit_store::repository::UsageStatisticsStore::UsageRequestRecord, String>> {
+        Box::pin(async move {
+            operit_store::repository::UsageStatisticsStore::UsageStatisticsStore::new(self.chatStorageHost(), self.chatSqliteHost()).recordProviderModelRequestDetailed(capture).await
+        })
     }
 
+    /// Drops routed work when the provider stops collecting the local response.
     fn generateLocalLlm(
         &self,
         bindingKey: String,
@@ -551,13 +553,13 @@ impl ProviderRuntimeSupport for RuntimeProviderSupport {
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value, String>> + Send + '_>>
     {
         let context = self.tool_handler.getContext();
-        let (sender, receiver) = tokio::sync::oneshot::channel();
+        let (mut sender, receiver) = tokio::sync::oneshot::channel();
         let scheduled = operit_host_api::HostManager::defaultHostRuntimeTaskSchedulerHost()
             .scheduleHostRuntimeAsyncTask(
                 "local-llm-inference",
                 Box::new(move || {
                     Box::pin(async move {
-                        let result = async {
+                        let inference = async {
                             let storage = context
                                 .runtimeStorageHost
                                 .clone()
@@ -566,7 +568,7 @@ impl ProviderRuntimeSupport for RuntimeProviderSupport {
                                 super::LocalLlmService::ensureLocalLlmBinding(
                                     storage.clone(),
                                     &modelBinding,
-                                )?
+                                ).await?
                             } else {
                                 bindingKey
                             };
@@ -580,9 +582,12 @@ impl ProviderRuntimeSupport for RuntimeProviderSupport {
                             )
                             .await?;
                             serde_json::to_value(response).map_err(|error| error.to_string())
+                        };
+                        tokio::select! {
+                            biased;
+                            _ = sender.closed() => {},
+                            result = inference => { let _ = sender.send(result); }
                         }
-                        .await;
-                        let _ = sender.send(result);
                     })
                 }),
             );
@@ -595,21 +600,23 @@ impl ProviderRuntimeSupport for RuntimeProviderSupport {
     }
 
     /// Records provider/model token usage.
-    fn updateTokensForProviderModel(
-        &self,
-        providerModel: &str,
+    fn updateTokensForProviderModel<'a>(
+        &'a self,
+        providerModel: &'a str,
         inputTokens: i64,
         outputTokens: i64,
         cachedInputTokens: i64,
-    ) -> Result<(), String> {
-        ApiPreferences::withStorage(self.storage_host.clone())
-            .updateTokensForProviderModel(
-                providerModel,
-                inputTokens,
-                outputTokens,
-                cachedInputTokens,
-            )
-            .map_err(|error| error.to_string())
+    ) -> ProviderRuntimeSupportFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            ApiPreferences::withStorage(self.storage_host.clone())
+                .updateTokensForProviderModel(
+                    providerModel,
+                    inputTokens,
+                    outputTokens,
+                    cachedInputTokens,
+                ).await
+                .map_err(|error| error.to_string())
+        })
     }
 
     /// Returns the application preference controlling profile-document prompt visibility.
@@ -672,78 +679,90 @@ impl ProviderRuntimeSupport for RuntimeProviderSupport {
     }
 
     /// Returns skill package descriptions visible to AI prompt composition.
-    fn aiVisibleSkillPackages(&self) -> Result<Vec<ProviderPackageInfo>, String> {
-        let hostManager = self.tool_handler.getContext();
-        let packages =
-            SkillRepository::getInstance(&hostManager, self.tool_handler.runtimeSupport())
+    fn aiVisibleSkillPackages(
+        &self,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Vec<ProviderPackageInfo>, String>> + Send + '_>> {
+        Box::pin(async move {
+            let hostManager = self.tool_handler.getContext();
+            let packages = SkillRepository::getInstance(&hostManager, self.tool_handler.runtimeSupport())
                 .getAiVisibleSkillPackages()
+                .await
                 .into_iter()
                 .map(|(name, skill)| ProviderPackageInfo {
                     name,
                     description: skill.description,
                 })
                 .collect();
-        Ok(packages)
+            Ok(packages)
+        })
     }
 
     /// Returns the model binding for a function.
     fn modelBindingForFunction(
         &self,
         functionType: FunctionType,
-    ) -> Result<ProviderFunctionModelBinding, String> {
-        let binding = FunctionalConfigManager::withStorage(self.storage_host.clone())
-            .getModelBindingForFunction(functionType)
-            .map_err(|error| error.to_string())?;
-        Ok(ProviderFunctionModelBinding {
-            providerId: binding.providerId,
-            modelId: binding.modelId,
+    ) -> ProviderRuntimeSupportFuture<'_, Result<ProviderFunctionModelBinding, String>> {
+        Box::pin(async move {
+            let binding = FunctionalConfigManager::withStorage(self.storage_host.clone())
+                .getModelBindingForFunction(functionType).await
+                .map_err(|error| error.to_string())?;
+            Ok(ProviderFunctionModelBinding {
+                providerId: binding.providerId,
+                modelId: binding.modelId,
+            })
         })
     }
 
     /// Applies a conversation model only to chat, leaving auxiliary function bindings independent.
-    fn modelBindingForChat(
-        &self,
-        chatId: Option<&str>,
+    fn modelBindingForChat<'a>(
+        &'a self,
+        chatId: Option<&'a str>,
         functionType: FunctionType,
-    ) -> Result<ProviderFunctionModelBinding, String> {
-        if functionType == FunctionType::CHAT {
-            if let Some(chatId) = chatId {
-                let history = ChatHistoryManager::getInstanceWithStorage(
-                    self.chatStorageHost(),
-                    self.chatSqliteHost(),
-                    operit_store::RuntimeStorePaths::RuntimeStorePaths::default(),
-                )
-                .map_err(|error| error.to_string())?;
-                let binding = ChatModelBindingService::resolve(&history, chatId)?;
-                return Ok(ProviderFunctionModelBinding {
-                    providerId: binding.providerId,
-                    modelId: binding.modelId,
-                });
+    ) -> ProviderRuntimeSupportFuture<'a, Result<ProviderFunctionModelBinding, String>> {
+        Box::pin(async move {
+            if functionType == FunctionType::CHAT {
+                if let Some(chatId) = chatId {
+                    let history = ChatHistoryManager::getInstanceWithStorage(
+                        self.chatStorageHost(),
+                        self.chatSqliteHost(),
+                        operit_store::RuntimeStorePaths::RuntimeStorePaths::default(),
+                    ).await
+                    .map_err(|error| error.to_string())?;
+                    let binding = ChatModelBindingService::resolve(&history, chatId).await?;
+                    return Ok(ProviderFunctionModelBinding {
+                        providerId: binding.providerId,
+                        modelId: binding.modelId,
+                    });
+                }
             }
-        }
-        self.modelBindingForFunction(functionType)
+            self.modelBindingForFunction(functionType).await
+        })
     }
 
     /// Returns the resolved model config for a provider/model pair.
-    fn resolvedModelConfig(
-        &self,
-        providerId: &str,
-        modelId: &str,
-    ) -> Result<ResolvedModelConfig, String> {
-        ModelConfigManager::withStorage(self.storage_host.clone())
-            .getResolvedModelConfig(providerId, modelId)
-            .map_err(|error| error.to_string())
+    fn resolvedModelConfig<'a>(
+        &'a self,
+        providerId: &'a str,
+        modelId: &'a str,
+    ) -> ProviderRuntimeSupportFuture<'a, Result<ResolvedModelConfig, String>> {
+        Box::pin(async move {
+            ModelConfigManager::withStorage(self.storage_host.clone())
+                .getResolvedModelConfig(providerId, modelId).await
+                .map_err(|error| error.to_string())
+        })
     }
 
     /// Describes existing auxiliary models without making missing bindings fatal to ordinary chat.
     fn modelCapabilitiesForFunction(
         &self,
         functionType: FunctionType,
-    ) -> Result<Option<ModelCapabilities>, String> {
-        let binding = self.modelBindingForFunction(functionType)?;
-        ModelConfigManager::withStorage(self.storage_host.clone())
-            .configuredModelCapabilities(&binding.providerId, &binding.modelId)
-            .map_err(|error| error.to_string())
+    ) -> ProviderRuntimeSupportFuture<'_, Result<Option<ModelCapabilities>, String>> {
+        Box::pin(async move {
+            let binding = self.modelBindingForFunction(functionType).await?;
+            ModelConfigManager::withStorage(self.storage_host.clone())
+                .configuredModelCapabilities(&binding.providerId, &binding.modelId).await
+                .map_err(|error| error.to_string())
+        })
     }
 
     /// Returns the saved ChatGPT Codex session.
@@ -761,36 +780,44 @@ impl ProviderRuntimeSupport for RuntimeProviderSupport {
     fn saveCodexTokens(
         &self,
         tokens: operit_providers::chat::llmprovider::CodexOAuth::CodexOAuthTokens,
-    ) -> Result<(), String> {
-        crate::data::preferences::CodexAuthPreferences::CodexAuthPreferences::withStorage(
-            self.codexStorageHost(),
-        )
-        .save(&tokens)
+    ) -> ProviderRuntimeSupportFuture<'_, Result<(), String>> {
+        Box::pin(async move {
+            crate::data::preferences::CodexAuthPreferences::CodexAuthPreferences::withStorage(
+                self.codexStorageHost(),
+            )
+            .save(&tokens).await
+        })
     }
 
     /// Returns a provider profile by id.
-    fn providerProfile(
-        &self,
-        providerId: &str,
-    ) -> Result<ProviderProfile, String> {
-        ModelConfigManager::withStorage(self.storage_host.clone())
-            .getProviderProfile(providerId)
-            .map_err(|error| error.to_string())
+    fn providerProfile<'a>(
+        &'a self,
+        providerId: &'a str,
+    ) -> ProviderRuntimeSupportFuture<'a, Result<ProviderProfile, String>> {
+        Box::pin(async move {
+            ModelConfigManager::withStorage(self.storage_host.clone())
+                .getProviderProfile(providerId).await
+                .map_err(|error| error.to_string())
+        })
     }
 
     /// Atomically reserves a credential through the configuration store.
-    fn reserveProviderApiKey(&self, providerId: &str) -> Result<String, String> {
-        ModelConfigManager::withStorage(self.storage_host.clone())
-            .reserveProviderApiKey(providerId)
-            .map_err(|error| error.to_string())
+    fn reserveProviderApiKey<'a>(&'a self, providerId: &'a str) -> ProviderRuntimeSupportFuture<'a, Result<String, String>> {
+        Box::pin(async move {
+            ModelConfigManager::withStorage(self.storage_host.clone())
+                .reserveProviderApiKey(providerId).await
+                .map_err(|error| error.to_string())
+        })
     }
 
     /// Updates the shared provider-wide health decision from a typed transport outcome.
-    fn reportProviderApiKey(&self, providerId: &str, key: &str, startedAt: i64,
-        outcome: operit_providers::chat::llmprovider::ApiKeyProvider::ApiKeyOutcome) -> Result<(), String> {
-        ModelConfigManager::withStorage(self.storage_host.clone())
-            .reportProviderApiKey(providerId, key, startedAt, outcome)
-            .map_err(|error| error.to_string())
+    fn reportProviderApiKey<'a>(&'a self, providerId: &'a str, key: &'a str, startedAt: i64,
+        outcome: operit_providers::chat::llmprovider::ApiKeyProvider::ApiKeyOutcome) -> ProviderRuntimeSupportFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            ModelConfigManager::withStorage(self.storage_host.clone())
+                .reportProviderApiKey(providerId, key, startedAt, outcome).await
+                .map_err(|error| error.to_string())
+        })
     }
 
     /// Resolves a ToolPkg provider token through the same Core-node auth service used by the proxy.

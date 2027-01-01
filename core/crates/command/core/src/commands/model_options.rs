@@ -25,6 +25,7 @@ pub(super) async fn run_model_options_command(
         }
         let mut provider = manager
             .getProviderProfile(&args[1])
+            .await
             .map_err(|error| error.to_string())?;
         let value = read_content_arg(context, &args[3])?;
         set_provider_field(&mut provider, &args[2], &value)?;
@@ -47,6 +48,7 @@ pub(super) async fn run_model_options_command(
     let model_id = &args[2];
     let mut model = manager
         .getModelProfile(provider, model_id)
+        .await
         .map_err(|error| error.to_string())?;
     match command {
         "profile-show" => return Ok(json!(model)),
@@ -75,6 +77,7 @@ pub(super) async fn run_model_options_command(
             let enabled = parse_bool_arg(args.get(4), "expected true | false")?;
             let mut tools = manager
                 .getResolvedModelConfig(provider, model_id)
+                .await
                 .map_err(|error| error.to_string())?
                 .builtinTools;
             let matches = tools
@@ -111,6 +114,7 @@ pub(super) async fn run_model_options_command(
     if updated {
         model = manager
             .updateModelProfile(provider, model)
+            .await
             .map_err(|error| error.to_string())?;
     }
     if command == "profile-set" || command == "param-set" {
@@ -118,6 +122,7 @@ pub(super) async fn run_model_options_command(
     }
     let config = manager
         .getResolvedModelConfig(provider, model_id)
+        .await
         .map_err(|error| error.to_string())?;
     Ok(match command {
         "capabilities-show" | "capabilities-set" => json!({

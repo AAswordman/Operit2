@@ -12,9 +12,21 @@ import android.util.Log
 import io.flutter.plugin.common.MethodChannel
 import org.json.JSONObject
 import java.io.File
-import java.util.ArrayDeque
 import java.util.Locale
 import java.util.concurrent.ExecutorService
+
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+import kotlin.coroutines.suspendCoroutine
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 class AndroidRuntimeHost(context: Context) {
     private companion object {
@@ -23,20 +35,23 @@ class AndroidRuntimeHost(context: Context) {
 
     private val applicationContext = context.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())
-    // Main-thread callbacks share only the short-lived state lock.
-    private val runtimeLock = Any()
-    private val runtimeCreationLock = Any()
     private val runtimeExecutor: ExecutorService = HostTaskExecutor()
-    private var runtimeHandle: Long = 0
+    private val runtimeScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    // Runtime ownership is confined to Main. The coroutine mutex spans native completions.
+    private val runtimeOperations = Mutex()
+    private val storageConfigured = CompletableDeferred<Unit>()
+    private var nextStartup = CompletableDeferred<CompletableDeferred<Long>>()
+    private var startup: CompletableDeferred<Long>? = null
+    private var runtimeHandle = 0L
+    @Volatile private var destroyed = false
     @Volatile private var runtimeStarting = false
+    @Volatile private var runtimeSwitching = false
     @Volatile private var activeWork = false
 
     /** Rejects automatic exit while startup or a reported Core execution is in progress. */
-    fun canExitForRescue(): Boolean = !runtimeStarting && !activeWork && !runtimeExecutor.isShutdown
+    fun canExitForRescue(): Boolean = !runtimeStarting && !runtimeSwitching && !activeWork && !destroyed
 
-    private val pendingRuntimeEvents = ArrayDeque<String>()
-    private var configuredRuntimeRoot: File? = null
-    private var configuredWorkspaceRoot: File? = null
+    @Volatile private var configuredRoots: Pair<File, File>? = null
     @Volatile
     private var runtimeStartupState = "preparing"
     @Volatile
@@ -75,17 +90,14 @@ class AndroidRuntimeHost(context: Context) {
     fun setStorageRoots(runtimePath: String?, workspacePath: String?) {
         val runtimeRoot = requiredAbsoluteRoot(runtimePath, "runtimeRoot")
         val workspaceRoot = requiredAbsoluteRoot(workspacePath, "workspaceRoot")
-        synchronized(runtimeLock) {
-            if (runtimeStarting || runtimeHandle != 0L) {
-                if (configuredRuntimeRoot != runtimeRoot ||
-                    configuredWorkspaceRoot != workspaceRoot
-                ) {
-                    throw IllegalStateException("Runtime and workspace roots cannot change after runtime startup begins")
-                }
-            }
-            configuredRuntimeRoot = runtimeRoot
-            configuredWorkspaceRoot = workspaceRoot
+        check(Looper.myLooper() == Looper.getMainLooper()) { "Storage roots must be configured on Main" }
+        check(!destroyed) { "The Android runtime host has been destroyed" }
+        val roots = Pair(runtimeRoot, workspaceRoot)
+        check(startup == null || configuredRoots == roots) {
+            "Runtime and workspace roots cannot change after runtime startup begins"
         }
+        configuredRoots = roots
+        storageConfigured.complete(Unit)
     }
 
     /** Publishes Core-owned work revisions even when no Flutter engine is attached. */
@@ -104,10 +116,15 @@ class AndroidRuntimeHost(context: Context) {
 
     /** Stops the execution selected by an Android notification action. */
     fun stopBackgroundWork(workId: String) {
-        runBackground {
+        runBackgroundAsync {
             try {
-                val response = JSONObject(OperitRuntimeNative.stopBackgroundWork(ensureRuntimeHandle(), workId))
-                check(response.getBoolean("ok")) { response.getString("error") }
+                withRuntimeHandle { handle ->
+                    val (_, encoded) = awaitNative { completion ->
+                        OperitRuntimeNative.stopBackgroundWork(handle, workId, completion)
+                    }
+                    val response = JSONObject(checkNotNull(encoded))
+                    check(response.getBoolean("ok")) { response.getString("error") }
+                }
             } catch (error: Exception) {
                 Log.e(TAG, "Background work stop failed: $workId", error)
                 mainHandler.post { app.operit.keep_alive.KeepAliveServiceHost.reportWorkError(error.toString()) }
@@ -115,81 +132,124 @@ class AndroidRuntimeHost(context: Context) {
         }
     }
 
-    /** Returns whether Flutter has installed the roots required by the native Runtime. */
-    fun isStorageConfigured(): Boolean {
-        synchronized(runtimeLock) {
-            return configuredRuntimeRoot != null && configuredWorkspaceRoot != null
+    /** Moves Core and terminal mounts together while retaining all Flutter connections. */
+    suspend fun switchRuntimeIdentity(runtimePath: String?, workspacePath: String?): String {
+        val runtime = requiredAbsoluteRoot(runtimePath, "runtimeRoot")
+        val workspace = requiredAbsoluteRoot(workspacePath, "workspaceRoot")
+        return withRuntimeHandle { handle ->
+            val previous = storageRoots()
+            val rootfs = File(requireNotNull(android.system.Os.getenv("OPERIT_ANDROID_ROOTFS_DIR")))
+            runtimeSwitching = true
+            var admitted = false
+            var failure: Throwable? = null
+            try {
+                runHostWork { AndroidRuntimeAssets.installIdentityRoots(rootfs, runtime, workspace) }
+                val response = awaitNative { completion ->
+                    OperitRuntimeNative.switchRuntimeIdentity(handle, runtime.path, workspace.path, completion)
+                }.second ?: error("Native identity switch returned no response")
+                admitted = JSONObject(response).getBoolean("ok")
+                if (admitted) {
+                    configuredRoots = Pair(runtime, workspace)
+                    runHostWork { prepareStorageDirectories(runtime, workspace) }
+                } else {
+                    failure = IllegalStateException(JSONObject(response).getString("error"))
+                }
+                response
+            } catch (error: Throwable) {
+                failure = error
+                throw error
+            } finally {
+                try {
+                    if (!admitted) {
+                        runHostWork { AndroidRuntimeAssets.installIdentityRoots(rootfs, previous.first, previous.second) }
+                    }
+                } catch (rollbackError: Throwable) {
+                    val original = checkNotNull(failure)
+                    original.addSuppressed(rollbackError)
+                    throw IllegalStateException("${original.message}; Android mount rollback failed: ${rollbackError.message}", original)
+                } finally {
+                    runtimeSwitching = false
+                }
+            }
         }
     }
 
-    /** Serializes native creation without blocking main-thread storage and lifecycle callbacks. */
-    fun ensureRuntimeHandle(): Long {
+    /** Waits for the shared startup attempt before running an operation with the live handle. */
+    suspend fun <T> withRuntimeHandle(block: suspend (Long) -> T): T {
+        check(Looper.myLooper() == Looper.getMainLooper()) { "Runtime operations must run on Main" }
         check(!BuildConfig.OPERIT_EXTERNAL_RUNTIME) { "The module UI does not own an application Core" }
-        synchronized(runtimeLock) {
-            if (runtimeHandle != 0L) {
-                return runtimeHandle
-            }
+        storageConfigured.await()
+        check(!destroyed) { "The Android runtime host has been destroyed" }
+        val attempt = startup ?: CompletableDeferred<Long>().also {
+            startup = it
+            nextStartup.complete(it)
+            runtimeStarting = true
+            runtimeScope.launch { startRuntime(it) }
         }
-        synchronized(runtimeCreationLock) {
-            val storageRoots = synchronized(runtimeLock) {
-                if (runtimeHandle != 0L) {
-                    return runtimeHandle
-                }
-                val roots = configuredStorageRootsLocked()
-                runtimeStarting = true
-                roots
-            }
-            val startedAtMillis = System.currentTimeMillis()
-            updateRuntimeStartupStatus("preparingAssets", applicationContext.getString(app.operit.R.string.operit_runtime_preparing_assets))
-            Log.i(TAG, "native runtime create start")
+        val handle = attempt.await()
+        return runtimeOperations.withLock {
+            check(!destroyed) { "The Android runtime host has been destroyed" }
+            // Keep the handle and any identity cleanup alive through native completion.
+            withContext(NonCancellable) { block(handle) }
+        }
+    }
+
+    /** Runs one process-owned startup attempt and resolves every caller waiting for it. */
+    private suspend fun startRuntime(attempt: CompletableDeferred<Long>) {
+        runtimeOperations.withLock {
             try {
-                val leaseResponse = OperitRuntimeNative.dataRescue(
-                    defaultRuntimeRootPath(),
-                    "{\"operation\":\"runtimeLease\"}",
-                    this,
-                )
-                if (!JSONObject(leaseResponse).optBoolean("ok", false)) {
-                    throw IllegalStateException("Runtime storage lease was not acquired: $leaseResponse")
+                check(!destroyed) { "The Android runtime host has been destroyed" }
+                val roots = storageRoots()
+                updateRuntimeStartupStatus("preparingAssets", applicationContext.getString(R.string.operit_runtime_preparing_assets))
+                val paths = runHostWork {
+                    val leaseResponse = OperitRuntimeNative.dataRescue(
+                        defaultRuntimeRootPath(), "{\"operation\":\"runtimeLease\"}", this,
+                    )
+                    check(JSONObject(leaseResponse).getBoolean("ok")) {
+                        "Runtime storage lease was not acquired: $leaseResponse"
+                    }
+                    mainHandler.post { DataRescueHandoff.listenForRescue(applicationContext, this) }
+                    prepareAndroidRuntimePaths(roots.first, roots.second).also { paths ->
+                        AndroidRuntimeAssets.installIdentityRoots(paths.rootfsDir, roots.first, roots.second)
+                    }
                 }
-                mainHandler.post { DataRescueHandoff.listenForRescue(applicationContext, this) }
-                val paths = prepareAndroidRuntimePaths(storageRoots.first, storageRoots.second)
-                updateRuntimeStartupStatus("initializingCore", applicationContext.getString(app.operit.R.string.operit_runtime_initializing))
-                Log.i(
-                    TAG,
-                    "native runtime assets ready elapsedMs=" +
-                        (System.currentTimeMillis() - startedAtMillis),
-                )
-                val createdHandle = OperitRuntimeNative.create(
-                    paths.runtimeRoot.absolutePath,
-                    paths.workspaceRoot.absolutePath,
-                    defaultRuntimeRootPath(),
-                    Build.MODEL,
-                    this,
-                )
-                if (createdHandle == 0L) {
-                    throw IllegalStateException(OperitRuntimeNative.createError())
+                check(!destroyed) { "The Android runtime host has been destroyed" }
+                updateRuntimeStartupStatus("initializingCore", applicationContext.getString(R.string.operit_runtime_initializing))
+                val (handle, _) = awaitNative { completion ->
+                    OperitRuntimeNative.create(
+                        paths.runtimeRoot.absolutePath, paths.workspaceRoot.absolutePath,
+                        defaultRuntimeRootPath(), Build.MODEL, this, completion,
+                    )
                 }
-                synchronized(runtimeLock) {
-                    runtimeHandle = createdHandle
-                    runtimeStarting = false
-                    flushPendingRuntimeEventsLocked()
+                check(handle != 0L) { "Native startup returned no runtime handle" }
+                if (destroyed) {
+                    runHostWork { OperitRuntimeNative.destroy(handle) }
+                    return@withLock
                 }
-                updateRuntimeStartupStatus("ready", applicationContext.getString(app.operit.R.string.operit_runtime_ready))
-                Log.i(
-                    TAG,
-                    "native runtime create done elapsedMs=" +
-                        (System.currentTimeMillis() - startedAtMillis),
-                )
-                return createdHandle
+                runtimeHandle = handle
+                updateRuntimeStartupStatus("ready", applicationContext.getString(R.string.operit_runtime_ready))
+                attempt.complete(handle)
             } catch (error: Throwable) {
-                synchronized(runtimeLock) {
-                    runtimeStarting = false
+                startup = null
+                if (!destroyed) {
+                    nextStartup = CompletableDeferred()
+                    updateRuntimeStartupStatus("failed", applicationContext.getString(R.string.operit_runtime_failed))
                 }
-                updateRuntimeStartupStatus("failed", applicationContext.getString(app.operit.R.string.operit_runtime_failed))
-                throw error
+                attempt.completeExceptionally(error)
+            } finally {
+                runtimeStarting = false
             }
         }
     }
+
+    /** Suspends the caller until native admission completes or reports its error. */
+    private suspend fun awaitNative(submit: (OperitRuntimeNative.Completion) -> Unit): Pair<Long, String?> =
+        suspendCoroutine { continuation ->
+            submit { handle, value, error ->
+                if (error == null) continuation.resume(Pair(handle, value))
+                else continuation.resumeWithException(IllegalStateException(error))
+            }
+        }
 
     /** Returns the current native runtime startup stage for Flutter bootstrap UI. */
     fun runtimeStartupStatusMap(): Map<String, String> {
@@ -218,61 +278,70 @@ class AndroidRuntimeHost(context: Context) {
         runtimeExecutor.execute(block)
     }
 
-    /** Queues Android host and lifecycle events without waiting for native Core processing. */
-    fun emitRuntimeEvent(event: org.json.JSONObject) {
-        val eventJson = event.toString()
-        synchronized(runtimeLock) {
-            val handle = runtimeHandle
-            if (handle == 0L) {
-                pendingRuntimeEvents.addLast(eventJson)
-                return
+    /** Runs a suspendable bridge call and completes the Flutter result on Main. */
+    fun <T> runRuntimeAsync(result: MethodChannel.Result, block: suspend () -> T) {
+        runBackgroundAsync {
+            val response = try {
+                block()
+            } catch (error: Throwable) {
+                result.error("RUNTIME_BRIDGE_ERROR", error.message, null)
+                return@runBackgroundAsync
             }
-            scheduleRuntimeEventLocked(handle, eventJson)
+            result.success(response)
         }
     }
 
-    /** Schedules queued host events while the caller holds the state lock. */
-    private fun flushPendingRuntimeEventsLocked() {
-        while (pendingRuntimeEvents.isNotEmpty()) {
-            scheduleRuntimeEventLocked(runtimeHandle, pendingRuntimeEvents.removeFirst())
-        }
+    /** Starts process-owned work on Main so runtime readiness can suspend the caller. */
+    fun runBackgroundAsync(block: suspend () -> Unit) {
+        runtimeScope.launch { block() }
     }
 
-    /** Dispatches one host event to the worker pool without running JNI under the state lock. */
-    private fun scheduleRuntimeEventLocked(handle: Long, eventJson: String) {
-        runtimeExecutor.execute {
+    /** Resumes on the caller's dispatcher after existing Host worker capacity runs the request. */
+    suspend fun <T> runHostWork(block: () -> T): T = suspendCoroutine { continuation ->
+        runtimeExecutor.execute { continuation.resumeWith(runCatching(block)) }
+    }
+
+    /** Retains host events through startup and logs a delivery failure explicitly. */
+    fun emitRuntimeEvent(event: JSONObject) {
+        val encoded = event.toString()
+        runBackgroundAsync {
             try {
-                val response = OperitRuntimeNative.emitRuntimeEvent(handle, eventJson)
-                val result = org.json.JSONObject(response)
-                check(result.getBoolean("ok")) {
-                    result.optString("error", "Core rejected Android runtime event")
+                check(!destroyed) { "The Android runtime host has been destroyed" }
+                val attempt = startup ?: nextStartup.await()
+                attempt.await()
+                withRuntimeHandle { handle ->
+                    val (_, result) = awaitNative { completion ->
+                        OperitRuntimeNative.emitRuntimeEvent(handle, encoded, completion)
+                    }
+                    val response = JSONObject(checkNotNull(result))
+                    check(response.getBoolean("ok")) { response.getString("error") }
                 }
             } catch (error: Throwable) {
-                Log.e(TAG, "failed to deliver Android runtime event", error)
+                Log.e(TAG, "Failed to deliver Android runtime event", error)
             }
         }
     }
 
     /** Prepares Android runtime assets for the configured storage roots. */
     fun prepareAndroidRuntimePaths(): AndroidRuntimePaths {
-        val roots = synchronized(runtimeLock) { configuredStorageRootsLocked() }
+        val roots = storageRoots()
         return prepareAndroidRuntimePaths(roots.first, roots.second)
     }
 
-    /** Captures both configured roots while the caller holds the state lock. */
-    private fun configuredStorageRootsLocked(): Pair<File, File> {
-        val runtimeRoot = configuredRuntimeRoot
-            ?: throw IllegalStateException("runtimeRoot is not configured")
-        val workspaceRoot = configuredWorkspaceRoot
-            ?: throw IllegalStateException("workspaceRoot is not configured")
-        return Pair(runtimeRoot, workspaceRoot)
-    }
+    /** Captures both roots from one published identity. */
+    private fun storageRoots(): Pair<File, File> = checkNotNull(configuredRoots) { "Storage roots are not configured" }
 
     /** Prepares filesystem assets outside the state lock using one immutable root snapshot. */
     private fun prepareAndroidRuntimePaths(
         runtimeRoot: File,
         workspaceRoot: File,
     ): AndroidRuntimePaths {
+        prepareStorageDirectories(runtimeRoot, workspaceRoot)
+        return AndroidRuntimeAssets.prepare(applicationContext, runtimeRoot, workspaceRoot)
+    }
+
+    /** Creates storage directories and media markers only for an admitted identity. */
+    private fun prepareStorageDirectories(runtimeRoot: File, workspaceRoot: File) {
         runtimeRoot.mkdirs()
         workspaceRoot.mkdirs()
         val sharedStorageRoots = sharedStorageRoots()
@@ -280,11 +349,6 @@ class AndroidRuntimeHost(context: Context) {
             runCatching { AndroidRuntimeMediaExclusion.ensureMarker(root, sharedStorageRoots) }
                 .onFailure { Log.w(TAG, "Could not create .nomedia in ${root.path}", it) }
         }
-        return AndroidRuntimeAssets.prepare(
-            applicationContext,
-            runtimeRoot,
-            workspaceRoot,
-        )
     }
 
     @Suppress("DEPRECATION")
@@ -340,19 +404,27 @@ class AndroidRuntimeHost(context: Context) {
         )
     }
 
-    /** Releases the native runtime and executor. */
-    fun destroy() {
-        runtimeExecutor.shutdownNow()
-        synchronized(runtimeCreationLock) {
-            val handle = synchronized(runtimeLock) {
-                val activeHandle = runtimeHandle
-                runtimeHandle = 0
-                activeHandle
+    /** Cancels startup waiters and releases the owner after in-flight native work completes. */
+    suspend fun destroy() = withContext(Dispatchers.Main.immediate + NonCancellable) {
+        if (!destroyed) {
+            destroyed = true
+            val closed = IllegalStateException("The Android runtime host has been destroyed")
+            storageConfigured.completeExceptionally(closed)
+            nextStartup.completeExceptionally(closed)
+            startup?.completeExceptionally(closed)
+        }
+        runtimeOperations.withLock {
+            if (runtimeExecutor.isShutdown) return@withLock
+            val handle = runtimeHandle
+            runtimeHandle = 0L
+            try {
+                runHostWork {
+                    if (handle != 0L) OperitRuntimeNative.destroy(handle)
+                    documentFileSystem.close()
+                }
+            } finally {
+                runtimeExecutor.shutdown()
             }
-            if (handle != 0L) {
-                OperitRuntimeNative.destroy(handle)
-            }
-            documentFileSystem.close()
         }
     }
 

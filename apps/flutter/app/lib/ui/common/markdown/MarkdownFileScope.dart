@@ -21,27 +21,33 @@ class MarkdownFileScope extends InheritedWidget {
     super.key,
     required this.basePath,
     required this.nodeId,
+    this.liveChatId,
     required this.clients,
     required super.child,
   });
+
+  /// Associates live output with its executing chat until the message carries its own origin.
   factory MarkdownFileScope.forParts({
     Key? key,
     required List<core.MessagePart> parts,
     required GeneratedCoreProxyClients clients,
     required Widget child,
     String? fallbackBasePath,
+    String? liveChatId,
   }) {
     final context = markdownFileContextForParts(parts);
     return MarkdownFileScope(
       key: key,
       basePath: context.basePath ?? fallbackBasePath,
       nodeId: context.nodeId,
+      liveChatId: context.nodeId == null ? liveChatId : null,
       clients: clients,
       child: child,
     );
   }
   final String? basePath;
   final String? nodeId;
+  final String? liveChatId;
   final GeneratedCoreProxyClients clients;
   static MarkdownFileScope? maybeOf(BuildContext context) =>
       context.dependOnInheritedWidgetOfExactType<MarkdownFileScope>();
@@ -49,5 +55,6 @@ class MarkdownFileScope extends InheritedWidget {
   bool updateShouldNotify(MarkdownFileScope oldWidget) =>
       basePath != oldWidget.basePath ||
       nodeId != oldWidget.nodeId ||
+      liveChatId != oldWidget.liveChatId ||
       clients != oldWidget.clients;
 }

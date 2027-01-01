@@ -1,12 +1,13 @@
 import OpenUiScreen from "./ui/index.ui.js";
-import systemPrompt from "openui:prompt";
+import { prompt, promptWithoutTools } from "openui:prompt";
 
 /** Adds the exact upstream library instructions only at the system-prompt composition boundary. */
 export function onSystemPrompt(event: ToolPkg.SystemPromptComposeHookEvent): ToolPkg.PromptHookObjectResult | void {
   if (event.eventName !== "after_compose_system_prompt") return;
   const current = event.eventPayload.systemPrompt;
   if (typeof current !== "string") throw new Error("OpenUI requires the composed system prompt");
-  return { systemPrompt: current + "\n\n" + systemPrompt };
+  const instructions = event.eventPayload.toolsEnabled === false ? promptWithoutTools : prompt;
+  return { systemPrompt: current + "\n\n" + instructions };
 }
 
 /** Routes the plugin-owned XML tag into one persistent Compose DSL screen. */

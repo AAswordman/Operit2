@@ -429,8 +429,75 @@ void main() {
       await store.load();
       expect(store.items.first.state, WorkspaceBrowserDownloadState.paused);
       expect(store.items.last.runtimePath, '/browser-files/archive.zip');
+      await Future<void>.delayed(Duration.zero);
+      expect(storage.text, jsonEncode(store.items));
+      expect(storage.directoryReads, 1);
     },
   );
+
+  test('loading a current list skips directory lookup and writes', () async {
+    final storage = _Storage()..text = jsonEncode([_item(completed: true)]);
+    final store = _store(storage, () => throw StateError('Must not request'));
+    addTearDown(store.dispose);
+    await store.load();
+    await Future<void>.delayed(Duration.zero);
+    expect(store.items.single.state, WorkspaceBrowserDownloadState.completed);
+    expect(storage.directoryReads, 0);
+    expect(storage.writes, isEmpty);
+  });
+
+  test('a new download replaces a damaged index without a backup', () async {
+    const damaged = '\x00\x00\x00';
+    final storage = _Storage()..text = damaged;
+    final store = _store(
+      storage,
+      () => _Client((_) async => http.StreamedResponse(Stream.value([1]), 200)),
+    );
+    addTearDown(store.dispose);
+    await store.load();
+    expect(store.historyDamaged, isTrue);
+    expect(storage.writes, isEmpty);
+    expect(storage.text, damaged);
+    await store.startDownload('https://example.test/file');
+    await Future<void>.delayed(Duration.zero);
+    expect(storage.writes.keys, orderedEquals(['/downloads.json']));
+    expect(storage.text, jsonEncode(store.items));
+    expect(store.items.single.state, WorkspaceBrowserDownloadState.completed);
+  });
+
+  testWidgets('viewers see history damage without partial records', (
+    tester,
+  ) async {
+    final storage = _Storage()..text = jsonEncode([_item(), null]);
+    final owner = _store(storage, () => throw StateError('Must not request'));
+    final viewer = _store(
+      storage,
+      () => throw StateError('Must not request'),
+      observer: true,
+    );
+    addTearDown(owner.dispose);
+    addTearDown(viewer.dispose);
+    await owner.load();
+    viewer.applySnapshot(owner.encodeSnapshot());
+    expect(viewer.items, isEmpty);
+    expect(viewer.historyDamaged, isTrue);
+    expect(storage.writes, isEmpty);
+    await tester.pumpWidget(
+      MaterialApp(
+        locale: const Locale('zh'),
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: Scaffold(
+          body: WorkspaceBrowserDownloadSheet(
+            store: viewer,
+            onOpenWorkspaceFile: (_) async {},
+            onSaveToWorkspace: (_) async {},
+          ),
+        ),
+      ),
+    );
+    expect(find.textContaining('下载记录已损坏'), findsOneWidget);
+  });
 
   testWidgets(
     'phone menu remains readable and completion stays in the default list',
@@ -494,7 +561,10 @@ WorkspaceBrowserDownloadStore _store(
     storage,
   ).repositoryRuntimeStorageRepository,
   storagePath: () async => '/downloads.json',
-  downloadDirectoryPath: () async => '/browser-files',
+  downloadDirectoryPath: () async {
+    storage.directoryReads++;
+    return '/browser-files';
+  },
   clientFactory: factory,
   observer: observer,
 );
@@ -541,6 +611,8 @@ class _Client extends http.BaseClient {
 
 class _Storage extends OperitRuntimeBridge {
   String? text;
+  int directoryReads = 0;
+  final Map<String, String> writes = {};
   final Map<String, String> files = {};
 
   /// Implements only storage methods used by the download pipeline.
@@ -552,7 +624,9 @@ class _Storage extends OperitRuntimeBridge {
       case 'readText':
         result = text;
       case 'writeText':
-        text = args['content'] as String;
+        final path = args['path'] as String;
+        writes[path] = args['content'] as String;
+        if (path == '/downloads.json') text = writes[path];
       case 'writeBase64':
         files[args['path'] as String] = args['base64Content'] as String;
       case 'readBase64':

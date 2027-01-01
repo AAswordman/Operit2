@@ -159,6 +159,11 @@ class RuntimeFloatingWindowController {
     });
   }
 
+  /// Confirms a cross-application presentation before releasing an assistant launch.
+  static bool hasVisibleSystemWindow(String owner) => _owned(owner).values.any(
+    (owned) => owned.visible && !owned.window.isApplicationWindow,
+  );
+
   /// Discards any microphone capture when the owner connection is uninstalled.
   static void cancelRecording() {
     final capture = _activeRecording;
@@ -254,6 +259,17 @@ class RuntimeFloatingWindowController {
       case 'close':
         await _close(key, owned);
         return null;
+      case 'setBottomHalf':
+      case 'setBubble':
+        if (!owned.fill || owned.window.isApplicationWindow) {
+          throw StateError('Docking requires a full-display system window');
+        }
+        await owned.window
+            .contentCommand(
+              operation == 'setBubble' ? 'window.bubble' : 'window.bottomHalf',
+            )
+            .timeout(_windowRequestTimeout);
+        return null;
       case 'setFullscreen':
         final fullscreen = request['fullscreen'];
         if (fullscreen is! bool) {
@@ -274,11 +290,10 @@ class RuntimeFloatingWindowController {
             _duration(request, 'maxDurationMs', 1000, 20000) ?? 15000;
         final silence = _duration(request, 'silenceMs', 300, 3000);
         final echoCancellation = request['echoCancellation'] == true;
-        if (echoCancellation &&
-            (await FloatingWindows.capabilities().timeout(
-                  _windowRequestTimeout,
-                ))['recordingEchoCancellation'] !=
-                true) {
+        final capabilities = await FloatingWindows.capabilities().timeout(
+          _windowRequestTimeout,
+        );
+        if (echoCancellation && capabilities['recordingEchoCancellation'] != true) {
           throw UnsupportedError('Recording echo cancellation is unavailable');
         }
         if (_activeRecording != null) {
@@ -288,6 +303,8 @@ class RuntimeFloatingWindowController {
           maxDuration,
           silence,
           echoCancellation: echoCancellation,
+          foregroundMicrophone: !owned.window.isApplicationWindow &&
+              capabilities['recordingRequiresForegroundService'] == true,
         );
         _activeRecording = capture;
         owned.recording = capture;
@@ -410,6 +427,7 @@ class RuntimeFloatingWindowController {
     }
     final opening = FloatingWindows.open(
       applicationOnly: applicationOnly,
+      backgroundBlur: request['backgroundBlur'] == true,
       payload: {
         'plugin': request['plugin'],
         'route': route,

@@ -10,7 +10,9 @@ Operit2 的 ToolPkg API 支持版本为 `2.0.0` 和 `2.0.1`；对 `1.0.0` 和 `1
 
 独立脚本包同样需要在 `METADATA` 根对象中声明 `"api_version": "2.0.1"`（JSON/HJSON 包写在元数据根对象中）。未声明的脚本包默认按 `1.0.0` 兼容解析和执行；显式支持 `1.0.0`、`1.0.1`、`2.0.0`、`2.0.1`。ToolPkg 子包继承所属 manifest 的版本。
 
-ToolPkg API `2.0.0` 面向多平台开发，基本所有公共接口都通过统一 host 能力提供跨平台兼容。常规功能直接使用当前版本接口即可，不必为每个平台重复实现。作者仍需注重跨平台兼容性：遇到平台特异接口时，明确其适用范围，考虑并验证其他平台的安装、界面与核心功能；不能把某个平台的专用能力当作所有平台都具备的接口。
+插件运行时优先使用当前版本的统一宿主 API。文件读写、解压和下载用 `Tools.Files` 与 VFS，网络请求用 `Tools.Net`，应用操作用 `Tools.SoftwareSettings`。先查随包类型，不要把这些操作交给 shell、curl 或本机脚本，也不要假设用户装有 Node、Python 或某种终端。开发时用终端编译、打包和测试，不应让成品依赖构建环境。确实需要执行外部程序时，说明所需工具、权限和平台限制，逐项核验安装、界面和核心功能。
+
+在 ToolPkg 的 `manifest.json` 或独立脚本的 `METADATA` 根对象中用 `"supported_platforms": ["android", "web"]` 声明本版本已验证的平台。可选值为 `android`、`ios`、`ohos`（OpenHarmony）、`windows`、`macos`、`linux` 和 `web`。只列实际支持的项，未经确认时省略。API 版本不代表平台覆盖范围。发布时核对预选项，支持七个平台时可勾选“全平台”。取消任一项会取消全选。表单只保存本次市场版本，不会改写源文件。
 
 `schema_version` 表示清单格式版本，`api_version` 表示 ToolPkg API 契约，`version` 表示插件自身的发布版本，三者不能混用。
 
@@ -18,33 +20,25 @@ ToolPkg API `2.0.0` 面向多平台开发，基本所有公共接口都通过统
 
 Operit 插件开发套件是自动安装的内置 Skill，默认对 AI 隐藏；operit_editor 平台编辑工具包默认启用。包管理中的“快速创作你的插件”会准备本套件、将它设为 AI 可见，并确认 operit_editor 已启用。准备完成后，需求会作为聊天草稿填入输入框，用户发送后才开始与 AI 协作开发。这个入口不自动生成源码、不自动配置编译器，也不自动安装或发布成品。
 
-operit_editor 的 `operit_editor` 工具实际调用 `Tools.SoftwareSettings.exec(args)`，与系统工具 `execute_cli_command` 使用同一 core command 执行入口，返回真实命令结果并传播执行错误。传入 `args` CLI 字符串数组（也接受数组的 JSON 字符串），不含 `operit2` 可执行文件名。自然语言 `query` 已移除，不会被转换成编辑动作。Core command 与终端 shell 是不同的执行入口，不要假定终端已安装 `operit2` 命令。
+调用 `operit_editor:operit_editor` 时，`args` 每次传一条 Core 命令字符串，省略 `operit2` 可执行文件名。以空格分隔参数，含空格的值用单引号或双引号包裹，JSON 参数用单引号包裹。工具会将命令拆成参数数组并调用 `Tools.SoftwareSettings.exec(args)`，原样返回执行结果与错误。命令由当前 Core 执行，不经过终端 shell。
 
-调用 `operit_editor:operit_editor` 的参数示例：
+每行是一次工具调用的参数。空字符串读取命令帮助，`package help` 读取包命令帮助。
 
-```json
-{"args": []}
-{"args": ["package", "list"]}
-{"args": ["skill", "show", "PackageBuilder"]}
-{"args": ["package", "exec", "<runtime_package_name>:<tool_name>", "{}"]}
+```jsonl
+{"args":""}
+{"args":"package help"}
+{"args":"package list"}
+{"args":"skill show PackageBuilder"}
+{"args":"package exec <runtime_package_name>:<tool_name> '{}'"}
 ```
 
-空数组从实际执行入口读取帮助；需要包命令帮助时传入 `["package", "help"]`。先读取真实状态，修改用户配置、启停包或 MCP、删除资源前取得用户确认，执行后重新读取状态核验；不能把命令已调用当作修改成功。
+先读取真实状态，修改用户配置、启停包或 MCP、删除资源前取得用户确认，执行后重新读取状态核验；不能把命令已调用当作修改成功。
 
 ### 已安装的 Skill 如何更新资料
 
 当前创作准备流程会复用已经安装的 Operit 插件开发套件，不会自动覆盖它的附件。更新应用资源不会同步改写用户已安装的 Skill。
 
-要使用当前版本的内置资料，先核对 `["skill", "show", "PackageBuilder"]` 返回的目录并备份用户修改；获得用户确认后执行：
-
-```json
-["skill", "delete", "PackageBuilder"]
-["skill", "load", "PackageBuilder"]
-["skill", "visible", "PackageBuilder", "true"]
-["skill", "show", "PackageBuilder"]
-```
-
-逐项核验结果及 references/types 文件，不删除其他 Skill；任一步失败停止并报告。已有安装不应被描述成“已经自动更新为当前资料”。
+先用 `skill show PackageBuilder` 定位安装目录并备份本地修改。在扩展管理中检查此 Skill 的可用更新，经用户确认后更新。再次查看安装目录，核对 `references/`、`types/` 和 AI 可见状态。
 
 ### 按需通过 VFS 查阅已安装插件
 
@@ -56,7 +50,7 @@ operit_editor 的 `operit_editor` 工具实际调用 `Tools.SoftwareSettings.exe
 | `/operitapp/data/extensions/space/packages/` | 当前空间安装的脚本和 ToolPkg 归档 |
 | `/operitapp/data/cache/toolpkg/` | 运行时已有的按需解压缓存，便于直接读取 manifest、入口和源码 |
 
-使用 `Tools.Files.list(path)`、`Tools.Files.read(path)` 或系统文件工具按需浏览，目录不存在时继续检查其他入口。缓存目录名应实际列举，不自行推算；缓存可能缺失或过期，必须与安装文件核验，不能用缓存判断安装或启用状态。`package list` 仅列出独立脚本包，不能替代对两处安装目录的查看；其他命令先读 `args: []` 的实际帮助。
+使用 `Tools.Files.list(path)`、`Tools.Files.read(path)` 或系统文件工具按需浏览，目录不存在时继续检查其他入口。缓存目录名应实际列举，不自行推算；缓存可能缺失或过期，必须与安装文件核验，不能用缓存判断安装或启用状态。`package list` 列出已加载的独立脚本包、ToolPkg 容器和子包。用 `package issues` 查看加载错误。运行时列表，不能替代对两处安装目录的查看；其他命令先读 `{"args":""}` 的实际帮助。
 
 内置插件不保证有独立安装文件，可以查阅实际存在的运行缓存，不为参考示例批量加载插件。确需查看某个已安装 `.toolpkg` 且没有可读缓存时，用 `Tools.Files.unzip(source, destination)` 仅将该归档解压到独立临时目录；不要覆盖安装文件或运行缓存，也不要为准备或更新本 Skill 解压所有包。读取实际 manifest、源码和构建配置后再采用其接口；安装成品可能没有二次开发源码，不应被称为完整项目。
 
@@ -64,12 +58,12 @@ operit_editor 的 `operit_editor` 工具实际调用 `Tools.SoftwareSettings.exe
 
 ## 2. 确定真实开发目录
 
-1. 调用 `execute_cli_command`，参数数组为 `["skill", "show", "PackageBuilder"]`，读取 Skill 的真实目录与附件位置。
+1. 调用 `operit_editor` 并传入 `{"args":"skill show PackageBuilder"}`，读取 Skill 的真实目录与附件位置。
 2. 查看系统工具 `get_terminal_info`；脚本内对应 `Tools.System.terminal.info()`。根据 host 返回的 `terminalType` 和可用终端信息使用正确的 shell 语法。该接口不返回下载目录或开发目录。
 3. 在已选定的终端会话中查询实际工作目录及工具版本，确定用户同意使用的可写目录，记为 `<dev_root>`。确认源码、类型目录与成品所在位置均可通过相关文件工具访问。路径或工具不可用时，报告具体原因并停止，不猜目录、不改用另一套执行入口。
 4. `Tools.Files` 接收 VFS 路径；终端和 `package import` 需要各自 host 可读的路径。VFS 路径、终端路径与 FileSystemHost 路径不能仅凭相同字符串认定指向同一文件。核对真实文件内容与路径映射后再使用。
 
-不要把某个平台的下载目录、应用私有目录或开发者电脑目录写成所有用户固定使用的路径。`["package", "dir"]` 返回的是安装存储目录，不是源码开发目录；`host paths` 和 `host capabilities` 当前并未通过 core command 暴露。
+不要把某个平台的下载目录、应用私有目录或开发者电脑目录写成所有用户固定使用的路径。`package dir` 返回的是安装存储目录，不是源码开发目录；`host paths` 和 `host capabilities` 当前并未通过 core command 暴露。
 
 开发目录组织为：
 
@@ -89,24 +83,26 @@ operit_editor 的 `operit_editor` 工具实际调用 `Tools.SoftwareSettings.exe
 
 ## 3. 编写与构建
 
-- 完整复制 Skill 的 `types/`，不从旧仓库或云端下载另一版声明。项目通过 `../types/v201` 引用声明；位于 `src/` 的三斜线引用是 `../../types/v201/index.d.ts`。
+第一次做 ToolPkg 可跟着[格式指南](./TOOLPKG_FORMAT_GUIDE.md)第 4.1 节完成问候工具，再回到这里查看更新和发布流程。
+
+- 完整复制 Skill 的 `types/`，不从旧仓库或云端下载另一版声明。仓库的 `plugins/types/v201/` 在打包时映射到 `PackageBuilder/types/`。复制后检查 `<dev_root>/types/index.d.ts` 和 `<dev_root>/types/quickjs-runtime.d.ts`，按[脚本指南](./SCRIPT_DEV_GUIDE.md)第 2.2 节配置 `include`。
 - TypeScript 输出可读的 CommonJS JavaScript。Compose UI 保留 `ctx.UI.*` 界面声明和回调，由运行时完成 Compose 编译与缓存；交付文件供用户直接编辑，不生成 Compose 内部预编译产物。按实际 shell 执行项目已声明的构建命令，检查退出码、超时状态和真实输出文件。没有可用编译器时说明环境未准备完成。
-- 网络、文件与终端操作使用 `Tools.Network`、`Tools.Files`、`Tools.System.terminal` 及其 host API。不要用平台分支实现另一套插件运行链路。声明文件的存在不代表当前 host 实现了所有能力。
+- 网络、文件与终端操作使用 `Tools.Net`、`Tools.Files`、`Tools.System.terminal` 及其 host API。不要用平台分支实现另一套插件运行链路。声明文件的存在不代表当前 host 实现了所有能力。
 - 单文件脚本包保留 `METADATA` 与导出函数；ToolPkg 在归档根目录放置 manifest，并按清单路径包含编译后的入口、子包、UI、资源与二次开发源码。
 - 用文件工具 `Tools.Files.zip(sourceVfsPath, artifactVfsPath, false)` 可创建不含外层目录的归档。成品扩展名为 `.toolpkg`，manifest 必须位于 ZIP 根目录。核验成品存在、内容完整，以及 runtime host 可读的 `<artifact_host_path>`。
 
 ## 4. 首次安装与测试
 
-以下每行都是一次 operit_editor 工具的 `args` 参数数组，也可用于系统工具 `execute_cli_command`：
+每行是一次 `operit_editor` 工具调用的参数。
 
-```json
-["package", "list"]
-["package", "import", "<artifact_host_path>"]
-["package", "enable", "<package_id>"]
-["package", "list"]
-["package", "show", "<runtime_package_name>"]
-["package", "exec", "<runtime_package_name>:<tool_name>", "{}"]
-["log", "package"]
+```jsonl
+{"args":"package list"}
+{"args":"package import '<artifact_host_path>'"}
+{"args":"package enable <package_id>"}
+{"args":"package list"}
+{"args":"package show <runtime_package_name>"}
+{"args":"package exec <runtime_package_name>:<tool_name> '{}'"}
+{"args":"log package"}
 ```
 
 - 导入结果给出 `packageName`、`packageFormat` 和 `storedPath`。以实际解析结果确认身份，不根据文件名猜包 id。
@@ -122,7 +118,7 @@ operit_editor 的 `operit_editor` 工具实际调用 `Tools.SoftwareSettings.exe
 
 1. 完成新版本构建与归档核验，保持原包 id，并在开发目录保留源码及所需旧版本成品。
 2. 用 `package list` 和 `package show` 核对目标是已安装的普通本地 ToolPkg，记录安装位置、容器及子包的真实名称和启用状态，取得更新授权。
-3. 直接调用 `["package", "import", "<artifact_host_path>"]`，不先卸载。导入失败时核对旧归档和安装状态的回滚结果，保留错误并停止；恢复失败也必须如实报告，不自动改 id 或执行删除重装。
+3. 直接调用 `{"args":"package import '<artifact_host_path>'"}`，不先卸载。导入失败时核对旧归档和安装状态的回滚结果，保留错误并停止；恢复失败也必须如实报告，不自动改 id 或执行删除重装。
 4. 再次读取列表和包详情，确认新版本、原安装位置、配置及既有成员启用状态；新增子包保持关闭，需要时由用户单独启用。
 5. 重新测试工具、UI 与 hook。一次导入或函数执行成功不能代替对应场景验证。
 

@@ -115,7 +115,7 @@ test("quick switch serializes pending navigation and keeps lookup failures retry
   await assert.rejects(async () => ui.dispatch(row), /already running|compose action not found/);
   release();
   await assert.rejects(pending, /History lookup failed/);
-  assert.match(keyedNode(ui.render().tree, "selector-commit-error").props.text, /History lookup failed/);
+  assert.match(keyedNode(ui.render().tree, "selector-commit-error").props.text, /未能切换角色，请重试/);
   assert.equal(runtime.calls.filter(call => call.method === "createNew").length, 0);
   runtime.tools.Chat.listAll = listAll;
   assert.deepEqual(await select(ui, "model:chat"), activated("selector-chat"));
@@ -129,6 +129,6 @@ test("packaged quick switch preserves the original conversation when creation fa
   runtime.tools.Chat.createNew = async () => { throw new Error("Creation failed"); };
   await assert.rejects(async () => select(ui, "card:" + card.id), /Creation failed/);
   assert.deepEqual(await runtime.disk.stateBytes(), before);
-  assert.match(keyedNode(ui.render().tree, "selector-commit-error").props.text, /Creation failed/);
+  assert.match(keyedNode(ui.render().tree, "selector-commit-error").props.text, /未能切换角色，请重试/);
   assert.equal((await ui.dispatch(keyedNode(ui.render().tree, "selector-close").props.onClick)).actionResult.type, "toolpkg.presentation.cancel");
 });

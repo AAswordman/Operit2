@@ -7,12 +7,13 @@ const source = readFileSync(new URL('../../apps/flutter/app/lib/ui/features/pack
 const descriptors = { ChanzhiHost: ['loadData', 'saveData'] };
 
 /** Extracts the production JavaScript with the same serialized host descriptors. */
-function runtime(interfaces = descriptors) {
+function runtime(interfaces = descriptors, synchronousInterfaces = false) {
   const match = source.match(/return '''([\s\S]*?)'''/);
   assert.ok(match);
   return match[1]
     .replaceAll('$hiddenBridgeNameJson', JSON.stringify('__ComposeDslWebViewHostBridge__'))
     .replaceAll('$channelNameJson', JSON.stringify('__ComposeDslWebViewHostBridgeChannel__'))
+    .replaceAll('$synchronousInterfaces', String(synchronousInterfaces))
     .replaceAll('$scrollScript', '')
     .replaceAll('$interfacesJson', JSON.stringify(interfaces));
 }
@@ -42,6 +43,26 @@ function page({ channelReady = true } = {}) {
 function respond(context, request, data) {
   context.__operitComposeDslWebViewHostReceive({ id: request.id, success: true, data });
 }
+
+/** Checks direct returns and exceptions before the asynchronous channel exists. */
+test('V1 page methods return the host value synchronously and throw action errors', () => {
+  const { context, messages } = page({ channelReady: false });
+  const data = JSON.stringify({ success: true, text: '手记' });
+  /** Answers the native dialog with the host envelope, preserving literal JSON text. */
+  context.prompt = (name, text) => {
+    assert.equal(name, '__ComposeDslWebViewHostBridge__');
+    const payload = JSON.parse(text);
+    assert.equal(payload.interfaceName, 'ChanzhiHost');
+    if (payload.methodName === 'loadData') return JSON.stringify({ success: true, data });
+    assert.deepEqual(JSON.parse(payload.args), [data, 1]);
+    return JSON.stringify({ success: false, message: 'write denied' });
+  };
+  vm.runInContext(runtime(descriptors, true), context);
+  assert.equal(context.ChanzhiHost.loadData(), data);
+  context.__operitInstallComposeDslJavascriptInterfaces(descriptors);
+  assert.throws(() => context.ChanzhiHost.saveData(data, 1), /write denied/);
+  assert.deepEqual(messages, []);
+});
 
 test('data interfaces exist before the first page script and do not await discovery', async () => {
   const { context, messages, events } = page();

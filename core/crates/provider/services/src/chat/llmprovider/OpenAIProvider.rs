@@ -1,4 +1,6 @@
+use super::AIService::InputEstimate;
 use operit_model::AiResponseStream::{AiResponseStream, AiResponseEvent};
+use operit_model::MessagePart::MessagePartKind;
 use super::ApiKeyProvider::KeyGetter;
 use super::FirstOutputDeadline::FirstOutputDeadline;
 use super::ProviderHttp::KeyAuthentication;
@@ -46,6 +48,7 @@ const PROVIDER_TRANSPORT_LOG_TAG: &str = "ProviderTransport";
 
 /// Projects the final Chat or Responses request into the text consumed by the token estimator.
 pub(crate) struct RequestTokenInput {
+    thinking: i64,
     history: Vec<(String, String)>,
     tools: Option<String>,
 }
@@ -77,6 +80,7 @@ impl RequestTokenInput {
         if let Some(instructions) = body["instructions"].as_str().filter(|s| !s.is_empty()) {
             history.push(("system".into(), instructions.to_owned()));
         }
+        let mut thinking = 0;
         let items = &body[if responses { "input" } else { "messages" }];
         for item in items.as_array().expect("provider input is an array") {
             let role = match item["role"].as_str() {
@@ -84,16 +88,35 @@ impl RequestTokenInput {
                 None => item["type"].as_str().expect("Responses records have a type"),
             };
             let mut text = String::new();
-            for key in ["reasoning_content", "summary", "content", "output"] {
-                Self::append_text(&mut text, &item[key]);
+            Self::append_text(&mut text, &item["reasoning_content"]);
+            Self::append_text(&mut text, &item["summary"]);
+            let mut reasoning_end = text.len();
+            Self::append_text(&mut text, &item["content"]);
+            if item["type"] == "reasoning" {
+                reasoning_end = text.len();
             }
+            thinking += ChatUtils::estimate_token_count(&text[..reasoning_end]);
+            Self::append_text(&mut text, &item["output"]);
             if item["type"] == "function_call" { Self::append_function(&mut text, item); }
             if let Some(calls) = item["tool_calls"].as_array() {
                 for call in calls { Self::append_function(&mut text, &call["function"]); }
             }
             history.push((role.to_owned(), text));
         }
-        Self { history, tools: body.get("tools").map(Value::to_string) }
+        Self { history, thinking, tools: body.get("tools").map(Value::to_string) }
+    }
+
+    /// Uses a raw estimate so the shared window applies a server measurement only once.
+    pub(super) fn estimate(body: &Value, responses: bool) -> InputEstimate {
+        let input = Self::from_request(body, responses);
+        let items = &body[if responses { "input" } else { "messages" }];
+        InputEstimate::new(
+            input.count(&mut TokenCacheManager::new(), false),
+            input.thinking,
+            &body["instructions"],
+            &body["tools"],
+            items.as_array().expect("provider input is an array"),
+        )
     }
 
     /// Only requests entering the transport advance the prefix cache.
@@ -251,6 +274,33 @@ pub struct NativeToolCallBuffer {
     arguments: String,
     published: bool,
     closed: bool,
+}
+
+/// Ordered media waiting for the end of a tool batch or a standalone assistant turn.
+#[derive(Default)]
+struct PendingMedia {
+    seen: HashSet<(String, String)>,
+    parts: Vec<Value>,
+}
+
+impl PendingMedia {
+    /// Pool ids are unique within a media type.
+    fn push(&mut self, kind: String, id: String, part: Value) {
+        if self.seen.insert((kind, id)) {
+            self.parts.push(part);
+        }
+    }
+
+    /// Emits one user message without carrying deduplication across turns.
+    fn flush(&mut self, messages: &mut Vec<Value>, source: &str) {
+        if self.parts.is_empty() { return; }
+        let mut content = vec![json!({
+            "type": "text", "text": format!("Media from the previous {source}."),
+        })];
+        content.append(&mut self.parts);
+        self.seen.clear();
+        messages.push(json!({"role": "user", "content": content}));
+    }
 }
 
 impl OpenAIProvider {
@@ -437,10 +487,11 @@ impl OpenAIProvider {
 
     /// Slow Chat Completions requests can still be computing when the usual deadline expires.
     fn first_output_deadline(&self) -> FirstOutputDeadline {
-        match self.provider_type.as_str() {
-            "OPENAI" | "OPENAI_GENERIC" => FirstOutputDeadline::unbounded(),
-            _ => FirstOutputDeadline::default(),
-        }
+        let default_seconds = match self.provider_type.as_str() {
+            "OPENAI" | "OPENAI_GENERIC" => None,
+            _ => Some(FirstOutputDeadline::DEFAULT_SECONDS),
+        };
+        FirstOutputDeadline::new(self.http_options.firstOutputTimeoutSeconds.or(default_seconds))
     }
 
     /// Preserves the previous attempt's measurements before the provider retry loop continues.
@@ -705,23 +756,6 @@ impl OpenAIProvider {
         StructuredToolCallBridge::compileHistoryForProvider(chat_history, use_tool_call)
     }
 
-    /// Shares the immutable request prefix across short-lived transports.
-    pub(super) fn token_cache(&self) -> TokenCacheManager {
-        self.state.load().tokenCacheManager.clone()
-    }
-
-    /// Continues counting from the owning provider's last request.
-    pub(super) fn set_token_cache(&self, cache: &TokenCacheManager) {
-        self.state.update(|state| state.tokenCacheManager = cache.clone());
-    }
-
-    /// Estimates a completed input without mutating reported usage or cache history.
-    pub(crate) fn estimate_request(&self, body: &Value) -> i64 {
-        let input = RequestTokenInput::from_request(body, self.use_responses_api);
-        self.state
-            .update(|state| input.count(&mut state.tokenCacheManager, false))
-    }
-
     /// Takes ownership of a message's string content field, restoring any other value untouched.
     fn take_string_content(message: &mut Value) -> Option<String> {
         let object = message.as_object_mut()?;
@@ -734,221 +768,103 @@ impl OpenAIProvider {
         }
     }
 
-    /// Rewrites media links and preserves history images through valid user inputs.
-    /// Shared by OpenAI and DeepSeek after their structured/reasoning message construction.
+    /// Keeps each native call batch contiguous and relays media its source role cannot carry.
     pub(crate) fn rewrite_message_media_content(&self, messages_array: &mut Value) {
-        let Some(messages) = messages_array.as_array_mut() else {
-            return;
-        };
+        let Some(messages) = messages_array.as_array_mut() else { return; };
+        let mut pending = PendingMedia::default();
         let mut rewritten = Vec::with_capacity(messages.len());
-        let mut tool_image_sources = Vec::new();
         for mut message in std::mem::take(messages) {
-            let role = message
-                .get("role")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string();
-            if role != "tool" && !tool_image_sources.is_empty() {
-                self.append_readable_image_message_if_needed(
-                    &mut rewritten,
-                    &tool_image_sources,
-                    "tool result",
-                );
-                tool_image_sources.clear();
+            let role = message["role"].as_str().unwrap_or_default().to_owned();
+            if role != "tool" {
+                pending.flush(&mut rewritten, "tool result");
             }
-            let content = Self::take_string_content(&mut message);
-            if let (Some(content), Some(object)) = (&content, message.as_object_mut()) {
-                let value = self.build_content_field(content, &role);
-                object.insert("content".to_string(), value);
+            let assistant = role == "assistant"
+                && !message["tool_calls"].as_array().is_some_and(|calls| !calls.is_empty());
+            if let Some(text) = Self::take_string_content(&mut message) {
+                let relay = (role == "tool" || assistant).then_some(&mut pending);
+                message["content"] = self.build_content_field(text, &role, relay);
             }
-            let has_tool_calls = message
-                .get("tool_calls")
-                .and_then(Value::as_array)
-                .is_some_and(|calls| !calls.is_empty());
             rewritten.push(message);
-            if let Some(content) = content {
-                if !self.supports_vision || !MediaLinkParser::has_image_links(&content) {
-                    continue;
-                }
-                if role == "assistant" && !has_tool_calls {
-                    self.append_readable_image_message_if_needed(
-                        &mut rewritten,
-                        &[content],
-                        "assistant message",
-                    );
-                } else if role == "tool" && !self.use_responses_api {
-                    // Keep the entire assistant/tool-result batch uninterrupted. Kotlin
-                    // also deduplicates and emits readable images after all matched results.
-                    tool_image_sources.push(content);
-                }
+            if assistant {
+                pending.flush(&mut rewritten, "assistant message");
             }
         }
-        self.append_readable_image_message_if_needed(
-            &mut rewritten,
-            &tool_image_sources,
-            "tool result",
-        );
+        pending.flush(&mut rewritten, "tool result");
         *messages = rewritten;
     }
 
-    /// Preserves images from roles that cannot directly carry multimodal content.
-    fn append_readable_image_message_if_needed(
+    /// Encodes each supported part once, either inline or in the next user input.
+    fn build_content_field(
         &self,
-        messages: &mut Vec<Value>,
-        source_contents: &[String],
-        source_label: &str,
-    ) {
-        if !self.supports_vision {
-            return;
-        }
-        let mut seen_ids = HashSet::new();
-        let mut images = Vec::new();
-        for source in source_contents {
-            for link in MediaLinkParser::extract_image_links(&self.input_content_text(source)) {
-                if seen_ids.insert(link.id.clone()) {
-                    images.push(link);
-                }
-            }
-        }
-        if images.is_empty() {
-            return;
-        }
-        let description = if images.len() == 1 {
-            format!("The previous {source_label} included this image.")
-        } else {
-            format!("The previous {source_label} included these images.")
-        };
-        let mut content = vec![json!({"type": "text", "text": description})];
-        for image in images {
-            content.push(json!({
-                "type": "image_url",
-                "image_url": {
-                    "url": format!("data:{};base64,{}", image.mime_type, image.base64_data),
-                },
-            }));
-        }
-        messages.push(json!({"role": "user", "content": content}));
-    }
-
-    /// Retains Responses replay records only while building a Responses request.
-    fn input_content_text(&self, text: &str) -> String {
-        if self.use_responses_api {
-            text.to_string()
-        } else {
-            text.to_string()
-        }
-    }
-
-    /// Builds the OpenAI-compatible content field for one provider message.
-    fn build_content_field(&self, text: &str, role: &str) -> Value {
-        let text = self.input_content_text(text);
+        text: String,
+        role: &str,
+        mut relay: Option<&mut PendingMedia>,
+    ) -> Value {
         let has_images = MediaLinkParser::has_image_links(&text);
         let has_media = MediaLinkParser::has_media_links(&text);
         if !has_images && !has_media {
             return Value::String(text);
         }
 
-        let allow_user_rich_content = canCarryUserRichContent(role);
-        let allow_responses_tool_images = self.canCarryToolImages(role);
-
-        let media_links = if has_media {
-            MediaLinkParser::extract_media_links(&text)
-        } else {
-            Vec::new()
-        };
-        let image_links = if has_images {
-            MediaLinkParser::extract_image_links(&text)
-        } else {
-            Vec::new()
-        };
-
-        let audio_links: Vec<_> = media_links
-            .iter()
-            .filter(|link| link.link_type == "audio")
-            .cloned()
-            .collect();
-        let video_links: Vec<_> = media_links
-            .iter()
-            .filter(|link| link.link_type == "video")
-            .cloned()
-            .collect();
-        let file_links: Vec<_> = media_links
-            .iter()
-            .filter(|link| link.link_type == "file")
-            .cloned()
-            .collect();
-
-        let has_supported_media = (self.supports_audio && !audio_links.is_empty())
-            || (self.supports_video && !video_links.is_empty());
-
-        let mut text_without_links = text;
+        let inline = canCarryUserRichContent(role);
+        let mut parts = Vec::new();
+        let (mut has_av, mut has_image, mut has_file) = (false, false, false);
+        let mut plain = text;
         if has_media {
-            text_without_links = MediaLinkParser::remove_media_links(&text_without_links);
+            for link in MediaLinkParser::extract_media_links(&plain) {
+                if link.link_type == "file" {
+                    has_file = true;
+                    continue;
+                }
+                has_av = true;
+                let part = match link.link_type.as_str() {
+                    "audio" if self.supports_audio => json!({
+                        "type": "input_audio", "input_audio": self.build_input_audio_payload(&link),
+                    }),
+                    "video" if self.supports_video => json!({
+                        "type": "video_url",
+                        "video_url": {"url": format!("data:{};base64,{}", link.mime_type, link.base64_data)},
+                    }),
+                    _ => continue,
+                };
+                if inline {
+                    parts.push(part);
+                } else if let Some(batch) = relay.as_deref_mut() {
+                    batch.push(link.link_type, link.id, part);
+                }
+            }
+            plain = MediaLinkParser::remove_media_links(&plain);
         }
         if has_images {
-            text_without_links = MediaLinkParser::remove_image_links(&text_without_links);
-        }
-        let text_without_links = text_without_links.trim().to_string();
-
-        let has_any_supported_rich_content = (allow_user_rich_content && has_supported_media)
-            || ((allow_user_rich_content || allow_responses_tool_images)
-                && self.supports_vision
-                && !image_links.is_empty());
-
-        if !has_any_supported_rich_content {
-            if !text_without_links.is_empty() {
-                return json!(text_without_links);
-            }
-            if !audio_links.is_empty() || !video_links.is_empty() {
-                return json!("[Audio/Video omitted]");
-            }
-            if !image_links.is_empty() {
-                return json!("[Image omitted]");
-            }
-            if !file_links.is_empty() {
-                return json!("[File omitted]");
-            }
-            return json!("[Empty]");
-        }
-
-        let mut content_array = Vec::new();
-
-        if allow_user_rich_content && self.supports_audio {
-            for link in audio_links {
-                content_array.push(json!({
-                    "type": "input_audio",
-                    "input_audio": self.build_input_audio_payload(&link),
-                }));
-            }
-        }
-
-        if allow_user_rich_content && self.supports_video {
-            for link in video_links {
-                content_array.push(json!({
-                    "type": "video_url",
-                    "video_url": {
-                        "url": format!("data:{};base64,{}", link.mime_type, link.base64_data),
-                    },
-                }));
-            }
-        }
-
-        if (allow_user_rich_content || allow_responses_tool_images) && self.supports_vision {
-            for link in image_links {
-                content_array.push(json!({
+            for image in MediaLinkParser::extract_image_links(&plain) {
+                has_image = true;
+                if !self.supports_vision { continue; }
+                let part = json!({
                     "type": "image_url",
-                    "image_url": {
-                        "url": format!("data:{};base64,{}", link.mime_type, link.base64_data),
-                    },
-                }));
+                    "image_url": {"url": format!("data:{};base64,{}", image.mime_type, image.base64_data)},
+                });
+                if inline || self.canCarryToolImages(role) {
+                    parts.push(part);
+                } else if let Some(batch) = relay.as_deref_mut() {
+                    batch.push(image.link_type, image.id, part);
+                }
             }
+            plain = MediaLinkParser::remove_image_links(&plain);
         }
-
-        if !text_without_links.is_empty() {
-            content_array.push(json!({"type": "text", "text": text_without_links}));
+        let plain = plain.trim();
+        if parts.is_empty() {
+            if !plain.is_empty() { return json!(plain); }
+            return json!(match (has_av, has_image, has_file) {
+                (true, _, _) => "[Audio/Video omitted]",
+                (_, true, _) => "[Image omitted]",
+                (_, _, true) => "[File omitted]",
+                _ => "[Empty]",
+            });
         }
-
-        Value::Array(content_array)
+        if !plain.is_empty() {
+            parts.push(json!({"type": "text", "text": plain}));
+        }
+        Value::Array(parts)
     }
 
     /// Encodes registered audio using the provider's request payload format.
@@ -1070,7 +986,11 @@ impl OpenAIProvider {
                         first_output.mark_output();
                     }
                     for event in state.chunks[emitted_before..].iter().cloned() {
-                        if let AiResponseEvent::Text { text, .. } = &event { emitter.emit_chunk(text); }
+                        match &event {
+                            AiResponseEvent::Text { text, .. }
+                            | AiResponseEvent::TextDelta { kind: MessagePartKind::Thinking, text, .. } => emitter.emit_chunk(text),
+                            _ => {}
+                        }
                         output.emit(event);
                     }
                     processed?;
@@ -1440,27 +1360,18 @@ impl OpenAIProvider {
                     }
                 }
             }
-            "response.reasoning_text.delta" | "response.reasoning_summary_text.delta" => {
+            "response.reasoning_text.delta" | "response.reasoning_summary_text.delta"
+            | "response.reasoning_text.done" | "response.reasoning_summary_text.done" => {
                 state.reasoningObserved = true;
-                let delta = normalized
-                    .get("delta")
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
-                if !delta.is_empty() {
-                    if let Some(key) = responsesReasoningTextKey(normalized) {
-                        state.emittedResponsesReasoningTextKeys.insert(key);
+                let delta = eventType.ends_with(".delta");
+                let field = if delta { "delta" } else { "text" };
+                if let Some(text) = normalized[field].as_str().filter(|text| !text.is_empty() && *text != "null") {
+                    let first = responsesReasoningTextKey(normalized)
+                        .map(|key| state.emittedResponsesReasoningTextKeys.insert(key));
+                    if delta || first != Some(false) {
+                        state.hasModelOutput = true;
+                        OpenAIResponsesPayloadAdapter::push_reasoning(&mut state.chunks, text, first == Some(true));
                     }
-                    self.processContentDelta(delta, "", state);
-                }
-            }
-            "response.reasoning_text.done" | "response.reasoning_summary_text.done" => {
-                state.reasoningObserved = true;
-                let text = normalized.get("text").and_then(Value::as_str).unwrap_or("");
-                let key = responsesReasoningTextKey(normalized);
-                if !text.is_empty()
-                    && key.is_none_or(|key| state.emittedResponsesReasoningTextKeys.insert(key))
-                {
-                    self.processContentDelta(text, "", state);
                 }
             }
             "response.reasoning_summary_part.done" => {
@@ -1547,7 +1458,6 @@ impl OpenAIProvider {
                             outputIndex,
                             state,
                         );
-                        self.closeAssistantReasoning(state);
                         if let Some(metadataTag) = self
                             .create_responses_reasoning_metadata_tag(&Value::Object(item.clone()))?
                         {
@@ -1855,8 +1765,9 @@ impl OpenAIProvider {
             } else {
                 None
             };
-            if key.is_none_or(|key| state.emittedResponsesReasoningTextKeys.insert(key)) {
-                self.processContentDelta(&text, "", state);
+            if text != "null" && key.is_none_or(|key| state.emittedResponsesReasoningTextKeys.insert(key)) {
+                state.hasModelOutput = true;
+                OpenAIResponsesPayloadAdapter::push_reasoning(&mut state.chunks, &text, true);
             }
         }
     }
@@ -2112,20 +2023,20 @@ impl AIService for OpenAIProvider {
         }
     }
 
-    async fn calculate_input_tokens(
-        &self,
-        chat_history: &[PromptTurn],
-        available_tools: &[ToolPrompt],
-    ) -> Result<i64, AiServiceError> {
-        let mut fields = Map::new();
-        self.add_model_input(&mut fields, chat_history, available_tools, false);
-        Ok(self.estimate_request(&Value::Object(fields)))
+    /// Estimates exactly the input selected by this request's serializer.
+    async fn estimate_input(&self, request: &SendMessageRequest) -> Result<InputEstimate, AiServiceError> {
+        let body = self.create_request_body(request)?;
+        let mut input = RequestTokenInput::estimate(&body, self.use_responses_api);
+        if !self.enable_tool_call && (request.preserve_think_in_history || self.preserve_reasoning_content) {
+            input.thinking = request.markup_thinking_tokens();
+        }
+        Ok(input)
     }
 }
 
 impl OpenAIProvider {
     /// Associates subsequent usage with the exact input entering the transport.
-    pub(super) fn begin_request_tokens(&self, body: &Value) {
+    fn begin_request_tokens(&self, body: &Value) {
         let input = RequestTokenInput::from_request(body, self.use_responses_api);
         self.state.update(|state| {
             state.inputTokenCount = input.count(&mut state.tokenCacheManager, true);
@@ -2282,7 +2193,7 @@ impl OpenAIProvider {
         headers: HeaderMap,
         request_body: Value,
         enable_retry: bool,
-        on_non_fatal_error: Option<Arc<dyn Fn(String) + Send + Sync>>,
+        on_non_fatal_error: Option<super::AIService::ProviderNoticeCallback>,
     ) -> Result<Vec<AiResponseEvent>, AiServiceError> {
         let request_body_bytes = serde_json::to_vec(&request_body)
             .map_err(|error| AiServiceError::RequestFailed(error.to_string()))?;
@@ -2407,15 +2318,15 @@ fn responsesReasoningTextKey(event: &Value) -> Option<String> {
         .get("output_index")
         .and_then(Value::as_i64)
         .unwrap_or(-1);
-    let contentIndex = event
-        .get("content_index")
-        .and_then(Value::as_i64)
-        .unwrap_or(-1);
+    let section = match event.get("summary_index").and_then(Value::as_i64) {
+        Some(index) => format!("summary_{index}"),
+        None => event.get("content_index").and_then(Value::as_i64).unwrap_or(-1).to_string(),
+    };
     if !itemId.is_empty() {
-        return Some(format!("{itemId}_{contentIndex}"));
+        return Some(format!("{itemId}_{section}"));
     }
     if outputIndex >= 0 {
-        return Some(format!("output_{outputIndex}_{contentIndex}"));
+        return Some(format!("output_{outputIndex}_{section}"));
     }
     None
 }

@@ -2,18 +2,20 @@
 #[allow(non_snake_case)]
 impl Operit1SnapshotImportManager {
     /// Reuses existing snapshot readers and the single migration writer without reviving Core domain managers.
-    fn importCharactersAndMemory(
+    async fn importCharactersAndMemory(
         &self,
         parsed: &ParsedOperit1Snapshot,
         plan: &SnapshotFileImportPlan,
-        references: &Operit1References,
+        room: &mut StagedRoom<'_>,
+        importChats: bool,
+        issues: &mut Vec<String>,
     ) -> Result<(i32, i32), String> {
         use crate::data::backup::CharacterPluginLegacyData::SharedMemoryStore;
         use crate::data::backup::CharacterPluginMigration::{
-            CharacterMigrationData, CharacterPluginWriter, ownerMetadata,
+            CharacterMigrationData, ownerMetadata,
         };
         let writer =
-            CharacterPluginWriter::open(self.sqliteHost.clone(), self.storageHost.clone())?;
+            CharacterPluginWriter::open(self.sqliteHost.clone(), self.storageHost.clone()).await?;
         let source = format!(
             "operit1:{}:{}",
             parsed.archive.manifest.packageName, parsed.archive.manifest.createdAt
@@ -42,8 +44,8 @@ impl Operit1SnapshotImportManager {
                 }
             }
         }
-        if writer.get("imports", &source)?.is_some() {
-            writer.migrateThemes(&source, &theme_preferences, &theme_targets)?;
+        if writer.get("imports", &source).await?.is_some() {
+            writer.migrateThemes(&source, &theme_preferences, &theme_targets).await?;
             return Ok((0, 0));
         }
         let api_preferences = parsed
@@ -94,6 +96,8 @@ impl Operit1SnapshotImportManager {
         .nodeId;
         let mut memory_count = 0;
         let mut link_count = 0;
+        let mut checkedDocuments = HashSet::new();
+        let mut candidates = Operit1Candidates::new();
         for profile in profiles.values() {
             let id = operit1SharedMemoryStoreId(&profile.id);
             let owner = format!("shared:{id}");
@@ -117,7 +121,7 @@ impl Operit1SnapshotImportManager {
                     metadata.uncompressedSize,
                     &owner,
                     plan,
-                    references,
+                    &mut candidates,
                     &producerNodeId,
                 );
                 self.storageHost
@@ -130,9 +134,10 @@ impl Operit1SnapshotImportManager {
                     }
                     if let Some(path) = envelope["record"]["documentPath"].as_str() {
                         if path.starts_with("runtime/") || path.starts_with("workspaces/") {
-                            self.storageHost
-                                .readBytes(path)
-                                .map_err(|error| error.to_string())?;
+                            if checkedDocuments.insert(path.to_owned()) {
+                                self.storageHost.readBytesRange(path, 0, 1)
+                                    .map_err(|error| error.to_string())?;
+                            }
                             envelope["record"]["documentPath"] = serde_json::json!(crate::data::backup::CharacterPluginMigration::publicResourcePath(path)?);
                         }
                     }
@@ -140,6 +145,12 @@ impl Operit1SnapshotImportManager {
                 data.records.extend(records);
                 memory_count += memories;
                 link_count += links;
+            }
+        }
+        if !candidates.is_empty() && parsed.archive.hasEntry(ENTRY_DATABASE) {
+            match room.get() {
+                Ok(db) => db.resolveMemoryCandidates(candidates, importChats, &mut data.records, issues)?,
+                Err(error) => issues.push(format!("characters/chat_references: {error}")),
             }
         }
         for card in &data.cards {
@@ -154,9 +165,42 @@ impl Operit1SnapshotImportManager {
             data.owners.push(ownerMetadata(&owner, settings, search));
             data.documents.insert(owner, readOperit1UserMarkdown(parsed, profile_metadata)?);
         }
-        writer.import(&source, data)?;
-        writer.migrateThemes(&source, &theme_preferences, &theme_targets)?;
+        writer.import(&source, data).await?;
+        writer.migrateThemes(&source, &theme_preferences, &theme_targets).await?;
         Ok((memory_count, link_count))
+    }
+}
+
+impl Operit1Room {
+    /// Resolves all owners for one chat at a time and releases its sender and revision metadata.
+    fn resolveMemoryCandidates(
+        &mut self,
+        candidates: Operit1Candidates,
+        importChats: bool,
+        records: &mut Vec<(String, String, Value)>,
+        issues: &mut Vec<String>,
+    ) -> Result<(), String> {
+        use super::CharacterPluginMigration::{CandidateSourceState, migrateCandidateTrigger, ownerRecord};
+        let mut dropped = 0;
+        for (chat, pending) in candidates {
+            let revisions = match self.memoryRevisions(&chat, importChats) {
+                Ok(revisions) => revisions,
+                Err(error) => {
+                    issues.push(format!("characters/chat_references/{chat}: {error}"));
+                    continue;
+                }
+            };
+            for (owner, mut candidate) in pending {
+                match migrateCandidateTrigger(&mut candidate, &revisions)? {
+                    CandidateSourceState::Migrated => records.push(ownerRecord("candidates", &owner, candidate)?),
+                    CandidateSourceState::Unresolvable => dropped += 1,
+                }
+            }
+        }
+        if dropped > 0 {
+            AppLogger::w("Operit1SnapshotImport", &format!("Dropped {dropped} stale memory candidates"));
+        }
+        Ok(())
     }
 }
 
@@ -177,33 +221,27 @@ fn buildOperit1ActivePrompt(parsed: &ParsedOperit1Snapshot) -> Result<Value, Str
     Ok(serde_json::json!({"CharacterCard": {"id": OPERIT1_SOURCE_DEFAULT_CHARACTER_CARD_ID}}))
 }
 
-/// Prepares plugin bindings and carries only draft references until Core imports each chat.
-fn resolveOperit1ArchiveBindings(
-    archive: &mut OperitChatArchive,
-    sqlite: Arc<dyn RuntimeSqliteHost>,
-    storage: Arc<dyn RuntimeStorageHost>,
-) -> Result<Vec<Value>, String> {
-    use crate::data::backup::CharacterPluginMigration::{
-        CharacterPluginWriter, LEGACY_BINDING_NAMESPACE, PLUGIN_ID, resolveBinding,
-    };
-    let writer = CharacterPluginWriter::open(sqlite, storage)?;
-    let cards = writer
-        .list("cards")?
-        .into_iter()
-        .map(|entry| entry["value"].clone())
-        .collect::<Vec<_>>();
-    let groups = writer
-        .list("groups")?
-        .into_iter()
-        .map(|entry| entry["value"].clone())
-        .collect::<Vec<_>>();
-    for chat in &mut archive.chats {
+/// Reads the role catalog once, independently of the number of imported batches.
+async fn operit1RoleCatalog(writer: &CharacterPluginWriter, collection: &str) -> Result<Vec<Value>, String> {
+    Ok(writer.list(collection).await?.into_iter().map(|entry| entry["value"].clone()).collect())
+}
+
+/// Stages only the bindings in the next batch, leaving other chats untouched on interruption.
+async fn resolveOperit1ArchiveBindings(
+    chats: &mut [OperitArchivedChat],
+    writer: &CharacterPluginWriter,
+    cards: &[Value],
+    groups: &[Value],
+) -> Result<BTreeSet<String>, String> {
+    use super::CharacterPluginMigration::{LEGACY_BINDING_NAMESPACE, PLUGIN_ID, resolveBinding};
+    let mut drafts = Vec::new();
+    for chat in chats {
         let old = chat
             .pluginExtensions
             .remove(LEGACY_BINDING_NAMESPACE)
             .ok_or("Operit1 archive is missing its staged character binding")?;
-        if let Some(binding) = resolveBinding(&cards, &groups, &old)? {
-            writer.adoptRecord("chat_drafts", &chat.id, binding)?;
+        if let Some(binding) = resolveBinding(cards, groups, &old)? {
+            drafts.push((chat.id.clone(), binding));
             if chat
                 .pluginExtensions
                 .insert(
@@ -216,7 +254,7 @@ fn resolveOperit1ArchiveBindings(
             }
         }
     }
-    Ok(cards)
+    writer.stageChatDrafts(drafts).await
 }
 
 /// Resolve only the current message and its variants using the catalog loaded before the write.
@@ -235,27 +273,6 @@ fn adoptOperit1Authors(message: &mut OperitArchivedMessage, cards: &[Value]) -> 
             &variant.roleName,
             cards,
         )?;
-    }
-    Ok(())
-}
-
-/// Publishes only bindings whose chats completed this explicit snapshot import.
-fn publishOperit1ArchiveBindings(
-    chatIds: &[String],
-    sqlite: Arc<dyn RuntimeSqliteHost>,
-    storage: Arc<dyn RuntimeStorageHost>,
-) -> Result<(), String> {
-    use crate::data::backup::CharacterPluginMigration::CharacterPluginWriter;
-    let writer = CharacterPluginWriter::open(sqlite, storage)?;
-    for id in chatIds {
-        let Some(draft) = writer.get("chat_drafts", id)? else {
-            continue;
-        };
-        writer.adoptRecord("chat_bindings", id, draft["value"].clone())?;
-        let version = draft["version"]
-            .as_str()
-            .ok_or("Invalid Operit1 chat draft version")?;
-        writer.remove("chat_drafts", id, version)?;
     }
     Ok(())
 }

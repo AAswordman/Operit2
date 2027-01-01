@@ -5,20 +5,20 @@ pub(crate) fn client_root_dir() -> PathBuf {
     platform_files_root_dir().join("client")
 }
 
-pub(crate) fn link_dir() -> PathBuf {
-    crate::bootstrap::active_cli_runtime_root()
-        .join("client")
-        .join("link")
+/// Resolves client files only for a registered CLI selection.
+pub(crate) fn link_dir() -> Result<PathBuf, String> {
+    Ok(crate::bootstrap::active_cli_runtime_root()?.join("client").join("link"))
 }
 
-pub(crate) fn link_host_config_path() -> PathBuf {
-    link_dir().join("host_config.json")
+/// Returns the selected identity's link configuration.
+pub(crate) fn link_host_config_path() -> Result<PathBuf, String> {
+    Ok(link_dir()?.join("host_config.json"))
 }
 
-pub(crate) fn link_host_state_path() -> PathBuf {
-    link_dir().join("host_state.json")
+/// Returns the selected identity's link state.
+pub(crate) fn link_host_state_path() -> Result<PathBuf, String> {
+    Ok(link_dir()?.join("host_state.json"))
 }
-
 
 #[cfg(windows)]
 fn platform_files_root_dir() -> PathBuf {

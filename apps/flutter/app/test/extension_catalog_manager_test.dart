@@ -629,18 +629,22 @@ void main() {
       const title = core_proxy.LocalizedText(values: {'en': 'Test UI'});
       final entries = [
         (id: 'conversation', surface: 'workspace'),
+        (id: 'attachment', surface: 'chat_attachments'),
+        (id: 'action', surface: 'toolbox'),
+        (id: 'unsupported', surface: 'toolbox'),
         if (hasStandaloneRoute) (id: 'settings', surface: 'toolbox'),
       ];
+      final routeIds = ['internal', for (final entry in entries) entry.id];
       final bridge = _CatalogBridge()
         ..enabled = true
         ..runtime = _toolpkgRuntime(
           uiRoutes: [
-            for (final entry in entries)
+            for (final id in routeIds)
               core_proxy.ToolPkgUiRouteRuntime(
-                id: entry.id,
-                routeId: 'toolpkg:toolpkg:ui:${entry.id}',
-                runtime: 'compose_dsl',
-                screen: '${entry.id}.ui.js',
+                id: id,
+                routeId: 'toolpkg:toolpkg:ui:$id',
+                runtime: id == 'unsupported' ? 'unknown' : 'compose_dsl',
+                screen: '$id.ui.js',
                 screenExport: null,
                 title: title,
                 keepAlive: false,
@@ -655,7 +659,12 @@ void main() {
                 params: null,
                 title: title,
                 icon: null,
-                action: null,
+                action: entry.id == 'action'
+                    ? const core_proxy.ToolPkgNavigationActionHookRuntime(
+                        function: 'onTap',
+                        functionSource: null,
+                      )
+                    : null,
                 order: 0,
               ),
           ],
@@ -688,7 +697,7 @@ void main() {
       ..enabled = true
       ..runtime = _toolpkgRuntime(
         uiRoutes: [
-          for (final id in ['first', 'second', 'conversation'])
+          for (final id in ['first', 'second', 'conversation', 'internal'])
             core_proxy.ToolPkgUiRouteRuntime(
               id: id,
               routeId: 'toolpkg:toolpkg:ui:$id',
@@ -700,16 +709,22 @@ void main() {
             ),
         ],
         navigationEntries: [
-          core_proxy.ToolPkgNavigationEntryRuntime(
-            id: 'conversation',
-            routeId: 'toolpkg:toolpkg:ui:conversation',
-            surface: 'workspace',
-            params: null,
-            title: const core_proxy.LocalizedText(values: {'zh': '会话'}),
-            icon: null,
-            action: null,
-            order: 0,
-          ),
+          for (final entry in [
+            (id: 'first', surface: 'main_sidebar_plugins'),
+            (id: 'first', surface: 'toolbox'),
+            (id: 'second', surface: 'app_bar'),
+            (id: 'conversation', surface: 'chat_sidebar_tabs'),
+          ])
+            core_proxy.ToolPkgNavigationEntryRuntime(
+              id: '${entry.surface}_${entry.id}',
+              routeId: 'toolpkg:toolpkg:ui:${entry.id}',
+              surface: entry.surface,
+              params: null,
+              title: core_proxy.LocalizedText(values: {'zh': '界面 ${entry.id}'}),
+              icon: null,
+              action: null,
+              order: 0,
+            ),
         ],
       );
     await tester.pumpWidget(
@@ -729,6 +744,7 @@ void main() {
     expect(find.text('界面 first'), findsOneWidget);
     expect(find.text('界面 second'), findsOneWidget);
     expect(find.text('界面 conversation'), findsNothing);
+    expect(find.text('界面 internal'), findsNothing);
     expect(bridge.requestedUiModules, isEmpty);
     await tester.tap(find.text('界面 second'));
     await tester.pump();
@@ -958,6 +974,38 @@ void main() {
       expect(tester.takeException(), isNull);
     }
   });
+
+  for (final replacement in <String?>[null, 'official_extra']) {
+    testWidgets('deprecated plugin detail with replacement $replacement', (
+      tester,
+    ) async {
+      final bridge = _CatalogBridge()..dependencyRuntimes.add(_toolpkgRuntime(id: 'retired'));
+      bridge.dependencyEntries.add(
+        _entry(
+          id: 'retired',
+          kind: 'toolpkg',
+          source: 'bundled',
+          deprecated: true,
+          replacement: replacement,
+        ),
+      );
+      await tester.pumpWidget(
+        _manager(
+          bridge,
+          child: ExtensionDetailScreen(
+            kind: 'toolpkg',
+            id: 'retired',
+            clients: GeneratedCoreProxyClients(bridge),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('已废弃'), findsOneWidget);
+      final expected = replacement == null ? findsNothing : findsOneWidget;
+      expect(find.text('建议改用 official_extra'), expected);
+      expect(find.text('Official Extra'), expected);
+    });
+  }
 
   for (final hasRequired in <bool>[true, false]) {
     testWidgets('detail shows optional dependencies (required: $hasRequired)', (
@@ -1627,6 +1675,80 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('paused plugins and local copies stay out of attention', (
+    tester,
+  ) async {
+    final bridge = _CatalogBridge()
+      ..dependencyEntries.add(
+        _entry(
+          id: 'characters',
+          kind: 'toolpkg',
+          source: 'builtin',
+          enabled: true,
+          scope: 'space',
+          runtimeState: 'paused',
+        ),
+      )
+      ..shadowed.addAll(const [
+        core_proxy.ShadowedExtension(kind: 'package', id: 'characters'),
+        core_proxy.ShadowedExtension(kind: 'skill', id: 'skill'),
+      ]);
+    await tester.pumpWidget(_manager(bridge));
+    await tester.pumpAndSettle();
+    expect(find.text('需要处理'), findsNothing);
+    await tester.tap(find.text('按状态'));
+    await tester.pumpAndSettle();
+    expect(_sectionHeader('已暂停'), findsOneWidget);
+    expect(find.text('Demo characters'), findsOneWidget);
+    await tester.tap(find.byTooltip('更多'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('管理重复副本'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('全选'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('删除所选'));
+    await tester.pumpAndSettle();
+    expect(bridge.shadowed, hasLength(2));
+    expect(find.text('删除本机副本'), findsOneWidget);
+    await tester.tap(find.text('删除'));
+    await tester.pumpAndSettle();
+    expect(bridge.shadowed, isEmpty);
+    expect(bridge.deletedDiagnostics, isEmpty);
+    expect(find.text('Demo characters'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('detail removes only its own local copy after confirmation', (
+    tester,
+  ) async {
+    final bridge = _CatalogBridge()
+      ..shadowed.addAll(const [
+        core_proxy.ShadowedExtension(kind: 'skill', id: 'skill'),
+        core_proxy.ShadowedExtension(kind: 'package', id: 'skill'),
+      ]);
+    await tester.pumpWidget(
+      _manager(
+        bridge,
+        child: ExtensionDetailScreen(
+          kind: 'skill',
+          id: 'skill',
+          clients: GeneratedCoreProxyClients(bridge),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('删除本机副本'));
+    await tester.tap(find.text('删除本机副本'));
+    await tester.pumpAndSettle();
+    expect(bridge.shadowed, hasLength(2));
+    await tester.tap(find.text('删除'));
+    await tester.pumpAndSettle();
+    expect(bridge.shadowed.single.kind, 'package');
+    expect(bridge.skillDeleted, isFalse);
+    expect(find.text('删除本机副本'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('load diagnostics only offer deletion for installed sources', (
     tester,
   ) async {
@@ -1642,15 +1764,6 @@ void main() {
         canDelete: false,
       ),
       core_proxy.ExtensionCatalogDiagnostic(
-        sourcePath: '/runtime/extensions/device/records/skill-demo.json',
-        packageId: 'demo',
-        displayName: 'Skipped local duplicate',
-        code: 'duplicate_scope',
-        message: '重复安装：已使用 space 版本，local 版本已跳过，本地数据保留。',
-        packageKind: 'skill',
-        canDelete: false,
-      ),
-      core_proxy.ExtensionCatalogDiagnostic(
         sourcePath: '/runtime/extensions/device/packages/broken.toolpkg',
         packageId: null,
         displayName: 'Broken installed archive',
@@ -1662,12 +1775,11 @@ void main() {
     ]);
     await tester.pumpWidget(_manager(bridge));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('3 条加载诊断'));
+    await tester.tap(find.text('2 条加载诊断'));
     await tester.pumpAndSettle();
 
     expect(find.byTooltip('此加载错误没有可删除的安装来源'), findsOneWidget);
-    expect(find.byTooltip('已使用设备空间版本，本机副本和数据保留'), findsOneWidget);
-    expect(find.byIcon(Icons.warning_amber_rounded), findsOneWidget);
+    expect(find.byIcon(Icons.warning_amber_rounded), findsNothing);
     expect(find.byTooltip('删除失败来源'), findsOneWidget);
     await tester.tap(find.byTooltip('删除失败来源'));
     await tester.pumpAndSettle();
@@ -2025,8 +2137,11 @@ core_proxy.ExtensionCatalogEntry _entry({
   required String id,
   required String kind,
   required String source,
+  bool deprecated = false,
+  String? replacement,
   bool enabled = false,
   bool hasUi = false,
+  String runtimeState = 'ready',
   String scope = 'device',
   String version = '1.0.0',
 }) {
@@ -2035,13 +2150,15 @@ core_proxy.ExtensionCatalogEntry _entry({
     kind: kind,
     source: source,
     displayName: 'Demo $id',
+    deprecated: deprecated,
+    replacement: replacement,
     description: 'Demo description',
     version: version,
     authors: const <String>['Operit'],
     category: kind,
     scope: scope,
     activationState: enabled ? 'enabled' : 'disabled',
-    runtimeState: 'ready',
+    runtimeState: runtimeState,
     updateState: 'noSource',
     isCustomized: false,
     marketEntryId: null,
@@ -2136,6 +2253,7 @@ class _CatalogBridge extends OperitRuntimeBridge {
   core_proxy.ExtensionCatalogEntry? fileImportedEntry;
   Object? fileImportFailure;
   bool rejectScopeChanges = false;
+  final shadowed = <core_proxy.ShadowedExtension>[];
   final diagnostics = <core_proxy.ExtensionCatalogDiagnostic>[];
   final deletedDiagnostics = <String>[];
   void Function(bool enabled)? onEnabledChanged;
@@ -2254,6 +2372,12 @@ class _CatalogBridge extends OperitRuntimeBridge {
         }
         fileInstalledEntry = fileImportedEntry ?? fileInstalledEntry;
         return result;
+      case 'deleteShadowedExtension':
+        final args = request.args as Map;
+        shadowed.removeWhere(
+          (copy) => copy.kind == args['kind'] && copy.id == args['id'],
+        );
+        return null;
       case 'deleteExtensionCatalogDiagnostic':
         final diagnostic = (request.args as Map)['diagnostic'] as Map;
         final path = diagnostic['sourcePath'] as String;
@@ -2385,6 +2509,7 @@ class _CatalogBridge extends OperitRuntimeBridge {
         _entry(id: 'mcp', kind: 'mcp', source: 'manual', enabled: true),
       ],
       bundledAvailable: bundledCandidates,
+      shadowed: List.of(shadowed),
       diagnostics: List<core_proxy.ExtensionCatalogDiagnostic>.of(diagnostics),
     );
   }

@@ -206,7 +206,7 @@ impl ConversationService {
         onNonFatalError: Arc<dyn Fn(String) + Send + Sync>,
     ) -> Result<(String, TokenCounts), AiServiceError> {
         let useEnglish = false;
-        let summaryConfig = multiServiceManager.getModelConfigForFunction(FunctionType::SUMMARY)?;
+        let summaryConfig = multiServiceManager.getModelConfigForFunction(FunctionType::SUMMARY).await?;
         let sameModel = summaryConfig.providerId == context.model_binding.providerId
             && summaryConfig.modelId == context.model_binding.modelId;
         let modelParameters = if sameModel { context.model_parameters } else { summaryConfig.parameters.clone() };
@@ -222,7 +222,7 @@ impl ConversationService {
         let mut systemPrompt = summaryHistory.iter().find(|turn| turn.kind == PromptTurnKind::SYSTEM)
             .map(|turn| turn.content.clone()).unwrap_or_default();
         let serializedModelParameters = serialize_model_parameters(&modelParameters);
-        let summaryService = multiServiceManager.getServiceForFunction(FunctionType::SUMMARY)?;
+        let summaryService = multiServiceManager.getServiceForFunction(FunctionType::SUMMARY).await?;
         let providerModel = {
             let service = summaryService.lock().await;
             service.provider_model()
@@ -325,7 +325,7 @@ impl ConversationService {
                     available_tools: availableTools,
                     preserve_think_in_history: false,
                     enable_retry: true,
-                    on_non_fatal_error: Some(onNonFatalError),
+                    on_non_fatal_error: Some(Arc::new(move |notice| onNonFatalError(notice.to_string()))),
                     on_tool_invocation: None,
                 })
                 .await?
@@ -384,7 +384,7 @@ impl ConversationService {
                 usage.input,
                 usage.output,
                 usage.cached_input,
-            ).map_err(AiServiceError::RequestFailed)?;
+            ).await.map_err(AiServiceError::RequestFailed)?;
         }
         let effectivePricing = operit_model::ProviderQuota::resolve_effective_model_pricing_now(
             &summaryConfig,
@@ -422,7 +422,7 @@ impl ConversationService {
                 estimatedCost,
                 currency,
                 stream: true,
-            })
+            }).await
             .map_err(AiServiceError::RequestFailed)?;
         Ok((summaryContent, usage))
     }
@@ -453,11 +453,11 @@ impl ConversationService {
             ),
         ];
         let titleConfig = multi_service_manager
-            .getModelConfigForFunction(FunctionType::TITLE_GENERATION)?;
+            .getModelConfigForFunction(FunctionType::TITLE_GENERATION).await?;
         let model_parameters =
-            multi_service_manager.getModelParametersForFunction(FunctionType::TITLE_GENERATION)?;
+            multi_service_manager.getModelParametersForFunction(FunctionType::TITLE_GENERATION).await?;
         let title_service =
-            multi_service_manager.getServiceForFunction(FunctionType::TITLE_GENERATION)?;
+            multi_service_manager.getServiceForFunction(FunctionType::TITLE_GENERATION).await?;
         let provider_model = {
             let service = title_service.lock().await;
             service.provider_model()
@@ -475,7 +475,7 @@ impl ConversationService {
                     available_tools: Vec::new(),
                     preserve_think_in_history: false,
                     enable_retry: false,
-                    on_non_fatal_error: Some(onNonFatalError),
+                    on_non_fatal_error: Some(Arc::new(move |notice| onNonFatalError(notice.to_string()))),
                     on_tool_invocation: None,
                 })
                 .await?
@@ -505,7 +505,7 @@ impl ConversationService {
                 reported.totalInputTokens.unwrap_or(0),
                 reported.billed_output_tokens().unwrap_or(0),
                 reported.cachedInputTokens.unwrap_or(0),
-            ).map_err(AiServiceError::RequestFailed)?;
+            ).await.map_err(AiServiceError::RequestFailed)?;
         }
         let totalDurationMs = (completedAtMs - startedAtMs).max(0);
         let waitDurationMs = firstOutputAtMs
@@ -546,7 +546,7 @@ impl ConversationService {
                 estimatedCost,
                 currency,
                 stream: true,
-            })
+            }).await
             .map_err(AiServiceError::RequestFailed)?;
         Ok(title)
     }

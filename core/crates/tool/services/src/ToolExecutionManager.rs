@@ -375,7 +375,7 @@ impl ToolExecutionManager {
                 ),
                 operit_util::AppLogger::VERBOSE_LEVEL_3,
             );
-            displays.push(toolHandler.toolDisplayDeclaration(&displayToolName));
+            displays.push(toolHandler.toolDisplayDeclaration(&displayToolName).await);
             results.push(finalResult);
             modelResults.push(modelResult);
         }

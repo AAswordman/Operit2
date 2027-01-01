@@ -430,6 +430,7 @@ impl SystemPromptConfig {
                 function_type: None,
                 prompt_function_type: options.base.prompt_function_type.clone(),
                 use_english: Some(options.base.use_english),
+                tools_enabled: Some(tools_enabled),
                 raw_input: None,
                 processed_input: None,
                 chat_history: Vec::new(),
@@ -620,6 +621,40 @@ mod tests {
                 assert_eq!(prompt.matches(intro).count(), 1);
                 assert!(!prompt.contains("BEGIN_SELF_INTRODUCTION_SECTION"));
             }
+        }
+    }
+
+    /// Keeps character content while publishing the actual permission independently of plugin metadata.
+    #[tokio::test]
+    async fn system_hooks_observe_request_tool_permission() {
+        use crate::chat::hooks::PromptHookRegistry::{PromptHookContext, PromptHookMutation, SystemPromptComposeHook};
+        use std::sync::Arc;
+        struct Probe;
+        impl SystemPromptComposeHook for Probe {
+            /// Identifies the simulated tool-dependent prompt contribution.
+            fn id(&self) -> &str { "test.tool-context" }
+
+            /// A tool prompt may run before native tool declarations have been assembled.
+            fn on_event(&self, context: &PromptHookContext) -> Option<PromptHookMutation> {
+                if context.stage != "after_compose_system_prompt" { return None; }
+                assert!(context.available_tools.is_empty());
+                context.tools_enabled.unwrap().then(|| PromptHookMutation {
+                    system_prompt: Some(format!("{}\nterminal", context.system_prompt.as_ref().unwrap())),
+                    ..Default::default()
+                })
+            }
+        }
+        let hooks = Arc::new(empty_registry());
+        hooks.registerSystemPromptComposeHook(Arc::new(Probe));
+        for (mode, enabled) in [(AiPermissionMode::Disabled, false), (AiPermissionMode::ReadOnly, true)] {
+            let mut base = packagePromptOptions(true);
+            base.permission_mode = mode;
+            base.hook_metadata.insert("toolsEnabled".into(), serde_json::json!(!enabled));
+            let prompt = SystemPromptConfig::getSystemPromptWithCustomPrompts(
+                hooks.clone(), super::SystemPromptWithCustomOptions { base, custom_intro_prompt: "character".into() },
+            ).await.unwrap();
+            assert!(prompt.starts_with("character"));
+            assert_eq!(prompt.ends_with("terminal"), enabled);
         }
     }
 

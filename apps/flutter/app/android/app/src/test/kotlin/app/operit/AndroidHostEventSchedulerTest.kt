@@ -122,7 +122,6 @@ class AndroidHostEventSchedulerTest {
         val schedule = AndroidHostEventSchedule("hook-1", "timer", 1000L, null, 1234L)
         val outcome = HostEventHandoff.begin(
             schedule, 1234L,
-            storageReady = { true },
             startCore = { _, _ -> throw deliveryError },
             retain = { AndroidHostEventScheduler.retainUndelivered(context, it) },
         ) as HostEventHandoffOutcome.Undelivered
@@ -229,16 +228,16 @@ class AndroidHostEventSchedulerTest {
     }
 
     @Test
-    fun waitingForStorageSkipsDeliveryWithoutRetentionAndCountsTowardBackoff() {
+    fun receiverHandsOffBeforeCoreIsReadyWithoutCountingFailure() {
         val fireAt = System.currentTimeMillis() - 1L
         stored["schedules"] = """[{"scheduleId":"hook-1","kind":"interval","delayMs":1000,"intervalMs":60000,"nextFireAtMillis":$fireAt}]"""
-        withAlarms {
-            receive("hook-1", storageReady = false)
+        Mockito.mockConstruction(Intent::class.java).use { intents ->
+            withAlarms { receive("hook-1") }
+            Mockito.verify(context).startService(intents.constructed().single())
         }
         assertTrue(AndroidHostEventScheduler.readUndelivered(context).isEmpty())
-        assertEquals(1, AndroidHostEventScheduler.consecutiveDeliveryFailures(context, "hook-1"))
+        assertEquals(0, AndroidHostEventScheduler.consecutiveDeliveryFailures(context, "hook-1"))
         Mockito.verify(context, Mockito.never()).startForegroundService(Mockito.any(Intent::class.java))
-        Mockito.verify(context, Mockito.never()).startService(Mockito.any(Intent::class.java))
     }
 
     @Test
@@ -446,14 +445,12 @@ class AndroidHostEventSchedulerTest {
 
     private fun receive(
         scheduleId: String?,
-        storageReady: Boolean = true,
         scheduledAtMillis: Long = -1L,
     ) {
         val receiver = Mockito.mock(HostEventScheduleReceiver::class.java, Mockito.CALLS_REAL_METHODS)
         val pending = Mockito.mock(BroadcastReceiver.PendingResult::class.java)
         val intent = Mockito.mock(Intent::class.java)
         Mockito.doReturn(pending).`when`(receiver).goAsync()
-        Mockito.doReturn(storageReady).`when`(receiver).storageConfigured(context)
         Mockito.`when`(intent.getStringExtra("scheduleId")).thenReturn(scheduleId)
 
         Mockito.`when`(intent.getLongExtra("scheduledAtMillis", -1L)).thenReturn(scheduledAtMillis)

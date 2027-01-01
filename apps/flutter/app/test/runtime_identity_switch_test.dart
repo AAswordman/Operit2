@@ -6,7 +6,7 @@ import 'package:operit2/core/runtime/RuntimeBootstrapManager.dart';
 import 'package:operit2/core/logging/ClientLogger.dart';
 import 'package:path/path.dart' as path;
 
-/// Verifies admission failure, serialized switching and explicit embedded lifecycle behavior.
+/// Verifies admission failure, serialized switching and in-process native lifecycle behavior.
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   const channel = MethodChannel('operit/runtime');
@@ -119,13 +119,25 @@ void main() {
   );
 
   test(
-    'embedded restart is requested only through an explicit host capability',
+    'native hosts must activate the selected identity without exiting',
+    () async {
+      await manager.switchIdentity(second);
+      expect(manager.activeIdentity.id, second);
+      expect(persisted['activeIdentityId'], second);
+      expect(activeRuntime, second);
+      expect(exits, 0);
+    },
+  );
+
+  test(
+    'a restart-only native reply cannot persist a switch or exit the app',
     () async {
       behavior = 'restart';
-      await manager.switchIdentity(second);
-      expect(persisted['activeIdentityId'], second);
+      await expectLater(manager.switchIdentity(second), throwsStateError);
+      expect(manager.activeIdentity.id, first);
+      expect(persisted['activeIdentityId'], first);
       expect(activeRuntime, first);
-      expect(exits, 1);
+      expect(exits, 0);
     },
   );
 }

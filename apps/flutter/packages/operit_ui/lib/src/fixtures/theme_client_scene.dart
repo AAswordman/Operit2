@@ -542,8 +542,9 @@ class _PreviewBubble extends StatelessWidget {
         ThemePreferenceDefaults.CHAT_STYLE_BUBBLE;
     final showsAvatar = bubbleStyle && snapshot.bubbleShowAvatar;
     final wideLayout = bubbleStyle && snapshot.bubbleWideLayoutEnabled;
+    final avatarSize = user ? snapshot.userAvatarSize : snapshot.aiAvatarSize;
     final avatarWidth = showsAvatar && !wideLayout
-        ? themeBubbleAvatarSize + themeBubbleAvatarGap
+        ? avatarSize + themeBubbleAvatarGap
         : 0.0;
     // Cursor samples keep their existing reservation and fixed content inset.
     final availableBubbleWidth = bubbleStyle
@@ -677,16 +678,16 @@ class _PreviewBubble extends StatelessWidget {
     final avatar = ClipRRect(
       borderRadius:
           snapshot.avatarShape == ThemePreferenceDefaults.AVATAR_SHAPE_CIRCLE
-          ? const BorderRadius.all(Radius.circular(16))
+          ? BorderRadius.circular(avatarSize / 2)
           : BorderRadius.circular(snapshot.avatarCornerRadius),
       child: ColoredBox(
         color: user ? scheme.primary : scheme.tertiaryContainer,
         child: SizedBox.square(
-          dimension: themeBubbleAvatarSize,
+          dimension: avatarSize,
           child: Center(
             child: Icon(
               user ? Icons.person : Icons.assistant,
-              size: 22,
+              size: 22 * avatarSize / themeBubbleAvatarSize,
               color: user ? scheme.onPrimary : scheme.onTertiaryContainer,
             ),
           ),

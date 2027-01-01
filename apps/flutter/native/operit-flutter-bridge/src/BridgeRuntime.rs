@@ -1,7 +1,8 @@
 //! Platform-neutral bridge ownership and local Core dispatch.
 //! Host assembly and transport execution are selected by PlatformRuntimeFactory.
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use arc_swap::ArcSwap;
 use std::time::Duration;
 
 use operit_core_application::CoreApplication;
@@ -15,24 +16,16 @@ use operit_runtime::services::RuntimeHostInteractionService::{
 use operit_tools::tools::ToolPermissionSystem::PermissionRequestResult;
 use operit_tools::ToolExecutionManager::AITool;
 
-use crate::PlatformRuntimeFactory::PlatformBridgeState;
+use crate::PlatformRuntimeFactory::{BridgeStartup, PlatformBridgeState};
 
 /// Owns one Core tree independently of the frontend's transport or operating system.
 pub struct OperitFlutterBridge {
-    /// The Core client every frontend transport dispatches against: the
-    /// in-process proxy or the identity gateway's control client.
-    pub(crate) localCore: Arc<dyn CoreLinkSharedClient + Send + Sync>,
-    /// The concrete in-process proxy when this process hosts the Core tree;
-    /// none when the bridge is a gateway client.
-    pub(crate) localCoreProxy: Option<Arc<LocalCoreProxy>>,
-    pub(crate) gatewayRoots: Option<(std::path::PathBuf, std::path::PathBuf)>,
-    pub(crate) coreApplication: Mutex<Option<CoreApplication>>,
+    pub(crate) localCore: Arc<SwitchingCoreClient>,
+    pub(crate) startup: BridgeStartup,
     pub(crate) platform: PlatformBridgeState,
     pub(crate) taskScheduler: Arc<dyn HostRuntimeTaskSchedulerHost>,
-    /// The same client as `localCore` when the bridge attaches to a device
-    /// gateway; identity switches swap the client behind this handle. The
-    /// in-process and wasm runtimes never attach, so it stays empty there.
-    pub(crate) gatewayClient: Option<Arc<SwitchingGatewayClient>>,
+    #[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
+    pub(crate) identitySwitch: tokio::sync::Mutex<()>,
 }
 
 /// Carries an owned local call across the host scheduler boundary.
@@ -51,64 +44,64 @@ impl CoreCallTask {
 const PERMISSION_REQUEST_TIMEOUT_MS: u64 = 60_000;
 
 impl OperitFlutterBridge {
-    /// Starts exactly one local Core tree from a fully assembled host bundle.
-    pub(crate) fn start(
-        mut core: LocalCoreProxy,
-        deviceInfo: operit_link::LinkDeviceInfo,
+    /// Starts the embedded application while keeping the transport independent of its identity.
+    pub(crate) async fn start(
+        core: LocalCoreProxy,
+        device: operit_link::LinkDeviceInfo,
+        startup: BridgeStartup,
     ) -> Result<Self, String> {
-        let startedAt = operit_host_api::TimeUtils::currentTimeMillis();
-        let taskScheduler = core
-            .hostManager()
-            .hostRuntimeTaskSchedulerHost
-            .clone()
-            .ok_or_else(|| {
-                "Flutter bridge requires its runtime's task scheduler host".to_string()
-            })?;
-        core.localApplicationMut().onCreate()?;
-        install_permission_requester(&mut core);
-        let localCore = Arc::new(core);
-        let coreApplication =
-            CoreApplication::startWithSharedLocalClient(localCore.clone(), deviceInfo)?;
-        operit_util::AppLogger::AppLogger::i(
-            "OperitFlutterBridge",
-            &format!(
-                "Core tree started elapsedMs={}",
-                operit_host_api::TimeUtils::currentTimeMillis() - startedAt,
-            ),
-        );
+        let taskScheduler = core.hostManager().hostRuntimeTaskSchedulerHost.clone()
+            .ok_or("Flutter bridge requires its runtime's task scheduler host")?;
+        let application = Self::startApplication(core, device, None).await?;
         Ok(Self {
-            localCoreProxy: Some(localCore.clone()),
-            localCore,
-            gatewayRoots: None,
-            coreApplication: Mutex::new(Some(coreApplication)),
+            localCore: Arc::new(SwitchingCoreClient::embedded(application)),
+            startup,
             platform: PlatformBridgeState::new(),
             taskScheduler,
-            gatewayClient: None,
+            #[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
+            identitySwitch: tokio::sync::Mutex::new(()),
         })
+    }
+
+    /// Applies the same initialization and permission bindings on startup and identity changes.
+    pub(crate) async fn startApplication(
+        mut core: LocalCoreProxy,
+        device: operit_link::LinkDeviceInfo,
+        previous: Option<&CoreApplication>,
+    ) -> Result<CoreApplication, String> {
+        let startedAt = operit_host_api::TimeUtils::currentTimeMillis();
+        Box::pin(core.localApplicationMut().onCreate()).await?;
+        install_permission_requester(&mut core);
+        let client = Arc::new(core);
+        let application = match previous {
+            Some(active) => active.replaceWithSharedLocalClient(client, device).await?,
+            None => CoreApplication::startWithSharedLocalClient(client, device).await?,
+        };
+        operit_util::AppLogger::AppLogger::i(
+            "OperitFlutterBridge",
+            &format!("Core tree started elapsedMs={}", operit_host_api::TimeUtils::currentTimeMillis() - startedAt),
+        );
+        Ok(application)
     }
 
     /// Starts the bridge as a client of the identity's gateway process; the
     /// Core tree, its storage and its listeners live in the gateway only.
     /// Web builds have no host gateway to attach to, so this exists natively.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(any(windows, target_os = "macos", all(target_os = "linux", not(target_env = "ohos"))))]
     pub(crate) fn start_gateway_client(
         client: operit_host_native_common::GatewayLinkClient::GatewayCoreLinkClient,
-        roots: (std::path::PathBuf, std::path::PathBuf),
+        startup: BridgeStartup,
     ) -> Result<Self, String> {
         let taskScheduler = Arc::new(operit_host_native_common::NativeHostRuntimeTaskSchedulerHost::new());
         operit_util::AppLogger::AppLogger::i(
             "OperitFlutterBridge",
             "attached to the identity gateway through standard CoreLink",
         );
-        let gatewayClient = Arc::new(SwitchingGatewayClient::new(Arc::new(client)));
         Ok(Self {
-            localCore: gatewayClient.clone(),
-            localCoreProxy: None,
-            gatewayRoots: Some(roots),
-            coreApplication: Mutex::new(None),
+            localCore: Arc::new(SwitchingCoreClient::new(Arc::new(client))),
+            startup,
             platform: PlatformBridgeState::new(),
             taskScheduler,
-            gatewayClient: Some(gatewayClient),
         })
     }
 
@@ -127,7 +120,7 @@ impl OperitFlutterBridge {
 
     /// Captures the selected dispatch client before handing work to the scheduler.
     pub(crate) fn dispatchClient(&self) -> Arc<dyn CoreLinkSharedClient + Send + Sync> {
-        crate::PlatformRuntimeFactory::dispatch_client(self)
+        self.localCore.currentClient()
     }
 
     /// Returns the scheduler installed on this runtime, never a process-global substitute.
@@ -140,10 +133,8 @@ impl Drop for OperitFlutterBridge {
     /// Releases the platform transport before destroying the shared Core tree.
     fn drop(&mut self) {
         self.platform.beforeShutdown(self);
-        if let Ok(application) = self.coreApplication.get_mut() {
-            if let Some(application) = application.take() {
-                application.shutdownNow();
-            }
+        if self.localCore.application().is_some() {
+            operit_link::clearCoreRouteRuntime();
         }
         self.platform.releaseHost();
     }
@@ -220,40 +211,56 @@ pub(crate) fn current_time_millis_u64() -> u64 {
     operit_host_api::TimeUtils::currentTimeMillisU128().min(u64::MAX as u128) as u64
 }
 
-/// Forwards every dispatch to the currently attached identity's gateway
-/// client, so a live identity switch only swaps the inner handle while
-/// in-flight calls and streams keep the client they were created with.
-pub(crate) struct SwitchingGatewayClient {
-    current: std::sync::RwLock<Arc<dyn CoreLinkSharedClient + Send + Sync>>,
+/// Publishes the dispatch client and its embedded owner together for every FFI session.
+pub(crate) struct SwitchingCoreClient {
+    current: ArcSwap<DispatchTarget>,
 }
 
-impl SwitchingGatewayClient {
-    /// Creates a dispatch slot for the initially admitted identity.
-    pub(crate) fn new(inner: Arc<dyn CoreLinkSharedClient + Send + Sync>) -> Self {
-        Self {
-            current: std::sync::RwLock::new(inner),
+enum DispatchTarget {
+    Embedded(Arc<CoreApplication>),
+    Gateway(Arc<dyn CoreLinkSharedClient + Send + Sync>),
+}
+
+impl SwitchingCoreClient {
+    /// Creates a dispatch slot for a gateway connection.
+    pub(crate) fn new(client: Arc<dyn CoreLinkSharedClient + Send + Sync>) -> Self {
+        Self { current: ArcSwap::from_pointee(DispatchTarget::Gateway(client)) }
+    }
+
+    /// Creates the process-owned dispatch slot for an embedded runtime.
+    fn embedded(application: CoreApplication) -> Self {
+        Self { current: ArcSwap::from_pointee(DispatchTarget::Embedded(Arc::new(application))) }
+    }
+
+    /// Captures the current owner for native operations outside the Link transport.
+    pub(crate) fn application(&self) -> Option<Arc<CoreApplication>> {
+        match &**self.current.load() {
+            DispatchTarget::Embedded(application) => Some(application.clone()),
+            DispatchTarget::Gateway(_) => None,
         }
     }
 
-    /// Swaps every later dispatch to `next`.
+    /// Publishes the admitted embedded application without replacing existing FFI connections.
+    pub(crate) fn replaceApplication(&self, application: CoreApplication) {
+        self.current.store(Arc::new(DispatchTarget::Embedded(Arc::new(application))));
+    }
+
+    /// Swaps every later dispatch to the newly connected gateway.
     pub(crate) fn replace(&self, next: Arc<dyn CoreLinkSharedClient + Send + Sync>) {
-        *self
-            .current
-            .write()
-            .expect("gateway client lock must not be poisoned") = next;
+        self.current.store(Arc::new(DispatchTarget::Gateway(next)));
     }
 
     /// Captures the client that owns this dispatch and its subsequent stream.
     pub(crate) fn currentClient(&self) -> Arc<dyn CoreLinkSharedClient + Send + Sync> {
-        self.current
-            .read()
-            .expect("gateway client lock must not be poisoned")
-            .clone()
+        match &**self.current.load() {
+            DispatchTarget::Embedded(application) => application.localClient(),
+            DispatchTarget::Gateway(client) => client.clone(),
+        }
     }
 }
 
 #[async_trait::async_trait(?Send)]
-impl CoreLinkSharedClient for SwitchingGatewayClient {
+impl CoreLinkSharedClient for SwitchingCoreClient {
     /// Preserves encoded replies through the client captured for this identity.
     #[allow(non_snake_case)]
     async fn callOutput(&self, request: CoreCallRequest) -> Result<operit_link::CoreLinkOutput<operit_link::CoreValue>, operit_link::CoreLinkError> {
@@ -309,7 +316,7 @@ impl CoreLinkSharedClient for SwitchingGatewayClient {
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod switching_gateway_client_bench {
-    use super::SwitchingGatewayClient;
+    use super::SwitchingCoreClient;
     use operit_link::{
         CoreCallRequest, CoreCallResponse, CoreEvent, CoreEventStream, CoreLinkError,
         CoreLinkPushSession, CoreLinkSharedClient, CorePushRequest, CoreValue, CoreWatchRequest,
@@ -372,7 +379,7 @@ mod switching_gateway_client_bench {
         }
         let direct_ns = started.elapsed().as_nanos() as f64 / rounds as f64;
 
-        let wrapper = SwitchingGatewayClient::new(Arc::new(InstantClient));
+        let wrapper = SwitchingCoreClient::new(Arc::new(InstantClient));
         let started = Instant::now();
         for _ in 0..rounds {
             let _ = wrapper.call(request.clone()).await;
@@ -434,7 +441,7 @@ mod switching_gateway_client_bench {
     /// Queued requests and existing streams retain their original Core while new work switches.
     #[tokio::test]
     async fn identity_switch_preserves_captured_calls_and_stream_ownership() {
-        let slot = SwitchingGatewayClient::new(Arc::new(IdentityClient("first")));
+        let slot = SwitchingCoreClient::new(Arc::new(IdentityClient("first")));
         let captured = slot.currentClient();
         let request = operit_link::CoreWatchRequest::new(
             "watch",

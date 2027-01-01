@@ -24,7 +24,7 @@ unsafe extern "C" {
         command: *const c_char,
         request_json: *const c_char,
         context: *mut c_void,
-        on_output: OutputCallback,
+        on_output: Option<OutputCallback>,
         on_complete: CompletionCallback,
     ) -> *mut c_char;
 }
@@ -152,7 +152,7 @@ pub(crate) fn beginArm64TerminalCommand(
             c"terminalExecuteAsync".as_ptr(),
             request.as_ptr(),
             context,
-            receive,
+            Some(receive),
             completed,
         )
     };
@@ -191,7 +191,7 @@ pub(crate) async fn readArm64TerminalOutput(sessionId: &str) -> HostResult<Optio
     let output = Arc::new(operit_host_api::TerminalPtyOutput::TerminalPtyOutputBuffer::new(16 * 1024 * 1024));
     let context = Arc::into_raw(output.clone()) as *mut c_void;
     let response = unsafe {
-        operit_ios_arm64_terminal_execute_async(c"terminalReadAsync".as_ptr(), request.as_ptr(), context, receivePty, completedPty)
+        operit_ios_arm64_terminal_execute_async(c"terminalReadAsync".as_ptr(), request.as_ptr(), context, Some(receivePty), completedPty)
     };
     if let Err(error) = decodeResponse(response) {
         // Rejected reads never transfer callback ownership to the native session.
@@ -199,4 +199,36 @@ pub(crate) async fn readArm64TerminalOutput(sessionId: &str) -> HostResult<Optio
         return Err(error);
     }
     output.next().await
+}
+
+/// Delivers one native exit result and releases the callback's sender.
+extern "C" fn completedPtyExit(context: *mut c_void, response: *mut c_char) {
+    let sender = unsafe {
+        Box::from_raw(context.cast::<tokio::sync::oneshot::Sender<HostResult<Value>>>())
+    };
+    let _ = sender.send(decodeResponse(response));
+}
+
+/// Waits for the guest process status without subscribing to PTY bytes.
+pub(crate) async fn waitArm64TerminalExit(sessionId: &str) -> HostResult<i32> {
+    let request = encodeRequest(serde_json::json!({"sessionId": sessionId}))?;
+    let (sender, receiver) = tokio::sync::oneshot::channel::<HostResult<Value>>();
+    let context = Box::into_raw(Box::new(sender));
+    let response = unsafe {
+        operit_ios_arm64_terminal_execute_async(
+            c"terminalWaitExit".as_ptr(),
+            request.as_ptr(),
+            context.cast(),
+            None,
+            completedPtyExit,
+        )
+    };
+    if let Err(error) = decodeResponse(response) {
+        // Rejected requests never transfer ownership of the sender.
+        unsafe { drop(Box::from_raw(context)); }
+        return Err(error);
+    }
+    let value = receiver.await.map_err(|_| HostError::new("ARM64 exit callback was dropped"))??;
+    value.get("exitCode").and_then(Value::as_i64).and_then(|code| i32::try_from(code).ok())
+        .ok_or_else(|| HostError::new("ARM64 terminal exit code is invalid"))
 }

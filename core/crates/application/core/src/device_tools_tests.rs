@@ -129,7 +129,7 @@ async fn device_tools_direct_calls_skip_ai_policy_and_preserve_transport_semanti
     // explicitly to keep its sync journal and ambient store reads on its own host.
     operit_store::RuntimeStorageHost::setDefaultRuntimeStorageHost(storage.clone());
     operit_store::RuntimeStorageHost::setDefaultRuntimeSqliteHost(storage.clone());
-    let application = OperitApplication::newWithContext(host);
+    let application = OperitApplication::newWithContext(host).await;
     let mut handler: AIToolHandler = application.toolHandler.clone();
     let executor = || {
         Box::new(FnToolExecutor {
@@ -246,6 +246,7 @@ async fn device_tools_direct_calls_skip_ai_policy_and_preserve_transport_semanti
         },
         false,
     )
+    .await
     .unwrap();
     let node = core.localNodeId();
     let runtime = CoreDeviceToolRuntime::new(Arc::downgrade(&core.nodeRouter), scheduler);
@@ -264,7 +265,7 @@ async fn device_tools_direct_calls_skip_ai_policy_and_preserve_transport_semanti
     assert_eq!(approvals.load(Ordering::SeqCst), 0);
     // Exercise real SDK namespaces through native QuickJS, not only the Rust adapter.
     let engine = handler.runtimeDependencies().js_execution_provider()
-        .create_execution_engine(Arc::new(handler.clone())).unwrap();
+        .create_execution_engine(Arc::new(handler.clone())).await.unwrap();
     let mut params = std::collections::BTreeMap::new();
     params.insert("node".into(), node.clone().into());
     params.insert("__operit_toolpkg_api_version".into(), "2.0.0".into());

@@ -20,6 +20,26 @@ import 'tts_message_playback_test.dart' show testSpeechHost;
 
 /// Verifies global voice selection preserves the existing provider widget tree.
 void main() {
+  testWidgets('shared TTS cleanup rules are editable in Satin', (tester) async {
+    final bridge = _TtsSettingsBridge();
+    await _pumpSection(tester, bridge);
+    await tester.tap(find.text('TTS 供应商'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('清理正则'));
+    await tester.pumpAndSettle();
+    expect(find.byType(SatinModalShell), findsOneWidget);
+    expect(find.text('old'), findsOneWidget);
+    await tester.tap(find.text('恢复默认值'));
+    await tester.pumpAndSettle();
+    expect(find.text('default'), findsOneWidget);
+    expect(bridge.rules, 'old');
+    await tester.enterText(find.byType(TextField), 'a\nb');
+    await tester.tap(find.text('保存'));
+    await tester.pumpAndSettle();
+    expect(bridge.rules, 'a\nb');
+    expect(find.byType(SatinModalShell), findsNothing);
+  });
+
   testWidgets('a deleted global voice can be replaced from TTS settings', (
     tester,
   ) async {
@@ -376,6 +396,7 @@ class _TtsSettingsBridge extends OperitRuntimeBridge {
           voice: 'remote-voice',
         ),
       ];
+  String rules = 'old';
   String currentConfigId = 'system';
   late Completer<Uint8List> selection;
   late String requestedConfigId;
@@ -421,6 +442,13 @@ class _TtsSettingsBridge extends OperitRuntimeBridge {
         ).toJson();
       case 'getAllTtsConfigs':
         result = configs.map((config) => config.toJson()).toList();
+      case 'getTtsCleanerRules':
+        result = rules;
+      case 'getDefaultTtsCleanerRules':
+        result = 'default';
+      case 'setTtsCleanerRules':
+        rules = (request.args as Map)['rules'] as String;
+        result = null;
       case 'getCurrentTtsConfigId':
         if (!configs.any((config) => config.id == currentConfigId)) {
           return encodeCoreLink({

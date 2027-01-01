@@ -60,7 +60,9 @@ pub trait ToolPkgPackageHost: Send + Sync {
 
     /// Persists the complete ToolPkg subpackage state map.
     #[allow(non_snake_case)]
-    fn saveToolPkgSubpackageStates(&self, states: &BTreeMap<String, bool>) -> Result<(), String>;
+    fn saveToolPkgSubpackageStates<'a>(
+        &'a self, states: &'a BTreeMap<String, bool>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>>;
 
     /// Returns whether one package is currently enabled.
     #[allow(non_snake_case)]
@@ -152,10 +154,9 @@ impl<'a> ToolPkgPackageService<'a> {
         ])
     }
 
-    /// Builds toolbox modules for routes registered on the toolbox navigation surface.
+    /// Lists only toolbox screens that open directly without invoking a plugin action.
     #[allow(non_snake_case)]
     fn buildToolPkgToolboxUiModules(
-        &self,
         container: &ToolPkgContainerRuntime,
         useEnglish: bool,
         runtime: &str,
@@ -169,9 +170,8 @@ impl<'a> ToolPkgPackageService<'a> {
             .navigationEntries
             .iter()
             .filter(|entry| {
-                entry
-                    .surface
-                    .eq_ignore_ascii_case(TOOLPKG_NAV_SURFACE_TOOLBOX)
+                entry.action.is_none()
+                    && entry.surface.eq_ignore_ascii_case(TOOLPKG_NAV_SURFACE_TOOLBOX)
             })
             .map(|entry| entry.routeId.to_ascii_lowercase())
             .collect::<std::collections::BTreeSet<_>>();
@@ -409,7 +409,7 @@ impl<'a> ToolPkgPackageService<'a> {
         let enabledSet = self.packageManager.getEnabledPackageNameSetInternal();
         let containerEnabled = enabledSet.contains(&container.packageName);
         let toolboxUiModules = if containerEnabled {
-            self.buildToolPkgToolboxUiModules(&container, useEnglish, TOOLPKG_RUNTIME_COMPOSE_DSL)
+            Self::buildToolPkgToolboxUiModules(&container, useEnglish, TOOLPKG_RUNTIME_COMPOSE_DSL)
         } else {
             Vec::new()
         };
@@ -647,7 +647,7 @@ impl<'a> ToolPkgPackageService<'a> {
 
     /// Persists one child's preference without independently rewriting effective activation.
     #[allow(non_snake_case)]
-    pub fn setToolPkgSubpackageEnabled(&self, subpackagePackageName: &str, enabled: bool) -> bool {
+    pub async fn setToolPkgSubpackageEnabled(&self, subpackagePackageName: &str, enabled: bool) -> bool {
         self.packageManager.ensureInitialized();
         let name = self.packageManager.normalizePackageName(subpackagePackageName);
         if !self.packageManager.toolPkgSubpackageByPackageNameInternal().contains_key(&name) {
@@ -655,7 +655,7 @@ impl<'a> ToolPkgPackageService<'a> {
         }
         let mut states = self.packageManager.getToolPkgSubpackageStatesInternal();
         states.insert(name, enabled);
-        self.packageManager.saveToolPkgSubpackageStates(&states).is_ok()
+        self.packageManager.saveToolPkgSubpackageStates(&states).await.is_ok()
     }
 
     /// Resolves a subpackage id to a concrete package name.
@@ -1357,6 +1357,28 @@ mod navigation_catalog_tests {
             runtime: TOOLPKG_RUNTIME_COMPOSE_DSL.to_string(), screen: "ui/panel.js".to_string(), ..Default::default()
         }];
         registered
+    }
+
+    /// A toolbox action must not publish its associated screen for direct launch.
+    #[test]
+    fn toolbox_modules_require_direct_navigation() {
+        let mut plugin = sidebar_package("org.example.demo", 0, "Panel", "面板");
+        plugin.navigationEntries[0].surface = TOOLPKG_NAV_SURFACE_TOOLBOX.to_string();
+        plugin.navigationEntries[0].action = Some(crate::toolpkg::ToolPkgParser::ToolPkgNavigationActionHookRuntime {
+            function: "onTap".to_string(),
+            functionSource: None,
+        });
+        let modules = ToolPkgPackageService::buildToolPkgToolboxUiModules(
+            &plugin, true, TOOLPKG_RUNTIME_COMPOSE_DSL,
+        );
+        assert!(modules.is_empty());
+
+        plugin.navigationEntries[0].action = None;
+        let modules = ToolPkgPackageService::buildToolPkgToolboxUiModules(
+            &plugin, true, TOOLPKG_RUNTIME_COMPOSE_DSL,
+        );
+        assert_eq!(modules.len(), 1);
+        assert_eq!(modules[0].routeId, plugin.uiRoutes[0].routeId);
     }
 
     /// Projects two arbitrary sidebar plugins in actual cross-package order with independently localized titles and owned routes.

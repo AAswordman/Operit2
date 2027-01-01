@@ -1,7 +1,8 @@
 {
   "schema_version": 1,
   "toolpkg_id": "com.operit.daily_life",
-  "version": "1.0.0",
+  "version": "1.0.1",
+  "supported_platforms": ["android", "ios", "ohos", "windows", "macos", "linux", "web"],
   "api_version": "2.0.0",
   "main": "dist/main.js",
   "display_name": { "zh": "日常生活工具包", "en": "Daily Life Toolkit", "ru": "Повседневные инструменты"},

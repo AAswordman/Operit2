@@ -135,6 +135,11 @@ test("registration and model instructions belong entirely to the optional plugin
   assert.ok(prompt.startsWith("base\n\nUse OpenUI Lang inside an <openui>"));
   assert.ok(prompt.includes("EditableTable("));
   assert.ok(prompt.includes("@Set("));
+  assert.match(prompt, /Query and Mutation may call/);
+  const disabled = main.onSystemPrompt({ eventName: "after_compose_system_prompt", eventPayload: { systemPrompt: "base", toolsEnabled: false } }).systemPrompt;
+  assert.ok(disabled.startsWith("base\n\nUse OpenUI Lang"));
+  assert.ok(disabled.includes("@Set("));
+  assert.doesNotMatch(disabled, /Query and Mutation may call|@Run\(|Query\(|Mutation\(/);
   const rendered = main.onXmlRender({ eventPayload: { tagName: "openui", xmlContent: "<openui>root = Card([])</openui>", chatId: "target" } });
   assert.equal(rendered.composeDsl.state.chatId, "target");
   assert.equal(typeof rendered.composeDsl.screen, "function");

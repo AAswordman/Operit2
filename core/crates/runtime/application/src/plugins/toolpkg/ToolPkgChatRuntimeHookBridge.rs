@@ -208,6 +208,7 @@ fn stateName(state: &InputProcessingState) -> &'static str {
         InputProcessingState::Idle => "idle",
         InputProcessingState::Processing { .. } => "processing",
         InputProcessingState::Connecting { .. } => "connecting",
+        InputProcessingState::Retrying { .. } => "retrying",
         InputProcessingState::Receiving { .. } => "receiving",
         InputProcessingState::ExecutingTool { .. } => "executing_tool",
         InputProcessingState::ToolProgress { .. } => "tool_progress",
@@ -225,6 +226,7 @@ fn stateMessage(state: &InputProcessingState) -> Option<&str> {
     match state {
         InputProcessingState::Processing { message }
         | InputProcessingState::Connecting { message }
+        | InputProcessingState::Retrying { message, .. }
         | InputProcessingState::Receiving { message }
         | InputProcessingState::Summarizing { message }
         | InputProcessingState::ExecutingPlan { message }

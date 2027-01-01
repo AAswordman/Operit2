@@ -1,7 +1,8 @@
 {
   "schema_version": 1,
   "toolpkg_id": "com.operit.permission_overlay",
-  "version": "1.0.0",
+  "version": "1.0.1",
+  "supported_platforms": ["android", "ios", "ohos", "windows", "macos", "linux", "web"],
   "api_version": "2.0.0",
   "main": "dist/main.js",
   "display_name": { "zh": "权限悬浮窗", "en": "Permission Overlay", "ru": "Окно разрешений"},

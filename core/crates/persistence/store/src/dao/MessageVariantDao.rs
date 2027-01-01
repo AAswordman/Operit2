@@ -25,7 +25,7 @@ impl MessageVariantDao {
     }
 
     /// Processes the exact persisted variant record with explicit storage errors.
-    pub fn getVariantsForChat(
+    pub async fn getVariantsForChat(
         &self,
         chatId: &str,
     ) -> Result<Vec<MessageVariantEntity>, SqliteStoreError> {
@@ -36,11 +36,11 @@ impl MessageVariantDao {
                 ORDER BY messageTimestamp ASC, variantIndex ASC"
             ),
             sqliteParams![chatId],
-        )
+        ).await
     }
 
     /// Processes the exact persisted variant record with explicit storage errors.
-    pub fn getVariantsForMessages(
+    pub async fn getVariantsForMessages(
         &self,
         chatId: &str,
         messageTimestamps: Vec<i64>,
@@ -59,11 +59,11 @@ impl MessageVariantDao {
         for timestamp in &messageTimestamps {
             params.push(toSqliteValue(timestamp));
         }
-        self.selectVariants(&sql, params)
+        self.selectVariants(&sql, params).await
     }
 
     /// Processes the exact persisted variant record with explicit storage errors.
-    pub fn getVariantsForMessage(
+    pub async fn getVariantsForMessage(
         &self,
         chatId: &str,
         messageTimestamp: i64,
@@ -75,11 +75,11 @@ impl MessageVariantDao {
                 ORDER BY variantIndex ASC"
             ),
             sqliteParams![chatId, messageTimestamp],
-        )
+        ).await
     }
 
     /// Processes the exact persisted variant record with explicit storage errors.
-    pub fn getVariantForMessage(
+    pub async fn getVariantForMessage(
         &self,
         chatId: &str,
         messageTimestamp: i64,
@@ -93,29 +93,27 @@ impl MessageVariantDao {
                     LIMIT 1"
                 ),
                 sqliteParams![chatId, messageTimestamp, variantIndex],
-            )?
+            ).await?
             .map(|row| mapMessageVariantEntity(&row))
             .transpose()
     }
 
     /// Processes the exact persisted variant record with explicit storage errors.
-    pub fn insertVariant(&self, variant: MessageVariantEntity) -> Result<i64, SqliteStoreError> {
+    pub async fn insertVariant(&self, variant: MessageVariantEntity) -> Result<i64, SqliteStoreError> {
         if variant.variantId == 0 {
-            self.store.execute(
-                insertVariantSql(false),
-                insertVariantParams(&variant, false)?,
-            )?;
-            self.store
-                .queryScalar("SELECT last_insert_rowid()", sqliteParams![])
+            self.store.transaction(|tx| {
+                tx.execute(insertVariantSql(false), insertVariantParams(&variant, false)?)?;
+                tx.lastInsertRowId()
+            }).await
         } else {
             self.store
-                .execute(insertVariantSql(true), insertVariantParams(&variant, true)?)?;
+                .execute(insertVariantSql(true), insertVariantParams(&variant, true)?).await?;
             Ok(variant.variantId)
         }
     }
 
     /// Processes the exact persisted variant record with explicit storage errors.
-    pub fn insertVariants(
+    pub async fn insertVariants(
         &self,
         variants: Vec<MessageVariantEntity>,
     ) -> Result<(), SqliteStoreError> {
@@ -132,11 +130,11 @@ impl MessageVariantDao {
                 }
             }
             Ok(())
-        })
+        }).await
     }
 
     /// Processes the exact persisted variant record with explicit storage errors.
-    pub fn copyVariantsToChat(
+    pub async fn copyVariantsToChat(
         &self,
         sourceChatId: &str,
         targetChatId: &str,
@@ -157,12 +155,12 @@ impl MessageVariantDao {
                 WHERE chatId = ?1 AND (?3 IS NULL OR messageTimestamp <= ?3)
                 "#,
             sqliteParams![sourceChatId, targetChatId, upToTimestampInclusive],
-        )?;
+        ).await?;
         Ok(())
     }
 
     /// Processes the exact persisted variant record with explicit storage errors.
-    pub fn updateVariant(&self, variant: MessageVariantEntity) -> Result<(), SqliteStoreError> {
+    pub async fn updateVariant(&self, variant: MessageVariantEntity) -> Result<(), SqliteStoreError> {
         self.store.execute(
             r#"
                 UPDATE message_variants
@@ -188,12 +186,12 @@ impl MessageVariantDao {
                 variant.waitDurationMs,
                 variant.completedAt,
             ],
-        )?;
+        ).await?;
         Ok(())
     }
 
     /// Processes the exact persisted variant record with explicit storage errors.
-    pub fn deleteVariant(
+    pub async fn deleteVariant(
         &self,
         chatId: &str,
         messageTimestamp: i64,
@@ -202,12 +200,12 @@ impl MessageVariantDao {
         self.store.execute(
             "DELETE FROM message_variants WHERE chatId = ?1 AND messageTimestamp = ?2 AND variantIndex = ?3",
             sqliteParams![chatId, messageTimestamp, variantIndex],
-        )?;
+        ).await?;
         Ok(())
     }
 
     /// Processes the exact persisted variant record with explicit storage errors.
-    pub fn deleteVariantsForMessage(
+    pub async fn deleteVariantsForMessage(
         &self,
         chatId: &str,
         messageTimestamp: i64,
@@ -215,12 +213,12 @@ impl MessageVariantDao {
         self.store.execute(
             "DELETE FROM message_variants WHERE chatId = ?1 AND messageTimestamp = ?2",
             sqliteParams![chatId, messageTimestamp],
-        )?;
+        ).await?;
         Ok(())
     }
 
     /// Processes the exact persisted variant record with explicit storage errors.
-    pub fn deleteVariantsFrom(
+    pub async fn deleteVariantsFrom(
         &self,
         chatId: &str,
         messageTimestamp: i64,
@@ -228,27 +226,27 @@ impl MessageVariantDao {
         self.store.execute(
             "DELETE FROM message_variants WHERE chatId = ?1 AND messageTimestamp >= ?2",
             sqliteParams![chatId, messageTimestamp],
-        )?;
+        ).await?;
         Ok(())
     }
 
     /// Processes the exact persisted variant record with explicit storage errors.
-    pub fn deleteAllVariantsForChat(&self, chatId: &str) -> Result<(), SqliteStoreError> {
+    pub async fn deleteAllVariantsForChat(&self, chatId: &str) -> Result<(), SqliteStoreError> {
         self.store.execute(
             "DELETE FROM message_variants WHERE chatId = ?1",
             sqliteParams![chatId],
-        )?;
+        ).await?;
         Ok(())
     }
 
     /// Processes the exact persisted variant record with explicit storage errors.
-    fn selectVariants(
+    async fn selectVariants(
         &self,
         sql: &str,
         params: Vec<SqliteValue>,
     ) -> Result<Vec<MessageVariantEntity>, SqliteStoreError> {
         self.store
-            .queryRows(sql, params)?
+            .queryRows(sql, params).await?
             .into_iter()
             .map(|row| mapMessageVariantEntity(&row))
             .collect()

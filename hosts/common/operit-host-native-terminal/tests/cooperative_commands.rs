@@ -88,3 +88,55 @@ fn silent_commands_release_workers_and_finish_on_input_events() {
         host.closeSession(&session).unwrap();
     }
 }
+
+
+/// Shares a real exit receipt without consuming output and wakes a silent waiter on close.
+#[tokio::test]
+async fn exit_waiters_share_status_and_wake_on_close() {
+    use operit_host_api::TerminalSessionRequest;
+    use std::future::poll_fn;
+    use std::task::Poll;
+
+    let host = NativePtyTerminalHost::new().withControllingTty(false);
+    let session = host.openTerminalSession(&TerminalSessionRequest {
+        sessionName: "exit-event".into(),
+        terminal: "native".into(),
+        terminalType: "bash".into(),
+        workingDir: None,
+        workspaceDirectories: Vec::new(),
+        remoteDirectory: None,
+        command: Some("read -r line; printf 'exit-tail\\n'; exit 37".into()),
+    }).unwrap().sessionId;
+    let mut first = host.waitPtyExitCode(&session);
+    let mut second = host.waitPtyExitCode(&session);
+    poll_fn(|cx| {
+        assert!(first.as_mut().poll(cx).is_pending());
+        assert!(second.as_mut().poll(cx).is_pending());
+        Poll::Ready(())
+    }).await;
+    host.writePtySession(&session, b"go\n").unwrap();
+    let early = host.pollPtyExitCode(&session).unwrap();
+    assert!(early.is_none() || early == Some(37));
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let (first, second) = tokio::join!(first, second);
+        assert_eq!(first.unwrap(), 37);
+        assert_eq!(second.unwrap(), 37);
+        assert_eq!(host.pollPtyExitCode(&session).unwrap(), Some(37));
+        let mut output = Vec::new();
+        while let Some(chunk) = host.nextPtySessionOutput(&session).await.unwrap() {
+            output.extend(chunk);
+        }
+        assert!(String::from_utf8_lossy(&output).contains("exit-tail"));
+    }).await.unwrap();
+    host.closePtySession(&session).unwrap();
+
+    let session = host.createOrGetSession("exit-close").unwrap().sessionId;
+    let mut waiter = host.waitPtyExitCode(&session);
+    poll_fn(|cx| {
+        assert!(waiter.as_mut().poll(cx).is_pending());
+        Poll::Ready(())
+    }).await;
+    host.closePtySession(&session).unwrap();
+    let error = tokio::time::timeout(Duration::from_secs(5), waiter).await.unwrap().unwrap_err();
+    assert_eq!(error.message, "Terminal session was closed");
+}

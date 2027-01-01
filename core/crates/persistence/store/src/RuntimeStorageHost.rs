@@ -8,6 +8,44 @@ use operit_util::RuntimeStorageLayout::{RUNTIME_ROOT_PATH_PREFIX, WORKSPACE_ROOT
 
 use crate::RuntimeStorePaths::RuntimeStorePaths;
 
+/// Transfer owned input and any active lease to the Host until the operation has finished.
+/// Dropping the receiver cannot release a connection while the Host is still using it.
+pub(crate) async fn storageOperation<T: Send + 'static>(
+    host: &dyn RuntimeStorageHost,
+    name: &'static str,
+    operation: impl FnOnce() -> T + Send + 'static,
+) -> operit_host_api::HostResult<T> {
+    storageFuture(host, name, async move { operation() }).await
+}
+
+/// Await admission without retaining the caller's worker. Once started, commit and notification
+/// share one Host task so cancellation never requires submitting a second task after a commit.
+pub(crate) async fn storageFuture<T: Send + 'static>(
+    host: &dyn RuntimeStorageHost,
+    name: &'static str,
+    operation: impl std::future::Future<Output = T> + Send + 'static,
+) -> operit_host_api::HostResult<T> {
+    use crate::SyncOperationStore::RESTORING;
+    let restoring = RESTORING.try_with(|_| ()).is_ok();
+    let notices = crate::SyncOperationStore::CommitNotices::current();
+    let (complete, result) = tokio::sync::oneshot::channel();
+    host.submitStorageTask(name, Box::pin(async move {
+        if complete.is_closed() {
+            drop(operation);
+            return;
+        }
+        let work = async move {
+            match notices {
+                Some(queue) => queue.scope(operation).await,
+                None => operation.await,
+            }
+        };
+        let output = if restoring { RESTORING.scope((), work).await } else { work.await };
+        let _ = complete.send(output);
+    })).await?;
+    result.await.map_err(|_| operit_host_api::HostError::new(format!("Host stopped storage operation {name}")))
+}
+
 /// Registers the runtime storage host used by store helpers and repositories.
 #[allow(non_snake_case)]
 pub fn setDefaultRuntimeStorageHost(host: Arc<dyn RuntimeStorageHost>) {

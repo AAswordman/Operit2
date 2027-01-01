@@ -33,9 +33,9 @@ fn commandSnapshot(router: &CoreNodeRouter) -> (BTreeMap<String, SyncOperation>,
 
 /// Two nodes sharing one Space identity with diverging journals, linked by a
 /// mesh so the reconciliation wire calls route between real routers.
-fn divergentPair(seed: u64, rng: &mut Rng) -> ((CoreNodeRouter, RuntimeRemoteLinkService), (CoreNodeRouter, RuntimeRemoteLinkService)) {
-    let (aRouter, aService) = approvalService(&format!("conv-a-{seed}"));
-    let (bRouter, bService) = approvalService(&format!("conv-b-{seed}"));
+async fn divergentPair(seed: u64, rng: &mut Rng) -> ((CoreNodeRouter, RuntimeRemoteLinkService), (CoreNodeRouter, RuntimeRemoteLinkService)) {
+    let (aRouter, aService) = approvalService(&format!("conv-a-{seed}")).await;
+    let (bRouter, bService) = approvalService(&format!("conv-b-{seed}")).await;
     // One shared identity: a admits b through real policy, both sides adopt
     // the aligned member records, then b bootstraps a's control log.
     // Collect each side's own profile first: once the member records merge,
@@ -44,20 +44,20 @@ fn divergentPair(seed: u64, rng: &mut Rng) -> ((CoreNodeRouter, RuntimeRemoteLin
         .iter()
         .flat_map(|router| router.spaceStore.deviceProfilesForCurrentSpace().unwrap())
         .collect();
-    aRouter.networkControlStore.admitMember(bRouter.localNodeId()).unwrap();
-    let mut space = aRouter.spaceStore.initialize().unwrap();
+    aRouter.networkControlStore.admitMember(bRouter.localNodeId()).await.unwrap();
+    let mut space = aRouter.spaceStore.initialize().await.unwrap();
     space.members.push(bRouter.localNodeId());
     space.members.sort();
     // Adopting a different identity requires a strictly higher revision.
     space.spaceRevision += 1;
-    aRouter.spaceStore.adopt(space.clone()).unwrap();
-    bRouter.spaceStore.adopt(space).unwrap();
+    aRouter.spaceStore.adopt(space.clone()).await.unwrap();
+    bRouter.spaceStore.adopt(space).await.unwrap();
     let operations = aRouter.networkControlStore.currentSpaceOperations().unwrap();
     for operation in &operations {
-        bRouter.networkControlStore.applyBootstrapOperation(operation).unwrap();
+        bRouter.networkControlStore.applyBootstrapOperation(operation).await.unwrap();
     }
     for router in [&aRouter, &bRouter] {
-        router.spaceStore.importDeviceProfiles(profiles.clone()).unwrap();
+        router.spaceStore.importDeviceProfiles(profiles.clone()).await.unwrap();
     }
 
     // Divergence: each side issues its own random control commands over the
@@ -69,17 +69,17 @@ fn divergentPair(seed: u64, rng: &mut Rng) -> ((CoreNodeRouter, RuntimeRemoteLin
         let router = if rng.below(2) == 0 { &aRouter } else { &bRouter };
         let subject = subjects[rng.below(subjects.len() as u64) as usize].to_string();
         let outcome = match rng.below(5) {
-            0 => router.networkControlStore.admitMember(subject.clone()),
-            1 => router.networkControlStore.removeMember(subject.clone()),
-            2 => router.networkControlStore.disconnectNode(subject.clone()),
+            0 => router.networkControlStore.admitMember(subject.clone()).await,
+            1 => router.networkControlStore.removeMember(subject.clone()).await,
+            2 => router.networkControlStore.disconnectNode(subject.clone()).await,
             3 => router.networkControlStore.setIdentity(NetworkControlIdentityAssignment {
                 nodeId: subject.clone(),
                 roleId: "admin".into(),
-            }),
+            }).await,
             _ => router.networkControlStore.updatePolicy(
                 format!("conv-policy-{}", rng.below(3)),
                 format!("v{}", rng.below(5)),
-            ),
+            ).await,
         };
         let _ = outcome;
     }
@@ -97,7 +97,7 @@ fn divergentPair(seed: u64, rng: &mut Rng) -> ((CoreNodeRouter, RuntimeRemoteLin
         foreign.reverse();
         for operation in foreign {
             if rng.below(2) == 0 {
-                let _ = mine.networkControlStore.applySyncedOperation(&operation);
+                let _ = mine.networkControlStore.applySyncedOperation(&operation).await;
             }
         }
     }
@@ -127,7 +127,7 @@ async fn pairwise_reconciliation_converges_for_random_histories() {
     installTestRuntimeScheduler();
     for seed in 0..16u64 {
         let mut rng = Rng(seed.wrapping_mul(0x9E3779B97F4A7C15).wrapping_add(1));
-        let ((aRouter, aService), (bRouter, bService)) = divergentPair(seed, &mut rng);
+        let ((aRouter, aService), (bRouter, bService)) = divergentPair(seed, &mut rng).await;
         let (aBefore, bBefore) = (commandSnapshot(&aRouter), commandSnapshot(&bRouter));
         let alreadyConverged = aBefore == bBefore;
 

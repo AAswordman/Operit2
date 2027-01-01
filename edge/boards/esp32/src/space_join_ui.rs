@@ -45,7 +45,7 @@ impl SpaceJoinUi {
             Box::new(move || Box::pin(async move {
                 let _work = crate::space_work::acquire().await;
                 let initialized = initService
-                    .initialize(profile)
+                    .initialize(profile).await
                     .and_then(|_| router.installSpace(initService));
                 let _ = result.try_send(Event::Ready(initialized));
             })),
@@ -184,7 +184,7 @@ impl SpaceJoinUi {
                     Box::new(move || Box::pin(async move {
                         let _work = crate::space_work::acquire().await;
                         let initialized = service
-                            .initialize(profile)
+                            .initialize(profile).await
                             .and_then(|_| router.installSpace(service));
                         let _ = sender.try_send(Event::Ready(initialized));
                     })),
@@ -202,7 +202,7 @@ impl SpaceJoinUi {
                 "edge-space-leave",
                 Box::new(move || Box::pin(async move {
                     let _work = crate::space_work::acquire().await;
-                    let result = service.leaveDeviceSpace().map(|_| ());
+                    let result = service.leaveDeviceSpace().await.map(|_| ());
                     let _ = sender.try_send(Event::Left(result));
                 })),
             ) {

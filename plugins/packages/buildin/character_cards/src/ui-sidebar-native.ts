@@ -1,5 +1,6 @@
+import { InputError, uiFeedback } from "./ui-feedback";
 import type { ComposeDslContext, ComposeLazyItems, ComposeNode } from "../../../../types/v201/compose-dsl";
-import { reconcileSidebarCatalog, parseCurrentSidebar, preparedSidebar, sidebarCatalogKey, type CurrentSidebar, type SidebarCatalog, type ConversationSidebarGroup, type ConversationSidebarScope } from "./ui-sidebar";
+import { reconcileSidebarCatalog, parseCurrentSidebar, preparedSidebar, sidebarCatalogKey, type CurrentSidebar, type SidebarCatalog, type SidebarSnapshot, type ConversationSidebarGroup, type ConversationSidebarScope } from "./ui-sidebar";
 import { callMainDomain, encodeSelection } from "./ui-contributions";
 import { parseChatSelection } from "./chat-bindings";
 import { createChatInput } from "./chat-lifecycle";
@@ -33,7 +34,7 @@ export function renderSidebarScreen(ctx: ComposeDslContext): ComposeNode {
     [parsed.input, parsed.chatSidebar.chats]), colors = ctx.MaterialTheme.colorScheme;
   const [state, setState] = ctx.useState<SidebarState>("native-sidebar-state", {
     data: prepared?.data ?? null, defaultAvatar: prepared?.defaultAvatar ?? null, context: prepared?.context ?? "", loading: prepared === null, busy: false, error: "", query: "", search: false,
-    collapsed: [], expandedGroups: [], previewExtras: {}, dialog: null,
+    collapsed: prepared === null ? [] : prepared.data.collapsed, expandedGroups: [], previewExtras: {}, dialog: null,
   });
   const latest = ctx.useRef("native-sidebar-state-ref", state); latest.current = state;
   const pending = ctx.useRef<{ key: string; promise: Promise<void> } | null>("native-sidebar-pending", null);
@@ -52,6 +53,7 @@ export function renderSidebarScreen(ctx: ComposeDslContext): ComposeNode {
   /** Loads the exact native context and discards superseded responses, never publishing a guessed empty catalog. */
   async function refresh(): Promise<void> {
     const request = current.current, key = catalogKey(request);
+    const initialFolds = latest.current.collapsed;
     const active = pending.current;
     if (active?.key === key && typeof active.promise?.then === "function") return active.promise;
     const promise = load();
@@ -61,10 +63,12 @@ export function renderSidebarScreen(ctx: ComposeDslContext): ComposeNode {
     update({ loading: latest.current.data === null || latest.current.data.view !== request.input.view, error: "" });
     try {
       const data = await traceCharacterLoad(3, "ipc.sidebar.catalog",
-        () => ToolPkg.ipc.call<CurrentSidebar, SidebarCatalog>("character-sidebar.catalog", request, { targetRuntime: "main" }));
+        () => ToolPkg.ipc.call<CurrentSidebar, SidebarSnapshot>("character-sidebar.catalog", request, { targetRuntime: "main" }));
       if (catalogKey(current.current) === key) {
         if (data.view !== request.input.view) throw new Error("The sidebar catalog belongs to another view");
-        update({ data, context: key, loading: false });
+        // A tap during preloading takes precedence over an older snapshot.
+        update({ data, context: key, loading: false,
+          ...(latest.current.collapsed === initialFolds ? { collapsed: data.collapsed } : {}) });
         if ((data.view === "characters" ? data.sections : data.scopes).some(section => section.kind === "card" && section.avatarUri === null) && latest.current.defaultAvatar === null) {
           const resource = avatarResource.current ?? ToolPkg.readResource("character_default_avatar", "operit-avatar.png");
           avatarResource.current = resource;
@@ -78,7 +82,7 @@ export function renderSidebarScreen(ctx: ComposeDslContext): ComposeNode {
         }
       }
     } catch (failure) {
-      if (catalogKey(current.current) === key) update({ loading: false, context: key, error: String(failure) });
+      if (catalogKey(current.current) === key) update({ loading: false, context: key, error: uiFeedback(failure) });
     }
     }
   }
@@ -91,7 +95,7 @@ export function renderSidebarScreen(ctx: ComposeDslContext): ComposeNode {
   async function run<T>(action: () => Promise<T>): Promise<T | null> {
     assertCurrent(); if (latest.current.busy) throw new Error("A sidebar operation is already running");
     update({ busy: true, error: "" });
-    try { return await action(); } catch (failure) { update({ error: String(failure) }); return null; }
+    try { return await action(); } catch (failure) { update({ error: uiFeedback(failure) }); return null; }
     finally { update({ busy: false }); }
   }
   /** Returns the existing generic action; native navigation remains entirely in the host. */
@@ -123,7 +127,7 @@ export function renderSidebarScreen(ctx: ComposeDslContext): ComposeNode {
       const created = await Tools.Chat.createNew({ setAsCurrentChat: false, input: selection === "" ? null : createChatInput(selection) });
       await Tools.Chat.updateGroup([created.chatId], groupId === null ? null : readGroup(groupId).name);
       return { type: "toolpkg.chat.activate", chatId: created.chatId };
-    } catch (failure) { update({ error: String(failure) }); return null; }
+    } catch (failure) { update({ error: uiFeedback(failure) }); return null; }
     finally { update({ busy: false }); }
   }
   /** Opens only staged native dialog state; it never mutates a group while the dialog is shown. */
@@ -137,9 +141,9 @@ export function renderSidebarScreen(ctx: ComposeDslContext): ComposeNode {
     switch (staged.kind) {
       case "chatActions": throw new Error("Choose a conversation action");
       case "renameChat": await Tools.Chat.updateTitle(staged.id, staged.name); break;
-      case "deleteChat": await Tools.Chat.deleteChat(staged.id); break;
+      case "deleteChat": await deleteUnlockedChat(staged.id); break;
       case "create": {
-        const name = staged.name.trim(); if (name === "") throw new Error("分组名称不能为空");
+        const name = staged.name.trim(); if (name === "") throw new InputError(format("requiredField", text("name")));
         const selection = scopeFor(staged.id).ownerSelection;
         const created = await Tools.Chat.createNew({ setAsCurrentChat: false, input: selection === null ? null : createChatInput(selection) });
         await Tools.Chat.updateGroup([created.chatId], name);
@@ -178,11 +182,15 @@ export function renderSidebarScreen(ctx: ComposeDslContext): ComposeNode {
   function renameChat(id: string): void { dialog("renameChat", id, chatFor(id).title); }
   /** Stages confirmation only for a conversation deletion requested by swiping. */
   function confirmSwipeDelete(id: string): void { dialog("deleteChat", id, chatFor(id).title); }
+  /** Gives a locked chat a direct action before requesting deletion. */
+  async function deleteUnlockedChat(id: string): Promise<void> {
+    if (chatFor(id).locked) throw new InputError(text("unlockBeforeDeleting"));
+    await Tools.Chat.deleteChat(id);
+  }
   /** Deletes an explicitly selected conversation without another confirmation dialog. */
   async function deleteChat(id: string): Promise<void> {
     await run(async () => {
-      chatFor(id);
-      await Tools.Chat.deleteChat(id);
+      await deleteUnlockedChat(id);
       update({ dialog: null }); await refresh();
     });
   }
@@ -320,7 +328,7 @@ export function renderSidebarScreen(ctx: ComposeDslContext): ComposeNode {
       if (existing !== groupId) await Tools.Chat.updateGroup([chatId], groupId === null ? null : readGroup(groupId).name);
       if (targetId !== undefined) await reorder(chatId, targetId);
       await refresh();
-    } catch (failure) { update({ error: String(failure) }); throw failure; }
+    } catch (failure) { update({ error: uiFeedback(failure) }); throw failure; }
     finally { update({ busy: false }); }
   }
   /** Reorders role-card sections by their persisted selections, leaving groups in their member-driven order. */
@@ -349,8 +357,16 @@ export function renderSidebarScreen(ctx: ComposeDslContext): ComposeNode {
       : latest.current.context === catalogKey(current.current) ? data : reconcileSidebarCatalog(data, current.current);
   }
   const data = ctx.useMemo('native-sidebar-visible-catalog', visibleCatalog, [state.data, state.context, identity]);
-  const toggleSection = (id: string): void => update({ collapsed: state.collapsed.includes(id)
-    ? state.collapsed.filter(key => key !== id) : [...state.collapsed, id] });
+  /** Persists heading clicks independently of preview pages and child chats. */
+  async function toggleSection(id: string): Promise<void> {
+    const collapsed = !latest.current.collapsed.includes(id);
+    try {
+      await ToolPkg.ipc.call("character-sidebar.collapse", { id, collapsed }, { targetRuntime: "main" });
+      const folds = new Set(latest.current.collapsed);
+      if (collapsed) folds.add(id); else folds.delete(id);
+      update({ collapsed: [...folds] });
+    } catch (failure) { update({ error: uiFeedback(failure) }); }
+  }
   const toggleGroup = (id: string): void => update({ expandedGroups: state.expandedGroups.includes(id)
     ? state.expandedGroups.filter(key => key !== id) : [...state.expandedGroups, id] });
   /** Tracks additional visible chats separately for each directory. */
@@ -438,7 +454,13 @@ export function renderSidebarScreen(ctx: ComposeDslContext): ComposeNode {
       if (chat.parentChatId !== null) body.push(tile(text("promoteToRootConversation"), "VerticalAlignTop", () => promoteToRoot(chat.id)));
       body.push(tile(text("delete"), "DeleteOutline", () => deleteChat(chat.id), true, true));
     }
-    if (staged.progress !== null) body.push(ctx.UI.Text({ key: "sidebar-delete-result", text: (format("deletedConversationS", staged.progress.deletedChatIds.length)) + staged.progress.failedChatIds.map(value => value.chatId + ": " + value.error).join("\n"), fontSize: 11, color: staged.progress.failedChatIds.length === 0 ? colors.onSurface : colors.error }));
+    if (staged.progress) {
+      const { deletedChatIds, failedChatIds } = staged.progress;
+      const result = format("deletedConversationS", deletedChatIds.length);
+      body.push(ctx.UI.Text({ key: "sidebar-delete-result", fontSize: 11,
+        text: failedChatIds.length ? result + format("chatsNotDeleted", failedChatIds.length) : result.trim(),
+        color: failedChatIds.length ? colors.error : colors.onSurface }));
+    }
     if (state.error !== "") body.push(ctx.UI.Text({ text: state.error, color: colors.error, fontSize: 11 }));
     body.push(ctx.UI.Row({ spacing: 8 }, [ctx.UI.TextButton({ text: text("cancel"), enabled: !state.busy, onClick: () => update({ dialog: null }) }),
       ...(staged.progress === null && staged.kind !== "chatActions" ? [ctx.UI.Button({ text: text("confirm"), enabled: !state.busy, onClick: () => run(submit) })] : [])]));

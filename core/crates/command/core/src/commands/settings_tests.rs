@@ -16,22 +16,20 @@ use serde_json::{json, Value};
 /// Gives the complete application and command futures a dedicated test stack.
 #[tokio::test]
 async fn settings_commands_share_gui_stores_and_reject_invalid_edits() {
+    let (done, finished) = tokio::sync::oneshot::channel();
     std::thread::Builder::new()
         .name("cli-settings-regression".into())
         .stack_size(32 * 1024 * 1024)
-        .spawn(|| {
-            tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .unwrap()
-                .block_on(Box::pin(exercise_settings()));
+        .spawn(move || {
+            exercise_settings();
+            let _ = done.send(());
         })
-        .unwrap()
-        .join()
         .unwrap();
+    finished.await.expect("CLI test thread failed");
 }
 
 /// Exercises settings through the public router, JSON finalizer, VFS and real preference owners.
+#[tokio::main(flavor = "current_thread")]
 async fn exercise_settings() {
     let root = std::env::temp_dir().join(format!(
         "operit-cli-settings-{}-{}",
@@ -56,7 +54,7 @@ async fn exercise_settings() {
     // explicitly before asserting through the ambient preference entries.
     operit_store::RuntimeStorageHost::setDefaultRuntimeStorageHost(storage.clone());
     operit_store::RuntimeStorageHost::setDefaultRuntimeSqliteHost(storage.clone());
-    let mut app = OperitApplication::newWithContext(hosts);
+    let mut app = Box::pin(OperitApplication::newWithContext(hosts)).await;
     RuntimePackageManager::reloadRegistry(app.packageManager())
         .await
         .unwrap();
@@ -85,6 +83,7 @@ async fn exercise_settings() {
     assert_eq!(
         store
             .getPreference(file, "long_pasted_text_input_threshold")
+            .await
             .unwrap(),
         Some(json!(5000))
     );
@@ -96,6 +95,7 @@ async fn exercise_settings() {
     assert_eq!(
         store
             .getPreference(file, "long_pasted_text_input_threshold")
+            .await
             .unwrap(),
         Some(json!(5000))
     );
@@ -106,7 +106,10 @@ async fn exercise_settings() {
         .await
         .unwrap();
     assert_eq!(
-        store.getPreference(file, "enter_sends_message").unwrap(),
+        store
+            .getPreference(file, "enter_sends_message")
+            .await
+            .unwrap(),
         None
     );
     assert!(execute(&mut app, &["prefs", "language", "invalid"])
@@ -152,6 +155,7 @@ async fn exercise_settings() {
     assert_eq!(
         ThemeConfigManager::new(storage)
             .getActive()
+            .await
             .unwrap()
             .unwrap()
             .snapshot["themeMode"],
@@ -250,9 +254,22 @@ async fn exercise_usage_clear(app: &mut OperitApplication) {
     use operit_store::sqliteParams;
     use operit_store::CoreNodeIdentityStore::CoreNodeIdentityStore;
 
-    let local_node = CoreNodeIdentityStore::new(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost()).initialize().unwrap().nodeId;
-    let db = AppDatabase::getDatabaseWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost(), operit_store::RuntimeStorePaths::RuntimeStorePaths::default()).unwrap();
-    let store = UsageStatisticsStore::new(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(), operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost());
+    let local_node =
+        CoreNodeIdentityStore::new(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost())
+            .initialize()
+            .await
+            .unwrap()
+            .nodeId;
+    let db = AppDatabase::getDatabaseWithStorage(
+        operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost(),
+        operit_store::RuntimeStorePaths::RuntimeStorePaths::default(),
+    )
+    .await
+    .unwrap();
+    let store = UsageStatisticsStore::new(
+        operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(),
+        operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost(),
+    );
     for (id, origin) in [
         ("clear-local", local_node.as_str()),
         ("clear-legacy", ""),
@@ -261,7 +278,7 @@ async fn exercise_usage_clear(app: &mut OperitApplication) {
         db.store().execute(
             "INSERT INTO usage_request_records (id, createdAtMs, providerModel, provider, modelName, functionType, source, chatId, inputTokens, outputTokens, cachedInputTokens, originNodeId) VALUES (?1, 10, 'OPENAI:test', 'OPENAI', 'test', 'CHAT', 'CHAT_RESPONSE', 'clear-chat', 100, 20, 40, ?2)",
             sqliteParams![id, origin],
-        ).unwrap();
+        ).await.unwrap();
     }
     // Imported rows without timestamps must be cleared along with live local usage.
     store
@@ -278,36 +295,45 @@ async fn exercise_usage_clear(app: &mut OperitApplication) {
             Some(100),
             Some(20),
         )
+        .await
         .unwrap();
     store.upsertTokenStatsModel(serde_json::from_value(json!({
         "configId": "clear-config", "provider": "OPENAI", "model": "test", "currency": "USD",
-    })).unwrap()).unwrap();
-    let requests_before = store.getAllRequestRecords().unwrap();
-    let ledger_before = store.getAllTokenUsageRecords().unwrap();
-    let pricing_before = store.getAllTokenStatsModels().unwrap();
+    })).unwrap()).await.unwrap();
+    let requests_before = store.getAllRequestRecords().await.unwrap();
+    let ledger_before = store.getAllTokenUsageRecords().await.unwrap();
+    let pricing_before = store.getAllTokenStatsModels().await.unwrap();
     let watermark_before = db
         .store()
         .queryRows("SELECT * FROM usage_reset_watermark", sqliteParams![])
+        .await
         .unwrap();
     assert_eq!(requests_before.len(), 3);
     assert_eq!(ledger_before.len(), 1);
     assert!(execute(app, &["usage", "clear", "--chat", "clear-chat"])
         .await
         .is_err());
-    assert_eq!(store.getAllRequestRecords().unwrap(), requests_before);
-    assert_eq!(store.getAllTokenUsageRecords().unwrap(), ledger_before);
+    assert_eq!(store.getAllRequestRecords().await.unwrap(), requests_before);
+    assert_eq!(
+        store.getAllTokenUsageRecords().await.unwrap(),
+        ledger_before
+    );
 
     db.store().executeBatch(
         "CREATE TRIGGER reject_usage_clear BEFORE DELETE ON token_usage_records BEGIN SELECT RAISE(ABORT, 'injected clear failure'); END;",
-    ).unwrap();
+    ).await.unwrap();
     assert!(execute(app, &["usage", "clear"])
         .await
         .unwrap_err()
         .contains("injected clear failure"));
-    assert_eq!(store.getAllRequestRecords().unwrap(), requests_before);
-    assert_eq!(store.getAllTokenUsageRecords().unwrap(), ledger_before);
+    assert_eq!(store.getAllRequestRecords().await.unwrap(), requests_before);
+    assert_eq!(
+        store.getAllTokenUsageRecords().await.unwrap(),
+        ledger_before
+    );
     db.store()
         .executeBatch("DROP TRIGGER reject_usage_clear;")
+        .await
         .unwrap();
 
     let result = execute(app, &["usage", "clear"]).await.unwrap();
@@ -317,14 +343,18 @@ async fn exercise_usage_clear(app: &mut OperitApplication) {
             "clearedTokenUsageRecords": true, "clearedRequestRecords": true, "scope": "LOCAL_ONLY",
         })
     );
-    assert!(store.getAllTokenUsageRecords().unwrap().is_empty());
-    let remaining = store.getAllRequestRecords().unwrap();
+    assert!(store.getAllTokenUsageRecords().await.unwrap().is_empty());
+    let remaining = store.getAllRequestRecords().await.unwrap();
     assert_eq!(remaining.len(), 1);
     assert_eq!(remaining[0].id, "clear-peer");
-    assert_eq!(store.getAllTokenStatsModels().unwrap(), pricing_before);
+    assert_eq!(
+        store.getAllTokenStatsModels().await.unwrap(),
+        pricing_before
+    );
     assert_eq!(
         db.store()
             .queryRows("SELECT * FROM usage_reset_watermark", sqliteParams![])
+            .await
             .unwrap(),
         watermark_before
     );
@@ -353,6 +383,7 @@ async fn exercise_usage_clear(app: &mut OperitApplication) {
             10,
             0,
         )
+        .await
         .unwrap();
     assert_eq!(
         execute(app, &["usage", "summary"]).await.unwrap()["requests"],
@@ -366,8 +397,8 @@ async fn exercise_usage_clear(app: &mut OperitApplication) {
     );
     assert_eq!(execute(app, &["usage", "clear"]).await.unwrap(), result);
     assert_eq!(execute(app, &["usage", "clear"]).await.unwrap(), result);
-    assert!(store.getAllTokenUsageRecords().unwrap().is_empty());
-    assert_eq!(store.getAllRequestRecords().unwrap(), remaining);
+    assert!(store.getAllTokenUsageRecords().await.unwrap().is_empty());
+    assert_eq!(store.getAllRequestRecords().await.unwrap(), remaining);
 }
 
 /// Checks single-option edits, inheritance, VFS input and rejected writes through the public router.
@@ -750,9 +781,12 @@ async fn exercise_model_options(app: &mut OperitApplication, root: &std::path::P
         .unwrap();
     assert_eq!(configured["inputPricePerMillion"], 7.0);
     let resolved =
-        operit_runtime::data::preferences::ModelConfigManager::ModelConfigManager::withStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost())
-            .getResolvedModelConfig(provider, model)
-            .unwrap();
+        operit_runtime::data::preferences::ModelConfigManager::ModelConfigManager::withStorage(
+            operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(),
+        )
+        .getResolvedModelConfig(provider, model)
+        .await
+        .unwrap();
     let rate = resolved.pricing.as_ref().unwrap();
     let cost = operit_model::ProviderQuota::calculate_model_cost(rate, 1_000_000, 0, 0, 1_000_000);
     operit_store::repository::UsageStatisticsStore::UsageStatisticsStore::new(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(), operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost())
@@ -769,7 +803,7 @@ async fn exercise_model_options(app: &mut OperitApplication, root: &std::path::P
                 "estimatedCost": cost, "currency": operit_model::ProviderQuota::pricing_currency_code(&rate.currency),
             }))
             .unwrap(),
-        )
+        ).await
         .unwrap();
     let summary = execute(
         app,

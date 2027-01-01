@@ -82,11 +82,12 @@ impl MCPStarter {
     /// Attempts every enabled server and reports aggregate failures.
     #[allow(non_snake_case)]
     pub async fn startAllDeployedPlugins(&self) -> (usize, usize, PluginInitStatus) {
-        let localServer = MCPLocalServer::getInstance(&self.context);
+        let localServer = MCPLocalServer::getInstance(&self.context).await;
         let plugins = localServer
-            .getAllPluginMetadata()
-            .into_keys()
-            .filter(|pluginId| localServer.isServerEnabled(pluginId))
+            .getAllMCPServers()
+            .await
+            .into_iter()
+            .filter_map(|(pluginId, config)| (!config.disabled).then_some(pluginId))
             .collect::<Vec<_>>();
         startEveryPlugin(&plugins, |pluginId| async move { self.startPlugin(&pluginId, |_| {}).await }).await
     }
@@ -97,20 +98,21 @@ impl MCPStarter {
         &self,
         timeoutSeconds: i32,
     ) -> (usize, usize, PluginInitStatus) {
-        let localServer = MCPLocalServer::getInstance(&self.context);
+        let localServer = MCPLocalServer::getInstance(&self.context).await;
         let plugins = localServer
-            .getAllPluginMetadata()
-            .into_keys()
-            .filter(|pluginId| localServer.isServerEnabled(pluginId))
+            .getAllMCPServers()
+            .await
+            .into_iter()
+            .filter_map(|(pluginId, config)| (!config.disabled).then_some(pluginId))
             .collect::<Vec<_>>();
         let timeoutMs = timeoutSeconds.max(1) as u64 * 1000;
         for pluginId in &plugins {
-            reportMcpPluginQueued(pluginId, &localServer);
+            reportMcpPluginQueued(pluginId, &localServer).await;
         }
         startEveryPlugin(&plugins, |pluginId| {
             let localServer = &localServer;
             async move {
-            reportMcpPluginStarting(&pluginId, &localServer);
+            reportMcpPluginStarting(&pluginId, localServer).await;
             let mut lastError = String::new();
             let started = self.startPluginWithTimeout(&pluginId, timeoutMs, |status| {
                 let message = startStatusMessage(&status);
@@ -138,7 +140,7 @@ impl MCPStarter {
     #[allow(non_snake_case)]
     async fn startPluginInternal<F>(&self, pluginId: &str, timeoutMs: u64, statusCallback: &mut F) -> bool
     where F: FnMut(StartStatus) {
-        let local = MCPLocalServer::getInstance(&self.context);
+        let local = MCPLocalServer::getInstance(&self.context).await;
         statusCallback(StartStatus::InProgress(format!("Starting plugin: {pluginId}")));
         match self.startConfiguredPlugin(pluginId, timeoutMs, &local).await {
             Ok(()) => {
@@ -158,9 +160,9 @@ impl MCPStarter {
 
     /// Registers the configured identity before connecting, then publishes successful discovery.
     async fn startConfiguredPlugin(&self, pluginId: &str, timeoutMs: u64, local: &MCPLocalServer) -> Result<(), String> {
-        let config = local.getMCPServer(pluginId).ok_or_else(|| format!("MCP server not found: {pluginId}"))?;
+        let config = local.getMCPServer(pluginId).await.ok_or_else(|| format!("MCP server not found: {pluginId}"))?;
         if config.disabled { return Err(format!("MCP server is disabled: {pluginId}")); }
-        let metadata = local.getPluginMetadata(pluginId).ok_or_else(|| format!("Plugin info not found: {pluginId}"))?;
+        let metadata = local.getPluginMetadata(pluginId).await.ok_or_else(|| format!("Plugin info not found: {pluginId}"))?;
         let bridge = MCPBridge::getInstance(&self.context);
         let registration = if let Some(endpoint) = config.url.as_ref().filter(|url| !url.trim().is_empty()) {
             bridge.registerRemoteMcpService(pluginId.into(), endpoint.clone(), config.r#type.clone(),
@@ -200,9 +202,10 @@ fn currentTimeMillis() -> i64 {
     operit_host_api::TimeUtils::currentTimeMillis()
 }
 
-fn mcpPluginDisplayName(pluginId: &str, localServer: &MCPLocalServer) -> String {
+/// Reads the configured display name for startup reporting.
+async fn mcpPluginDisplayName(pluginId: &str, localServer: &MCPLocalServer) -> String {
     localServer
-        .getPluginMetadata(pluginId)
+        .getPluginMetadata(pluginId).await
         .map(|metadata| metadata.name)
         .filter(|name| !name.trim().is_empty())
         .unwrap_or_else(|| pluginId.split('/').last().unwrap_or(pluginId).to_string())
@@ -218,22 +221,24 @@ fn startStatusMessage(status: &StartStatus) -> String {
     }
 }
 
-fn reportMcpPluginQueued(pluginId: &str, localServer: &MCPLocalServer) {
+/// Queues an MCP server in the active loading session.
+async fn reportMcpPluginQueued(pluginId: &str, localServer: &MCPLocalServer) {
     if !pluginLoadingSessionActive() {
         return;
     }
     ensurePluginLoadingItem(
         pluginId,
-        &mcpPluginDisplayName(pluginId, localServer),
+        &mcpPluginDisplayName(pluginId, localServer).await,
         PLUGIN_LOAD_KIND_MCP,
     );
 }
 
-fn reportMcpPluginStarting(pluginId: &str, localServer: &MCPLocalServer) {
+/// Marks an MCP server as starting in the active loading session.
+async fn reportMcpPluginStarting(pluginId: &str, localServer: &MCPLocalServer) {
     if !pluginLoadingSessionActive() {
         return;
     }
-    let displayName = mcpPluginDisplayName(pluginId, localServer);
+    let displayName = mcpPluginDisplayName(pluginId, localServer).await;
     ensurePluginLoadingItem(pluginId, &displayName, PLUGIN_LOAD_KIND_MCP);
     markPluginLoadingItemLoading(pluginId, Some(&displayName));
 }

@@ -216,6 +216,12 @@ impl TerminalHost for TestTerminal {
     fn pollPtyExitCode(&self, _: &str) -> HostResult<Option<i32>> {
         Ok(None)
     }
+
+    /// Keeps fixture sessions alive without a timer.
+    fn waitPtyExitCode<'a>(&'a self, _: &'a str) -> operit_host_api::HostOperationFuture<'a, i32> {
+        Box::pin(std::future::pending())
+    }
+
     /// Rejects duplicate closes, matching strict production hosts.
     fn closePtySession(&self, id: &str) -> HostResult<()> {
         self.closeAttempts.fetch_add(1, Ordering::Relaxed);

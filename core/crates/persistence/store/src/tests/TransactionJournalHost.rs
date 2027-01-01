@@ -88,6 +88,11 @@ impl HostSecretStore for MemorySecretStore {
 }
 
 impl operit_host_api::RuntimeSqliteHost for TransactionJournalHost {
+    /// Dispatch SQLite I/O through the same native Host as the test connection.
+    fn runtimeStorage(&self) -> Option<Arc<dyn operit_host_api::RuntimeStorageHost>> {
+        self.host.runtimeStorage()
+    }
+
     /// Opens the test database through the same native SQLite test adapter.
     fn openSqliteDatabase(&self, path: &str) -> operit_host_api::HostResult<Box<dyn operit_host_api::RuntimeSqliteConnection>> {
         self.open(path)

@@ -1,7 +1,8 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use operit_model::ModelParameter::ModelParameter;
+use operit_model::ModelConfigData::{ApiProviderType, ResolvedModelConfig};
+use operit_model::ModelParameter::{ModelParameter, ParameterCategory, ParameterValueType};
 use operit_model::OpenAIModels::ModelOption;
 use operit_model::PromptTurn::PromptTurn;
 use operit_model::ProviderUsageSnapshot::ProviderUsageSnapshot;
@@ -16,7 +17,49 @@ use super::ThinkingDialect::RequestThinking;
 use serde_json::Value;
 use thiserror::Error;
 
+/// Resolves the wire protocol used for per-request generation parameters.
+pub fn request_protocol(config: &ResolvedModelConfig) -> Result<ApiProviderType, String> {
+    match config.apiProviderType {
+        ApiProviderType::LOCAL_GATEWAY => super::LocalGatewayTransport::protocol(&config.apiEndpoint),
+        _ => Ok(config.apiProviderType.clone()),
+    }
+}
+
+/// Matches every supported spelling of the same output budget.
+pub fn is_output_limit(name: &str) -> bool {
+    matches!(name, "max_tokens" | "max_completion_tokens" | "max_output_tokens" | "maxOutputTokens")
+}
+
+/// Builds the generation parameter consumed by the selected provider's serializer.
+pub fn output_limit_parameter(protocol: &ApiProviderType, tokens: u64) -> ModelParameter<Value> {
+    let name = match protocol {
+        ApiProviderType::OPENAI => "max_completion_tokens",
+        ApiProviderType::OPENAI_RESPONSES
+        | ApiProviderType::OPENAI_RESPONSES_GENERIC
+        | ApiProviderType::OPENAI_CODEX => "max_output_tokens",
+        _ => "max_tokens",
+    };
+    let mut limit = ModelParameter::new(
+        name.into(), "Output token limit".into(), name.into(),
+        tokens.into(), tokens.into(), true, ParameterValueType::INT,
+    );
+    limit.category = ParameterCategory::GENERATION;
+    limit
+}
+
+/// Keeps transport retries distinct from provider warnings until they reach the UI.
+#[derive(Debug, Error)]
+pub enum ProviderNotice {
+    #[error("{message}，正在进行第 {attempt} 次重试...")]
+    Retry { message: String, attempt: i32 },
+    #[error("{0}")]
+    Warning(String),
+}
+
+pub type ProviderNoticeCallback = Arc<dyn Fn(ProviderNotice) + Send + Sync>;
+
 /// Complete request payload passed to an AI provider service.
+#[derive(Default)]
 pub struct SendMessageRequest {
     pub chat_history: Vec<PromptTurn>,
     pub model_parameters: Vec<ModelParameter<Value>>,
@@ -26,8 +69,45 @@ pub struct SendMessageRequest {
     pub available_tools: Vec<ToolPrompt>,
     pub preserve_think_in_history: bool,
     pub enable_retry: bool,
-    pub on_non_fatal_error: Option<Arc<dyn Fn(String) + Send + Sync>>,
+    pub on_non_fatal_error: Option<ProviderNoticeCallback>,
     pub on_tool_invocation: Option<Arc<dyn Fn(String) + Send + Sync>>,
+}
+
+impl SendMessageRequest {
+    /// Counts typed thinking passed through as part of a text transcript.
+    pub(super) fn markup_thinking_tokens(&self) -> i64 {
+        self.chat_history.iter().flat_map(|turn| &turn.parts)
+            .filter(|part| part.kind == MessagePartKind::Thinking)
+            .map(|part| operit_util::ChatUtils::ChatUtils::estimate_token_count(&part.content))
+            .sum()
+    }
+}
+
+/// Local estimate and message identities from a single serialized model input.
+#[derive(Clone, Debug, Default)]
+pub struct InputEstimate {
+    pub tokens: i64,
+    pub thinking: i64,
+    pub(crate) prefix: Arc<[u64]>,
+}
+
+impl InputEstimate {
+    /// Identifies tools and instructions before messages, without keeping a second transcript.
+    pub fn new(
+        tokens: i64,
+        thinking: i64,
+        instructions: &Value,
+        tools: &Value,
+        messages: &[Value],
+    ) -> Self {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let prefix = [instructions, tools].into_iter().chain(messages).map(|item| {
+            let mut hasher = DefaultHasher::new();
+            item.hash(&mut hasher);
+            hasher.finish()
+        }).collect();
+        Self { tokens, thinking, prefix }
+    }
 }
 
 /// Provider counters: input is the total; cached input is a subset of that total.
@@ -112,8 +192,8 @@ pub enum AiServiceError {
     ProviderNotImplemented(String),
     #[error("request cancelled")]
     RequestCancelled,
-    #[error("AI first output timed out after 120 seconds")]
-    FirstOutputTimeout,
+    #[error("AI first output timed out after {seconds} seconds")]
+    FirstOutputTimeout { seconds: u32 },
     #[error("connection failed: {0}")]
     ConnectionFailed(String),
     #[error("request failed: {0}")]
@@ -200,8 +280,8 @@ pub fn ensure_response_completed(stream: &dyn AiResponseStream) -> Result<(), Ai
 
 /// Converts provider errors into user-facing retry status text.
 pub fn retry_error_text(error: &AiServiceError) -> String {
-    if matches!(error, AiServiceError::FirstOutputTimeout) {
-        return "AI 首字等待超过 120 秒".to_string();
+    if let AiServiceError::FirstOutputTimeout { seconds } = error {
+        return format!("AI 首字等待超过 {seconds} 秒");
     }
     let message = error.to_string();
     let lower = message.to_ascii_lowercase();
@@ -229,9 +309,9 @@ pub fn retry_error_text(error: &AiServiceError) -> String {
     }
 }
 
-/// Formats a retry progress message for the given retry attempt number.
-pub fn retry_message(error_text: &str, retry_number: i32) -> String {
-    format!("{error_text}，正在进行第 {retry_number} 次重试...")
+/// Captures the provider failure and its one-based attempt without formatting UI text.
+pub fn retry_message(error_text: &str, retry_number: i32) -> ProviderNotice {
+    ProviderNotice::Retry { message: error_text.into(), attempt: retry_number }
 }
 
 /// Common async interface implemented by every model provider.
@@ -323,15 +403,23 @@ pub trait AIService: Send + Sync {
         ))
     }
 
-    /// Calculates input tokens for a prompt and visible tool list.
+    /// Projects the same request used for sending, without changing live counters.
+    async fn estimate_input(&self, _request: &SendMessageRequest) -> Result<InputEstimate, AiServiceError> {
+        Err(AiServiceError::ProviderNotImplemented(self.provider_model()))
+    }
+
+    /// Estimates a standalone prompt with no generation options.
     async fn calculate_input_tokens(
         &self,
-        _chat_history: &[PromptTurn],
-        _available_tools: &[ToolPrompt],
+        chat_history: &[PromptTurn],
+        available_tools: &[ToolPrompt],
     ) -> Result<i64, AiServiceError> {
-        Err(AiServiceError::ProviderNotImplemented(
-            self.provider_model(),
-        ))
+        let request = SendMessageRequest {
+            chat_history: chat_history.to_vec(),
+            available_tools: available_tools.to_vec(),
+            ..Default::default()
+        };
+        Ok(self.estimate_input(&request).await?.tokens)
     }
 
     /// Releases provider resources held by the service.

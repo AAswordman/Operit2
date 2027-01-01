@@ -1,19 +1,8 @@
+import { imageBytes } from "./image-source";
 import type { Card, Group } from "./model";
 import { groupAvatarLayout, groupPortrait, type GroupPortrait } from "./group-avatar";
 
 const portraits = new Map<string, Promise<string>>();
-
-/** Reads the explicitly selected file, data URI or HTTP image through shared host services. */
-async function imageBytes(uri: string): Promise<string> {
-  const inline = /^data:image\/[^;,]+;base64,(.+)$/.exec(uri);
-  if (inline !== null) return inline[1];
-  if (/^https?:\/\//i.test(uri)) {
-    const response = await Tools.Net.http({ url: uri, method: "GET", responseType: "arraybuffer", validateStatus: true });
-    if (typeof response.contentBase64 !== "string") throw new Error("头像请求未返回图片内容：" + uri);
-    return response.contentBase64;
-  }
-  return (await Tools.Files.readBinary(uri)).contentBase64;
-}
 
 /** Composites the native image handles and releases every allocation even when decoding or drawing fails. */
 async function composePortrait(portrait: GroupPortrait): Promise<string> {

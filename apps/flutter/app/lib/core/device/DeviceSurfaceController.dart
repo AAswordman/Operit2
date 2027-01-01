@@ -73,6 +73,7 @@ class DeviceSurfaceController extends ChangeNotifier {
       _disposed = false,
       _capturing = false;
   Timer? _inputTimer;
+  final Stopwatch _lastMove = Stopwatch();
   StreamIterator<RuntimeDeviceVideoEvent>? _video;
   VoidCallback? _sendVideoFeedback;
   int _generation = 0;
@@ -538,6 +539,7 @@ class DeviceSurfaceController extends ChangeNotifier {
     _input = null;
     _inputTimer?.cancel();
     _inputTimer = null;
+    _lastMove.stop();
     _ordered.clear();
     _move = null;
     unawaited(input.close());
@@ -596,7 +598,14 @@ class DeviceSurfaceController extends ChangeNotifier {
       _flush();
       return;
     }
-    _inputTimer ??= Timer(const Duration(milliseconds: 8), () {
+    // Coalesce this event turn immediately after idle. Only continuous motion
+    // needs pacing, measured from the previous send rather than the next input.
+    if (_inputTimer != null) return;
+    const interval = Duration(milliseconds: 8);
+    final delay = _lastMove.isRunning && _lastMove.elapsed < interval
+        ? interval - _lastMove.elapsed
+        : Duration.zero;
+    _inputTimer = Timer(delay, () {
       _inputTimer = null;
       _flush();
     });
@@ -618,6 +627,9 @@ class DeviceSurfaceController extends ChangeNotifier {
     if (_move != null) {
       events.add(_move!);
       _move = null;
+      _lastMove
+        ..reset()
+        ..start();
     }
     if (events.isNotEmpty) {
       ++_inputBatch;

@@ -132,6 +132,39 @@ guint map_lookup_guint(FlValue *map, const gchar *key, guint fallback) {
   return static_cast<guint>(value);
 }
 
+/// Saves the native value once, including the separate navigation autoplay policy.
+void apply_browser_setting(WebKitSettings *settings, FlValue *value,
+                           BrowserSetting &state,
+                           gboolean (*get)(WebKitSettings *),
+                           void (*set)(WebKitSettings *, gboolean),
+                           LinuxWebView *media_view = nullptr) {
+  if (fl_value_get_type(value) == FL_VALUE_TYPE_NULL) {
+    if (!state.overridden) {
+      return;
+    }
+    set(settings, state.original);
+    if (media_view) {
+      media_view->media_playback_requires_user_gesture =
+          media_view->original_autoplay_policy;
+    }
+    state.overridden = FALSE;
+    return;
+  }
+  if (!state.overridden) {
+    state.original = get(settings);
+    if (media_view) {
+      media_view->original_autoplay_policy =
+          media_view->media_playback_requires_user_gesture;
+    }
+    state.overridden = TRUE;
+  }
+  const gboolean enabled = fl_value_get_bool(value);
+  set(settings, enabled);
+  if (media_view) {
+    media_view->media_playback_requires_user_gesture = enabled ? 1 : 0;
+  }
+}
+
 void apply_webkit_settings(LinuxWebView *webview, FlValue *args) {
   WebKitSettings *settings = webkit_web_view_get_settings(webview->web_view);
   FlValue *value = nullptr;
@@ -481,6 +514,48 @@ void instance_method_call_cb(FlMethodChannel *channel,
       gtk_widget_hide(clip_container);
     }
     respond(method_call, success_response());
+    return;
+  }
+
+  if (strcmp(method, "applyBrowserSettings") == 0) {
+    WebKitSettings *settings = webkit_web_view_get_settings(webview->web_view);
+    g_autoptr(FlValue) unsupported = fl_value_new_list();
+    for (size_t i = 0; i < fl_value_get_length(args); ++i) {
+      FlValue *key = fl_value_get_map_key(args, i);
+      FlValue *value = fl_value_get_map_value(args, i);
+      const gchar *name = fl_value_get_string(key);
+      if (fl_value_get_type(value) != FL_VALUE_TYPE_BOOL &&
+          fl_value_get_type(value) != FL_VALUE_TYPE_NULL) {
+        fl_value_append(unsupported, key);
+      } else if (strcmp(name, "domStorageEnabled") == 0) {
+        apply_browser_setting(settings, value, webview->dom_storage,
+                              webkit_settings_get_enable_html5_local_storage,
+                              webkit_settings_set_enable_html5_local_storage);
+      } else if (strcmp(name, "javaScriptCanOpenWindowsAutomatically") == 0) {
+        apply_browser_setting(
+            settings, value, webview->automatic_windows,
+            webkit_settings_get_javascript_can_open_windows_automatically,
+            webkit_settings_set_javascript_can_open_windows_automatically);
+      } else if (strcmp(name, "allowFileAccessFromFileURLs") == 0) {
+        apply_browser_setting(
+            settings, value, webview->file_access_from_file_urls,
+            webkit_settings_get_allow_file_access_from_file_urls,
+            webkit_settings_set_allow_file_access_from_file_urls);
+      } else if (strcmp(name, "allowUniversalAccessFromFileURLs") == 0) {
+        apply_browser_setting(
+            settings, value, webview->universal_access_from_file_urls,
+            webkit_settings_get_allow_universal_access_from_file_urls,
+            webkit_settings_set_allow_universal_access_from_file_urls);
+      } else if (strcmp(name, "mediaPlaybackRequiresUserGesture") == 0) {
+        apply_browser_setting(
+            settings, value, webview->media_gesture,
+            webkit_settings_get_media_playback_requires_user_gesture,
+            webkit_settings_set_media_playback_requires_user_gesture, webview);
+      } else {
+        fl_value_append(unsupported, key);
+      }
+    }
+    respond(method_call, success_response(unsupported));
     return;
   }
 

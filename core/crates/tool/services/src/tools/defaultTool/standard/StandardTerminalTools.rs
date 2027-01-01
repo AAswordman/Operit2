@@ -737,11 +737,11 @@ mod tests {
 
     /// The same VFS path on a peer must never select a local folder with the same name.
     #[cfg(not(target_arch = "wasm32"))]
-    #[test]
-    fn cwd_checks_node_before_using_the_workspace_path() {
+    #[tokio::test]
+    async fn cwd_checks_node_before_using_the_workspace_path() {
         let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
         let storage = Arc::new(operit_host_native_storage::NativeRuntimeStorageHost::new(root.join("runtime"), root.join("workspaces")));
-        CoreNodeIdentityStore::new(storage.clone()).writeNodeId("this-core".into()).unwrap();
+        CoreNodeIdentityStore::new(storage.clone()).writeNodeId("this-core".into()).await.unwrap();
         let tools = StandardTerminalTools::new(None).withStorage(storage);
         let base = Some("/operitapp/workspaces/demo");
         let local = "this-core://operitapp/workspaces/demo/src";
@@ -947,10 +947,10 @@ mod tests {
             root.join("workspaces"),
         ));
         CoreNodeIdentityStore::new(storage.clone())
-            .writeNodeId("shell-test".into())
+            .writeNodeId("shell-test".into()).await
             .unwrap();
         let output = operit_store::ChatOutputStore::ChatOutputStore::new(storage.clone())
-            .bind("chat", 1793740800123, None)
+            .bind("chat", 1793740800123, None).await
             .unwrap();
         let filesystem = VisualFileSystem::fromStorage(
             Arc::new(operit_host_native_filesystem::PosixFileSystemHost::new()), storage.clone(),

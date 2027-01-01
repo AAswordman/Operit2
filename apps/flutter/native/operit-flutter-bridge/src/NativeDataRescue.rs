@@ -16,6 +16,13 @@ pub(crate) fn acquire_runtime_lease(default_runtime: &Path) -> Result<(), String
     prepare_runtime(default_runtime, false).map(|_| ())
 }
 
+/// Imports the desktop CLI registry before interpreting an existing runtime as orphaned.
+fn check_bootstrap_registry(default_runtime: &Path) -> Result<(), String> {
+    #[cfg(feature = "desktop-cli")]
+    operit_host_data_rescue::bootstrap::desktop::prepare_startup(default_runtime)?;
+    operit_host_data_rescue::bootstrap::check_startup(default_runtime)
+}
+
 /// Retains shared access only if this launch can safely enter the normal runtime.
 fn prepare_runtime(default_runtime: &Path, check_bootstrap: bool) -> Result<Value, String> {
     let mut lease = RUNTIME_LEASE
@@ -25,11 +32,19 @@ fn prepare_runtime(default_runtime: &Path, check_bootstrap: bool) -> Result<Valu
     if lease.is_none() {
         let acquired = StorageLease::acquire(default_runtime, false)?;
         if check_bootstrap {
-            if let Err(reason) = operit_host_data_rescue::bootstrap::check_startup(default_runtime) {
+            if let Err(reason) = check_bootstrap_registry(default_runtime) {
                 return Ok(json!({"rescue": true, "reason": reason}));
             }
         }
         *lease = Some(acquired);
+        let root = default_runtime.to_owned();
+        if let Err(error) = operit_host_native_common::scheduleNativeBlockingTask("rescue-archive-cleanup", move || {
+            if let Err(error) = operit_host_data_rescue::cleanup_expired_copies(&root) {
+                eprintln!("Rescue archive cleanup: {error}");
+            }
+        }) {
+            eprintln!("Cannot schedule rescue archive cleanup: {error}");
+        }
     }
     Ok(Value::Null)
 }
@@ -47,7 +62,8 @@ fn start_job(default_runtime: PathBuf, request: Value) -> Result<Value, String> 
     let operation = request["request"].clone();
     match operation["operation"].as_str() {
         Some(
-            "export" | "inspect" | "restore" | "resumeRestore" | "saveArchive"
+            "export" | "inspect" | "restore" | "resumeRestore" | "abortRestore" | "saveArchive"
+            | "rescueStorage" | "createIdentity" | "switchIdentity" | "deleteIdentity"
             | "diagnosticLogs" | "configureAutomatic" | "recoverIdentity" | "listRescuePlugins" | "setRescuePlugin",
         ) => (),
         _ => return Err("Unsupported background maintenance operation".into()),

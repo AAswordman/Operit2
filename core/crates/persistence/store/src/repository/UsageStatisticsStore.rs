@@ -20,6 +20,48 @@ pub const USAGE_SYNC_DOMAIN: &str = "usage";
 pub const USAGE_SYNC_ENTITY_TYPE: &str = "request_record";
 pub const USAGE_RESET_ENTITY_TYPE: &str = "reset_watermark";
 
+/// Selects the accounting row decoder and its corresponding upsert.
+#[derive(Clone, Copy)]
+pub enum TokenImportTable {
+    Usage,
+    Pricing,
+}
+
+const UPSERT_TOKEN_USAGE: &str = r#"
+INSERT INTO token_usage_records (
+    importKey, occurredAtMs, configId, provider, model, requestCount,
+    uncachedInputTokens, cachedInputTokens, cacheWriteTokens,
+    totalInputTokens, outputTokens
+) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+ON CONFLICT(importKey) DO UPDATE SET
+    occurredAtMs = excluded.occurredAtMs,
+    configId = excluded.configId,
+    provider = excluded.provider,
+    model = excluded.model,
+    requestCount = excluded.requestCount,
+    uncachedInputTokens = excluded.uncachedInputTokens,
+    cachedInputTokens = excluded.cachedInputTokens,
+    cacheWriteTokens = excluded.cacheWriteTokens,
+    totalInputTokens = excluded.totalInputTokens,
+    outputTokens = excluded.outputTokens
+"#;
+
+const UPSERT_TOKEN_PRICING: &str = r#"
+INSERT INTO token_stats_models (
+    configId, provider, model, billingMode, currency,
+    inputPricePerMillion, cachedInputPricePerMillion,
+    cacheWritePricePerMillion, outputPricePerMillion, pricePerRequest
+) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+ON CONFLICT(configId, provider, model) DO UPDATE SET
+    billingMode = excluded.billingMode,
+    currency = excluded.currency,
+    inputPricePerMillion = excluded.inputPricePerMillion,
+    cachedInputPricePerMillion = excluded.cachedInputPricePerMillion,
+    cacheWritePricePerMillion = excluded.cacheWritePricePerMillion,
+    outputPricePerMillion = excluded.outputPricePerMillion,
+    pricePerRequest = excluded.pricePerRequest
+"#;
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[allow(non_camel_case_types)]
 pub enum UsageRequestSource {
@@ -152,6 +194,23 @@ pub struct TokenStatsModel {
     pub pricePerRequest: Option<f64>,
 }
 
+/// Compact inputs for calendar totals and model pricing in the viewer's time zone.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[allow(non_snake_case)]
+pub struct UsageCalendarBucket {
+    pub createdAtMs: i64,
+    pub originNodeId: String,
+    pub provider: String,
+    pub modelName: String,
+    pub currency: String,
+    pub estimatedCost: f64,
+    pub requestCount: i64,
+    pub inputTokens: i64,
+    pub outputTokens: i64,
+    pub cachedInputTokens: i64,
+    pub cacheWriteTokens: i64,
+}
+
 pub struct UsageStatisticsStore {
     storage: Arc<dyn RuntimeStorageHost>,
     sqlite: Arc<dyn RuntimeSqliteHost>,
@@ -164,14 +223,62 @@ impl UsageStatisticsStore {
     }
 
     /// Opens only this runtime's accounting database.
-    fn database(&self) -> Result<Arc<AppDatabase>, String> {
-        AppDatabase::getDatabaseWithStorage(self.sqlite.clone(), crate::RuntimeStorePaths::RuntimeStorePaths::default()).map_err(|error| error.to_string())
+    async fn database(&self) -> Result<Arc<AppDatabase>, String> {
+        AppDatabase::getDatabaseWithStorage(self.sqlite.clone(), crate::RuntimeStorePaths::RuntimeStorePaths::default()).await.map_err(|error| error.to_string())
     }
 
     #[allow(non_snake_case)]
     /// Reads all recorded provider model requests ordered by creation time.
-    pub fn getAllRequestRecords(&self) -> Result<Vec<UsageRequestRecord>, String> {
-        let database = self.database()?;
+    pub async fn getAllRequestRecords(&self) -> Result<Vec<UsageRequestRecord>, String> {
+        self.getRequestRecordsInRange(i64::MIN, i64::MAX).await
+    }
+
+    /// Counts the ledger without decoding request payloads.
+    #[allow(non_snake_case)]
+    pub async fn getRequestRecordCount(&self) -> Result<i64, String> {
+        let rows = self.database().await?.store()
+            .queryRows("SELECT COUNT(*) AS total FROM usage_request_records", sqliteParams![])
+            .await.map_err(|error| error.to_string())?;
+        rows[0].get("total").map_err(|error| error.to_string())
+    }
+
+    /// Quarter-hour buckets preserve local midnight across modern UTC offsets.
+    /// Clamp cache counters per request before summing, keeping partial rate coverage distinct.
+    #[allow(non_snake_case)]
+    pub async fn getUsageCalendarBuckets(&self) -> Result<Vec<UsageCalendarBucket>, String> {
+        let rows = self.database().await?.store().queryRows(r#"
+            WITH requests AS (
+                SELECT createdAtMs, originNodeId, provider, modelName, currency, estimatedCost,
+                    inputTokens, outputTokens, MIN(inputTokens, MAX(0, cachedInputTokens)) AS hits,
+                    CASE WHEN TRIM(currency) = '' AND json_extract(reportedUsage, '$.cacheWriteSeparateBilling')
+                         THEN MIN(MAX(0, inputTokens - MAX(0, cachedInputTokens)), MAX(0, cacheWriteTokens))
+                         ELSE 0 END AS writes
+                FROM usage_request_records
+            )
+            SELECT MIN(createdAtMs) AS firstMs, originNodeId, provider, modelName, currency,
+                SUM(MAX(0.0, estimatedCost)) AS cost, COUNT(*) AS requests,
+                SUM(inputTokens) AS inputs, SUM(outputTokens) AS outputs,
+                SUM(hits) AS cached, SUM(writes) AS written
+            FROM requests
+            GROUP BY createdAtMs / 900000, originNodeId, provider, modelName, currency,
+                inputTokens > hits + writes, hits > 0, outputTokens > 0
+        "#, sqliteParams![]).await.map_err(|error| error.to_string())?;
+        rows.into_iter().map(|row| -> Result<_, SqliteStoreError> {
+            Ok(UsageCalendarBucket {
+                createdAtMs: row.get("firstMs")?, originNodeId: row.get("originNodeId")?,
+                provider: row.get("provider")?, modelName: row.get("modelName")?,
+                currency: row.get("currency")?, estimatedCost: row.get("cost")?,
+                requestCount: row.get("requests")?, inputTokens: row.get("inputs")?,
+                outputTokens: row.get("outputs")?, cachedInputTokens: row.get("cached")?,
+                cacheWriteTokens: row.get("written")?,
+            })
+        }).collect::<Result<Vec<_>, _>>().map_err(|error| error.to_string())
+    }
+
+    /// Reads the inclusive report window using the creation time index.
+    #[allow(non_snake_case)]
+    pub async fn getRequestRecordsInRange(&self, startMs: i64, endMs: i64) -> Result<Vec<UsageRequestRecord>, String> {
+        let database = self.database().await?;
         database
             .store()
             .queryRows(
@@ -183,10 +290,11 @@ impl UsageStatisticsStore {
                     originNodeId, providerId, keyId, keyFingerprint,
                     estimatedCost, currency, stream, reportedUsage
                 FROM usage_request_records
+                WHERE createdAtMs BETWEEN ?1 AND ?2
                 ORDER BY createdAtMs ASC, id ASC
                 "#,
-                sqliteParams![],
-            )
+                sqliteParams![startMs, endMs],
+            ).await
             .map_err(|error| error.to_string())?
             .into_iter()
             .map(|row| mapUsageRequestRecord(&row).map_err(|error| error.to_string()))
@@ -195,8 +303,8 @@ impl UsageStatisticsStore {
 
     #[allow(non_snake_case)]
     /// Reads one chat's recorded requests using exact chat identity and chronological order.
-    pub fn getRequestRecordsByChat(&self, chatId: &str) -> Result<Vec<UsageRequestRecord>, String> {
-        let database = self.database()?;
+    pub async fn getRequestRecordsByChat(&self, chatId: &str) -> Result<Vec<UsageRequestRecord>, String> {
+        let database = self.database().await?;
         database
             .store()
             .queryRows(
@@ -212,7 +320,7 @@ impl UsageStatisticsStore {
                 ORDER BY createdAtMs ASC, id ASC
                 "#,
                 sqliteParams![chatId],
-            )
+            ).await
             .map_err(|error| error.to_string())?
             .into_iter()
             .map(|row| mapUsageRequestRecord(&row).map_err(|error| error.to_string()))
@@ -221,8 +329,8 @@ impl UsageStatisticsStore {
 
     #[allow(non_snake_case)]
     /// Clears usage statistics either only for this device's local ledger or across the Space.
-    pub fn clearUsageStatistics(&self, scope: UsageResetScope) -> Result<(), String> {
-        let database = self.database()?;
+    pub async fn clearUsageStatistics(&self, scope: UsageResetScope) -> Result<(), String> {
+        let database = self.database().await?;
         match scope {
             UsageResetScope::LOCAL_ONLY => {
                 let localNodeId = CoreNodeIdentityStore::new(self.storage.clone()).identity()?.nodeId;
@@ -235,13 +343,13 @@ impl UsageStatisticsStore {
                         )?;
                         transaction.execute("DELETE FROM token_usage_records", sqliteParams![])?;
                         Ok(())
-                    })
+                    }).await
                     .map_err(|error| error.to_string())?;
             }
             UsageResetScope::ALL_DEVICES_IN_SPACE => {
                 let beforeMs = currentTimeMillis();
-                applyUsageReset(&database, beforeMs)?;
-                publishUsageResetOperation(self.storage.clone(), &database, beforeMs)?;
+                applyUsageReset(&database, beforeMs).await?;
+                publishUsageResetOperation(self.storage.clone(), &database, beforeMs).await?;
             }
         }
         Ok(())
@@ -249,8 +357,8 @@ impl UsageStatisticsStore {
 
     #[allow(non_snake_case)]
     /// Reads every OP1-compatible token ledger entry in chronological order.
-    pub fn getAllTokenUsageRecords(&self) -> Result<Vec<TokenUsageRecord>, String> {
-        let database = self.database()?;
+    pub async fn getAllTokenUsageRecords(&self) -> Result<Vec<TokenUsageRecord>, String> {
+        let database = self.database().await?;
         database
             .store()
             .queryRows(
@@ -262,7 +370,7 @@ impl UsageStatisticsStore {
                 ORDER BY occurredAtMs IS NULL ASC, occurredAtMs ASC, id ASC
                 "#,
                 sqliteParams![],
-            )
+            ).await
             .map_err(|error| error.to_string())?
             .into_iter()
             .map(|row| mapTokenUsageRecord(&row).map_err(|error| error.to_string()))
@@ -271,8 +379,8 @@ impl UsageStatisticsStore {
 
     #[allow(non_snake_case)]
     /// Reads every configured provider/model pricing identity.
-    pub fn getAllTokenStatsModels(&self) -> Result<Vec<TokenStatsModel>, String> {
-        let database = self.database()?;
+    pub async fn getAllTokenStatsModels(&self) -> Result<Vec<TokenStatsModel>, String> {
+        let database = self.database().await?;
         database
             .store()
             .queryRows(
@@ -284,16 +392,50 @@ impl UsageStatisticsStore {
                 ORDER BY provider ASC, model ASC, configId ASC
                 "#,
                 sqliteParams![],
-            )
+            ).await
             .map_err(|error| error.to_string())?
             .into_iter()
             .map(|row| mapTokenStatsModel(&row).map_err(|error| error.to_string()))
             .collect()
     }
 
+    /// Writes one bounded source page without reading generated row IDs back from SQLite.
+    pub async fn importTokenPage(
+        &self,
+        table: TokenImportTable,
+        rows: &[SqliteRow],
+        first: usize,
+        issues: &mut Vec<String>,
+    ) -> Result<i32, String> {
+        let (sql, section) = match table {
+            TokenImportTable::Usage => (UPSERT_TOKEN_USAGE, "usage"),
+            TokenImportTable::Pricing => (UPSERT_TOKEN_PRICING, "pricing"),
+        };
+        self.database().await?.store().transaction(|tx| {
+            let mut written = 0;
+            for (offset, row) in rows.iter().enumerate() {
+                let params = match table {
+                    TokenImportTable::Usage => mapTokenUsageRecord(row).map(|usage| usage.params()),
+                    TokenImportTable::Pricing => mapTokenStatsModel(row).map(|model| model.params()),
+                };
+                let params = match params {
+                    Ok(params) => params,
+                    Err(error) => {
+                        issues.push(format!("statistics/{section}/{}: {error}", first + offset));
+                        continue;
+                    }
+                };
+                // SQLite can end the transaction on a write failure. Never issue another statement.
+                tx.execute(sql, params)?;
+                written += 1;
+            }
+            Ok(written)
+        }).await.map_err(|error| error.to_string())
+    }
+
     #[allow(non_snake_case)]
     /// Inserts one OP1-compatible token ledger entry and returns its stored row.
-    pub fn recordTokenUsage(
+    pub async fn recordTokenUsage(
         &self,
         importKey: Option<String>,
         occurredAtMs: Option<i64>,
@@ -307,28 +449,10 @@ impl UsageStatisticsStore {
         totalInputTokens: Option<i64>,
         outputTokens: Option<i64>,
     ) -> Result<TokenUsageRecord, String> {
-        let database = self.database()?;
-        database
-            .store()
-            .execute(
-                r#"
-                INSERT INTO token_usage_records (
-                    importKey, occurredAtMs, configId, provider, model, requestCount,
-                    uncachedInputTokens, cachedInputTokens, cacheWriteTokens,
-                    totalInputTokens, outputTokens
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
-                ON CONFLICT(importKey) DO UPDATE SET
-                    occurredAtMs = excluded.occurredAtMs,
-                    configId = excluded.configId,
-                    provider = excluded.provider,
-                    model = excluded.model,
-                    requestCount = excluded.requestCount,
-                    uncachedInputTokens = excluded.uncachedInputTokens,
-                    cachedInputTokens = excluded.cachedInputTokens,
-                    cacheWriteTokens = excluded.cacheWriteTokens,
-                    totalInputTokens = excluded.totalInputTokens,
-                    outputTokens = excluded.outputTokens
-                "#,
+        let database = self.database().await?;
+        let id = database.store().transaction(|tx| {
+            tx.execute(
+                UPSERT_TOKEN_USAGE,
                 sqliteParams![
                     importKey,
                     occurredAtMs,
@@ -342,30 +466,17 @@ impl UsageStatisticsStore {
                     totalInputTokens,
                     outputTokens,
                 ],
-            )
-            .map_err(|error| error.to_string())?;
-        let id = if let Some(importKey) = importKey.as_ref() {
-            database
-                .store()
-                .queryRows(
+            )?;
+            match importKey.as_ref() {
+                Some(importKey) => tx.queryOne(
                     "SELECT id FROM token_usage_records WHERE importKey = ?1",
                     sqliteParams![importKey],
-                )
-                .map_err(|error| error.to_string())?
-                .first()
-                .ok_or_else(|| "token usage upsert did not return its row".to_string())?
-                .get::<usize, i64>(0)
-                .map_err(|error| error.to_string())?
-        } else {
-            database
-                .store()
-                .queryRows("SELECT last_insert_rowid()", sqliteParams![])
-                .map_err(|error| error.to_string())?
-                .first()
-                .ok_or_else(|| "token usage insert did not return a row id".to_string())?
-                .get::<usize, i64>(0)
-                .map_err(|error| error.to_string())?
-        };
+                )?
+                    .ok_or_else(|| SqliteStoreError::Message("token usage upsert did not return its row".into()))?
+                    .get::<usize, i64>(0),
+                None => tx.lastInsertRowId(),
+            }
+        }).await.map_err(|error| error.to_string())?;
         Ok(TokenUsageRecord {
             id,
             importKey,
@@ -384,46 +495,21 @@ impl UsageStatisticsStore {
 
     #[allow(non_snake_case)]
     /// Upserts one provider/model pricing identity.
-    pub fn upsertTokenStatsModel(&self, model: TokenStatsModel) -> Result<(), String> {
-        let database = self.database()?;
+    pub async fn upsertTokenStatsModel(&self, model: TokenStatsModel) -> Result<(), String> {
+        let database = self.database().await?;
         database
             .store()
             .execute(
-                r#"
-                INSERT INTO token_stats_models (
-                    configId, provider, model, billingMode, currency,
-                    inputPricePerMillion, cachedInputPricePerMillion,
-                    cacheWritePricePerMillion, outputPricePerMillion, pricePerRequest
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
-                ON CONFLICT(configId, provider, model) DO UPDATE SET
-                    billingMode = excluded.billingMode,
-                    currency = excluded.currency,
-                    inputPricePerMillion = excluded.inputPricePerMillion,
-                    cachedInputPricePerMillion = excluded.cachedInputPricePerMillion,
-                    cacheWritePricePerMillion = excluded.cacheWritePricePerMillion,
-                    outputPricePerMillion = excluded.outputPricePerMillion,
-                    pricePerRequest = excluded.pricePerRequest
-                "#,
-                sqliteParams![
-                    model.configId,
-                    model.provider,
-                    model.model,
-                    model.billingMode,
-                    model.currency,
-                    model.inputPricePerMillion,
-                    model.cachedInputPricePerMillion,
-                    model.cacheWritePricePerMillion,
-                    model.outputPricePerMillion,
-                    model.pricePerRequest,
-                ],
-            )
+                UPSERT_TOKEN_PRICING,
+                model.params(),
+            ).await
             .map_err(|error| error.to_string())?;
         Ok(())
     }
 
     #[allow(non_snake_case)]
     /// Records token usage for one provider model request attributed to its provider configuration.
-    pub fn recordProviderModelRequest(
+    pub async fn recordProviderModelRequest(
         &self,
         providerId: String,
         providerModel: String,
@@ -463,12 +549,12 @@ impl UsageStatisticsStore {
             estimatedCost: 0.0,
             currency: String::new(),
             stream: false,
-        })
+        }).await
     }
 
     #[allow(non_snake_case)]
     /// Persists one complete usage telemetry record locally and publishes it for Space sync.
-    pub fn recordProviderModelRequestDetailed(
+    pub async fn recordProviderModelRequestDetailed(
         &self,
         capture: UsageRequestCapture,
     ) -> Result<UsageRequestRecord, String> {
@@ -515,16 +601,16 @@ impl UsageStatisticsStore {
             currency: capture.currency,
             stream: capture.stream,
         };
-        let database = self.database()?;
-        insertOrReplaceRequestRecord(&database, &record, true)?;
-        publishUsageUpsertOperation(self.storage.clone(), &database, &record)?;
+        let database = self.database().await?;
+        insertOrReplaceRequestRecord(&database, &record, true).await?;
+        publishUsageUpsertOperation(self.storage.clone(), &database, &record).await?;
         Ok(record)
     }
 }
 
 /// Writes telemetry and its optional local ledger row under the same reset boundary.
 #[allow(non_snake_case)]
-fn insertOrReplaceRequestRecord(
+async fn insertOrReplaceRequestRecord(
     database: &AppDatabase,
     record: &UsageRequestRecord,
     includeLedger: bool,
@@ -532,7 +618,7 @@ fn insertOrReplaceRequestRecord(
     database.store().transaction(|tx| {
         let watermark = usageWatermark(tx)?;
         writeRequestRecord(tx, record, includeLedger, watermark)
-    }).map_err(|error| error.to_string())
+    }).await.map_err(|error| error.to_string())
 }
 
 /// Read the reset boundary in the same transaction as the records it governs.
@@ -611,7 +697,7 @@ fn usageSyncContext(storage: Arc<dyn RuntimeStorageHost>) -> Result<(SyncOperati
 }
 
 #[allow(non_snake_case)]
-fn publishUsageUpsertOperation(
+async fn publishUsageUpsertOperation(
     storage: Arc<dyn RuntimeStorageHost>,
     database: &AppDatabase,
     record: &UsageRequestRecord,
@@ -629,13 +715,13 @@ fn publishUsageUpsertOperation(
                 semantics: SyncOperationSemantics::EntityState,
                 payload,
             },
-        )
+        ).await
         .map_err(|error| error.to_string())?;
     Ok(())
 }
 
 #[allow(non_snake_case)]
-fn publishUsageResetOperation(storage: Arc<dyn RuntimeStorageHost>, database: &AppDatabase, beforeMs: i64) -> Result<(), String> {
+async fn publishUsageResetOperation(storage: Arc<dyn RuntimeStorageHost>, database: &AppDatabase, beforeMs: i64) -> Result<(), String> {
     let (syncStore, nodeId) = usageSyncContext(storage)?;
     syncStore
         .appendLocalOperation(
@@ -648,19 +734,19 @@ fn publishUsageResetOperation(storage: Arc<dyn RuntimeStorageHost>, database: &A
                 semantics: SyncOperationSemantics::EntityState,
                 payload: serde_json::json!({ "beforeMs": beforeMs }),
             },
-        )
+        ).await
         .map_err(|error| error.to_string())?;
     Ok(())
 }
 
 /// Advances the deletion boundary and removes its covered rows in one transaction.
-fn applyUsageReset(database: &AppDatabase, beforeMs: i64) -> Result<(), String> {
+async fn applyUsageReset(database: &AppDatabase, beforeMs: i64) -> Result<(), String> {
     database.store().transaction(|transaction| {
         transaction.execute("INSERT INTO usage_reset_watermark (id, beforeMs) VALUES (1, ?1) ON CONFLICT(id) DO UPDATE SET beforeMs = MAX(beforeMs, excluded.beforeMs)", sqliteParams![beforeMs])?;
         transaction.execute("DELETE FROM usage_request_records WHERE createdAtMs <= (SELECT beforeMs FROM usage_reset_watermark WHERE id = 1)", sqliteParams![])?;
         transaction.execute("DELETE FROM token_usage_records WHERE occurredAtMs <= (SELECT beforeMs FROM usage_reset_watermark WHERE id = 1)", sqliteParams![])?;
         Ok(())
-    }).map_err(|error| error.to_string())
+    }).await.map_err(|error| error.to_string())
 }
 
 /// Request rows have independent version keys but share one database and reset watermark.
@@ -670,11 +756,11 @@ pub fn isUsageRequest(op: &SyncOperation) -> bool {
 
 /// Apply a page of requests in one transaction. Malformed records block only their own entity.
 /// A failed database commit leaves the entire batch unacknowledged for idempotent replay.
-pub fn applySyncedUsageRequests(database: &AppDatabase, journal: &SyncOperationStore,
+pub async fn applySyncedUsageRequests(database: &AppDatabase, journal: &SyncOperationStore,
     requests: Vec<SyncOperation>) -> Result<BTreeMap<String, Result<(), String>>, String> {
     if !requests.iter().all(isUsageRequest) { return Err("Expected usage request records".into()); }
     let requests = crate::SyncOperationStore::orderForDelivery(requests)?;
-    let decisions = journal.shouldApplyOperations(&requests).map_err(|e| e.to_string())?;
+    let decisions = journal.shouldApplyOperations(&requests).await.map_err(|e| e.to_string())?;
     let mut results = BTreeMap::new();
     let mut committed = Vec::new();
     database.store().transaction(|tx| {
@@ -696,13 +782,13 @@ pub fn applySyncedUsageRequests(database: &AppDatabase, journal: &SyncOperationS
             committed.push(op);
         }
         Ok(())
-    }).map_err(|e| e.to_string())?;
-    journal.recordAppliedOperations(&committed).map_err(|e| e.to_string())?;
+    }).await.map_err(|e| e.to_string())?;
+    journal.recordAppliedOperations(&committed).await.map_err(|e| e.to_string())?;
     Ok(results)
 }
 
 /// Apply a synchronized reset separately from the independent request records.
-pub fn applySyncedUsageReset(database: &AppDatabase, operation: &SyncOperation) -> Result<(), String> {
+pub async fn applySyncedUsageReset(database: &AppDatabase, operation: &SyncOperation) -> Result<(), String> {
     if operation.domain != USAGE_SYNC_DOMAIN { return Err("Expected usage reset".into()); }
     match (operation.entityType.as_str(), operation.operation.as_str()) {
         (USAGE_RESET_ENTITY_TYPE, "delete_before") => {
@@ -711,7 +797,7 @@ pub fn applySyncedUsageReset(database: &AppDatabase, operation: &SyncOperation) 
                 .get("beforeMs")
                 .and_then(serde_json::Value::as_i64)
                 .ok_or_else(|| "usage reset_watermark missing beforeMs".to_string())?;
-            applyUsageReset(database, beforeMs)
+            applyUsageReset(database, beforeMs).await
         }
         (entityType, opName) => Err(format!(
             "unsupported usage sync operation: {entityType}/{opName}"
@@ -776,6 +862,43 @@ fn parseUsageRequestStatus(value: &str) -> Result<UsageRequestStatus, SqliteStor
         _ => Err(SqliteStoreError::Message(format!(
             "unknown usage request status: {value}"
         ))),
+    }
+}
+
+impl TokenUsageRecord {
+    /// Binds the portable accounting columns without copying a source database ID.
+    fn params(&self) -> Vec<crate::SqliteStore::SqliteValue> {
+        sqliteParams![
+            self.importKey,
+            self.occurredAtMs,
+            self.configId,
+            self.provider,
+            self.model,
+            self.requestCount,
+            self.uncachedInputTokens,
+            self.cachedInputTokens,
+            self.cacheWriteTokens,
+            self.totalInputTokens,
+            self.outputTokens,
+        ]
+    }
+}
+
+impl TokenStatsModel {
+    /// Binds the portable accounting columns without copying a source database ID.
+    fn params(&self) -> Vec<crate::SqliteStore::SqliteValue> {
+        sqliteParams![
+            self.configId,
+            self.provider,
+            self.model,
+            self.billingMode,
+            self.currency,
+            self.inputPricePerMillion,
+            self.cachedInputPricePerMillion,
+            self.cacheWritePricePerMillion,
+            self.outputPricePerMillion,
+            self.pricePerRequest,
+        ]
     }
 }
 
@@ -910,43 +1033,43 @@ mod tests {
     use crate::sync::SqlChatSyncStore::tests::{openTestStore, DATABASE_MUTEX};
 
     /// Never converts live estimates into ledger entries and preserves missing server fields as NULL.
-    #[test]
-    fn measured_ledger_keeps_unknown_fields_and_ignores_estimated_counters() {
-        let _guard = DATABASE_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
-        let (_paths, _db, _sync) = openTestStore("usage-reported-only");
+    #[tokio::test]
+    async fn measured_ledger_keeps_unknown_fields_and_ignores_estimated_counters() {
+        let _guard = DATABASE_MUTEX.lock().await;
+        let (_paths, _db, _sync) = openTestStore("usage-reported-only").await;
         let store = UsageStatisticsStore::new(crate::RuntimeStorageHost::defaultRuntimeStorageHost(), crate::RuntimeStorageHost::defaultRuntimeSqliteHost());
         let mut capture: UsageRequestCapture = serde_json::from_value(serde_json::json!({
             "providerModel": "OPENAI:test", "functionType": "CHAT", "source": "CHAT_RESPONSE",
             "inputTokens": 10000, "cachedInputTokens": 9999, "outputTokens": 500,
         })).unwrap();
-        let unknown = store.recordProviderModelRequestDetailed(capture.clone()).unwrap();
+        let unknown = store.recordProviderModelRequestDetailed(capture.clone()).await.unwrap();
         assert!(unknown.reportedUsage.is_none());
         assert_eq!(unknown.inputTokens, 0);
-        assert!(store.getAllTokenUsageRecords().unwrap().is_empty());
+        assert!(store.getAllTokenUsageRecords().await.unwrap().is_empty());
         capture.reportedUsage = Some(ProviderUsageSnapshot {
             totalInputTokens: Some(100), outputTokens: Some(0),
             attemptCount: Some(3), unreportedAttemptCount: Some(2),
             reasoningIncludedInOutput: true, ..Default::default()
         });
-        let reported = store.recordProviderModelRequestDetailed(capture).unwrap();
+        let reported = store.recordProviderModelRequestDetailed(capture).await.unwrap();
         assert_eq!(reported.inputTokens, 100);
         assert_eq!(reported.outputTokens, 0);
-        let records = store.getAllTokenUsageRecords().unwrap();
+        let records = store.getAllTokenUsageRecords().await.unwrap();
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].totalInputTokens, Some(100));
         assert_eq!(records[0].outputTokens, Some(0));
         assert_eq!(records[0].cachedInputTokens, None);
         assert_eq!(records[0].uncachedInputTokens, None);
-        let restored = store.getAllRequestRecords().unwrap().into_iter()
+        let restored = store.getAllRequestRecords().await.unwrap().into_iter()
             .find(|record| record.id == reported.id).unwrap();
         assert_eq!(restored.reportedUsage, reported.reportedUsage);
     }
 
     /// Verifies exact chat isolation, stable ordering, nullable scope, and request detail preservation.
-    #[test]
-    fn request_records_by_chat_exclude_other_chats_and_unscoped_requests() {
-        let _guard = DATABASE_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
-        let (_paths, db, _sync) = openTestStore("usage-by-chat");
+    #[tokio::test]
+    async fn request_records_by_chat_exclude_other_chats_and_unscoped_requests() {
+        let _guard = DATABASE_MUTEX.lock().await;
+        let (_paths, db, _sync) = openTestStore("usage-by-chat").await;
         let store = UsageStatisticsStore::new(crate::RuntimeStorageHost::defaultRuntimeStorageHost(), crate::RuntimeStorageHost::defaultRuntimeSqliteHost());
         let base: UsageRequestRecord = serde_json::from_value(serde_json::json!({
             "id": "later", "createdAtMs": 20,
@@ -972,31 +1095,37 @@ mod tests {
                 ..base.clone()
             };
             // Synced telemetry is queried even when it has no corresponding local token ledger row.
-            insertOrReplaceRequestRecord(&db, &record, false).unwrap();
+            insertOrReplaceRequestRecord(&db, &record, false).await.unwrap();
         }
-        let records = store.getRequestRecordsByChat("chat-1").unwrap();
+        let window = store.getRequestRecordsInRange(5, 10).await.unwrap();
+        assert_eq!(window.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["other-chat", "earlier-a", "earlier-b"]);
+        assert_eq!(store.getRequestRecordCount().await.unwrap(), 6);
+        let calendar = store.getUsageCalendarBuckets().await.unwrap();
+        assert_eq!(calendar.len(), 1);
+        assert_eq!((calendar[0].requestCount, calendar[0].inputTokens), (6, 600));
+        let records = store.getRequestRecordsByChat("chat-1").await.unwrap();
         assert_eq!(
             records.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
             vec!["earlier-a", "earlier-b", "later"]
         );
         assert_eq!(records[2], base);
-        assert_eq!(store.getRequestRecordsByChat("chat-10").unwrap().len(), 1);
+        assert_eq!(store.getRequestRecordsByChat("chat-10").await.unwrap().len(), 1);
         assert_eq!(
-            store.getRequestRecordsByChat("chat' OR 1=1 --").unwrap()[0].id,
+            store.getRequestRecordsByChat("chat' OR 1=1 --").await.unwrap()[0].id,
             "quoted"
         );
-        assert!(store.getRequestRecordsByChat("missing").unwrap().is_empty());
-        assert!(store.getRequestRecordsByChat("").unwrap().is_empty());
-        assert_eq!(store.getAllRequestRecords().unwrap().len(), 6);
-        assert!(store.getAllTokenUsageRecords().unwrap().is_empty());
+        assert!(store.getRequestRecordsByChat("missing").await.unwrap().is_empty());
+        assert!(store.getRequestRecordsByChat("").await.unwrap().is_empty());
+        assert_eq!(store.getAllRequestRecords().await.unwrap().len(), 6);
+        assert!(store.getAllTokenUsageRecords().await.unwrap().is_empty());
         AppDatabase::closeDatabase();
     }
 
     /// Keeps requests for the same model joinable to each provider configuration's pricing.
-    #[test]
-    fn live_token_ledger_joins_pricing_by_provider_configuration() {
-        let _guard = DATABASE_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
-        let (_paths, db, _sync) = openTestStore("usage-ledger-config-id");
+    #[tokio::test]
+    async fn live_token_ledger_joins_pricing_by_provider_configuration() {
+        let _guard = DATABASE_MUTEX.lock().await;
+        let (_paths, db, _sync) = openTestStore("usage-ledger-config-id").await;
         let store = UsageStatisticsStore::new(crate::RuntimeStorageHost::defaultRuntimeStorageHost(), crate::RuntimeStorageHost::defaultRuntimeSqliteHost());
         for (provider_id, price) in [("config-a", 1.5), ("config-b'quoted", 3.0)] {
             store
@@ -1012,6 +1141,7 @@ mod tests {
                     outputPricePerMillion: None,
                     pricePerRequest: None,
                 })
+                .await
                 .unwrap();
             let record = store
                 .recordProviderModelRequest(
@@ -1024,10 +1154,11 @@ mod tests {
                     30,
                     40,
                 )
+                .await
                 .unwrap();
             assert_eq!(record.providerId, provider_id);
         }
-        let ledger = store.getAllTokenUsageRecords().unwrap();
+        let ledger = store.getAllTokenUsageRecords().await.unwrap();
         assert_eq!(ledger.len(), 2);
         for row in &ledger {
             assert_eq!(row.requestCount, 1);
@@ -1050,6 +1181,7 @@ mod tests {
                 "#,
                 sqliteParams![],
             )
+            .await
             .unwrap();
         assert_eq!(joined.len(), 2);
         assert_eq!(joined[0].get::<_, String>("configId").unwrap(), "config-a");
@@ -1060,10 +1192,10 @@ mod tests {
     }
 
     /// Preserves detailed accounting and configuration identity across the local reset boundary.
-    #[test]
-    fn detailed_usage_record_roundtrips_and_sync_watermark_clears() {
-        let _guard = DATABASE_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
-        let (_paths, db, _sync) = openTestStore("usage-store");
+    #[tokio::test]
+    async fn detailed_usage_record_roundtrips_and_sync_watermark_clears() {
+        let _guard = DATABASE_MUTEX.lock().await;
+        let (_paths, db, _sync) = openTestStore("usage-store").await;
         let store = UsageStatisticsStore::new(crate::RuntimeStorageHost::defaultRuntimeStorageHost(), crate::RuntimeStorageHost::defaultRuntimeSqliteHost());
         let recorded = store
             .recordProviderModelRequestDetailed(UsageRequestCapture {
@@ -1095,14 +1227,15 @@ mod tests {
                 currency: "USD".to_string(),
                 stream: true,
             })
+            .await
             .unwrap();
-        let all = store.getAllRequestRecords().unwrap();
+        let all = store.getAllRequestRecords().await.unwrap();
         assert_eq!(all.len(), 1);
         assert_eq!(all[0].reasoningTokens, 210);
         assert_eq!(all[0].outputDurationMs, 2000);
         assert_eq!(all[0].originNodeId, "node-alpha");
         assert!(all[0].stream);
-        let ledger = store.getAllTokenUsageRecords().unwrap();
+        let ledger = store.getAllTokenUsageRecords().await.unwrap();
         assert_eq!(ledger.len(), 1);
         assert_eq!(ledger[0].configId, "prov-ds");
         assert_eq!(ledger[0].provider, "DEEPSEEK");
@@ -1114,10 +1247,17 @@ mod tests {
         let domains = crate::sync::SPACE_SYNC_DOMAINS.iter().copied().map(str::to_owned).collect::<Vec<_>>();
         let page = journal.planOperationsSinceWithInventory(
             &crate::SyncOperationStore::SyncReceipt::default(), &domains, 100, None,
-        ).unwrap();
-        assert!(page.into_iter().map(|op| (op.read)(std::slice::from_ref(&op.id)).unwrap()).any(|op|
-            op.domain == USAGE_SYNC_DOMAIN && op.entityId == recorded.id && op.operation == "upsert"
-        ));
+        ).await.unwrap();
+        let mut found_upsert = false;
+        for op in page {
+            if let Some(op) = (op.read)(std::slice::from_ref(&op.id)).await.unwrap() {
+                if op.domain == USAGE_SYNC_DOMAIN && op.entityId == recorded.id && op.operation == "upsert" {
+                    found_upsert = true;
+                    break;
+                }
+            }
+        }
+        assert!(found_upsert);
 
         let peerRecord = UsageRequestRecord {
             reportedUsage: None,
@@ -1126,7 +1266,7 @@ mod tests {
             originNodeId: "node-beta".to_string(),
             ..recorded.clone()
         };
-        let db = AppDatabase::getDatabaseWithStorage(crate::RuntimeStorageHost::defaultRuntimeSqliteHost(), crate::RuntimeStorePaths::RuntimeStorePaths::default()).unwrap();
+        let db = AppDatabase::getDatabaseWithStorage(crate::RuntimeStorageHost::defaultRuntimeSqliteHost(), crate::RuntimeStorePaths::RuntimeStorePaths::default()).await.unwrap();
         let upsert = SyncOperation {
             opId: "node-beta:1".to_string(),
             originDeviceId: "node-beta".to_string(),
@@ -1145,11 +1285,11 @@ mod tests {
         broken.sequence = 2;
         broken.entityId = "bad-record".into();
         broken.payload = serde_json::Value::Null;
-        let results = applySyncedUsageRequests(&db, &journal, vec![broken.clone(), upsert.clone()]).unwrap();
+        let results = applySyncedUsageRequests(&db, &journal, vec![broken.clone(), upsert.clone()]).await.unwrap();
         assert!(results[&peerRecord.id].is_ok() && results[&broken.entityId].is_err());
-        assert_eq!(journal.shouldApplyOperations(&[upsert.clone(), broken]).unwrap(), [false, true]);
-        assert_eq!(store.getAllRequestRecords().unwrap().len(), 2);
-        assert_eq!(store.getAllTokenUsageRecords().unwrap(), ledger);
+        assert_eq!(journal.shouldApplyOperations(&[upsert.clone(), broken]).await.unwrap(), [false, true]);
+        assert_eq!(store.getAllRequestRecords().await.unwrap().len(), 2);
+        assert_eq!(store.getAllTokenUsageRecords().await.unwrap(), ledger);
 
         applySyncedUsageReset(&db, &SyncOperation {
             opId: "op-reset".to_string(),
@@ -1164,32 +1304,33 @@ mod tests {
             payload: serde_json::json!({ "beforeMs": peerRecord.createdAtMs }),
             schemaVersion: 1,
         })
+        .await
         .unwrap();
-        assert!(store.getAllRequestRecords().unwrap().is_empty());
+        assert!(store.getAllRequestRecords().await.unwrap().is_empty());
 
         // Replays of old records and older resets must not restore deleted telemetry.
-        insertOrReplaceRequestRecord(&db, &peerRecord, false).unwrap();
-        insertOrReplaceRequestRecord(&db, &recorded, true).unwrap();
-        applyUsageReset(&db, recorded.createdAtMs - 1).unwrap();
-        assert!(store.getAllRequestRecords().unwrap().is_empty());
-        assert!(store.getAllTokenUsageRecords().unwrap().is_empty());
+        insertOrReplaceRequestRecord(&db, &peerRecord, false).await.unwrap();
+        insertOrReplaceRequestRecord(&db, &recorded, true).await.unwrap();
+        applyUsageReset(&db, recorded.createdAtMs - 1).await.unwrap();
+        assert!(store.getAllRequestRecords().await.unwrap().is_empty());
+        assert!(store.getAllTokenUsageRecords().await.unwrap().is_empty());
         let newer = UsageRequestRecord {
             reportedUsage: recorded.reportedUsage.clone(),
             id: "after-reset".into(), createdAtMs: peerRecord.createdAtMs + 1,
             ..peerRecord.clone()
         };
-        insertOrReplaceRequestRecord(&db, &newer, true).unwrap();
-        assert_eq!(store.getAllRequestRecords().unwrap(), vec![newer]);
-        assert_eq!(store.getAllTokenUsageRecords().unwrap().len(), 1);
+        insertOrReplaceRequestRecord(&db, &newer, true).await.unwrap();
+        assert_eq!(store.getAllRequestRecords().await.unwrap(), vec![newer]);
+        assert_eq!(store.getAllTokenUsageRecords().await.unwrap().len(), 1);
         AppDatabase::closeDatabase();
-        let reopened = AppDatabase::getDatabaseWithStorage(crate::RuntimeStorageHost::defaultRuntimeSqliteHost(), crate::RuntimeStorePaths::RuntimeStorePaths::default()).unwrap();
-        insertOrReplaceRequestRecord(&reopened, &recorded, true).unwrap();
-        assert_eq!(store.getAllRequestRecords().unwrap().len(), 1);
-        assert_eq!(store.getAllTokenUsageRecords().unwrap().len(), 1);
+        let reopened = AppDatabase::getDatabaseWithStorage(crate::RuntimeStorageHost::defaultRuntimeSqliteHost(), crate::RuntimeStorePaths::RuntimeStorePaths::default()).await.unwrap();
+        insertOrReplaceRequestRecord(&reopened, &recorded, true).await.unwrap();
+        assert_eq!(store.getAllRequestRecords().await.unwrap().len(), 1);
+        assert_eq!(store.getAllTokenUsageRecords().await.unwrap().len(), 1);
 
-        let receipt = journal.receipt().unwrap();
-        store.clearUsageStatistics(UsageResetScope::ALL_DEVICES_IN_SPACE).unwrap();
-        let delta = journal.operationsSince(&receipt, &domains, 100).unwrap();
+        let receipt = journal.receipt().await.unwrap();
+        store.clearUsageStatistics(UsageResetScope::ALL_DEVICES_IN_SPACE).await.unwrap();
+        let delta = journal.operationsSince(&receipt, &domains, 100).await.unwrap();
         assert!(delta.iter().any(|op| op.domain == USAGE_SYNC_DOMAIN && op.operation == "delete_before"));
         assert!(!delta.iter().any(|op| op.entityId == recorded.id));
         AppDatabase::closeDatabase();

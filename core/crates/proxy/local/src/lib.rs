@@ -1,4 +1,5 @@
 #![allow(non_snake_case)]
+#![recursion_limit = "256"]
 
 extern crate self as operit_proxy_local;
 
@@ -433,11 +434,45 @@ impl LocalApplicationBridgeTarget for LocalCoreProxy {
 }
 
 impl LocalCoreProxy {
-    #[allow(non_snake_case)]
+    /// Identify replication calls that operate entirely on the shared service handles.
+    fn isSynchronizationCall(request: &CoreCallRequest) -> bool {
+        request.target == "core/application" && matches!(request.methodName.as_str(),
+            "syncClock" | "syncClockDigest" | "syncOperationsSince" | "syncApplyOperations" | "syncConsistency"
+            | "syncApplyImmediateBindingOperation"
+            | "syncReadSnapshot" | "syncReadCoverage" | "syncStageInitialization" | "syncRepairSnapshot"
+            | "syncResetTransactions" | "syncBlobExists" | "syncBlobOffsets" | "syncReadBlobChunk"
+            | "syncPrepareChatFiles" | "syncChatFileBoundary")
+    }
+
+    /// Leave the caller's poll before entering storage or decoding large replication pages.
     async fn dispatchCall(&self, request: CoreCallRequest) -> Result<CoreValue, CoreLinkError> {
+        let background = Self::isSynchronizationCall(&request);
+        if !background && !matches!(request.methodName.as_str(),
+            "setPreference" | "setPreferences" | "removePreference" | "removePreferences" | "clearPreferences"
+            | "prepareChatFileDownload" | "enableChatFileSync") {
+            return Box::pin(self.executeCall(request)).await;
+        }
+        let scheduler = operit_host_api::HostManager::defaultHostRuntimeTaskSchedulerHost();
+        let proxy = self.clone();
+        let (mut reply, response) = tokio::sync::oneshot::channel();
+        let task: operit_host_api::HostRuntimeAsyncTask = Box::new(move || Box::pin(async move {
+            tokio::select! {
+                biased;
+                _ = reply.closed() => {},
+                result = Box::pin(proxy.executeCall(request)) => { let _ = reply.send(result); }
+            }
+        }));
+        if background { scheduler.scheduleSynchronizationTask("core-sync-storage", task) }
+        else { scheduler.scheduleHostRuntimeBlockingAsyncTask("core-foreground-storage", task) }
+            .map_err(|e| CoreLinkError::internal(e.to_string()))?;
+        response.await.map_err(|e| CoreLinkError::internal(e.to_string()))?
+    }
+
+    /// Capture stream ownership on the same task as the generated method.
+    async fn executeCall(&self, request: CoreCallRequest) -> Result<CoreValue, CoreLinkError> {
         let context = format!("Local request {}::{} [{}]", request.target, request.methodName, request.requestId.0);
         let (result, attachments) = operit_link::withCoreStreamCapture(
-            operit_link::isolation::future(&context, generated_dispatch_core_proxy_call(self, request)),
+            operit_link::isolation::future(&context, Box::pin(generated_dispatch_core_proxy_call(self, request))),
         ).await;
         self.adoptCoreStreamAttachments(attachments);
         result
@@ -517,13 +552,15 @@ mod tests {
         std::fs::create_dir_all(&workspaceRoot).expect("test workspace root must be created");
 
         let storageHost = Arc::new(NativeRuntimeStorageHost::new(runtimeRoot, workspaceRoot));
+        operit_store::CoreNodeIdentityStore::CoreNodeIdentityStore::new(storageHost.clone())
+            .initialize().await.expect("test identity must be initialized");
         hostManager.runtimeStorageHost = Some(storageHost.clone());
         hostManager.runtimeSqliteHost = Some(storageHost);
         hostManager.hostJavaScriptRuntimeHost =
             Some(Arc::new(NativeHostJavaScriptRuntimeHost::new()));
         hostManager.hostRuntimeTaskSchedulerHost =
             Some(Arc::new(NativeHostRuntimeTaskSchedulerHost::new()));
-        let proxy = LocalCoreProxy::new(OperitApplication::newWithContext(hostManager));
+        let proxy = LocalCoreProxy::new(OperitApplication::newWithContext(hostManager).await);
         let package_manager_id =
             LocalCoreProxy::generatedTargetForSchema("application.packageManager")
                 .expect("package manager must be generated");
@@ -542,6 +579,15 @@ mod tests {
             let response = tokio::time::timeout(timeout, CoreLinkSharedClient::call(&proxy, request))
                 .await.expect("Blob probes must not wait for the application lock");
             assert_eq!(operit_link::fromCoreValue::<serde_json::Value>(response.result.unwrap()).unwrap(), expected);
+        }
+        for (method, args) in [
+            ("syncClockDigest", serde_json::json!({})),
+            ("syncOperationsSince", serde_json::json!({"clock":{"ranges":{}}, "domains":["chat"], "limit":1})),
+        ] {
+            let request = CoreCallRequest::new(method, app, method, operit_link::toCoreValue(args).unwrap());
+            let response = tokio::time::timeout(timeout, CoreLinkSharedClient::call(&proxy, request))
+                .await.expect("Sync reads must not wait for the application lock");
+            assert!(response.result.is_ok(), "{response:?}");
         }
         for (method, args) in [
             ("getToolPkgNavigationEntries", serde_json::json!({"useEnglish": false})),

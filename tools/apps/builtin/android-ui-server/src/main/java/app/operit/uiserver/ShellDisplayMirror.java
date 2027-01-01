@@ -9,11 +9,12 @@ import android.os.IBinder;
 import android.util.DisplayMetrics;
 import android.view.Display;
 import android.view.Surface;
+import android.view.SurfaceControl;
 
 /** Sends one shell-authorized display directly to a GPU consumer without MediaProjection. */
 final class ShellDisplayMirror implements AutoCloseable {
     private VirtualDisplay virtualDisplay;
-    private IBinder compositorDisplay;
+    private AutoCloseable compositorDisplay;
     private Surface surface;
 
     /** Selects the system-version capture API before allocation and preserves the exact display. */
@@ -40,25 +41,35 @@ final class ShellDisplayMirror implements AutoCloseable {
                         .invoke(displays, config);
                 if (virtualDisplay == null) throw new IllegalStateException("Android rejected shell display mirroring");
             } else {
-                Class<?> control = Class.forName("android.view.SurfaceControl");
-                compositorDisplay = (IBinder) control.getMethod("createDisplay", String.class, boolean.class)
-                        .invoke(null, "Operit shell video", false);
-                if (compositorDisplay == null) throw new IllegalStateException("Android rejected compositor display creation");
                 int rotation = screen.getRotation();
                 Rect source = (rotation & 1) == 0 ? new Rect(0, 0, width, height) : new Rect(0, 0, height, width);
-                int layerStack = (Integer) Display.class.getMethod("getLayerStack").invoke(screen);
-                control.getMethod("openTransaction").invoke(null);
-                try {
-                    control.getMethod("setDisplaySurface", IBinder.class, Surface.class).invoke(null, compositorDisplay, output);
-                    control.getMethod("setDisplayProjection", IBinder.class, int.class, Rect.class, Rect.class)
-                            .invoke(null, compositorDisplay, rotation, source, new Rect(0, 0, width, height));
-                    control.getMethod("setDisplayLayerStack", IBinder.class, int.class).invoke(null, compositorDisplay, layerStack);
-                } finally { control.getMethod("closeTransaction").invoke(null); }
+                compositorDisplay = projectLayerStack(screen, output, rotation, source, new Rect(0, 0, width, height));
             }
         } catch (Exception error) {
             try { close(); } catch (Exception cleanup) { error.addSuppressed(cleanup); }
             throw error;
         }
+    }
+
+    /** Projects an exact logical display onto a non-secure consumer without registering another input display. */
+    static AutoCloseable projectLayerStack(Display screen, Surface output, int rotation, Rect source, Rect destination) throws Exception {
+        int stack = (Integer) Display.class.getMethod("getLayerStack").invoke(screen);
+        IBinder token = (IBinder) SurfaceControl.class.getMethod("createDisplay", String.class, boolean.class)
+                .invoke(null, "Operit display capture", false);
+        if (token == null) throw new IllegalStateException("Android rejected compositor display creation");
+        AutoCloseable display = () -> SurfaceControl.class.getMethod("destroyDisplay", IBinder.class).invoke(null, token);
+        try (SurfaceControl.Transaction transaction = new SurfaceControl.Transaction()) {
+            Class<?> type = SurfaceControl.Transaction.class;
+            type.getMethod("setDisplaySurface", IBinder.class, Surface.class).invoke(transaction, token, output);
+            type.getMethod("setDisplayProjection", IBinder.class, int.class, Rect.class, Rect.class)
+                    .invoke(transaction, token, rotation, source, destination);
+            type.getMethod("setDisplayLayerStack", IBinder.class, int.class).invoke(transaction, token, stack);
+            transaction.apply();
+        } catch (Exception error) {
+            try { display.close(); } catch (Exception cleanup) { error.addSuppressed(cleanup); }
+            throw error;
+        }
+        return display;
     }
 
     /** Identifies the output-only mirror so display discovery never offers it as an input. */
@@ -69,8 +80,8 @@ final class ShellDisplayMirror implements AutoCloseable {
         try {
             if (virtualDisplay != null) { virtualDisplay.release(); virtualDisplay = null; }
             if (compositorDisplay != null) {
-                IBinder token = compositorDisplay; compositorDisplay = null;
-                Class.forName("android.view.SurfaceControl").getMethod("destroyDisplay", IBinder.class).invoke(null, token);
+                AutoCloseable display = compositorDisplay; compositorDisplay = null;
+                display.close();
             }
         } finally { if (surface != null) { surface.release(); surface = null; } }
     }

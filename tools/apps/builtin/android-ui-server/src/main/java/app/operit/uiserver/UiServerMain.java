@@ -191,6 +191,17 @@ public final class UiServerMain {
             schedulePage(request, output, lease, SystemClock.uptimeMillis() + 1500);
             return;
         }
+        if (error == null && worker == captureWorker) {
+            // Only a whole hosted display can reuse its own fixed-size preview.
+            // The window map belongs to this Looper, not the encoding worker.
+            JSONObject params = request.optJSONObject("parameters");
+            DisplayWindow hosted = params == null || params.has("window_id") ? null
+                    : windows.get(params.optInt("display_id", -1));
+            DisplayWindow.Preview preview = hosted == null ? null : hosted.previewForCapture();
+            worker.execute(() -> automation.capture(request, worker, preview, (frame, failure) ->
+                    automationResponse(request, output, lease, failure, frame)));
+            return;
+        }
         worker.execute(() -> automationResponse(request, output, lease, error, null));
     }
 
@@ -203,10 +214,8 @@ public final class UiServerMain {
         }
         automationWorker.execute(() -> {
             try {
-                JSONObject page = automation.pageSnapshot(request.getJSONObject("parameters"));
+                JSONObject page = automation.pageSnapshot(request.getJSONObject("parameters"), SystemClock.uptimeMillis() >= deadline);
                 if (page == null) {
-                    if (SystemClock.uptimeMillis() >= deadline)
-                        throw new IllegalStateException("The selected Android display has no accessible application window");
                     main.postDelayed(() -> schedulePage(request, output, lease, deadline), 32);
                     return;
                 }
@@ -218,7 +227,7 @@ public final class UiServerMain {
     }
 
     /** Writes one streamed response and ends exactly the power lease owned by that operation. */
-    private void automationResponse(JSONObject request, ParcelFileDescriptor output, String lease, Exception preparationError, JSONObject page) {
+    private void automationResponse(JSONObject request, ParcelFileDescriptor output, String lease, Exception preparationError, JSONObject prepared) {
         String operation = request.optString("operation");
         boolean succeeded = false;
         try (java.io.Writer writer = new java.io.OutputStreamWriter(
@@ -226,7 +235,7 @@ public final class UiServerMain {
             JSONObject response;
             try {
                 if (preparationError != null) throw preparationError;
-                JSONObject data = operation.equals("get_page_info") ? page : automation.execute(request);
+                JSONObject data = prepared != null ? prepared : automation.execute(request);
                 response = new JSONObject().put("success", true).put("data", data);
                 succeeded = true;
             } catch (Exception error) {
@@ -321,7 +330,7 @@ public final class UiServerMain {
             for (DisplayWindow candidate : windows.values()) {
                 if (candidate.windowId.equals(windowId)) { window = candidate; break; }
             }
-            if (window == null) throw new IllegalStateException("Selected Android window has closed; refresh list_windows");
+            if (window == null) throw new IllegalStateException("UI_WINDOW_UNAVAILABLE: Selected Android window has closed; refresh list_windows");
             if (operation.equals("focus")) window.raise();
             else if (operation.equals("key")) {
                 String key = request.getString("key").toUpperCase(java.util.Locale.ROOT);

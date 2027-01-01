@@ -14,8 +14,17 @@ pub enum SpaceSyncStatus {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SpaceSyncStage {
     Checking,
+    Receipts,
+    Inventory,
+    FileList,
+    ChatHistory,
+    PreparingBaseline,
+    BaselineFiles,
+    Installing,
     Records,
     Files,
+    Verifying,
+    Preferences,
 }
 
 /// Local execution progress, independent of membership and replication receipts.
@@ -30,6 +39,17 @@ pub struct SpaceSyncProgress {
     pub updatedAt: i64,
     pub status: SpaceSyncStatus,
     pub stage: SpaceSyncStage,
+    /// Successful probes in this session, independent of the currently running phase.
+    pub completedChecks: Vec<SpaceSyncStage>,
+    /// Unique bytes confirmed at the destination, excluding the active batch.
+    pub verifiedFileBytes: i64,
+    /// Counts content-addressed objects, including separately stored chat blocks.
+    pub verifiedFileCount: u64,
+    pub batchFileCount: u64,
+    /// Prefix bytes reported by the receiver for this batch only.
+    pub batchReusedBytes: i64,
+    /// Recent uncompressed payload rate, excluding resumed prefixes.
+    pub bytesPerSecond: i64,
     pub exchangedRecords: u64,
     pub completedRecords: u64,
     pub totalRecords: Option<u64>,
@@ -69,6 +89,13 @@ impl SpaceSyncProgress {
 struct SyncProgressSession {
     progress: SpaceSyncProgress,
     visible: bool,
+    /// Traffic counter at the start of the current transfer group.
+    trafficStart: i64,
+    sampleAt: i64,
+    sampleBytes: i64,
+    batch: Arc<BTreeMap<(String, bool), i64>>,
+    verified: Arc<BTreeMap<(String, bool), i64>>,
+    awaitingOffsets: bool,
     workIds: Arc<BTreeSet<String>>,
     pendingBySide: BTreeMap<String, BTreeSet<String>>,
     errorsBySide: BTreeMap<String, Vec<String>>,
@@ -192,6 +219,12 @@ impl SyncProgressTracker {
             }
             sessions.push(SyncProgressSession {
                 visible: false,
+                trafficStart: 0,
+                sampleAt: now,
+                sampleBytes: 0,
+                batch: Default::default(),
+                verified: Default::default(),
+                awaitingOffsets: false,
                 workIds: Arc::new(BTreeSet::new()),
                 pendingBySide: BTreeMap::new(),
                 errorsBySide: BTreeMap::new(),
@@ -202,6 +235,12 @@ impl SyncProgressTracker {
                     updatedAt: now,
                     status: SpaceSyncStatus::Syncing,
                     stage: SpaceSyncStage::Checking,
+                    completedChecks: Vec::new(),
+                    verifiedFileBytes: 0,
+                    verifiedFileCount: 0,
+                    batchFileCount: 0,
+                    batchReusedBytes: 0,
+                    bytesPerSecond: 0,
                     exchangedRecords: 0,
                     completedRecords: 0,
                     totalRecords: None,
@@ -214,6 +253,22 @@ impl SyncProgressTracker {
                     errorDetails: None,
                 },
             });
+        });
+    }
+
+    /// A newly connected replica has no verified baseline to display yet.
+    pub(crate) fn connected(&self, peer: &str) {
+        self.changeSession(peer, |session| session.visible = true);
+    }
+
+    /// Preserve interrupted work across availability notifications without creating idle sessions.
+    pub(crate) fn disconnected(&self, peer: &str) {
+        self.changeSession(peer, |session| {
+            let item = &mut session.progress;
+            if item.status == SpaceSyncStatus::Syncing {
+                item.status = SpaceSyncStatus::Waiting;
+                item.updatedAt = currentTimeMillis();
+            }
         });
     }
 
@@ -304,51 +359,116 @@ impl SyncProgressTracker {
         });
     }
 
-    pub(crate) fn checking(&self, peer: &str) {
+    /// A repeated check contributes once and only after it succeeds.
+    pub(crate) fn checked(&self, peer: &str, check: SpaceSyncStage) {
         self.changePeer(peer, |item| {
-            item.stage = SpaceSyncStage::Checking;
-            item.fileBytes = 0;
-            item.fileSize = 0;
+            if !item.completedChecks.contains(&check) {
+                item.completedChecks.push(check.clone());
+                item.updatedAt = currentTimeMillis();
+            }
+        });
+    }
+
+    /// Activity changes do not discard the last known transfer range.
+    pub(crate) fn stage(&self, peer: &str, stage: SpaceSyncStage) {
+        self.changePeer(peer, |item| {
+            item.stage = stage.clone();
             item.updatedAt = currentTimeMillis();
         });
     }
 
+    /// Report record application without displacing an active file stream.
     pub(crate) fn records(&self, peer: &str, count: usize) {
         self.changePeer(peer, |item| {
-            item.stage = SpaceSyncStage::Records;
-            item.fileBytes = 0;
-            item.fileSize = 0;
+            // The next page may already be streaming while this page commits.
+            if !matches!(item.stage, SpaceSyncStage::Files | SpaceSyncStage::BaselineFiles) {
+                item.stage = SpaceSyncStage::Records;
+            }
             item.exchangedRecords = item.exchangedRecords.saturating_add(count as u64);
             item.updatedAt = currentTimeMillis();
         });
     }
 
-    pub(crate) fn beginFile(&self, peer: &str, size: i64) {
-        self.changePeer(peer, |item| {
-            item.stage = SpaceSyncStage::Files;
-            item.fileBytes = 0;
+    /// Match retries by content and destination. A new manifest supersedes previous offsets.
+    pub(crate) fn beginFile(&self, peer: &str, batch: BTreeMap<(String, bool), i64>, size: i64, baseline: bool) {
+        let batch = Arc::new(batch);
+        self.changeSession(peer, |session| {
+            let item = &mut session.progress;
+            if session.batch != batch {
+                item.fileBytes = 0;
+                item.batchReusedBytes = 0;
+                session.batch = batch.clone();
+            }
+            for key in batch.keys() {
+                if !session.verified.contains_key(key) { continue; }
+                if let Some(bytes) = Arc::make_mut(&mut session.verified).remove(key) {
+                    item.verifiedFileBytes -= bytes;
+                }
+            }
+            item.verifiedFileCount = session.verified.len() as u64;
+            item.batchFileCount = batch.len() as u64;
+            session.sampleAt = currentTimeMillis();
+            session.sampleBytes = 0;
+            item.bytesPerSecond = 0;
+            session.awaitingOffsets = true;
+            session.trafficStart = item.transferredBytes;
+            item.stage = if baseline { SpaceSyncStage::BaselineFiles } else { SpaceSyncStage::Files };
             item.fileSize = size;
             item.updatedAt = currentTimeMillis();
         });
     }
 
-    /// Chunk traffic can be fast; publish at most five updates per second,
-    /// always publishing the final offset. Accumulate bytes since the last emit.
-    pub(crate) fn fileOffset(&self, peer: &str, offset: i64, flush: bool) {
-        let now = currentTimeMillis();
-        self.changePeer(peer, |item| {
-            if !flush && now - item.updatedAt < 200 && offset != item.fileSize {
-                return;
+    /// A fresh presence probe can confirm part of a batch interrupted before its final reply.
+    pub(crate) fn verifiedFiles(&self, peer: &str, present: &BTreeSet<&str>) {
+        if present.is_empty() { return; }
+        self.changeSession(peer, |session| {
+            let item = &mut session.progress;
+            let batch = Arc::make_mut(&mut session.batch);
+            if batch.is_empty() { return; }
+            let verified = Arc::make_mut(&mut session.verified);
+            batch.retain(|key, size| {
+                if !present.contains(key.0.as_str()) { return true; }
+                verified.insert(key.clone(), *size);
+                item.verifiedFileBytes = item.verifiedFileBytes.saturating_add(*size);
+                item.fileSize = item.fileSize.saturating_sub(*size);
+                item.fileBytes = (item.fileBytes - *size).max(0);
+                false
+            });
+            item.verifiedFileCount = verified.len() as u64;
+            item.batchFileCount = batch.len() as u64;
+            item.batchReusedBytes = 0;
+            item.bytesPerSecond = 0;
+            if batch.is_empty() && matches!(item.stage, SpaceSyncStage::Files | SpaceSyncStage::BaselineFiles) {
+                item.stage = SpaceSyncStage::FileList;
             }
-            let offset = offset.clamp(item.fileBytes, item.fileSize);
-            item.transferredBytes = item
-                .transferredBytes
-                .saturating_add(offset - item.fileBytes);
+            item.updatedAt = currentTimeMillis();
+        });
+    }
+
+    /// Report durable prefixes separately from traffic. Concurrent streams can publish out of order.
+    pub(crate) fn fileOffset(&self, peer: &str, traffic: i64, reused: i64, flush: bool) {
+        let now = currentTimeMillis();
+        self.changeSession(peer, |session| {
+            let item = &mut session.progress;
+            if item.fileSize <= 0 { return; }
+            let previous = if session.awaitingOffsets { 0 } else { item.fileBytes };
+            let offset = traffic.saturating_add(reused).clamp(previous, item.fileSize);
+            if !flush && now - item.updatedAt < 200 && offset != item.fileSize { return; }
+            item.transferredBytes = item.transferredBytes.max(session.trafficStart.saturating_add(traffic));
+            let elapsed = now - session.sampleAt;
+            if elapsed >= 1000 {
+                item.bytesPerSecond = (traffic - session.sampleBytes).max(0).saturating_mul(1000) / elapsed;
+                session.sampleAt = now;
+                session.sampleBytes = traffic;
+            }
+            item.batchReusedBytes = if session.awaitingOffsets { reused } else { item.batchReusedBytes.max(reused) }.min(offset);
+            session.awaitingOffsets = false;
             item.fileBytes = offset;
             item.updatedAt = now;
         });
     }
 
+    /// A completed pass seals every pending record observed during the exchange.
     pub(crate) fn finish(
         &self,
         peer: &str,
@@ -399,11 +519,12 @@ mod tests {
         progress.reveal("peer");
         progress.backlog("peer", Some(1), 0);
         progress.confirmRecords("peer", &["origin:1".into()]);
-        progress.beginFile("peer", 1024);
-        progress.fileOffset("peer", 1024, true);
-        progress.checking("peer");
+        progress.beginFile("peer", BTreeMap::from([(("blob".into(), true), 1024)]), 1024, false);
+        progress.fileOffset("peer", 1024, 0, true);
+        progress.verifiedFiles("peer", &BTreeSet::from(["blob"]));
+        progress.stage("peer", SpaceSyncStage::Verifying);
         let item = progress.flow().value().remove(0);
-        assert_eq!(item.stage, SpaceSyncStage::Checking);
+        assert_eq!(item.stage, SpaceSyncStage::Verifying);
         assert_eq!(item.status, SpaceSyncStatus::Syncing);
         assert_eq!((item.fileBytes, item.fileSize, item.completedRecords), (0, 0, 1));
         assert_eq!(item.transferredBytes, 1024);
@@ -485,8 +606,8 @@ mod tests {
         assert!(flow.value().is_empty(), "slow inventory checks must stay hidden");
         progress.backlog("peer", Some(2), 0);
         progress.records("peer", 2);
-        progress.beginFile("peer", 6);
-        progress.fileOffset("peer", 6, true);
+        progress.beginFile("peer", BTreeMap::from([(("blob".into(), true), 6)]), 6, false);
+        progress.fileOffset("peer", 6, 0, true);
         progress.finish("peer", false, None, None, None);
         assert!(flow.value().is_empty());
         assert_eq!(events.load(std::sync::atomic::Ordering::Relaxed), 1);
@@ -520,16 +641,16 @@ mod tests {
                     progress.records("peer", 1);
                 }
                 "file" => {
-                    progress.beginFile("peer", LARGE_SYNC_BYTES - 1);
+                    progress.beginFile("peer", BTreeMap::from([(("blob".into(), true), LARGE_SYNC_BYTES - 1)]), LARGE_SYNC_BYTES - 1, false);
                     assert!(progress.flow().value().is_empty());
-                    progress.beginFile("peer", LARGE_SYNC_BYTES);
+                    progress.beginFile("peer", BTreeMap::from([(("blob".into(), true), LARGE_SYNC_BYTES)]), LARGE_SYNC_BYTES, false);
                 }
                 "traffic" => {
-                    progress.beginFile("peer", LARGE_SYNC_BYTES / 2);
-                    progress.fileOffset("peer", LARGE_SYNC_BYTES / 2, true);
-                    progress.beginFile("peer", LARGE_SYNC_BYTES / 2);
+                    progress.beginFile("peer", BTreeMap::from([(("blob".into(), true), LARGE_SYNC_BYTES / 2)]), LARGE_SYNC_BYTES / 2, false);
+                    progress.fileOffset("peer", LARGE_SYNC_BYTES / 2, 0, true);
+                    progress.beginFile("peer", BTreeMap::from([(("blob".into(), true), LARGE_SYNC_BYTES / 2)]), LARGE_SYNC_BYTES / 2, false);
                     assert!(progress.flow().value().is_empty());
-                    progress.fileOffset("peer", LARGE_SYNC_BYTES / 2, true);
+                    progress.fileOffset("peer", LARGE_SYNC_BYTES / 2, 0, true);
                 }
                 _ => unreachable!(),
             }
@@ -579,14 +700,14 @@ mod tests {
         progress.begin("peer", "space");
         progress.records("peer", 256);
         progress.reveal("peer");
-        progress.beginFile("peer", 1024);
-        progress.fileOffset("peer", 1024, false);
-        progress.beginFile("peer", 1024);
-        progress.fileOffset("peer", 1024, false);
+        progress.beginFile("peer", BTreeMap::from([(("blob".into(), true), 1024)]), 1024, false);
+        progress.fileOffset("peer", 1024, 0, false);
+        progress.beginFile("peer", BTreeMap::from([(("blob".into(), true), 4096)]), 4096, false);
+        progress.fileOffset("peer", 1024, 3072, false);
         let item = progress.flow().value().remove(0);
-        assert_eq!(item.fileSize, 1024);
-        assert_eq!(item.fileBytes, 1024);
+        assert_eq!((item.fileBytes, item.fileSize), (4096, 4096));
         assert_eq!(item.transferredBytes, 2048);
+        progress.verifiedFiles("peer", &BTreeSet::from(["blob"]));
         progress.records("peer", 1);
         assert_eq!(progress.flow().value()[0].fileSize, 0);
     }
@@ -604,6 +725,45 @@ mod tests {
         let details = progress.flow().value().remove(0).errorDetails.unwrap();
         assert_eq!(details["localProtocol"], crate::PeerProtocol::VERSION);
         assert_eq!(details["remoteProtocol"], 36);
+    }
+
+    /// Retry probes preserve work until the receiver reports its actual persisted range.
+    #[test]
+    fn reconnect_uses_receiver_offsets_and_unique_verified_bytes() {
+        let tracker = SyncProgressTracker::default();
+        tracker.begin("p", "s");
+        tracker.connected("p");
+        let snapshot = || tracker.peer("p").unwrap();
+        let started = snapshot().startedAt;
+        tracker.checked("p", SpaceSyncStage::Receipts);
+        let size = 1024 * LARGE_SYNC_BYTES;
+        let batch = BTreeMap::from([(("blob".into(), true), size)]);
+        tracker.beginFile("p", batch.clone(), size, true);
+        tracker.fileOffset("p", size / 2, 0, true);
+        tracker.disconnected("p");
+        assert_eq!(snapshot().status, SpaceSyncStatus::Waiting);
+        tracker.begin("p", "s");
+        tracker.checked("p", SpaceSyncStage::Receipts);
+        tracker.stage("p", SpaceSyncStage::Inventory);
+        assert_eq!(snapshot().completedChecks, vec![SpaceSyncStage::Receipts]);
+        assert_eq!((snapshot().startedAt, snapshot().fileBytes), (started, size / 2));
+        tracker.beginFile("p", batch.clone(), size, true);
+        assert_eq!(snapshot().fileBytes, size / 2);
+        tracker.fileOffset("p", 0, size / 4, true);
+        assert_eq!(snapshot().fileBytes, size / 4);
+        assert_eq!(snapshot().batchReusedBytes, size / 4);
+        assert_eq!(snapshot().batchFileCount, 1);
+        tracker.changeSession("p", |s| s.sampleAt = currentTimeMillis() - 1000);
+        tracker.fileOffset("p", 3 * size / 4, size / 4, true);
+        assert!(snapshot().bytesPerSecond > 0 && snapshot().bytesPerSecond <= 3 * size / 4);
+        tracker.verifiedFiles("p", &BTreeSet::from(["blob"]));
+        assert_eq!((snapshot().verifiedFileCount, snapshot().batchFileCount), (1, 0));
+        assert_eq!((snapshot().batchReusedBytes, snapshot().bytesPerSecond), (0, 0));
+        assert_eq!(snapshot().verifiedFileBytes, size);
+        assert_eq!(snapshot().transferredBytes, 5 * size / 4);
+        tracker.beginFile("p", batch, size, true);
+        tracker.fileOffset("p", 0, 0, true);
+        assert_eq!((snapshot().verifiedFileBytes, snapshot().fileBytes), (0, 0));
     }
 
     #[test]

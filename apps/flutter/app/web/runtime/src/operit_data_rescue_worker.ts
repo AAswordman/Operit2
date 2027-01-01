@@ -123,6 +123,37 @@ function identityCatalog(): { identities: Identity[]; activeIdentityId: string |
   return { identities, activeIdentityId: config.activeIdentityId };
 }
 
+/** Prepares the next browser startup selection while the worker owns the maintenance lease. */
+async function manageIdentity(request: Record<string, unknown>): Promise<Record<string, unknown>> {
+  if (publication !== null || journalStarted) throw new Error('Finish the interrupted import before changing identities');
+  const previous = startupLocal[bootstrapKey];
+  const catalog = identityCatalog();
+  if (catalog.activeIdentityId === null) throw new Error('Missing Web identity registry');
+  const config = JSON.parse(previous);
+  if (request.operation === 'createIdentity') {
+    const item = request.identity as Identity & { createdAt: number };
+    if (typeof item?.id !== 'string' || !identityPattern.test(item.id) || typeof item.name !== 'string' ||
+        item.name.trim().length > 80 || !Number.isSafeInteger(item.createdAt) || item.createdAt <= 0 ||
+        catalog.identities.some(entry => entry.id === item.id) || await identityDirectory(item.id, false) !== null) {
+      throw new Error('Invalid or existing Web identity');
+    }
+    config.identities.push({ id: item.id, name: item.name, createdAt: item.createdAt });
+    config.activeIdentityId = item.id;
+  } else {
+    const id = selectedIdentity(request.identityId);
+    if (request.operation === 'deleteIdentity') {
+      if (id === catalog.activeIdentityId) throw new Error('Switch identities before removing the startup identity');
+      config.identities = config.identities.filter((entry: Identity) => entry.id !== id);
+      delete config.chatBackupDirectories?.[id];
+      delete config.chatBackupRetentionCounts?.[id];
+    } else {
+      config.activeIdentityId = id;
+    }
+  }
+  config.updatedAt = Math.max(Date.now(), config.updatedAt + 1);
+  return { previous, next: JSON.stringify(config), identities: config.identities, activeIdentityId: config.activeIdentityId };
+}
+
 /** Requires the caller's explicit selection before addressing storage. */
 function selectedIdentity(id: unknown): string {
   if (typeof id !== 'string' || !identityPattern.test(id)) {
@@ -610,6 +641,7 @@ async function execute(request: Record<string, unknown>, local: Record<string, s
   const operation = request.operation as string;
   if (operation === 'open') return codec('open');
   if (operation === 'configureAutomatic' || operation === 'configure') return codec(operation, request);
+  if (operation === 'createIdentity' || operation === 'switchIdentity' || operation === 'deleteIdentity') return manageIdentity(request);
   if (operation === 'close') {
     for (const id of archives.keys()) codec('discardArchive', { archiveId: id });
     if (!journalStarted) await clearStaging();

@@ -171,9 +171,15 @@ impl ToolPkgChatResponseHookBridge {
                     &[],
                 )
                 .await?;
+                let mut bubbles_only = false;
                 let active = match raw.as_deref() {
                     None | Some("null") | Some("false") => false,
                     Some("true") => true,
+                    Some(value) if serde_json::from_str::<serde_json::Value>(value).ok()
+                        == Some(serde_json::json!({"bubblesOnly": true})) => {
+                        bubbles_only = true;
+                        true
+                    }
                     Some(value)
                         if serde_json::from_str::<serde_json::Value>(value).ok()
                             == Some(serde_json::json!({"observe": true})) =>
@@ -191,7 +197,7 @@ impl ToolPkgChatResponseHookBridge {
                         continue;
                     }
                     Some(_) => return Err(format!(
-                        "Response started hook must return a boolean or {{observe:true}}: {}:{}",
+                        "Response started hook must return a boolean, {{bubblesOnly:true}} or {{observe:true}}: {}:{}",
                         container.packageName, hook.id
                     )),
                 };
@@ -201,17 +207,18 @@ impl ToolPkgChatResponseHookBridge {
                             "Only one response presenter may own a native assistant message".into(),
                         );
                     }
-                    selected = Some((container.packageName.clone(), hook));
+                    selected = Some((container.packageName.clone(), hook, bubbles_only));
                 }
             }
         }
-        let Some((owner, hook)) = selected else {
+        let Some((owner, hook, bubbles_only)) = selected else {
             return Ok(observing.then_some(ResponsePresentationSession {
                 snapshots,
                 completion: None,
             }));
         };
         let presentation = Presentation {
+            bubbles_only,
             bubbles: Vec::new(),
             pending: true,
         };
@@ -449,7 +456,6 @@ async fn publish_presentation(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Mutex;
 
     /// A slow observer sees the final state even after the sender has retired.
     #[tokio::test]
@@ -499,6 +505,7 @@ mod tests {
         )];
         let message = ArcSwap::from_pointee(ChatMessage::new("ai".into()));
         let presentation = Presentation {
+            bubbles_only: true,
             bubbles: vec![vec![MessagePart::markdown(
                 "sentence".into(),
                 0,
@@ -516,6 +523,7 @@ mod tests {
         publish_presentation(&message, &presentation, &original, &publish).await.unwrap();
         let delivered = delivered.load_full().unwrap();
         assert_eq!(delivered.parts, original);
+        assert_eq!(delivered.pluginExtensions[PRESENTATION_EXTENSION]["bubblesOnly"], true);
         assert_eq!(
             delivered.pluginExtensions[PRESENTATION_EXTENSION]["bubbles"][0][0]["content"],
             "first。"

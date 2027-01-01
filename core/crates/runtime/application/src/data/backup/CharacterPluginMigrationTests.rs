@@ -9,7 +9,7 @@ struct Fixture {
 }
 impl Fixture {
     /// Opens an isolated production Host and the actual plugin migration writer.
-    fn new() -> Self {
+    async fn new() -> Self {
         let root = std::env::temp_dir().join(format!(
             "operit-character-migration-{}",
             uuid::Uuid::new_v4()
@@ -19,7 +19,7 @@ impl Fixture {
             root.join("runtime"),
             root.join("workspaces"),
         ));
-        let writer = CharacterPluginWriter::open(host.clone(), host.clone()).unwrap();
+        let writer = CharacterPluginWriter::open(host.clone(), host.clone()).await.unwrap();
         Self {
             root,
             host,
@@ -84,49 +84,90 @@ fn document(id: i64) -> (String, String, Value) {
     (collection, key, value)
 }
 
+/// The migration reads versions, not object bodies, and refuses stale writes.
+#[tokio::test]
+async fn memory_page_reads_only_versions_and_rejects_a_stale_baseline() {
+    let fixture = Fixture::new().await;
+    let writer = fixture.writer();
+    let rows = [memory(1), memory(2)];
+    let initial = writer.pageMutations(&rows).await.unwrap();
+    assert!(initial.iter().all(|row| row.expected_version.is_none()));
+    writer.commit(initial).await.unwrap();
+    let page = writer.pageMutations(&rows).await.unwrap();
+    assert!(page.iter().all(|row| row.expected_version.is_some()));
+    let mut change = writer.pageMutations(&rows[..1]).await.unwrap();
+    change[0].value["record"]["title"] = json!("edited");
+    writer.commit(change).await.unwrap();
+    assert!(writer.commit(page).await.unwrap_err().contains("version conflict"));
+    assert_eq!(writer.get("memories", &rows[0].1).await.unwrap().unwrap()["value"]["record"]["title"], "edited");
+}
+
+/// Only successful chats are published; a conflicting destination keeps its draft.
+#[tokio::test]
+async fn chat_binding_batches_preserve_conflicts_and_unfinished_chats() {
+    let fixture = Fixture::new().await;
+    let writer = fixture.writer();
+    let binding = json!({"cardId":"old"});
+    writer.stageChatDrafts(vec![("existing".into(), binding.clone())]).await.unwrap();
+    let mut issues = Vec::new();
+    writer.publishChatDrafts(&["existing".into()], &mut issues).await.unwrap();
+    let drafts = ["existing", "ready", "unfinished"].map(|id| (id.to_owned(), json!({"cardId":"new"})));
+    writer.stageChatDrafts(drafts.to_vec()).await.unwrap();
+    let conflicts = writer.stageChatDrafts(vec![("ready".into(), binding.clone())]).await.unwrap();
+    assert_eq!(conflicts, BTreeSet::from(["ready".to_owned()]));
+    writer.publishChatDrafts(&["existing".into(), "ready".into()], &mut issues).await.unwrap();
+    assert_eq!(issues.len(), 1);
+    assert_eq!(writer.get("chat_bindings", "existing").await.unwrap().unwrap()["value"], binding);
+    assert!(writer.get("chat_drafts", "existing").await.unwrap().is_some());
+    assert!(writer.get("chat_drafts", "ready").await.unwrap().is_none());
+    assert!(writer.get("chat_bindings", "ready").await.unwrap().is_some());
+    assert!(writer.get("chat_bindings", "unfinished").await.unwrap().is_none());
+    assert!(writer.get("chat_drafts", "unfinished").await.unwrap().is_some());
+}
+
 /// Exercises actual bounded commits, exact identities, durable reopen, and once-only source adoption.
-#[test]
-fn json_owner_metadata_preserves_integer_counters_and_real_search_weights() {
-    let fixture = Fixture::new();
+#[tokio::test]
+async fn json_owner_metadata_preserves_integer_counters_and_real_search_weights() {
+    let fixture = Fixture::new().await;
     let value = ownerMetadata(
         "character:legacy",
         MemorySettings::default(),
         MemorySearchConfig::default(),
     );
-    fixture.writer().adoptRecord("owners", "character:legacy", value.clone()).unwrap();
+    fixture.writer().adoptRecord("owners", "character:legacy", value.clone()).await.unwrap();
     let actual = fixture
         .writer()
-        .get("owners", "character:legacy")
+        .get("owners", "character:legacy").await
         .unwrap()
         .unwrap();
     assert_eq!(actual["value"], value);
 }
 
 /// Requires explicit global flags before any fresh import can publish business data.
-#[test]
-fn import_without_memory_preferences_rejects_before_publication() {
-    let fixture = Fixture::new();
+#[tokio::test]
+async fn import_without_memory_preferences_rejects_before_publication() {
+    let fixture = Fixture::new().await;
     let mut source = data();
     source.memory_preferences = None;
-    assert!(fixture.writer().import("operit1", source).is_err());
-    assert!(fixture.writer().get("meta", "state").unwrap().is_none());
-    assert!(fixture.writer().list("cards").unwrap().is_empty());
+    assert!(fixture.writer().import("operit1", source).await.is_err());
+    assert!(fixture.writer().get("meta", "state").await.unwrap().is_none());
+    assert!(fixture.writer().list("cards").await.unwrap().is_empty());
 }
 
 /// Exercises actual bounded commits, exact identities, durable reopen, and once-only source adoption.
-#[test]
-fn imports_pages_and_reopens_without_replacing_completed_data() {
-    let fixture = Fixture::new();
+#[tokio::test]
+async fn imports_pages_and_reopens_without_replacing_completed_data() {
+    let fixture = Fixture::new().await;
     let mut source = data();
     for id in 1..=1005 {
         source.records.push(memory(id));
     }
     source.records.push(memory(9007199254740993));
-    fixture.writer().import("operit1:fixture", source).unwrap();
-    assert_eq!(fixture.writer().list("memories").unwrap().len(), 1006);
+    fixture.writer().import("operit1:fixture", source).await.unwrap();
+    assert_eq!(fixture.writer().list("memories").await.unwrap().len(), 1006);
     let entry = fixture
         .writer()
-        .get("memories", "character:legacy/9007199254740993")
+        .get("memories", "character:legacy/9007199254740993").await
         .unwrap()
         .unwrap();
     assert_eq!(entry["value"]["record"]["id"], "9007199254740993");
@@ -136,10 +177,10 @@ fn imports_pages_and_reopens_without_replacing_completed_data() {
     );
     fixture
         .writer()
-        .import("operit1:fixture", CharacterMigrationData::default())
+        .import("operit1:fixture", CharacterMigrationData::default()).await
         .unwrap();
-    let reopened = CharacterPluginWriter::open(fixture.host.clone(), fixture.host.clone()).unwrap();
-    assert_eq!(reopened.list("memories").unwrap().len(), 1006);
+    let reopened = CharacterPluginWriter::open(fixture.host.clone(), fixture.host.clone()).await.unwrap();
+    assert_eq!(reopened.list("memories").await.unwrap().len(), 1006);
     assert_eq!(
         fixture
             .host
@@ -192,10 +233,10 @@ fn removes_missing_group_members_without_changing_surviving_records() {
 }
 
 /// Imports Operit1 groups without rebinding a deleted role to a same-name replacement.
-#[test]
-fn imports_groups_with_deleted_characters_from_operit1() {
+#[tokio::test]
+async fn imports_groups_with_deleted_characters_from_operit1() {
     let source_id = "operit1:test:100";
-    let fixture = Fixture::new();
+    let fixture = Fixture::new().await;
     let mut source = data();
     source.cards[0].name = "Viya".to_string();
     source.groups = vec![
@@ -206,60 +247,60 @@ fn imports_groups_with_deleted_characters_from_operit1() {
     let expected_active = source.active.clone().unwrap();
     let mut expected_groups = source.groups.clone();
     expected_groups[0].members.remove(0);
-    fixture.writer().import(source_id, source).unwrap();
-    let reopened = CharacterPluginWriter::open(fixture.host.clone(), fixture.host.clone()).unwrap();
+    fixture.writer().import(source_id, source).await.unwrap();
+    let reopened = CharacterPluginWriter::open(fixture.host.clone(), fixture.host.clone()).await.unwrap();
     for expected in expected_groups {
         let mut value = serde_json::to_value(&expected).unwrap();
         value["themeConfigId"] = Value::Null;
-        assert_eq!(reopened.get("groups", &expected.id).unwrap().unwrap()["value"], value);
+        assert_eq!(reopened.get("groups", &expected.id).await.unwrap().unwrap()["value"], value);
     }
-    assert_eq!(reopened.list("cards").unwrap().len(), 1);
-    assert_eq!(reopened.get("cards", "legacy").unwrap().unwrap()["value"]["name"], "Viya");
-    let metadata = reopened.get("meta", "state").unwrap().unwrap()["value"].clone();
+    assert_eq!(reopened.list("cards").await.unwrap().len(), 1);
+    assert_eq!(reopened.get("cards", "legacy").await.unwrap().unwrap()["value"]["name"], "Viya");
+    let metadata = reopened.get("meta", "state").await.unwrap().unwrap()["value"].clone();
     assert_eq!(metadata["active"], expected_active);
     assert_eq!(metadata["migrationStatus"], "complete");
-    assert!(reopened.get("imports", source_id).unwrap().is_some());
-    reopened.import(source_id, CharacterMigrationData::default()).unwrap();
-    assert_eq!(reopened.list("groups").unwrap().len(), 2);
-    assert_eq!(reopened.get("groups", "012f6aeb").unwrap().unwrap()["value"]["members"],
+    assert!(reopened.get("imports", source_id).await.unwrap().is_some());
+    reopened.import(source_id, CharacterMigrationData::default()).await.unwrap();
+    assert_eq!(reopened.list("groups").await.unwrap().len(), 2);
+    assert_eq!(reopened.get("groups", "012f6aeb").await.unwrap().unwrap()["value"]["members"],
         json!([{"characterCardId":"legacy","orderIndex":7}]));
 }
 
 /// Retains a group's identity and active selection even when every former member was deleted.
-#[test]
-fn keeps_active_group_after_removing_all_deleted_members() {
-    let fixture = Fixture::new();
+#[tokio::test]
+async fn keeps_active_group_after_removing_all_deleted_members() {
+    let fixture = Fixture::new().await;
     let mut source = data();
     source.groups.push(group("empty", &[("deleted", 0)]));
     source.active = Some(json!({"CharacterGroup":{"id":"empty"}}));
     let mut expected = serde_json::to_value(&source.groups[0]).unwrap();
     expected["members"] = json!([]);
     expected["themeConfigId"] = Value::Null;
-    fixture.writer().import("operit1:fixture", source).unwrap();
-    assert_eq!(fixture.writer().get("groups", "empty").unwrap().unwrap()["value"], expected);
-    assert_eq!(fixture.writer().get("meta", "state").unwrap().unwrap()["value"]["active"],
+    fixture.writer().import("operit1:fixture", source).await.unwrap();
+    assert_eq!(fixture.writer().get("groups", "empty").await.unwrap().unwrap()["value"], expected);
+    assert_eq!(fixture.writer().get("meta", "state").await.unwrap().unwrap()["value"]["active"],
         json!({"CharacterGroup":{"id":"empty"}}));
 }
 
 /// Cleans empty deleted references without preventing retained roles from being imported.
-#[test]
-fn empty_group_members_and_tag_references_do_not_block_import() {
-    let fixture = Fixture::new();
+#[tokio::test]
+async fn empty_group_members_and_tag_references_do_not_block_import() {
+    let fixture = Fixture::new().await;
     let mut source = data();
     source.groups.push(group("group", &[("", 0), ("deleted", 1), ("legacy", 2)]));
     source.cards[0].attachedTagIds.push("".to_string());
-    fixture.writer().import("operit1:fixture", source).unwrap();
+    fixture.writer().import("operit1:fixture", source).await.unwrap();
     let writer = fixture.writer();
-    assert_eq!(writer.get("groups", "group").unwrap().unwrap()["value"]["members"],
+    assert_eq!(writer.get("groups", "group").await.unwrap().unwrap()["value"]["members"],
         json!([{"characterCardId":"legacy","orderIndex":2}]));
-    assert_eq!(writer.get("cards", "legacy").unwrap().unwrap()["value"]["attachedTagIds"], json!([]));
-    assert!(writer.get("imports", "operit1:fixture").unwrap().is_some());
+    assert_eq!(writer.get("cards", "legacy").await.unwrap().unwrap()["value"]["attachedTagIds"], json!([]));
+    assert!(writer.get("imports", "operit1:fixture").await.unwrap().is_some());
 }
 
 /// Keeps resolvable relationships and drops references to a legacy memory that was deleted without cleanup.
-#[test]
-fn drops_relationships_whose_legacy_target_was_deleted() {
-    let fixture = Fixture::new();
+#[tokio::test]
+async fn drops_relationships_whose_legacy_target_was_deleted() {
+    let fixture = Fixture::new().await;
     let mut source = data();
     source.records.push(memory(1));
     source.records.push(memory(2));
@@ -270,17 +311,17 @@ fn drops_relationships_whose_legacy_target_was_deleted() {
     };
     source.records.push(link(1, 2));
     source.records.push(link(2, 99));
-    fixture.writer().import("operit1:fixture", source).unwrap();
-    let links = fixture.writer().list("links").unwrap();
+    fixture.writer().import("operit1:fixture", source).await.unwrap();
+    let links = fixture.writer().list("links").await.unwrap();
     assert_eq!(links.len(), 1);
     assert_eq!(links[0]["value"]["record"]["targetMemoryId"], "2");
-    assert_eq!(fixture.writer().list("memories").unwrap().len(), 2);
+    assert_eq!(fixture.writer().list("memories").await.unwrap().len(), 2);
 }
 
 /// Keeps chunks of imported documents and drops chunks whose legacy document was deleted.
-#[test]
-fn drops_chunks_whose_legacy_document_was_deleted() {
-    let fixture = Fixture::new();
+#[tokio::test]
+async fn drops_chunks_whose_legacy_document_was_deleted() {
+    let fixture = Fixture::new().await;
     let mut source = data();
     source.records.push(document(1));
     let chunk = |id: i64, uuid: &str| {
@@ -295,8 +336,8 @@ fn drops_chunks_whose_legacy_document_was_deleted() {
     };
     source.records.push(chunk(1, "uuid-1"));
     source.records.push(chunk(2, "uuid-99"));
-    fixture.writer().import("operit1:fixture", source).unwrap();
-    let chunks = fixture.writer().list("chunks").unwrap();
+    fixture.writer().import("operit1:fixture", source).await.unwrap();
+    let chunks = fixture.writer().list("chunks").await.unwrap();
     assert_eq!(chunks.len(), 1);
     assert_eq!(chunks[0]["value"]["record"]["memoryUuid"], "uuid-1");
 }
@@ -433,48 +474,48 @@ fn unresolvable_candidate_sources_are_reported_while_unknown_types_stay_errors()
 }
 
 /// Transfers both global flags into the sole plugin metadata and retains them across reopen/idempotent import.
-#[test]
-fn imports_global_memory_policy_without_a_second_runtime_preference_owner() {
-    let fixture = Fixture::new();
+#[tokio::test]
+async fn imports_global_memory_policy_without_a_second_runtime_preference_owner() {
+    let fixture = Fixture::new().await;
     let mut source = data();
     source.memory_preferences =
         Some(json!({"userDescriptionEnabled":false,"autoUpdateEnabled":false}));
     fixture
         .writer()
-        .import("global-memory-policy", source)
+        .import("global-memory-policy", source).await
         .unwrap();
-    let reopened = CharacterPluginWriter::open(fixture.host.clone(), fixture.host.clone()).unwrap();
+    let reopened = CharacterPluginWriter::open(fixture.host.clone(), fixture.host.clone()).await.unwrap();
     let saved =
-        reopened.get("meta", "state").unwrap().unwrap()["value"]["memoryPreferences"].clone();
+        reopened.get("meta", "state").await.unwrap().unwrap()["value"]["memoryPreferences"].clone();
     assert_eq!(
         saved,
         json!({"userDescriptionEnabled":false,"autoUpdateEnabled":false})
     );
     reopened
-        .import("global-memory-policy", CharacterMigrationData::default())
+        .import("global-memory-policy", CharacterMigrationData::default()).await
         .unwrap();
     assert_eq!(
-        reopened.get("meta", "state").unwrap().unwrap()["value"]["memoryPreferences"],
+        reopened.get("meta", "state").await.unwrap().unwrap()["value"]["memoryPreferences"],
         saved
     );
 }
 
 /// Malformed imported flags fail before the migration marker or any domain records are published.
-#[test]
-fn rejects_invalid_global_memory_policy_before_publication() {
-    let fixture = Fixture::new();
+#[tokio::test]
+async fn rejects_invalid_global_memory_policy_before_publication() {
+    let fixture = Fixture::new().await;
     let mut source = data();
     source.memory_preferences =
         Some(json!({"userDescriptionEnabled":false,"autoUpdateEnabled":"false"}));
     assert!(fixture
         .writer()
-        .import("invalid-global-memory-policy", source)
+        .import("invalid-global-memory-policy", source).await
         .is_err());
-    assert!(fixture.writer().get("meta", "state").unwrap().is_none());
-    assert!(fixture.writer().list("cards").unwrap().is_empty());
+    assert!(fixture.writer().get("meta", "state").await.unwrap().is_none());
+    assert!(fixture.writer().list("cards").await.unwrap().is_empty());
     assert!(fixture
         .writer()
-        .get("imports", "invalid-global-memory-policy")
+        .get("imports", "invalid-global-memory-policy").await
         .unwrap()
         .is_none());
 }
@@ -488,10 +529,10 @@ fn themePreferences(fixture: &Fixture) -> PreferencesDataStore {
 }
 
 /// Skips missing and repeated targets without creating duplicate themes or mutating source values.
-#[test]
-fn theme_migration_discards_missing_and_duplicate_targets() {
-    let fixture = Fixture::new();
-    fixture.writer().import("operit1:fixture", data()).unwrap();
+#[tokio::test]
+async fn theme_migration_discards_missing_and_duplicate_targets() {
+    let fixture = Fixture::new().await;
+    fixture.writer().import("operit1:fixture", data()).await.unwrap();
     let preferences = themePreferences(&fixture);
     preferences
         .edit(|saved| {
@@ -503,38 +544,38 @@ fn theme_migration_discards_missing_and_duplicate_targets() {
                 &stringPreferencesKey("character_group_theme_missing_unknown"),
                 "obsolete".to_string(),
             );
-        })
+        }).await
         .unwrap();
     fixture
         .writer()
         .migrateThemes(
             "operit1:fixture",
-            &preferences.data().unwrap(),
+            &preferences.data().await.unwrap(),
             &[
                 ("cards".to_string(), "missing".to_string()),
                 ("cards".to_string(), "legacy".to_string()),
                 ("cards".to_string(), "legacy".to_string()),
                 ("groups".to_string(), "missing".to_string()),
             ],
-        )
+        ).await
         .unwrap();
     assert_eq!(
         ThemeConfigManager::new(fixture.host.clone())
-            .list()
+            .list().await
             .unwrap()
             .len(),
         1
     );
-    assert_eq!(preferences.data().unwrap().get(&stringPreferencesKey("character_card_theme_missing_theme_mode")), Some(&json!("dark")));
+    assert_eq!(preferences.data().await.unwrap().get(&stringPreferencesKey("character_card_theme_missing_theme_mode")), Some(&json!("dark")));
 }
 
 /// Adopts rewritten archive resource paths while preserving the destination's ordinary user preferences.
-#[test]
-fn archive_theme_adoption_uses_source_snapshot_and_keeps_destination_preferences() {
-    let fixture = Fixture::new();
+#[tokio::test]
+async fn archive_theme_adoption_uses_source_snapshot_and_keeps_destination_preferences() {
+    let fixture = Fixture::new().await;
     fixture
         .writer()
-        .import("operit1:archive:1", data())
+        .import("operit1:archive:1", data()).await
         .unwrap();
     let destination = themePreferences(&fixture);
     destination
@@ -548,7 +589,7 @@ fn archive_theme_adoption_uses_source_snapshot_and_keeps_destination_preferences
                 &stringPreferencesKey("custom_user_avatar_uri"),
                 "/operitapp/data/current-user.png".to_string(),
             );
-        })
+        }).await
         .unwrap();
     let before = fixture
         .host
@@ -574,11 +615,11 @@ fn archive_theme_adoption_uses_source_snapshot_and_keeps_destination_preferences
     let targets = vec![("cards".to_string(), "legacy".to_string())];
     fixture
         .writer()
-        .migrateThemes("operit1:archive:1", &source, &targets)
+        .migrateThemes("operit1:archive:1", &source, &targets).await
         .unwrap();
     let manager =
         crate::data::preferences::ThemeConfigManager::ThemeConfigManager::new(fixture.host.clone());
-    let configs = manager.list().unwrap();
+    let configs = manager.list().await.unwrap();
     assert_eq!(configs.len(), 1);
     assert_eq!(
         configs[0].snapshot["backgroundImageUri"],
@@ -588,7 +629,7 @@ fn archive_theme_adoption_uses_source_snapshot_and_keeps_destination_preferences
         configs[0].snapshot["customUserAvatarUri"],
         "/operitapp/data/imported/archive-user.png"
     );
-    let saved = destination.data().unwrap();
+    let saved = destination.data().await.unwrap();
     assert_eq!(
         saved.get(&stringPreferencesKey("theme_mode")).unwrap(),
         "light"
@@ -609,7 +650,7 @@ fn archive_theme_adoption_uses_source_snapshot_and_keeps_destination_preferences
     assert_ne!(committed, before);
     fixture
         .writer()
-        .migrateThemes("operit1:archive:1", &source, &targets)
+        .migrateThemes("operit1:archive:1", &source, &targets).await
         .unwrap();
     assert_eq!(
         fixture
@@ -621,7 +662,7 @@ fn archive_theme_adoption_uses_source_snapshot_and_keeps_destination_preferences
     assert_eq!(
         fixture
             .writer()
-            .get("imports", "operit1:archive:1:themes")
+            .get("imports", "operit1:archive:1:themes").await
             .unwrap()
             .unwrap()["value"],
         json!({"complete":true})
@@ -629,33 +670,33 @@ fn archive_theme_adoption_uses_source_snapshot_and_keeps_destination_preferences
 }
 
 /// Publishes current plugin records without deferring identity conversion to plugin startup.
-#[test]
-fn current_plugin_import_is_ready_without_typescript_identity_migration() {
-    let fixture = Fixture::new();
+#[tokio::test]
+async fn current_plugin_import_is_ready_without_typescript_identity_migration() {
+    let fixture = Fixture::new().await;
     let writer = fixture.writer();
     let metadata = json!({"version":1,"active":{"Model":{"id":"chat"}},
         "memoryPreferences":{"userDescriptionEnabled":true,"autoUpdateEnabled":true}});
-    writer.commit(vec![writer.mutation("meta", "state", metadata).unwrap()]).unwrap();
-    writer.import("operit1-new-source", data()).unwrap();
-    let current = writer.get("meta", "state").unwrap().unwrap()["value"].clone();
+    writer.commit(vec![writer.mutation("meta", "state", metadata).await.unwrap()]).await.unwrap();
+    writer.import("operit1-new-source", data()).await.unwrap();
+    let current = writer.get("meta", "state").await.unwrap().unwrap()["value"].clone();
     assert_eq!(current["version"], 1);
     assert!(current.get("legacyImportPending").is_none());
     assert_eq!(current["migrationStatus"], "complete");
-    assert_eq!(writer.get("cards", "legacy").unwrap().unwrap()["value"]["id"], "legacy");
-    assert!(writer.get("owners", "character:legacy").unwrap().is_some());
+    assert_eq!(writer.get("cards", "legacy").await.unwrap().unwrap()["value"]["id"], "legacy");
+    assert!(writer.get("owners", "character:legacy").await.unwrap().is_some());
 }
 
 /// Converts the documented fixed-mode alias and preserves explicit provider/model identities in persisted records.
-#[test]
-fn migrates_fixed_model_modes_without_erasing_provider_bindings() {
+#[tokio::test]
+async fn migrates_fixed_model_modes_without_erasing_provider_bindings() {
     for mode in ["FIXED_CONFIG", "FIXED_MODEL"] {
-        let fixture = Fixture::new();
+        let fixture = Fixture::new().await;
         let mut source = data();
         source.cards[0].chatModelBindingMode = mode.to_string();
         source.cards[0].chatProviderId = Some("original-provider".to_string());
         source.cards[0].chatModelId = Some("original-model".to_string());
-        fixture.writer().import("fixed-model-binding", source).unwrap();
-        let entry = fixture.writer().get("cards", "legacy").unwrap().unwrap();
+        fixture.writer().import("fixed-model-binding", source).await.unwrap();
+        let entry = fixture.writer().get("cards", "legacy").await.unwrap().unwrap();
         assert_eq!(entry["value"]["chatModelBindingMode"], "FIXED_MODEL");
         assert_eq!(entry["value"]["chatProviderId"], "original-provider");
         assert_eq!(entry["value"]["chatModelId"], "original-model");
@@ -664,14 +705,14 @@ fn migrates_fixed_model_modes_without_erasing_provider_bindings() {
 }
 
 /// Retains incomplete and unknown source selections so the installed plugin can offer explicit rebinding.
-#[test]
-fn retains_unresolved_model_bindings_without_selecting_a_replacement() {
+#[tokio::test]
+async fn retains_unresolved_model_bindings_without_selecting_a_replacement() {
     for mode in ["UNRECOGNIZED_MODE", "FIXED_CONFIG", "FIXED_MODEL"] {
-        let fixture = Fixture::new();
+        let fixture = Fixture::new().await;
         let mut source = data();
         source.cards[0].chatModelBindingMode = mode.to_string();
-        fixture.writer().import("unresolved-model-binding", source).unwrap();
-        let entry = fixture.writer().get("cards", "legacy").unwrap().unwrap();
+        fixture.writer().import("unresolved-model-binding", source).await.unwrap();
+        let entry = fixture.writer().get("cards", "legacy").await.unwrap().unwrap();
         let expected = if mode == "FIXED_CONFIG" { "FIXED_MODEL" } else { mode };
         assert_eq!(entry["value"]["chatModelBindingMode"], expected);
         assert_eq!(entry["value"]["chatProviderId"], Value::Null);
@@ -717,11 +758,11 @@ fn removes_missing_tag_attachments_without_changing_surviving_records() {
 }
 
 /// Imports dangling Operit1 tag references and confirms durable completion without invented tags.
-#[test]
-fn imports_cards_with_deleted_tags_from_operit1() {
+#[tokio::test]
+async fn imports_cards_with_deleted_tags_from_operit1() {
     let source_id = "operit1:test:100";
     for retain_tag in [false, true] {
-        let fixture = Fixture::new();
+        let fixture = Fixture::new().await;
         let mut source = data();
         source.cards[0].attachedTagIds = vec!["d5846b23-05bd-4f4f-984a-b097917454ce".to_string()];
         if retain_tag {
@@ -733,25 +774,25 @@ fn imports_cards_with_deleted_tags_from_operit1() {
         expected.as_object_mut().unwrap().remove("isDefault");
         expected["themeConfigId"] = Value::Null;
         expected["attachedTagIds"] = if retain_tag { json!(["real-tag"]) } else { json!([]) };
-        fixture.writer().import(source_id, source).unwrap();
-        let reopened = CharacterPluginWriter::open(fixture.host.clone(), fixture.host.clone()).unwrap();
-        assert_eq!(reopened.get("cards", "legacy").unwrap().unwrap()["value"], expected);
-        assert_eq!(reopened.list("tags").unwrap().len(), usize::from(retain_tag));
-        assert_eq!(reopened.list("memories").unwrap().len(), 1);
-        let metadata = reopened.get("meta", "state").unwrap().unwrap()["value"].clone();
+        fixture.writer().import(source_id, source).await.unwrap();
+        let reopened = CharacterPluginWriter::open(fixture.host.clone(), fixture.host.clone()).await.unwrap();
+        assert_eq!(reopened.get("cards", "legacy").await.unwrap().unwrap()["value"], expected);
+        assert_eq!(reopened.list("tags").await.unwrap().len(), usize::from(retain_tag));
+        assert_eq!(reopened.list("memories").await.unwrap().len(), 1);
+        let metadata = reopened.get("meta", "state").await.unwrap().unwrap()["value"].clone();
         assert_eq!(metadata["migrationStatus"], "complete");
         assert_eq!(metadata["active"], json!({"CharacterCard":{"id":"legacy"}}));
-        assert!(reopened.get("imports", source_id).unwrap().is_some());
-        reopened.import(source_id, CharacterMigrationData::default()).unwrap();
-        assert_eq!(reopened.get("cards", "legacy").unwrap().unwrap()["value"], expected);
+        assert!(reopened.get("imports", source_id).await.unwrap().is_some());
+        reopened.import(source_id, CharacterMigrationData::default()).await.unwrap();
+        assert_eq!(reopened.get("cards", "legacy").await.unwrap().unwrap()["value"], expected);
     }
 }
 
 /// Prunes deleted mount targets while retaining permissions and the explicit primary library selection.
-#[test]
-fn removes_deleted_shared_memory_mounts_without_rebinding_primary_memory() {
+#[tokio::test]
+async fn removes_deleted_shared_memory_mounts_without_rebinding_primary_memory() {
     for source_id in ["operit1", "operit1:fixture"] {
-        let fixture = Fixture::new();
+        let fixture = Fixture::new().await;
         let mut source = data();
         source.stores.push(SharedMemoryStore {
             id: "real-store".to_string(), name: "Original store".to_string(), createdAt: 100, updatedAt: 200,
@@ -778,30 +819,30 @@ fn removes_deleted_shared_memory_mounts_without_rebinding_primary_memory() {
         source.cards[0].sharedMemoryMounts.insert(0, CharacterSharedMemoryMount {
             sharedMemoryId: "deleted-store".to_string(), readable: false, writable: true,
         });
-        fixture.writer().import(source_id, source).unwrap();
-        let entry = fixture.writer().get("cards", "legacy").unwrap().unwrap();
+        fixture.writer().import(source_id, source).await.unwrap();
+        let entry = fixture.writer().get("cards", "legacy").await.unwrap().unwrap();
         assert_eq!(entry["value"]["sharedMemoryMounts"], serde_json::to_value(&expected_card.sharedMemoryMounts).unwrap());
         assert_eq!(entry["value"]["memoryBindingMode"], "SHARED");
         assert_eq!(entry["value"]["sharedMemoryId"], "real-store");
-        assert_eq!(fixture.writer().list("stores").unwrap().len(), 1);
-        assert!(fixture.writer().get("imports", source_id).unwrap().is_some());
+        assert_eq!(fixture.writer().list("stores").await.unwrap().len(), 1);
+        assert!(fixture.writer().get("imports", source_id).await.unwrap().is_some());
     }
 }
 
 /// Cleans empty tags and mounts while preserving the card for user rebinding.
-#[test]
-fn empty_tag_and_mount_targets_do_not_block_import() {
-    let fixture = Fixture::new();
+#[tokio::test]
+async fn empty_tag_and_mount_targets_do_not_block_import() {
+    let fixture = Fixture::new().await;
     let mut source = data();
     source.cards[0].attachedTagIds = vec!["deleted-tag".to_string(), "".to_string()];
     source.cards[0].sharedMemoryMounts.push(CharacterSharedMemoryMount {
         sharedMemoryId: "".to_string(), readable: true, writable: false,
     });
-    fixture.writer().import("operit1:fixture", source).unwrap();
-    let card = fixture.writer().get("cards", "legacy").unwrap().unwrap()["value"].clone();
+    fixture.writer().import("operit1:fixture", source).await.unwrap();
+    let card = fixture.writer().get("cards", "legacy").await.unwrap().unwrap()["value"].clone();
     assert_eq!(card["attachedTagIds"], json!([]));
     assert_eq!(card["sharedMemoryMounts"], json!([]));
-    assert!(fixture.writer().get("imports", "operit1:fixture").unwrap().is_some());
+    assert!(fixture.writer().get("imports", "operit1:fixture").await.unwrap().is_some());
 }
 
 /// Converts supported settings and collects every obsolete key for cleanup without a retired-field allowlist.
@@ -910,12 +951,12 @@ fn legacy_role_theme_colors_use_one_schema_conversion() {
 }
 
 /// Preserves missing primary libraries through both import sources without selecting another owner.
-#[test]
-fn retains_unresolved_primary_memory_bindings_without_blocking_import() {
+#[tokio::test]
+async fn retains_unresolved_primary_memory_bindings_without_blocking_import() {
     for source_id in ["operit1", "operit1:fixture"] {
         for mode in ["SHARED", "CHARACTER"] {
             for shared_id in [None, Some(""), Some("  "), Some("deleted-store")] {
-                let fixture = Fixture::new();
+                let fixture = Fixture::new().await;
                 let mut source = data();
                 source.cards[0].memoryBindingMode = mode.to_string();
                 source.cards[0].sharedMemoryId = shared_id.map(str::to_string);
@@ -928,26 +969,26 @@ fn retains_unresolved_primary_memory_bindings_without_blocking_import() {
                     DroppedLegacyRecords::default()
                 );
                 validateMigrationData(&source).unwrap();
-                fixture.writer().import(source_id, source).unwrap();
+                fixture.writer().import(source_id, source).await.unwrap();
                 let writer =
-                    CharacterPluginWriter::open(fixture.host.clone(), fixture.host.clone())
+                    CharacterPluginWriter::open(fixture.host.clone(), fixture.host.clone()).await
                         .unwrap();
                 assert_eq!(
-                    writer.get("cards", "legacy").unwrap().unwrap()["value"],
+                    writer.get("cards", "legacy").await.unwrap().unwrap()["value"],
                     expected
                 );
-                assert!(writer.list("stores").unwrap().is_empty());
-                assert_eq!(writer.list("owners").unwrap().len(), 1);
-                assert_eq!(writer.list("memories").unwrap().len(), 1);
+                assert!(writer.list("stores").await.unwrap().is_empty());
+                assert_eq!(writer.list("owners").await.unwrap().len(), 1);
+                assert_eq!(writer.list("memories").await.unwrap().len(), 1);
                 assert_eq!(
-                    writer.get("meta", "state").unwrap().unwrap()["value"]["migrationStatus"],
+                    writer.get("meta", "state").await.unwrap().unwrap()["value"]["migrationStatus"],
                     "complete"
                 );
                 writer
-                    .import(source_id, CharacterMigrationData::default())
+                    .import(source_id, CharacterMigrationData::default()).await
                     .unwrap();
                 assert_eq!(
-                    writer.get("cards", "legacy").unwrap().unwrap()["value"],
+                    writer.get("cards", "legacy").await.unwrap().unwrap()["value"],
                     expected
                 );
             }
@@ -956,40 +997,40 @@ fn retains_unresolved_primary_memory_bindings_without_blocking_import() {
 }
 
 /// Retains a deleted active role without altering imported records or selecting a replacement role.
-#[test]
-fn retains_deleted_active_roles_from_operit1() {
+#[tokio::test]
+async fn retains_deleted_active_roles_from_operit1() {
     let source_id = "operit1:test:100";
     for active in [
         json!({"CharacterCard":{"id":"deleted-character"}}),
         json!({"CharacterGroup":{"id":"deleted-group"}}),
     ] {
-        let fixture = Fixture::new();
+        let fixture = Fixture::new().await;
         let mut source = data();
         source.active = Some(active.clone());
         source.records.push(memory(1));
         validateMigrationData(&source).unwrap();
-        fixture.writer().import(source_id, source).unwrap();
+        fixture.writer().import(source_id, source).await.unwrap();
         let writer =
-            CharacterPluginWriter::open(fixture.host.clone(), fixture.host.clone()).unwrap();
-        let metadata = writer.get("meta", "state").unwrap().unwrap()["value"].clone();
+            CharacterPluginWriter::open(fixture.host.clone(), fixture.host.clone()).await.unwrap();
+        let metadata = writer.get("meta", "state").await.unwrap().unwrap()["value"].clone();
         assert_eq!(metadata["active"], active);
         assert_eq!(metadata["migrationStatus"], "complete");
-        assert_eq!(writer.list("cards").unwrap().len(), 1);
-        assert_eq!(writer.list("memories").unwrap().len(), 1);
-        assert!(writer.list("groups").unwrap().is_empty());
+        assert_eq!(writer.list("cards").await.unwrap().len(), 1);
+        assert_eq!(writer.list("memories").await.unwrap().len(), 1);
+        assert!(writer.list("groups").await.unwrap().is_empty());
         writer
-            .import(source_id, CharacterMigrationData::default())
+            .import(source_id, CharacterMigrationData::default()).await
             .unwrap();
         assert_eq!(
-            writer.get("meta", "state").unwrap().unwrap()["value"],
+            writer.get("meta", "state").await.unwrap().unwrap()["value"],
             metadata
         );
     }
 }
 
 /// Rejects malformed active metadata before any record is published.
-#[test]
-fn invalid_active_shapes_do_not_publish_a_legacy_import() {
+#[tokio::test]
+async fn invalid_active_shapes_do_not_publish_a_legacy_import() {
     for source_id in ["operit1", "operit1:fixture"] {
         for active in [
             None,
@@ -1001,13 +1042,13 @@ fn invalid_active_shapes_do_not_publish_a_legacy_import() {
             Some(json!({"Unknown":{"id":"legacy"}})),
             Some(json!({"CharacterCard":{"id":"legacy"},"CharacterGroup":{"id":"group"}})),
         ] {
-            let fixture = Fixture::new();
+            let fixture = Fixture::new().await;
             let mut source = data();
             source.active = active.clone();
-            assert!(fixture.writer().import(source_id, source).is_err(), "source={source_id}, active={active:?}");
-            assert!(fixture.writer().get("meta", "state").unwrap().is_none());
-            assert!(fixture.writer().get("imports", source_id).unwrap().is_none());
-            assert!(fixture.writer().list("cards").unwrap().is_empty());
+            assert!(fixture.writer().import(source_id, source).await.is_err(), "source={source_id}, active={active:?}");
+            assert!(fixture.writer().get("meta", "state").await.unwrap().is_none());
+            assert!(fixture.writer().get("imports", source_id).await.unwrap().is_none());
+            assert!(fixture.writer().list("cards").await.unwrap().is_empty());
         }
     }
 }

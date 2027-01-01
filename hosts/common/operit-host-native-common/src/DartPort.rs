@@ -101,6 +101,12 @@ impl DartPort {
             frame_objects(bytes, buffers, &mut peers, &mut objects);
             ranges.push(start..objects.len());
         }
+        // Choose final addresses before constructing any pointers into the batch.
+        #[cfg(all(
+            target_pointer_width = "64",
+            any(target_os = "linux", target_os = "android")
+        ))]
+        let objects = placement::descriptors(self.post, &mut objects);
         let base = objects.as_mut_ptr();
         let mut pointers: Vec<Vec<*mut DartObject>> = ranges
             .iter()
@@ -228,6 +234,270 @@ fn external_object(bytes: Bytes, peers: &mut Vec<*mut c_void>) -> DartObject {
                 callback: shared_port_release,
             },
         },
+    }
+}
+
+/// Keeps compressed descriptor identities outside the VM's writable ELF segments.
+#[cfg(all(
+    target_pointer_width = "64",
+    any(target_os = "linux", target_os = "android")
+))]
+mod placement {
+    use super::*;
+    use std::cell::RefCell;
+    use std::ffi::{c_char, c_int};
+    use std::mem::size_of;
+
+    const PT_LOAD: u32 = 1;
+    const PF_W: u32 = 2;
+    const STRIDE: usize = size_of::<DartObject>();
+
+    // ELF64 program header and the common prefix of glibc and Bionic dl_phdr_info.
+    #[repr(C)]
+    struct ProgramHeader {
+        kind: u32,
+        flags: u32,
+        offset: u64,
+        vaddr: usize,
+        paddr: u64,
+        filesz: u64,
+        memsz: usize,
+        align: u64,
+    }
+
+    #[repr(C)]
+    struct ModuleInfo {
+        base: usize,
+        name: *const c_char,
+        headers: *const ProgramHeader,
+        count: u16,
+    }
+
+    unsafe extern "C" {
+        fn dl_iterate_phdr(
+            visit: unsafe extern "C" fn(*mut ModuleInfo, usize, *mut c_void) -> c_int,
+            data: *mut c_void,
+        ) -> c_int;
+    }
+
+    struct Segment {
+        start: u32,
+        len: usize,
+    }
+
+    #[derive(Default)]
+    struct Module {
+        post: usize,
+        writable: Vec<Segment>,
+    }
+
+    /// Stops at the module containing the callback, including non-PIE executables.
+    unsafe extern "C" fn visit(info: *mut ModuleInfo, size: usize, data: *mut c_void) -> c_int {
+        if size < size_of::<ModuleInfo>() {
+            return 0;
+        }
+        // The loader lends this header array for the callback. The caller owns the query.
+        let info = unsafe { &*info };
+        if info.headers.is_null() {
+            return 0;
+        }
+        let headers = unsafe { std::slice::from_raw_parts(info.headers, info.count as usize) };
+        let module = unsafe { &mut *data.cast::<Module>() };
+        let loads = headers.iter().filter(|h| h.kind == PT_LOAD && h.memsz != 0);
+        if !loads
+            .clone()
+            .any(|h| module.post.wrapping_sub(info.base.wrapping_add(h.vaddr)) < h.memsz)
+        {
+            return 0;
+        }
+        module
+            .writable
+            .extend(loads.filter(|h| h.flags & PF_W != 0).map(|h| Segment {
+                start: info.base.wrapping_add(h.vaddr) as u32,
+                len: h.memsz,
+            }));
+        1
+    }
+
+    /// Reads the module once per posting thread and callback address.
+    fn discover(post: PostCObject) -> Module {
+        let mut module = Module {
+            post: post as usize,
+            writable: Vec::new(),
+        };
+        // dl_iterate_phdr invokes visit synchronously and does not retain the pointer.
+        unsafe { dl_iterate_phdr(visit, std::ptr::from_mut(&mut module).cast()) };
+        module
+    }
+
+    thread_local! {
+        static MODULE: RefCell<Module> = RefCell::default();
+    }
+
+    /// Selects a contiguous slice before the graph acquires any internal pointers.
+    pub(super) fn descriptors(
+        post: PostCObject,
+        objects: &mut Vec<DartObject>,
+    ) -> &mut [DartObject] {
+        let offset = MODULE.with(|cache| {
+            let mut module = cache.borrow_mut();
+            if module.post != post as usize {
+                *module = discover(post);
+            }
+            #[cfg(test)]
+            tests::set_test_ranges(&mut module, objects.as_ptr() as u32);
+            placement_offset(objects, &module.writable)
+        });
+        let count = objects.len();
+        if offset != 0 {
+            objects.resize_with(count + offset, || integer_object(0));
+            objects.rotate_right(offset);
+        }
+        &mut objects[offset..]
+    }
+
+    /// Returns how many slots to skip past an overlapping interval, including wrap at 4 GiB.
+    fn skip(start: u32, bytes: usize, ranges: &[Segment]) -> usize {
+        ranges
+            .iter()
+            .map(|segment| {
+                let inside = start.wrapping_sub(segment.start) as usize;
+                let ahead = segment.start.wrapping_sub(start) as usize;
+                if inside < segment.len {
+                    (segment.len - inside).div_ceil(STRIDE)
+                } else if ahead < bytes {
+                    (ahead + segment.len).div_ceil(STRIDE)
+                } else {
+                    0
+                }
+            })
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// Keeps the original batch intact when no disjoint window fits the address space.
+    fn placement_offset(objects: &mut Vec<DartObject>, ranges: &[Segment]) -> usize {
+        let bytes = objects.len() * STRIDE;
+        if skip(objects.as_ptr() as u32, bytes, ranges) == 0 {
+            return 0;
+        }
+        // Each segment can exclude its own width plus one batch of candidate starts.
+        let mut extra = 0;
+        for segment in ranges {
+            extra += segment.len.div_ceil(STRIDE) + objects.len();
+            if extra + objects.len() > u32::MAX as usize / STRIDE {
+                return 0;
+            }
+        }
+        if objects.try_reserve_exact(extra).is_err() {
+            return 0;
+        }
+        // Growing the vector may have moved it. Recompute from its final address.
+        let base = objects.as_ptr() as u32;
+        let mut offset = 0;
+        for _ in ranges {
+            let step = skip(base.wrapping_add((offset * STRIDE) as u32), bytes, ranges);
+            if step == 0 {
+                break;
+            }
+            offset += step;
+        }
+        offset
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use std::cell::Cell;
+
+        thread_local! {
+            static FORBIDDEN: Cell<Option<(u32, usize)>> = const { Cell::new(None) };
+            static POSTED: Cell<bool> = const { Cell::new(false) };
+        }
+
+        /// Anchors the forbidden window to the actual allocation under test.
+        pub(super) fn set_test_ranges(module: &mut Module, base: u32) {
+            if let Some((_, len)) = FORBIDDEN.get() {
+                FORBIDDEN.set(Some((base, len)));
+                module.writable = vec![Segment { start: base, len }];
+            }
+        }
+
+        /// Checks the graph and releases VM-owned peers only when accepting the post.
+        unsafe extern "C" fn inspect(_: i64, root: *mut DartObject) -> bool {
+            let (start, len) = FORBIDDEN.get().unwrap();
+            if super::super::tests::validate_graph(root).is_err() {
+                return false;
+            }
+            POSTED.set(true);
+            if len == 1 << 32 {
+                return false;
+            }
+            let mut peers = Vec::new();
+            let mut stack = vec![root];
+            while let Some(ptr) = stack.pop() {
+                if ((ptr as u32).wrapping_sub(start) as usize) < len {
+                    return false;
+                }
+                if (*ptr).kind == 6 {
+                    let array = (*ptr).value.array;
+                    stack.extend_from_slice(std::slice::from_raw_parts(
+                        array.values,
+                        array.length as usize,
+                    ));
+                } else if (*ptr).kind == 13 {
+                    peers.push((*ptr).value.external_typed_data);
+                }
+            }
+            for data in peers {
+                (data.callback)(std::ptr::null_mut(), data.peer);
+            }
+            true
+        }
+
+        /// Checks the real send path with a known overlap and an explicit post observation.
+        fn check_post(len: usize) {
+            FORBIDDEN.set(Some((0, len)));
+            POSTED.set(false);
+            let frames = super::super::tests::batch_frames(64);
+            let accepted = DartPort::new(inspect, 1).sendBatch(frames);
+            FORBIDDEN.set(None);
+            MODULE.with(|cache| *cache.borrow_mut() = Module::default());
+            assert!(
+                POSTED.get(),
+                "the callback must see a valid descriptor graph"
+            );
+            assert_eq!(
+                accepted,
+                len < 1 << 32,
+                "the VM's post result must be preserved"
+            );
+        }
+
+        /// Exercises all nested frame and receipt addresses, not just the root.
+        #[test]
+        fn send_batch_avoids_vm_static_base_object_low32_ranges() {
+            check_post(256 * 1024);
+        }
+
+        /// Exhaustion must still deliver to the VM and honor its return value.
+        #[test]
+        fn send_batch_falls_back_to_vec_when_avoidance_exhausted() {
+            check_post(1 << 32);
+        }
+
+        /// Verifies the loader finds a writable static from the callback's own image.
+        #[test]
+        fn production_forbidden_ranges_discovery_finds_module_pf_w() {
+            static MARKER: AtomicU64 = AtomicU64::new(0);
+            let module = discover(inspect);
+            let address = std::ptr::addr_of!(MARKER) as u32;
+            assert!(skip(address, 1, &module.writable) > 0);
+            let mut objects = vec![integer_object(1)];
+            let offset = placement_offset(&mut objects, &module.writable);
+            let start = (objects.as_ptr() as u32).wrapping_add((offset * STRIDE) as u32);
+            assert_eq!(skip(start, STRIDE, &module.writable), 0);
+        }
     }
 }
 
@@ -408,7 +678,7 @@ mod tests {
     }
 
     /// Validates VM reference identities and frame contents without taking buffer ownership.
-    unsafe fn validate_graph(root: *mut DartObject) -> Result<(), String> {
+    pub(super) unsafe fn validate_graph(root: *mut DartObject) -> Result<(), String> {
         let mut pending = vec![root];
         let mut addresses = HashSet::new();
         let mut identities = HashSet::new();
@@ -456,21 +726,26 @@ mod tests {
         false
     }
 
+    /// Includes frames with zero, one and two shared buffer receipts.
+    pub(super) fn batch_frames(count: usize) -> Vec<(Vec<u8>, Vec<Bytes>)> {
+        (0..count)
+            .map(|index| {
+                let mut metadata = vec![0; 309];
+                metadata[0] = 1;
+                metadata[1..9].copy_from_slice(&(index as i64).to_le_bytes());
+                let buffers = (0..index % 3)
+                    .map(|size| Bytes::from(vec![index as u8; size]))
+                    .collect();
+                (metadata, buffers)
+            })
+            .collect()
+    }
+
     /// Checks complete graphs at production batch sizes, including roots and buffer receipts.
     #[test]
     fn batch_descriptors_preserve_compressed_reference_identity() {
         for count in [1, 12, 128] {
-            let frames = (0..count)
-                .map(|index| {
-                    let mut metadata = vec![0; 309];
-                    metadata[0] = 1;
-                    metadata[1..9].copy_from_slice(&(index as i64).to_le_bytes());
-                    let buffers = (0..index % 3)
-                        .map(|size| Bytes::from(vec![index as u8; size]))
-                        .collect();
-                    (metadata, buffers)
-                })
-                .collect();
+            let frames = batch_frames(count);
             assert!(!DartPort::new(inspect_post, 1).sendBatch(frames));
             GRAPH_ERROR.with(|error| assert_eq!(*error.borrow(), None));
         }

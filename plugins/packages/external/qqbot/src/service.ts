@@ -168,6 +168,7 @@ class QQBotService {
     queue.count++;
     queue.tail = queue.tail.then(async () => {
       await reply?.catch(() => {});
+      if (await this.liveChatId(chatId) === null) return;
       if (this.config.appId !== accountId || this.config.bindings[binding] !== chatId) return;
       const result = await Tools.Chat.sendMessage({ kind: "submit", chatId, runtime: "main",
         input: { text: content, attachments: [], replyToMessageTimestamp: null },
@@ -243,18 +244,27 @@ class QQBotService {
     return (await this.sessions.conversations("qq",this.config.appId)).map(session=>({...session,
       contextChatIds:Object.entries(this.config.memberBindings??{}).filter(([key])=>JSON.parse(key)[0]===session.key).map(([,id])=>id)}));
   }
+
+  /** Resolves a saved binding against the native chat table before using it. */
+  private async liveChatId(chatId: string | null | undefined): Promise<string | null> {
+    if (!chatId) return null;
+    const { chats } = await Tools.Chat.listChats({ chat_ids: [chatId], limit: 1 });
+    return chats.some(chat => chat.id === chatId) ? chatId : null;
+  }
+
+  /** Shares a single chat creation across concurrent opens of the same QQ conversation. */
   private openChat(key:string):Promise<ChannelConversation>{
     const existing=this.opening.get(key);if(existing)return existing;
     const task=(async()=>{
       const session=await this.sessions.get(key);
       if(session.accountId!==this.config.appId)throw Error("会话不属于当前 QQ 账号");
-      if(session.chatId)return session;
-      const retained=this.config.bindings[`${session.scene}:${session.conversationId}`];
-      if(retained)return this.sessions.bind(key,retained);
+      const binding = `${session.scene}:${session.conversationId}`;
+      const retained = await this.liveChatId(this.config.bindings[binding] ?? session.chatId);
+      if (retained) return session.chatId === retained ? session : this.sessions.bind(key, retained);
       const config=this.config.autoReply, input=config.characterSelection===""?null:{"com.operit.character_cards":{version:1,selection:config.characterSelection}};
       const chatId=(await Tools.Chat.createNew({setAsCurrentChat:false,input})).chatId;
       // Publish the identity before presentation updates, so a failed title update cannot create duplicates.
-      this.config.bindings={...this.config.bindings,[`${session.scene}:${session.conversationId}`]:chatId};
+      this.config.bindings = { ...this.config.bindings, [binding]: chatId };
       await PluginConfig.flush(this.config);
       const bound=await this.sessions.bind(key,chatId);
       await Tools.Chat.updateTitle(chatId,session.title);
@@ -495,7 +505,7 @@ class QQBotService {
       if(scene==="group"&&config.groupContext==="member"){
         this.recordGroupDelivery(delivery);
         const key=JSON.stringify([session.key,event.userOpenId]);
-        let isolated=this.config.memberBindings![key];
+        let isolated = await this.liveChatId(this.config.memberBindings![key]);
         if(!isolated){
           isolated=(await Tools.Chat.createNew({setAsCurrentChat:false,sourceChatId:chatId,parentChatId:chatId})).chatId;
           this.config.memberBindings={...this.config.memberBindings,[key]:isolated};await PluginConfig.flush(this.config);

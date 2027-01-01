@@ -7,13 +7,13 @@ use operit_store::PreferencesDataStore::{stringPreferencesKey, CoreNodeStateStor
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn failed_package_deletion_removes_builtin_and_external_installations() {
     let _test_guard = SHARED_CONCURRENCY_TEST_LOCK.lock().await;
-    let (storage, app) = ui_resource_tests::package_test_application();
+    let (storage, app) = ui_resource_tests::package_test_application().await;
     let packages = app.packageManager();
     RuntimePackageManager::reloadRegistry(Arc::clone(&packages)).await.unwrap();
     let mut manager = packages.load_full();
     let name = "com.operit.goal_mode_bundle";
     let store = ExtensionStore::new(storage.clone());
-    let mut record = store.record("package", name).unwrap();
+    let mut record = store.record("package", name).await.unwrap();
     assert_eq!(record.scope, "space");
     let record_path = storage
         .list("runtime/extensions/space/records")
@@ -50,18 +50,18 @@ async fn failed_package_deletion_removes_builtin_and_external_installations() {
         .find(|issue| issue.packageName.as_deref() == Some(name))
         .unwrap();
     assert!(issue.message.contains("ownership conflict"), "{issue:?}");
-    assert!(manager.canDeleteToolPkgLoadIssue(&issue).unwrap());
-    operit_tools::tools::packTool::RuntimePackageManager::RuntimePackageManager::edit(&packages, |owner| owner.deleteToolPkgLoadIssue(issue)).await.unwrap();
+    assert!(manager.canDeleteToolPkgLoadIssue(&issue).await.unwrap());
+    packages.load_full().deleteToolPkgLoadIssue(issue).await.unwrap();
     assert!(!storage.exists(&record_path).unwrap());
     assert!(!storage.exists(&record_path.replace("/space/", "/device/")).unwrap());
     drop(manager);
     RuntimePackageManager::reloadRegistry(Arc::clone(&packages)).await.unwrap();
     manager = packages.load_full();
-    assert!(store.record("package", name).is_err());
+    assert!(store.record("package", name).await.is_err());
     assert!(manager.getToolPkgContainerRuntime(name).is_none());
     assert!(operit_tools::tools::packTool::RuntimePackageManager::RuntimePackageManager::edit(&packages, |owner| owner.getBundledExternalPackageCandidates()).await.iter()
         .any(|candidate| candidate.packageName == name));
-    let imported = operit_tools::tools::packTool::RuntimePackageManager::RuntimePackageManager::edit(&packages, |owner| owner.importBundledExternalToolPkgContainer(name)).await;
+    let imported = packages.load_full().importBundledExternalToolPkgContainer(name).await;
     assert!(imported.starts_with("Successfully"), "{imported}");
     drop(manager);
     RuntimePackageManager::reloadRegistry(Arc::clone(&packages)).await.unwrap();
@@ -81,19 +81,19 @@ async fn failed_package_deletion_removes_builtin_and_external_installations() {
         .find(|issue| std::path::Path::new(&issue.sourcePath) == broken)
         .unwrap();
     assert!(issue.packageName.is_none());
-    assert!(manager.canDeleteToolPkgLoadIssue(&issue).unwrap());
-    operit_tools::tools::packTool::RuntimePackageManager::RuntimePackageManager::edit(&packages, |owner| owner.deleteToolPkgLoadIssue(issue)).await.unwrap();
+    assert!(manager.canDeleteToolPkgLoadIssue(&issue).await.unwrap());
+    packages.load_full().deleteToolPkgLoadIssue(issue).await.unwrap();
     assert!(!broken.exists());
-    assert!(store.record("package", name).is_ok());
+    assert!(store.record("package", name).await.is_ok());
 
     // Deleting a duplicate source must preserve the valid installation of the same ID.
     let extra = "com.operit.context_limiter";
-    let imported = operit_tools::tools::packTool::RuntimePackageManager::RuntimePackageManager::edit(&packages, |owner| owner.importBundledExternalToolPkgContainer(extra)).await;
+    let imported = packages.load_full().importBundledExternalToolPkgContainer(extra).await;
     assert!(imported.starts_with("Successfully"), "{imported}");
     drop(manager);
     RuntimePackageManager::reloadRegistry(Arc::clone(&packages)).await.unwrap();
     manager = packages.load_full();
-    let valid = store.record("package", extra).unwrap();
+    let valid = store.record("package", extra).await.unwrap();
     let original = paths
         .runtime_storage_path("runtime/extensions/device/packages")
         .join(&valid.sourceName);
@@ -107,10 +107,10 @@ async fn failed_package_deletion_removes_builtin_and_external_installations() {
         .find(|issue| std::path::Path::new(&issue.sourcePath) == original)
         .unwrap();
     assert!(issue.packageName.is_none());
-    assert!(manager.canDeleteToolPkgLoadIssue(&issue).unwrap());
-    operit_tools::tools::packTool::RuntimePackageManager::RuntimePackageManager::edit(&packages, |owner| owner.deleteToolPkgLoadIssue(issue)).await.unwrap();
-    assert!(store.record("package", extra).is_err());
-    let imported = operit_tools::tools::packTool::RuntimePackageManager::RuntimePackageManager::edit(&packages, |owner| owner.importBundledExternalToolPkgContainer(extra)).await;
+    assert!(manager.canDeleteToolPkgLoadIssue(&issue).await.unwrap());
+    packages.load_full().deleteToolPkgLoadIssue(issue).await.unwrap();
+    assert!(store.record("package", extra).await.is_err());
+    let imported = packages.load_full().importBundledExternalToolPkgContainer(extra).await;
     assert!(imported.starts_with("Successfully"), "{imported}");
     drop(manager);
     RuntimePackageManager::reloadRegistry(Arc::clone(&packages)).await.unwrap();
@@ -127,10 +127,10 @@ async fn failed_package_deletion_removes_builtin_and_external_installations() {
         .find(|issue| std::path::Path::new(&issue.sourcePath) == duplicate)
         .unwrap();
     assert_eq!(issue.code, "duplicate_package");
-    assert!(manager.canDeleteToolPkgLoadIssue(&issue).unwrap());
-    operit_tools::tools::packTool::RuntimePackageManager::RuntimePackageManager::edit(&packages, |owner| owner.deleteToolPkgLoadIssue(issue)).await.unwrap();
+    assert!(manager.canDeleteToolPkgLoadIssue(&issue).await.unwrap());
+    packages.load_full().deleteToolPkgLoadIssue(issue).await.unwrap();
     assert!(!duplicate.exists());
-    assert_eq!(store.record("package", extra).unwrap().scope, "device");
+    assert_eq!(store.record("package", extra).await.unwrap().scope, "device");
     assert!(manager.getToolPkgContainerRuntime(extra).is_some());
 
     // A rejected import is outside installation storage and must keep its original file.
@@ -147,8 +147,8 @@ async fn failed_package_deletion_removes_builtin_and_external_installations() {
         .into_iter()
         .find(|issue| issue.sourcePath == rejected_path)
         .unwrap();
-    assert!(!manager.canDeleteToolPkgLoadIssue(&issue).unwrap());
-    assert!(operit_tools::tools::packTool::RuntimePackageManager::RuntimePackageManager::edit(&packages, |owner| owner.deleteToolPkgLoadIssue(issue)).await.is_err());
+    assert!(!manager.canDeleteToolPkgLoadIssue(&issue).await.unwrap());
+    assert!(packages.load_full().deleteToolPkgLoadIssue(issue).await.is_err());
     assert!(rejected.exists());
     drop(manager);
     let diagnostic = app
@@ -165,48 +165,48 @@ async fn failed_package_deletion_removes_builtin_and_external_installations() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn builtin_character_package_can_be_deleted_and_reinstalled() {
     let _test_guard = SHARED_CONCURRENCY_TEST_LOCK.lock().await;
-    let (storage, app) = ui_resource_tests::package_test_application();
+    let (storage, app) = ui_resource_tests::package_test_application().await;
     let packages = app.packageManager();
     RuntimePackageManager::reloadRegistry(Arc::clone(&packages)).await.unwrap();
     let mut manager = packages.load_full();
     let name = "com.operit.character_cards";
     let store = ExtensionStore::new(storage.clone());
-    let original = store.record("package", name).unwrap();
+    let original = store.record("package", name).await.unwrap();
     assert_eq!(original.settings["builtin"], true);
     assert_eq!(original.scope, "device");
     assert!(manager.getToolPkgContainerRuntime(name).is_some());
     let root = ExtensionStore::spaceDataPath(name).unwrap();
     let data_path = format!("{root}/preserved-user-data.bin");
     storage.writeBytes(&data_path, b"existing character data").unwrap();
-    operit_tools::tools::packTool::RuntimePackageManager::RuntimePackageManager::edit(&packages, |owner| owner.setPackageScope(name, "space")).await.unwrap();
-    let mut shared = store.record("package", name).unwrap();
+    packages.load_full().setPackageScope(name, "space").await.unwrap();
+    let mut shared = store.record("package", name).await.unwrap();
     shared.settings["installationScope"] = json!("space");
     shared.settings["order"] = json!(17);
-    store.setSettings("package", name, shared.settings).unwrap();
+    store.setSettings("package", name, shared.settings).await.unwrap();
     drop(manager);
     RuntimePackageManager::reloadRegistry(Arc::clone(&packages)).await.unwrap();
     manager = packages.load_full();
-    let repaired = store.record("package", name).unwrap();
+    let repaired = store.record("package", name).await.unwrap();
     assert_eq!(repaired.scope, "space");
     assert_eq!(repaired.settings["order"], 17);
     assert_eq!(repaired.settings["installationId"], original.settings["installationId"]);
     assert!(!repaired.settings.as_object().unwrap().contains_key("installationScope"));
     assert!(manager.getToolPkgContainerRuntime(name).is_some());
-    operit_tools::tools::packTool::RuntimePackageManager::RuntimePackageManager::edit(&packages, |owner| owner.setPackageScope(name, "device")).await.unwrap();
-    assert_eq!(store.record("package", name).unwrap().settings["order"], 17);
+    packages.load_full().setPackageScope(name, "device").await.unwrap();
+    assert_eq!(store.record("package", name).await.unwrap().settings["order"], 17);
     assert_eq!(storage.readBytes(&data_path).unwrap(), b"existing character data");
-    assert!(operit_tools::tools::packTool::RuntimePackageManager::RuntimePackageManager::edit(&packages, |owner| owner.deletePackage(name)).await);
+    assert!(packages.load_full().deletePackage(name).await);
     for _ in 0..2 {
         drop(manager);
         RuntimePackageManager::reloadRegistry(Arc::clone(&packages)).await.unwrap();
         manager = packages.load_full();
-        assert!(store.record("package", name).is_err());
+        assert!(store.record("package", name).await.is_err());
         assert!(manager.getToolPkgContainerRuntime(name).is_none());
-        assert!(!manager.getEnabledPackageNames().iter().any(|enabled| enabled == name));
+        assert!(!manager.getEnabledPackageNames().await.iter().any(|enabled| enabled == name));
     }
     assert!(operit_tools::tools::packTool::RuntimePackageManager::RuntimePackageManager::edit(&packages, |owner| owner.getBundledExternalPackageCandidates()).await.iter()
         .any(|candidate| candidate.packageName == name));
-    let imported = operit_tools::tools::packTool::RuntimePackageManager::RuntimePackageManager::edit(&packages, |owner| owner.importBundledExternalToolPkgContainer(name)).await;
+    let imported = packages.load_full().importBundledExternalToolPkgContainer(name).await;
     assert!(imported.starts_with("Successfully"), "{imported}");
     drop(manager);
     RuntimePackageManager::reloadRegistry(Arc::clone(&packages)).await.unwrap();
@@ -219,13 +219,13 @@ async fn builtin_character_package_can_be_deleted_and_reinstalled() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn shared_builtin_owner_keeps_its_own_settings() {
     let _test_guard = SHARED_CONCURRENCY_TEST_LOCK.lock().await;
-    let (storage, app) = ui_resource_tests::package_test_application();
+    let (storage, app) = ui_resource_tests::package_test_application().await;
     let packages = app.packageManager();
     RuntimePackageManager::reloadRegistry(Arc::clone(&packages)).await.unwrap();
     let mut manager = packages.load_full();
     let name = "com.operit.goal_mode_bundle";
     let store = ExtensionStore::new(storage.clone());
-    let canonical = store.record("package", name).unwrap();
+    let canonical = store.record("package", name).await.unwrap();
     assert_eq!(canonical.scope, "space");
     let space_record_path = storage
         .list("runtime/extensions/space/records")
@@ -250,7 +250,7 @@ async fn shared_builtin_owner_keeps_its_own_settings() {
     storage
         .writeBytes(&device_record_path, &serde_json::to_vec(&legacy).unwrap())
         .unwrap();
-    assert!(store.record("package", name).is_err());
+    assert!(store.record("package", name).await.is_err());
 
     drop(manager);
     RuntimePackageManager::reloadRegistry(Arc::clone(&packages)).await.unwrap();
@@ -260,7 +260,7 @@ async fn shared_builtin_owner_keeps_its_own_settings() {
         .getToolPkgLoadIssues()
         .iter()
         .all(|issue| issue.packageName.as_deref() != Some(name)));
-    let merged = store.record("package", name).unwrap();
+    let merged = store.record("package", name).await.unwrap();
     assert_eq!(merged.scope, "space");
     assert_eq!(merged.settings, canonical.settings);
     assert!(!storage.exists(&device_record_path).unwrap());
@@ -271,7 +271,7 @@ async fn shared_builtin_owner_keeps_its_own_settings() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn shared_builtin_modes_ignore_device_local_retirement() {
     let _test_guard = SHARED_CONCURRENCY_TEST_LOCK.lock().await;
-    let (storage, app) = ui_resource_tests::package_test_application();
+    let (storage, app) = ui_resource_tests::package_test_application().await;
     let packages = app.packageManager();
     RuntimePackageManager::reloadRegistry(Arc::clone(&packages)).await.unwrap();
     let mut manager = packages.load_full();
@@ -281,11 +281,11 @@ async fn shared_builtin_modes_ignore_device_local_retirement() {
         ("com.operit.plan_mode_bundle", "plan_mode.toolpkg"),
     ];
     for (name, _) in modes {
-        let mut record = store.record("package", name).unwrap();
+        let mut record = store.record("package", name).await.unwrap();
         assert_eq!(record.settings["builtin"], true);
         assert!(record.sourceName.is_empty());
         record.settings["order"] = json!(9);
-        store.setSettings("package", name, record.settings).unwrap();
+        store.setSettings("package", name, record.settings).await.unwrap();
     }
     let preferences = CoreNodeStateStore::newWithStorage(
         storage.clone(),
@@ -296,7 +296,7 @@ async fn shared_builtin_modes_ignore_device_local_retirement() {
             &stringPreferencesKey("removed_builtin_package_assets"),
             json!(["goal_mode.toolpkg", "plan_mode.toolpkg"]),
         );
-    }).unwrap();
+    }).await.unwrap();
     drop(manager);
     RuntimePackageManager::reloadRegistry(Arc::clone(&packages)).await.unwrap();
     manager = packages.load_full();
@@ -305,7 +305,7 @@ async fn shared_builtin_modes_ignore_device_local_retirement() {
             "Shared package {name} was hidden by local retirement preferences");
         assert!(!operit_tools::tools::packTool::RuntimePackageManager::RuntimePackageManager::edit(&packages, |owner| owner.getBundledExternalPackageCandidates()).await.iter()
             .any(|candidate| candidate.packageName == name));
-        let record = store.record("package", name).unwrap();
+        let record = store.record("package", name).await.unwrap();
         assert_eq!(record.scope, "space");
         assert_eq!(record.sourceName, "");
         assert_eq!(record.settings["builtin"], true);
@@ -325,38 +325,38 @@ async fn shared_builtin_modes_ignore_device_local_retirement() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn builtin_scope_uses_dependencies_instead_of_user_ranks() {
     let _test_guard = SHARED_CONCURRENCY_TEST_LOCK.lock().await;
-    let (storage, app) = ui_resource_tests::package_test_application();
+    let (storage, app) = ui_resource_tests::package_test_application().await;
     let packages = app.packageManager();
     RuntimePackageManager::reloadRegistry(Arc::clone(&packages)).await.unwrap();
-    let scopes = app.getExtensionScopes("package".into()).unwrap();
+    let scopes = app.getExtensionScopes("package".into()).await.unwrap();
     assert!(scopes.values().all(|scope| scope == "device" || scope == "space"));
     let name = "com.operit.character_cards";
     assert_eq!(scopes[name], "device");
     let mut manager = packages.load_full();
     assert!(!operit_tools::tools::packTool::RuntimePackageManager::RuntimePackageManager::edit(&packages, |owner| owner.getBundledExternalPackageCandidates()).await.iter()
         .any(|candidate| candidate.packageName == name));
-    operit_tools::tools::packTool::RuntimePackageManager::RuntimePackageManager::edit(&packages, |owner| owner.setPackageScope(name, "space")).await.unwrap();
+    packages.load_full().setPackageScope(name, "space").await.unwrap();
     assert!(!operit_tools::tools::packTool::RuntimePackageManager::RuntimePackageManager::edit(&packages, |owner| owner.getBundledExternalPackageCandidates()).await.iter()
         .any(|candidate| candidate.packageName == name));
     let store = ExtensionStore::new(storage.clone());
-    assert_eq!(store.record("package", name).unwrap().scope, "space");
+    assert_eq!(store.record("package", name).await.unwrap().scope, "space");
     let active = manager.getEnabledToolPkgContainerRuntimes();
     let expected = active.iter().map(|runtime| runtime.packageName.clone()).collect::<Vec<_>>();
     for (index, runtime) in active.iter().enumerate() {
         for requirement in &runtime.requires {
             assert!(expected.iter().position(|id| id == requirement.id.trim()).unwrap() < index);
         }
-        let mut record = store.record("package", &runtime.packageName).unwrap();
+        let mut record = store.record("package", &runtime.packageName).await.unwrap();
         record.settings["order"] = json!(active.len() - index);
-        store.setSettings("package", &runtime.packageName, record.settings).unwrap();
+        store.setSettings("package", &runtime.packageName, record.settings).await.unwrap();
     }
     assert_eq!(manager.getEnabledToolPkgContainerRuntimes().iter()
         .map(|runtime| runtime.packageName.clone()).collect::<Vec<_>>(), expected);
-    operit_tools::tools::packTool::RuntimePackageManager::RuntimePackageManager::edit(&packages, |owner| owner.setPackageScope(name, "device")).await.unwrap();
+    packages.load_full().setPackageScope(name, "device").await.unwrap();
     assert!(!operit_tools::tools::packTool::RuntimePackageManager::RuntimePackageManager::edit(&packages, |owner| owner.getBundledExternalPackageCandidates()).await.iter()
         .any(|candidate| candidate.packageName == name));
     drop(manager);
-    let scopes = app.getExtensionScopes("package".into()).unwrap();
+    let scopes = app.getExtensionScopes("package".into()).await.unwrap();
     assert_eq!(scopes[name], "device");
     assert_eq!(scopes["character_memory"], "device");
 }
@@ -365,14 +365,14 @@ async fn builtin_scope_uses_dependencies_instead_of_user_ranks() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn bundled_source_updates_preserve_device_and_space_installations() {
     let _test_guard = SHARED_CONCURRENCY_TEST_LOCK.lock().await;
-    let (storage, app) = ui_resource_tests::package_test_application();
+    let (storage, app) = ui_resource_tests::package_test_application().await;
     let packages = app.packageManager();
     RuntimePackageManager::reloadRegistry(Arc::clone(&packages)).await.unwrap();
     let store = ExtensionStore::new(storage.clone());
     let paths = operit_store::RuntimeStorePaths::RuntimeStorePaths::default();
     for name in ["com.operit.character_cards", "com.operit.context_limiter"] {
         let mut manager = packages.load_full();
-        let imported = operit_tools::tools::packTool::RuntimePackageManager::RuntimePackageManager::edit(&packages, |owner| owner.importBundledExternalToolPkgContainer(name)).await;
+        let imported = packages.load_full().importBundledExternalToolPkgContainer(name).await;
         assert!(imported.starts_with("Successfully"), "{imported}");
         drop(manager);
         RuntimePackageManager::reloadRegistry(Arc::clone(&packages)).await.unwrap();
@@ -385,26 +385,26 @@ async fn bundled_source_updates_preserve_device_and_space_installations() {
             .unwrap();
         for scope in ["device", "space"] {
             let mut manager = packages.load_full();
-            operit_tools::tools::packTool::RuntimePackageManager::RuntimePackageManager::edit(&packages, |owner| owner.setPackageScope(name, scope)).await.unwrap();
+            packages.load_full().setPackageScope(name, scope).await.unwrap();
             if scope == "device" {
-                operit_tools::tools::packTool::RuntimePackageManager::RuntimePackageManager::edit(&packages, |owner| owner.disableToolPkgContainer(name)).await;
+                packages.load_full().disableToolPkgContainer(name).await;
                 drop(manager);
             } else {
                 let enabled = operit_tools::tools::packTool::RuntimePackageManager::RuntimePackageManager::edit(&packages, |owner| owner.enableToolPkgContainer(name)).await;
                 drop(manager);
                 enabled.await;
             }
-            let mut record = store.record("package", name).unwrap();
+            let mut record = store.record("package", name).await.unwrap();
             record.settings["updateTestConfig"] = json!({"value": "retained", "count": 7});
-            store.setSettings("package", name, record.settings).unwrap();
+            store.setSettings("package", name, record.settings).await.unwrap();
             RuntimePackageManager::reloadRegistry(Arc::clone(&packages)).await.unwrap();
             let mut manager = packages.load_full();
             assert!(!operit_tools::tools::packTool::RuntimePackageManager::RuntimePackageManager::edit(&packages, |owner| owner.getBundledExternalPackageCandidates()).await
                 .iter()
                 .any(|item| item.packageName == name));
-            let before = store.record("package", name).unwrap();
+            let before = store.record("package", name).await.unwrap();
             let version = manager.getToolPkgContainerRuntime(name).unwrap().version;
-            let enabled = manager.getEnabledPackageNames();
+            let enabled = manager.getEnabledPackageNames().await;
             let source = paths
                 .runtime_storage_path(&ExtensionStore::root("package", scope).unwrap())
                 .join(&before.sourceName);
@@ -426,16 +426,16 @@ async fn bundled_source_updates_preserve_device_and_space_installations() {
                 .find(|item| item.packageName == name)
                 .unwrap();
             assert_eq!(update.version, version);
-            let imported = operit_tools::tools::packTool::RuntimePackageManager::RuntimePackageManager::edit(&packages, |owner| owner.importBundledExternalToolPkgContainer(name)).await;
+            let imported = packages.load_full().importBundledExternalToolPkgContainer(name).await;
             assert!(imported.starts_with("Successfully"), "{imported}");
             drop(manager);
             RuntimePackageManager::reloadRegistry(Arc::clone(&packages)).await.unwrap();
             manager = packages.load_full();
-            let after = store.record("package", name).unwrap();
+            let after = store.record("package", name).await.unwrap();
             assert_eq!(after.scope, scope);
             assert_eq!(after.sourceName, before.sourceName);
             assert_eq!(after.settings, before.settings);
-            assert_eq!(manager.getEnabledPackageNames(), enabled);
+            assert_eq!(manager.getEnabledPackageNames().await, enabled);
             assert_eq!(
                 storage.readBytes(&data_path).unwrap(),
                 b"preserved user data"

@@ -1,6 +1,8 @@
 use operit_host_api::TerminalPtyOutput::TerminalPtyOutputBuffer;
 #[path = "../../terminal_command.rs"]
 mod terminal_command;
+#[cfg(unix)]
+mod pty_exit;
 
 use operit_host_api::terminalSessionKey as sessionKey;
 use operit_host_api::TerminalText::{appendPtyOutput, dropCommandEcho, nonBlank, parseExitCode, renderTerminalText, rfindBytes, stripPtyDeviceStatusReports, stripPtyPromptMarkers, scanPtyOutput, updatePtyCursor, PtyCursor};
@@ -54,7 +56,7 @@ pub type NativePtyTerminalHost = PtyHost<Posix>;
 #[derive(Clone)]
 pub struct PtyHost<P: PtyPlatform> {
     platform: std::marker::PhantomData<P>,
-    state: Arc<Mutex<TerminalState>>,
+    state: Arc<TerminalStateLock>,
     commandSpec: Arc<PtyCommandSpec>,
 }
 
@@ -220,7 +222,50 @@ struct TerminalState {
     ptySessions: BTreeMap<String, PtySession>,
 }
 
+#[derive(Default)]
+struct TerminalStateLock {
+    inner: Mutex<TerminalState>,
+    #[cfg(unix)]
+    released: tokio::sync::Notify,
+}
+
+struct TerminalStateGuard<'a> {
+    inner: std::sync::MutexGuard<'a, TerminalState>,
+    // Fields drop in order, so waiters are notified after the mutex is released.
+    #[cfg(unix)]
+    _release: NotifyStateRelease<'a>,
+}
+
+impl std::ops::Deref for TerminalStateGuard<'_> {
+    type Target = TerminalState;
+
+    /// Exposes the session registry while it is locked.
+    fn deref(&self) -> &Self::Target {
+        &self.inner
+    }
+}
+
+impl std::ops::DerefMut for TerminalStateGuard<'_> {
+    /// Exposes the mutable session registry while it is locked.
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.inner
+    }
+}
+
+#[cfg(unix)]
+struct NotifyStateRelease<'a>(&'a tokio::sync::Notify);
+
+#[cfg(unix)]
+impl Drop for NotifyStateRelease<'_> {
+    /// Wakes asynchronous registry lookups after a synchronous caller releases it.
+    fn drop(&mut self) {
+        self.0.notify_waiters();
+    }
+}
+
 struct PtySession {
+    #[cfg(unix)]
+    exit: pty_exit::PtyExit,
     sessionName: String,
     terminalType: String,
     workingDir: String,
@@ -237,8 +282,10 @@ struct PtySession {
 type PtyCommandOutput = Arc<operit_host_api::TerminalCommand::TerminalCommandBuffer>;
 
 impl Drop for PtySession {
-    /// Wakes silent command observers before releasing the process and PTY handles.
+    /// Wakes session observers before releasing the process and PTY handles.
     fn drop(&mut self) {
+        #[cfg(unix)]
+        self.exit.close();
         self.output.close();
         self.commandOutput.fail(HostError::new("Terminal session was closed"));
     }
@@ -248,6 +295,9 @@ type PtyCursorState = Arc<Mutex<PtyCursor>>;
 
 /// Owns every live PTY resource separately from retained session output and status.
 struct PtyProcess {
+    #[cfg(unix)]
+    terminate: Option<tokio::sync::oneshot::Sender<()>>,
+    #[cfg(not(unix))]
     child: Box<dyn portable_pty::Child + Send + Sync>,
     master: Box<dyn MasterPty + Send>,
     writer: Arc<Mutex<Box<dyn Write + Send>>>,
@@ -255,7 +305,11 @@ struct PtyProcess {
 }
 
 impl Drop for PtyProcess {
+    /// Requests termination and releases the PTY reader.
     fn drop(&mut self) {
+        #[cfg(unix)]
+        drop(self.terminate.take());
+        #[cfg(not(unix))]
         if !matches!(self.child.try_wait(), Ok(Some(_))) {
             if self.child.kill().is_ok() {
                 // portable-pty escalates SIGHUP to SIGKILL; reap the shell as well.
@@ -276,12 +330,17 @@ impl PtySession {
     /// Reclaims handles on observed exit while preserving output and the exit receipt.
     fn pollExitCode(&mut self) -> HostResult<Option<i32>> {
         if self.exitCode.is_none() {
-            if let Some(process) = self.process.as_mut() {
-                if let Some(status) = process.child.try_wait()? {
-                    self.exitCode = Some(status.exit_code() as i32);
-                    self.commandRunning = false;
-                    if !self.processOwned { self.process.take(); }
-                }
+            #[cfg(unix)]
+            let status = self.exit.cached()?;
+            #[cfg(not(unix))]
+            let status = match self.process.as_mut() {
+                Some(process) => process.child.try_wait()?.map(|status| status.exit_code() as i32),
+                None => None,
+            };
+            if let Some(code) = status {
+                self.exitCode = Some(code);
+                self.commandRunning = false;
+                if !self.processOwned { self.process.take(); }
             }
         }
         Ok(self.exitCode)
@@ -319,6 +378,24 @@ impl<P: PtyPlatform> PtyHost<P> {
             state: Arc::default(),
             commandSpec: Arc::new(PtyCommandSpec::systemShell::<P>()),
         }
+    }
+
+    /// Pin the system sh and its tool search path for the probe and all subsequent sessions.
+    pub fn systemShellIn(searchPath: &str) -> HostResult<Self> {
+        let program = std::env::split_paths(searchPath)
+            .filter(|directory| directory.is_absolute())
+            .map(|directory| directory.join("sh"))
+            .find(|program| program.is_file())
+            .ok_or_else(|| HostError::new(format!("No system sh visible in {searchPath}")))?;
+        let mut host = Self::systemShell();
+        let spec = Arc::make_mut(&mut host.commandSpec);
+        spec.program = program.to_string_lossy().into_owned();
+        spec.description = format!("Privileged system {} terminal", spec.program);
+        spec.environment = vec![
+            ("SHELL".into(), spec.program.clone()),
+            ("PATH".into(), searchPath.into()),
+        ];
+        Ok(host)
     }
 
     /// Creates a host that starts one explicitly configured POSIX shell process in a PTY.
@@ -503,6 +580,9 @@ impl<P: PtyPlatform> TerminalHost for PtyHost<P> {
     fn nextPtySessionOutput<'a>(&'a self, sessionId: &'a str) -> operit_host_api::TerminalPtyOutputFuture<'a> {
         Box::pin(async move {
             let output = {
+                #[cfg(unix)]
+                let state = self.lockStateAsync().await?;
+                #[cfg(not(unix))]
                 let state = self.lockState()?;
                 state.ptySessions.get(sessionId)
                     .ok_or_else(|| HostError::new(format!("PTY session does not exist: {sessionId}")))?.output.clone()
@@ -537,6 +617,7 @@ impl<P: PtyPlatform> TerminalHost for PtyHost<P> {
             .map_err(toHostError)
     }
 
+    /// Returns the retained process status without waiting for an exit event.
     fn pollPtyExitCode(&self, sessionId: &str) -> HostResult<Option<i32>> {
         let mut state = self.lockState()?;
         let session = state
@@ -544,6 +625,21 @@ impl<P: PtyPlatform> TerminalHost for PtyHost<P> {
             .get_mut(sessionId)
             .ok_or_else(|| HostError::new(format!("PTY session does not exist: {sessionId}")))?;
         session.pollExitCode()
+    }
+
+    /// Waits for the real process exit or explicit session close independently of output.
+    fn waitPtyExitCode<'a>(&'a self, sessionId: &'a str) -> operit_host_api::HostOperationFuture<'a, i32> {
+        #[cfg(unix)]
+        return Box::pin(async move {
+            let exit = {
+                let state = self.lockStateAsync().await?;
+                state.ptySessions.get(sessionId)
+                    .ok_or_else(|| HostError::new(format!("PTY session does not exist: {sessionId}")))?.exit.clone()
+            };
+            exit.wait().await
+        });
+        #[cfg(not(unix))]
+        Box::pin(async { Err(HostError::new("Shared PTY exit events require Unix")) })
     }
 
     /// Removes registry ownership before tearing down a potentially blocking OS process.
@@ -770,11 +866,42 @@ impl<P: PtyPlatform> TerminalHost for PtyHost<P> {
 }
 
 impl<P: PtyPlatform> PtyHost<P> {
-    #[allow(non_snake_case)]
-    fn lockState(&self) -> HostResult<std::sync::MutexGuard<'_, TerminalState>> {
-        self.state
-            .lock()
-            .map_err(|_| HostError::new("terminal state mutex poisoned"))
+    /// Locks the session registry for synchronous host methods.
+    fn lockState(&self) -> HostResult<TerminalStateGuard<'_>> {
+        let inner = self.state.inner.lock()
+            .map_err(|_| HostError::new("terminal state mutex poisoned"))?;
+        Ok(TerminalStateGuard {
+            inner,
+            #[cfg(unix)]
+            _release: NotifyStateRelease(&self.state.released),
+        })
+    }
+
+    /// Looks up the owner of an asynchronous session without blocking the caller.
+    #[cfg(unix)]
+    pub async fn ownsSessionAsync(&self, sessionId: &str) -> HostResult<bool> {
+        Ok(self.lockStateAsync().await?.ptySessions.contains_key(sessionId))
+    }
+
+    /// Waits for a busy registry to be released before borrowing session handles.
+    #[cfg(unix)]
+    async fn lockStateAsync(&self) -> HostResult<TerminalStateGuard<'_>> {
+        loop {
+            let released = self.state.released.notified();
+            match self.state.inner.try_lock() {
+                Ok(inner) => {
+                    return Ok(TerminalStateGuard {
+                        inner,
+                        _release: NotifyStateRelease(&self.state.released),
+                    });
+                }
+                Err(std::sync::TryLockError::Poisoned(_)) => {
+                    return Err(HostError::new("terminal state mutex poisoned"));
+                }
+                Err(std::sync::TryLockError::WouldBlock) => {}
+            }
+            released.await;
+        }
     }
 }
 
@@ -1064,9 +1191,12 @@ fn createPtySessionForProcess(
     // The parent must never retain the slave after spawn, including setup failures.
     drop(pair.slave);
     #[cfg(unix)]
+    let fd = pair.master.as_raw_fd().ok_or_else(|| HostError::new("PTY master has no file descriptor"))?;
+    #[cfg(unix)]
+    let (exit, terminate) = pty_exit::PtyExit::start(child, fd)?;
+    #[cfg(unix)]
     let (reader, writer) = {
         use std::os::fd::BorrowedFd;
-        let fd = pair.master.as_raw_fd().ok_or_else(|| HostError::new("PTY master has no file descriptor"))?;
         let reader = unsafe { BorrowedFd::borrow_raw(fd) }.try_clone_to_owned()?;
         let writer = unsafe { BorrowedFd::borrow_raw(fd) }.try_clone_to_owned()?;
         (reader, Box::new(operit_host_native_scheduler::NativeFdWriter(std::fs::File::from(writer))) as Box<dyn Write + Send>)
@@ -1076,6 +1206,9 @@ fn createPtySessionForProcess(
         pair.master.take_writer().map_err(|error| HostError::new(error.to_string()))?);
     let writer = Arc::new(Mutex::new(writer));
     let mut process = PtyProcess {
+        #[cfg(unix)]
+        terminate: Some(terminate),
+        #[cfg(not(unix))]
         child,
         master: pair.master,
         writer: writer.clone(),
@@ -1156,6 +1289,8 @@ fn createPtySessionForProcess(
     }
     }
     Ok(PtySession {
+        #[cfg(unix)]
+        exit,
         sessionName,
         terminalType,
         workingDir,
@@ -1427,6 +1562,28 @@ mod tests {
     use super::*;
     use operit_host_api::TerminalHost;
 
+    /// A relocated sh and its tools must stay selected even when the session changes directories.
+    #[test]
+    fn system_shell_uses_the_host_search_path() {
+        let root = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        let relocated = root.join("var/jb/bin");
+        let system = root.join("bin");
+        let path = std::env::join_paths([&relocated, &system]).unwrap();
+        let path = path.to_str().unwrap();
+        assert!(NativePtyTerminalHost::systemShellIn(path).is_err());
+        for directory in [&system, &relocated] {
+            std::fs::create_dir_all(directory).unwrap();
+            let program = directory.join("sh");
+            std::fs::write(&program, b"").unwrap();
+            let host = NativePtyTerminalHost::systemShellIn(path).unwrap();
+            let command = posixPtyCommand("/", &host.commandSpec);
+            assert_eq!(command.get_argv()[0], program.as_os_str());
+            assert_eq!(command.get_env("SHELL"), Some(program.as_os_str()));
+            assert_eq!(command.get_env("PATH"), Some(std::ffi::OsStr::new(path)));
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     /// ECH with the cursor past the end of a short line must not panic, even
     /// when the erase count would overflow usize.
     #[test]
@@ -1439,24 +1596,25 @@ mod tests {
     }
 
     /// An exited hidden shell is replaced before a new command is submitted.
-    #[test]
-    fn hidden_executor_replaces_an_exited_shell() {
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn hidden_executor_replaces_an_exited_shell() {
         let host = NativePtyTerminalHost::new();
         let first = host.executeHiddenCommand("printf 'first\\n'", "recover", 3000).unwrap();
         assert!(first.output.contains("first"));
         let key = sessionKey(&host.commandSpec.terminalType, "recover");
-        let old = {
+        let old = host.lockState().unwrap().hiddenExecutorKeyToSessionId[&key].clone();
+        host.writePtySession(&old, b"exit 17\r").unwrap();
+        let code = tokio::time::timeout(Duration::from_secs(5), host.waitPtyExitCode(&old))
+            .await.unwrap().unwrap();
+        assert_eq!(code, 17);
+        {
             let mut state = host.lockState().unwrap();
-            let id = state.hiddenExecutorKeyToSessionId[&key].clone();
-            let process = state.ptySessions.get_mut(&id).unwrap().process.as_mut().unwrap();
-            process.child.kill().unwrap();
-            process.child.wait().unwrap();
-            // Do not discard a shell while its previous command is still being observed.
-            state.ptySessions.get_mut(&id).unwrap().commandRunning = true;
-            assert_eq!(liveHiddenPtySessionId(&mut state, &key).unwrap(), Some(id.clone()));
-            state.ptySessions.get_mut(&id).unwrap().commandRunning = false;
-            id
-        };
+            // Retain the exited shell while its previous command is still being observed.
+            state.ptySessions.get_mut(&old).unwrap().commandRunning = true;
+            assert_eq!(liveHiddenPtySessionId(&mut state, &key).unwrap(), Some(old.clone()));
+            state.ptySessions.get_mut(&old).unwrap().commandRunning = false;
+        }
         let second = host.executeHiddenCommand("printf 'second\\n'", "recover", 3000).unwrap();
         assert!(second.output.contains("second"));
         let state = host.lockState().unwrap();

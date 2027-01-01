@@ -264,17 +264,27 @@ impl HostRuntimePeerService {
             .ok_or_else(|| error("Host scheduler is not installed"))?;
         let service = self.clone();
         let (subscribed, subscription) = tokio::sync::oneshot::channel();
-        let (sender, receiver) = tokio::sync::oneshot::channel();
-        scheduler.scheduleHostRuntimeTask("peer-rediscovery", Box::new(move || {
+        let (mut sender, receiver) = tokio::sync::oneshot::channel();
+        let tasks = scheduler.clone();
+        scheduler.scheduleHostRuntimeBlockingAsyncTask("peer-rediscovery", Box::new(move || Box::pin(async move {
             if subscribed.is_closed() { return; }
             let subscription = if retrySubscription { service.subscribeDiscovery() } else { None };
             if subscribed.send(subscription).is_err() || sender.is_closed() { return; }
-            let _ = sender.send(operit_host_api::anr::run("peer.discover", || {
-                host.discover("_operit-link._tcp.local.", timeoutMs)
-            }));
-        })).map_err(|failure| error(failure.to_string()))?;
-        // The async worker owns a retried subscription while the blocking scan runs,
-        // so stopping it releases the subscription without waiting for discovery.
+            // Only measure the Host calls. The collection window yields the worker to other tasks.
+            let scan = async {
+                let snapshot = operit_host_api::anr::run("peer.discover", || {
+                    host.startDiscovery("_operit-link._tcp.local.")
+                })?;
+                tasks.waitForHostRuntimeDelay(timeoutMs).await?;
+                operit_host_api::anr::run("peer.discover.snapshot", snapshot)
+            };
+            tokio::select! {
+                biased;
+                _ = sender.closed() => {},
+                records = scan => { let _ = sender.send(records); }
+            }
+        }))).map_err(|failure| error(failure.to_string()))?;
+        // Keep a retried subscription with its owner so stopping releases it immediately.
         let subscription = subscription.await.map_err(|_| error("Background subscription cancelled"))?;
         let records = receiver.await.map_err(|_| error("Background discovery cancelled"))?;
         let scan = records.map_err(|failure| error(failure.to_string())).map(|records| {
@@ -325,8 +335,8 @@ impl HostRuntimePeerService {
         Ok(endpoints)
     }
     /// Commits only an authenticated address, without restoring removed or replaced credentials.
-    pub(super) fn saveAuthenticatedEndpoint(&self, node: &str, original: &StoredOutbound, address: &str, transport: PeerTransport) -> Result<(), CoreLinkError> {
-        let _guard = self.state.mutation.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    pub(super) async fn saveAuthenticatedEndpoint(&self, node: &str, original: &StoredOutbound, address: &str, transport: PeerTransport) -> Result<(), CoreLinkError> {
+        let _guard = self.state.mutation.lock().await;
         let current = self.outbound(node)?;
         if current.sessionId != original.sessionId || current.sessionSecret != original.sessionSecret {
             return Err(CoreLinkError::new("PEER_PAIRING_CHANGED", "Pairing changed while authenticating the discovered endpoint"));
@@ -337,7 +347,7 @@ impl HostRuntimePeerService {
         if isDomainEndpoint(&current.endpoint, parseTransport(&current.transport)?) { return Ok(()); }
         if current.endpoint == address && current.transport == transportName(transport) { return Ok(()); }
         let endpoint = OperatorEndpoint { rendered: address.into(), transport: Some(transport) };
-        self.updateOutboundEndpointLocked(node, &endpoint, None)?;
+        self.updateOutboundEndpointLocked(node, &endpoint, None).await?;
         drop(_guard);
         operit_util::AppLogger::AppLogger::i("RuntimePeerService", &format!(
             "Authenticated pairing endpoint refreshed peer={node} endpoint={address}"));

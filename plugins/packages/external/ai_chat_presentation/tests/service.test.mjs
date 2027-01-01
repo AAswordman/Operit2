@@ -135,6 +135,24 @@ function host(seed) {
     storageFail: value => { failStorage = value; }, caller: value => { callerChatId = value; } };
 }
 
+/** Leaves tool-free submissions in the visible conversation and omits publishing instructions. */
+test('disabled tools leave the input with the host and skip the presentation prompt', async () => {
+  const h = host(), raw = await h.enable();
+  assert.equal(await h.submit({ toolsEnabled: false }), undefined);
+  assert.equal(h.state().tasks.length, 0);
+  assert.equal(h.calls.some(([kind]) => kind === 'generate'), false);
+  let prompt;
+  h.generate(async () => {
+    prompt = await h.api.composePrompt({ event: 'after_compose_system_prompt',
+      eventPayload: { chatId: raw, systemPrompt: 'role', toolsEnabled: false } });
+  });
+  assert.equal((await h.submit({ toolsEnabled: true })).action, 'Consume');
+  await h.idle();
+  assert.equal(h.state().tasks[0].status, 'completed');
+  assert.match(h.calls.find(([kind]) => kind === 'prompt')[1], /package_proxy/);
+  assert.equal(prompt, undefined);
+});
+
 test('native child keeps original generation; parent shows only AI-selected message segments', async () => {
   const h = host(), raw = await h.enable();
   h.generate(async ({ show }) => { await show([{ text: '刚忙完吗？' }, { text: '我想到一个办法', delayMs: 600 }, { text: '要不要试试？', delayMs: 0 }]); });

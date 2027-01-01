@@ -64,13 +64,13 @@ impl SkillManager {
 
     /// Loads effective installations through the same source selection used by plugins.
     #[allow(non_snake_case)]
-    pub fn refreshAvailableSkills(&self) -> (BTreeMap<String, SkillPackage>, BTreeMap<String, String>) {
+    pub async fn refreshAvailableSkills(&self) -> (BTreeMap<String, SkillPackage>, BTreeMap<String, String>) {
         let mut skills = BTreeMap::<String, SkillPackage>::new();
         let mut errors = BTreeMap::new();
         let store = self.extensionStore();
-        let scanned = (|| -> Result<(), String> {
-            store.recoverFailedSkillImports()?;
-            let selection = store.selection("skill")?;
+        let scanned: Result<(), String> = async {
+            store.recoverFailedSkillImports().await?;
+            let selection = store.selection("skill").await?;
             let owners = selection
                 .records
                 .iter()
@@ -91,7 +91,7 @@ impl SkillManager {
                             && acceptsSource(&child.name)
                     })
                 {
-                    let parsed = (|| -> Result<Option<SkillPackage>, String> {
+                    let parsed: Result<Option<SkillPackage>, String> = async {
                         let skill = self.readSkillDirectory(&directory.join(&child.name))?;
                         if let Some(owner) = owners.get(skill.name.as_str()) {
                             if owner.scope != scope {
@@ -106,7 +106,7 @@ impl SkillManager {
                                 &skill.name,
                                 &child.name,
                                 serde_json::json!({"visible": true}),
-                            )?;
+                            ).await?;
                         }
                         if let Some(existing) = skills.get(&skill.name) {
                             return Err(format!(
@@ -116,7 +116,7 @@ impl SkillManager {
                             ));
                         }
                         Ok(Some(skill))
-                    })();
+                    }.await;
                     match parsed {
                         Ok(Some(skill)) => {
                             skills.insert(skill.name.clone(), skill);
@@ -129,7 +129,7 @@ impl SkillManager {
                 }
             }
             Ok(())
-        })();
+        }.await;
         if let Err(error) = scanned {
             errors.insert("skills".into(), error);
         }
@@ -192,44 +192,44 @@ impl SkillManager {
 
     /// Returns all valid skill packages currently installed.
     #[allow(non_snake_case)]
-    pub fn getAvailableSkills(&self) -> BTreeMap<String, SkillPackage> {
-        self.refreshAvailableSkills().0
+    pub async fn getAvailableSkills(&self) -> BTreeMap<String, SkillPackage> {
+        self.refreshAvailableSkills().await.0
     }
 
     /// Returns a scan snapshot containing valid skill packages and load errors.
     #[allow(non_snake_case)]
-    pub fn getAvailableSkillsSnapshot(
+    pub async fn getAvailableSkillsSnapshot(
         &self,
     ) -> (BTreeMap<String, SkillPackage>, BTreeMap<String, String>) {
-        self.refreshAvailableSkills()
+        self.refreshAvailableSkills().await
     }
 
     /// Returns load errors from scanning installed skill directories.
     #[allow(non_snake_case)]
-    pub fn getSkillLoadErrors(&self) -> BTreeMap<String, String> {
-        self.refreshAvailableSkills().1
+    pub async fn getSkillLoadErrors(&self) -> BTreeMap<String, String> {
+        self.refreshAvailableSkills().await.1
     }
 
     /// Installs missing built-in skills using their declared visibility and preserves user switches.
     #[allow(non_snake_case)]
-    pub fn ensureBuiltinSkills(
+    pub async fn ensureBuiltinSkills(
         &self,
         runtimeSupport: &dyn ToolRuntimeSupport,
     ) -> BTreeMap<String, String> {
-        self.snapshotWithBuiltinSkills(runtimeSupport).1
+        self.snapshotWithBuiltinSkills(runtimeSupport).await.1
     }
 
     /// Reuse the scan that determines which built-ins need installation.
-    pub(crate) fn snapshotWithBuiltinSkills(
+    pub(crate) async fn snapshotWithBuiltinSkills(
         &self,
         runtimeSupport: &dyn ToolRuntimeSupport,
     ) -> (BTreeMap<String, SkillPackage>, BTreeMap<String, String>) {
-        let (mut installed, mut errors) = self.refreshAvailableSkills();
+        let (mut installed, mut errors) = self.refreshAvailableSkills().await;
         for name in runtimeSupport.builtinSkillNames() {
             if installed.contains_key(*name) || errors.contains_key(*name) {
                 continue;
             }
-            match self.importBundledExternalSkill(name, runtimeSupport) {
+            match self.importBundledExternalSkill(name, runtimeSupport).await {
                 Ok(skill) => { installed.insert(skill.name.clone(), skill); }
                 Err(error) => { errors.insert((*name).to_string(), error); }
             }
@@ -239,12 +239,12 @@ impl SkillManager {
 
     /// Lists bundled external skills that have not been installed yet.
     #[allow(non_snake_case)]
-    pub fn getBundledExternalSkillCandidates(
+    pub async fn getBundledExternalSkillCandidates(
         &self,
         runtimeSupport: &dyn ToolRuntimeSupport,
     ) -> Vec<BundledExternalSkillCandidate> {
         let loadedSkillNames = self
-            .getAvailableSkills()
+            .getAvailableSkills().await
             .keys()
             .cloned()
             .collect::<BTreeSet<_>>();
@@ -315,7 +315,7 @@ impl SkillManager {
 
     /// Installs or explicitly updates a bundled skill, retaining its location and settings.
     #[allow(non_snake_case)]
-    pub fn importBundledExternalSkill(
+    pub async fn importBundledExternalSkill(
         &self,
         skillName: &str,
         runtimeSupport: &dyn ToolRuntimeSupport,
@@ -329,15 +329,16 @@ impl SkillManager {
             return Err(format!("Bundled external skill not found: {}", skillName));
         }
         // Resolve existing ownership first so a shared installation is updated in place.
-        let (installed, errors) = self.getAvailableSkillsSnapshot();
+        let (installed, errors) = self.getAvailableSkillsSnapshot().await;
         if let Some(error) = errors.get(skillName) {
             return Err(error.clone());
         }
         let existing = installed.get(skillName);
         let store = self.extensionStore();
-        let record = existing
-            .map(|_| store.record("skill", skillName))
-            .transpose()?;
+        let record = match existing {
+            Some(_) => Some(store.record("skill", skillName).await?),
+            None => None,
+        };
         let skillRoot = existing.map(|skill| skill.directory.clone()).unwrap_or(
             self.getSkillsRootDir()
                 .join(normalizeAssetRelativePath(skillName)?),
@@ -351,7 +352,7 @@ impl SkillManager {
         let prepared = staging.join("prepared");
         let previous = staging.join("previous");
         self.filesystem.makeDirectory(&hostPath(&prepared), true)?;
-        let install = || {
+        let install = || async {
             for asset in skillAssets {
                 let outputFile = prepared.join(normalizeAssetRelativePath(asset.path)?);
                 self.filesystem
@@ -393,10 +394,10 @@ impl SkillManager {
                     let mut settings = record.settings.clone();
                     settings["builtin"] = serde_json::json!(builtin);
                     settings["bundled"] = serde_json::json!(true);
-                    store.setSettings("skill", skillName, settings)
+                    store.setSettings("skill", skillName, settings).await
                 } else {
                     store.registerDevice("skill", skillName, skillName,
-                    serde_json::json!({"visible": defaultVisibility.unwrap_or(!builtin), "builtin": builtin, "bundled": true}))
+                    serde_json::json!({"visible": defaultVisibility.unwrap_or(!builtin), "builtin": builtin, "bundled": true})).await
                 };
             if let Err(error) = published {
                 self.filesystem.deleteFile(&hostPath(&skillRoot), true)?;
@@ -427,8 +428,9 @@ impl SkillManager {
                 operit_util::RuntimeStorageLayout::RUNTIME_SYNC_DIR_PATH,
             )
             .trackOrdinaryChanges(&[self.paths.runtime_storage_key(&skillRoot)?], install)
+            .await
         } else {
-            install()
+            install().await
         };
         // Keep the backup available if restoring it failed.
         if !self.filesystem.fileExists(&hostPath(&previous))?.exists || result.is_ok() {
@@ -439,23 +441,23 @@ impl SkillManager {
 
     /// Installs the bundled package-builder skill used by quick plugin creation.
     #[allow(non_snake_case)]
-    pub fn ensureQuickPluginCreatorBundledSkill(
+    pub async fn ensureQuickPluginCreatorBundledSkill(
         &self,
         runtimeSupport: &dyn ToolRuntimeSupport,
     ) -> Result<SkillPackage, String> {
-        let skills = self.getAvailableSkills();
+        let skills = self.getAvailableSkills().await;
         match skills.get(QUICK_PLUGIN_CREATOR_SKILL_NAME) {
             Some(skill) => Ok(skill.clone()),
             None => {
-                self.importBundledExternalSkill(QUICK_PLUGIN_CREATOR_SKILL_NAME, runtimeSupport)
+                self.importBundledExternalSkill(QUICK_PLUGIN_CREATOR_SKILL_NAME, runtimeSupport).await
             }
         }
     }
 
     /// Reads the SKILL.md content for one installed skill.
     #[allow(non_snake_case)]
-    pub fn readSkillContent(&self, skillName: &str) -> Option<String> {
-        let skills = self.getAvailableSkills();
+    pub async fn readSkillContent(&self, skillName: &str) -> Option<String> {
+        let skills = self.getAvailableSkills().await;
         let skill = skills.get(skillName)?;
         self.filesystem
             .readFile(&hostPath(&skill.skillFile))
@@ -464,8 +466,8 @@ impl SkillManager {
 
     /// Builds the system prompt fragment used when a skill is activated.
     #[allow(non_snake_case)]
-    pub fn getSkillSystemPrompt(&self, skillName: &str) -> Option<String> {
-        let skills = self.getAvailableSkills();
+    pub async fn getSkillSystemPrompt(&self, skillName: &str) -> Option<String> {
+        let skills = self.getAvailableSkills().await;
         let skill = skills.get(skillName)?;
         let content = match self.filesystem.readFile(&hostPath(&skill.skillFile)) {
             Ok(value) => value,
@@ -500,19 +502,19 @@ impl SkillManager {
 
     /// Deletes one installed skill directory.
     #[allow(non_snake_case)]
-    pub fn deleteSkill(&self, skillName: &str, sqlite: Arc<dyn operit_host_api::RuntimeSqliteHost>) -> bool {
-        let skills = self.getAvailableSkills();
+    pub async fn deleteSkill(&self, skillName: &str, sqlite: Arc<dyn operit_host_api::RuntimeSqliteHost>) -> bool {
+        let skills = self.getAvailableSkills().await;
         let Some(skill) = skills.get(skillName) else {
             return false;
         };
         self.extensionStore()
-            .delete("skill", &skill.name, sqlite)
+            .delete("skill", &skill.name, sqlite).await
             .is_ok()
     }
 
     /// Imports all skill packages from archive bytes supplied by a host-backed transport.
     #[allow(non_snake_case)]
-    pub fn importSkillArchiveBytes(
+    pub async fn importSkillArchiveBytes(
         &self,
         zipBytes: &[u8],
         archiveLabel: &Path,
@@ -543,13 +545,13 @@ impl SkillManager {
             subDirPathInZip,
             &skillsRoot,
             &tmpDir,
-        );
+        ).await;
         let _ = self.filesystem.deleteFile(&hostPath(&tmpDir), true);
         result
     }
 
     #[allow(non_snake_case)]
-    fn importSkillArchiveBytesInner(
+    async fn importSkillArchiveBytesInner(
         &self,
         zipBytes: &[u8],
         archiveLabel: &Path,
@@ -592,9 +594,9 @@ impl SkillManager {
             };
         }
 
-        let mut installedNames = self.getAvailableSkills().into_keys().collect::<BTreeSet<_>>();
+        let mut installedNames = self.getAvailableSkills().await.into_keys().collect::<BTreeSet<_>>();
         // A registered but unloadable installation still owns its identity.
-        match self.extensionStore().activeRecords("skill") {
+        match self.extensionStore().activeRecords("skill").await {
             Ok(records) => installedNames.extend(records.into_iter().map(|record| record.id)),
             Err(error) => return format!("Failed to import skill: {error}"),
         }
@@ -608,7 +610,7 @@ impl SkillManager {
                 skillsRoot,
                 tmpDir,
                 &installedNames,
-            ) {
+            ).await {
                 Ok(message) => imported.push(message),
                 Err(error) if singleSkill => return error,
                 Err(error) => {
@@ -632,7 +634,7 @@ impl SkillManager {
 
     /// Installs one discovered package without preventing other packages from importing.
     #[allow(non_snake_case)]
-    fn importSkillDirectory(
+    async fn importSkillDirectory(
         &self,
         selectedSkillFile: &Path,
         archiveLabel: &Path,
@@ -697,7 +699,7 @@ impl SkillManager {
             &finalDirName,
             &finalDirName,
             serde_json::json!({"visible": true}),
-        ) {
+        ).await {
             self.filesystem.deleteFile(&finalDirPath, true).map_err(|rollback| {
                 format!("Failed to import skill: {error}; failed to remove incomplete installation: {rollback}")
             })?;

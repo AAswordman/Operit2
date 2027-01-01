@@ -32,6 +32,7 @@ class AndroidPlatformChannel(
 ) {
     private val storageAccess = AndroidStorageAccess(activity)
     private val localDirectories = AndroidLocalDirectoryAccess(activity, storageAccess::isGranted)
+    private val assistantRole = AndroidAssistantRole(activity)
     private val accessibilitySetup = AndroidAccessibilitySetup(activity)
     private val rootSetup = AndroidRootSetup(activity)
     private var pendingPermissionResult: MethodChannel.Result? = null
@@ -78,7 +79,9 @@ class AndroidPlatformChannel(
             "localRuntimeStoragePaths" -> localRuntimeStoragePaths(call, result)
             "setLocalRuntimeStorage" -> setLocalRuntimeStorage(call, result)
             "startLocalCoreService" -> startLocalCoreService(result)
-            "switchRuntimeIdentity" -> result.success("{\"ok\":true,\"restartRequired\":true}")
+            "switchRuntimeIdentity" -> runtimeHost.runRuntimeAsync(result) {
+                runtimeHost.switchRuntimeIdentity(call.argument("runtimeRoot"), call.argument("workspaceRoot"))
+            }
             "restartApplication",
             "terminateApplication" -> terminateApplication(result)
             "localRuntimeStartupStatus" -> localRuntimeStartupStatus(result)
@@ -383,7 +386,7 @@ class AndroidPlatformChannel(
 
     /** Applies roots after the required storage authorization has completed. */
     private fun applyLocalRuntimeStorage(runtimeRoot: String, workspaceRoot: String, result: MethodChannel.Result) {
-        runtimeHost.runBackground {
+        runtimeHost.runBackgroundAsync {
             try {
                 runtimeHost.setStorageRoots(runtimeRoot, workspaceRoot)
                 activity.runOnUiThread { result.success(null) }
@@ -407,7 +410,7 @@ class AndroidPlatformChannel(
 
     /** Destroys the native Runtime and terminates the Android process cleanly. */
     private fun terminateApplication(result: MethodChannel.Result) {
-        runtimeHost.runBackground {
+        runtimeHost.runBackgroundAsync {
             try {
                 runtimeHost.destroy()
                 activity.stopService(
@@ -463,6 +466,7 @@ class AndroidPlatformChannel(
                 hasBluetoothConnectPermission() && hasBluetoothScanPermission(),
             ),
             "android.overlay" to requirement("android.overlay", canDrawOverlays()),
+            "android.defaultAssistant" to requirementWithStatus("android.defaultAssistant", assistantRole.status()),
             "android.accessibility" to requirementWithStatus("android.accessibility", accessibilitySetup.status()),
             "android.batteryOptimization" to requirement(
                 "android.batteryOptimization",
@@ -500,6 +504,7 @@ class AndroidPlatformChannel(
                 openOverlayPermissionSettings()
                 result.success(null)
             }
+            "android.defaultAssistant" -> assistantRole.request(result)
             "android.batteryOptimization" -> openBackgroundTaskSettings(result)
             "android.shizuku" -> requestShizukuAuthorization(result)
             "android.accessibility" -> {
@@ -606,9 +611,10 @@ class AndroidPlatformChannel(
         }
     }
 
-    /** Routes settings completion to the pending install or file-management permission slot. */
+    /** Routes settings results to the authorization flow that launched them. */
     fun onActivityResult(requestCode: Int): Boolean =
-        accessibilitySetup.onActivityResult(requestCode) || storageAccess.onActivityResult(requestCode)
+        assistantRole.onActivityResult(requestCode) ||
+            accessibilitySetup.onActivityResult(requestCode) || storageAccess.onActivityResult(requestCode)
 
     /** Releases pending authorization setup when the runtime channel is detached. */
     fun clear() {

@@ -1,5 +1,6 @@
 /* METADATA
 {
+    "supported_platforms": ["android", "ios", "ohos", "windows", "macos", "linux", "web"],
     "api_version": "2.0.0",
     "name": "beeimg_image_uploader_v2",
 

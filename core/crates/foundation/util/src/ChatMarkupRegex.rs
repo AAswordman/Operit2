@@ -94,7 +94,7 @@ impl ChatMarkupRegex {
                 } else {
                     return None;
                 }
-            } else if ch.is_ascii_alphanumeric() || ch == '_' {
+            } else if ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-') {
                 name.push(ch);
             } else {
                 break;

@@ -64,6 +64,31 @@ impl LocalHostRuntimeTaskSchedulerHost {
 }
 
 impl HostRuntimeTaskSchedulerHost for LocalHostRuntimeTaskSchedulerHost {
+    /// Local tasks share the native scheduler's process identity.
+    fn runtimeProcessId(&self) -> Option<u32> {
+        crate::NativeHostRuntimeTaskSchedulerHost.runtimeProcessId()
+    }
+
+    /// Checks native process ownership without waiting for process termination.
+    fn processHasExited(&self, pid: u32) -> bool {
+        crate::NativeHostRuntimeTaskSchedulerHost.processHasExited(pid)
+    }
+
+    /// Collects process data only for explicitly requested profiler samples.
+    fn performanceSample(&self, threads: bool) -> HostResult<operit_host_api::HostProcessSample> {
+        crate::performance::sample(threads)
+    }
+
+    /// Correlates a task poll with the actual executing OS thread.
+    fn performanceThreadId(&self) -> Option<u64> {
+        crate::performance::thread_id()
+    }
+
+    /// Uses the shared high-resolution monotonic timeline.
+    fn performanceMicros(&self) -> HostResult<u64> {
+        Ok(crate::performance::micros())
+    }
+
     /// Reads the process-wide monotonic timer clock.
     fn monotonicTimeMillis(&self) -> HostResult<u64> {
         crate::NativeHostRuntimeTaskSchedulerHost.monotonicTimeMillis()
@@ -71,10 +96,9 @@ impl HostRuntimeTaskSchedulerHost for LocalHostRuntimeTaskSchedulerHost {
 
     /// Executes synchronous device work on bounded blocking capacity.
     fn scheduleHostRuntimeTask(&self, name: &str, task: HostRuntimeTask) -> HostResult<()> {
-        self.scheduleHostRuntimeBlockingAsyncTask(
-            name,
-            Box::new(move || Box::pin(async move { task() })),
-        )
+        self.blocking
+            .send(crate::task_poll_monitor::blockingTask(name, task)?)
+            .map_err(|_| HostError::new(format!("Host task admission capacity exhausted: {name}")))
     }
 
     /// Creates an affine future on the device's asynchronous worker.
@@ -130,17 +154,10 @@ impl HostRuntimeTaskSchedulerHost for LocalHostRuntimeTaskSchedulerHost {
         delayMs: u64,
         task: HostRuntimeTask,
     ) -> HostResult<()> {
-        let factory = Box::new(
-            move || -> std::pin::Pin<Box<dyn std::future::Future<Output = ()>>> {
-                Box::pin(async move {
-                    task();
-                })
-            },
-        );
         self.blocking.sendDelayed(
             name,
             delayMs,
-            crate::task_poll_monitor::monitorTask(name, factory)?,
+            crate::task_poll_monitor::blockingTask(name, task)?,
         )
     }
 
@@ -190,39 +207,33 @@ mod tests {
             .unwrap();
         assert_eq!(device, network);
     }
-    /// A blocked device call must leave the asynchronous timer worker available.
+    /// Both submission paths must leave timers on the single blocking LocalSet runnable.
     #[test]
     fn blocking_device_work_does_not_stall_async_timers() {
         let scheduler = LocalHostRuntimeTaskSchedulerHost::newWithIo(false).unwrap();
-        let (release, blocked) = std::sync::mpsc::channel();
-        let (started, ready) = std::sync::mpsc::channel();
-        scheduler
-            .scheduleHostRuntimeTask(
-                "device-blocked",
-                Box::new(move || {
-                    started.send(()).unwrap();
-                    let _ = blocked.recv_timeout(std::time::Duration::from_secs(5));
-                }),
-            )
-            .unwrap();
-        ready
-            .recv_timeout(std::time::Duration::from_secs(2))
-            .unwrap();
-        let (sent, received) = std::sync::mpsc::channel();
-        scheduler
-            .scheduleHostRuntimeAsyncTask(
-                "device-timer",
-                Box::new(move || {
-                    Box::pin(async move {
-                        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
-                        sent.send(()).unwrap();
-                    })
-                }),
-            )
-            .unwrap();
-        let completed = received.recv_timeout(std::time::Duration::from_secs(2));
-        release.send(()).unwrap();
-        completed.unwrap();
+        for delay in [None, Some(1)] {
+            let (release, blocked) = std::sync::mpsc::channel();
+            let (started, ready) = std::sync::mpsc::channel();
+            let work: HostRuntimeTask = Box::new(move || {
+                started.send(()).unwrap();
+                let _ = blocked.recv_timeout(std::time::Duration::from_secs(5));
+            });
+            match delay {
+                None => scheduler.scheduleHostRuntimeTask("device-blocked", work),
+                Some(ms) => scheduler.scheduleDelayedHostRuntimeTask("device-blocked", ms, work),
+            }.unwrap();
+            ready.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
+            let (sent, received) = std::sync::mpsc::channel();
+            scheduler.scheduleHostRuntimeBlockingAsyncTask("device-timer", Box::new(move || {
+                Box::pin(async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+                    sent.send(()).unwrap();
+                })
+            })).unwrap();
+            let completed = received.recv_timeout(std::time::Duration::from_secs(2));
+            release.send(()).unwrap();
+            completed.unwrap();
+        }
     }
 
     #[test]

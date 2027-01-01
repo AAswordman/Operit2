@@ -27,6 +27,7 @@ import 'package:operit2/l10n/AppLocalization.dart';
 import '../../../common/contributions/ChatAttachmentResult.dart';
 import '../../../common/contributions/EmbeddedContributionDialog.dart';
 import '../../../common/contributions/ContributionPresentationResult.dart';
+import '../../../common/ChatAvatarScope.dart';
 import '../../../common/contributions/ToolPkgChatUiCatalog.dart';
 import '../../../main/navigation/ToolPkgCatalogChangeBus.dart';
 import '../../../main/MainLayoutController.dart';
@@ -37,6 +38,7 @@ import '../components/ChatScreenContent.dart';
 import '../components/ChatFileDownloadDialog.dart';
 import '../components/ChatScrollNavigator.dart'
     show ChatMessageNavigationController;
+import '../../../common/ChatResponsePresentation.dart';
 import '../components/ChatMessageLocatorHost.dart';
 import '../components/ChatRuntimeScope.dart';
 import '../components/MessageEditorDialog.dart';
@@ -236,7 +238,7 @@ class _AIChatSurface extends StatefulWidget {
 
 enum _BusyDraftSendMode { queue, guide, interrupt }
 
-enum _QueuedMessageSendMode { automatic, guide, interrupt }
+enum _QueuedMessageSendMode { guide, interrupt }
 
 final Map<String, Map<String?, TextEditingValue>> _chatInputDraftStores =
     <String, Map<String?, TextEditingValue>>{};
@@ -244,6 +246,7 @@ final Map<String, Map<String?, TextEditingValue>> _chatInputDraftStores =
 class _ChatContentData {
   const _ChatContentData({
     required this.loading,
+    required this.waitingForChatSync,
     required this.errorMessage,
     required this.currentChatId,
     required this.hasOlderDisplayHistory,
@@ -260,6 +263,7 @@ class _ChatContentData {
   });
 
   final bool loading;
+  final bool waitingForChatSync;
   final String? errorMessage;
   final String? currentChatId;
   final bool hasOlderDisplayHistory;
@@ -267,12 +271,7 @@ class _ChatContentData {
   final bool isLoadingDisplayWindow;
   final bool isMultiSelectMode;
   final Set<int> selectedMessageTimestamps;
-  final ({
-    core_proxy.ChatDisplayIdentity? identity,
-    ({core_proxy.ToolPkgUiRoute route, Object? input})? avatarAction,
-    String? backgroundUri,
-  })?
-  chatUiContext;
+  final ChatUiContext? chatUiContext;
   final bool isPreparingChatSwitch;
   final List<PendingQueueMessageItem> pendingQueueMessages;
   final bool isPendingQueueExpanded;
@@ -283,6 +282,7 @@ class _ChatContentData {
   /// Compares screen structure independently of the live processing subscription.
   bool hasSamePresentation(_ChatContentData other) =>
       loading == other.loading &&
+      waitingForChatSync == other.waitingForChatSync &&
       errorMessage == other.errorMessage &&
       currentChatId == other.currentChatId &&
       hasOlderDisplayHistory == other.hasOlderDisplayHistory &&
@@ -340,6 +340,8 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
       );
 
   bool _loading = true;
+  bool _chatExists = false;
+  Completer<bool>? _pendingChatSync;
   final Set<String> _regeneratingChatIds = <String>{};
   core_proxy.InputProcessingState _inputProcessingState =
       core_proxy.InputProcessingState.idle();
@@ -362,12 +364,7 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
   late final MainLayoutAttachmentBuilder _workspaceMainLayoutAttachment =
       _buildWorkspaceMainLayoutAttachment;
   String _currentChatTitle = '';
-  ({
-    core_proxy.ChatDisplayIdentity? identity,
-    ({core_proxy.ToolPkgUiRoute route, Object? input})? avatarAction,
-    String? backgroundUri,
-  })?
-  _chatUiContext;
+  ChatUiContext? _chatUiContext;
   int _chatUiContextGeneration = 0;
   StreamSubscription<void>? _chatUiCatalogSubscription;
   String? _currentChatId;
@@ -519,7 +516,9 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
     }
     _topBarController = TopBarScope.of(context);
     _mainLayoutController = MainLayoutScope.of(context);
+    final wasCurrent = _isCurrentMainScreen;
     _isCurrentMainScreen = MainScreenActivityScope.isCurrentScreenOf(context);
+    if (!wasCurrent && _isCurrentMainScreen) unawaited(_reloadChatUiContext());
     _updateIncomingAttachmentReceiver();
     if (_isCurrentMainScreen) {
       _scheduleTopBarActionsUpdate();
@@ -536,6 +535,7 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
   /// Releases chat state and subscriptions.
   @override
   void dispose() {
+    _finishChatSyncWait(false);
     IncomingAttachmentService.instance.clearComposer(this);
     _saveCurrentInputDraft();
     ChatSelectionTransition.requests.removeListener(_onChatSelectionTransition);
@@ -661,6 +661,7 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
     if (acceptedValue != proposedValue) {
       _applyMessageControllerValue(acceptedValue);
     }
+    if (previousValue.text != acceptedValue.text) _cancelChatSyncWait();
     _previousMessageInputValue = acceptedValue;
     final removedMentionToken = normalization.removedMentionToken;
     if (removedMentionToken != null &&
@@ -1115,9 +1116,7 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
         stackTrace: stackTrace,
       );
       if (mounted) {
-        _showLocalToast(
-          chatCompactionMessage(context.l10n, error) ?? context.l10n.chatCompactionFailed,
-        );
+        _showLocalToast(chatCompactionFailure(context.l10n, error));
       }
     }
   }
@@ -1554,51 +1553,6 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
     return _loading || _inputProcessingState.isProcessing;
   }
 
-  /// Requests a Rust-owned automatic dequeue after the active chat becomes ready.
-  void _syncPendingQueueAfterSnapshot() {
-    final contentData = _chatContentDataNotifier.value;
-    if (!_isQueueBlocked && contentData.pendingQueueMessages.isNotEmpty) {
-      _schedulePendingQueueAutoDequeue();
-    }
-  }
-
-  /// Schedules an atomic Rust dequeue only while the owning chat remains active.
-  void _schedulePendingQueueAutoDequeue() {
-    final queueChatId = _currentChatId;
-    final contentData = _chatContentDataNotifier.value;
-    if (queueChatId == null || contentData.pendingQueueMessages.isEmpty) {
-      return;
-    }
-    Future<void>.delayed(const Duration(milliseconds: 250), () {
-      final currentContentData = _chatContentDataNotifier.value;
-      if (!mounted ||
-          _currentChatId != queueChatId ||
-          _isQueueBlocked ||
-          currentContentData.pendingQueueMessages.isEmpty) {
-        return;
-      }
-      unawaited(_takeNextPendingQueueMessageIfReady(queueChatId));
-    });
-  }
-
-  /// Atomically takes and submits the next Rust-owned queued message when available.
-  Future<void> _takeNextPendingQueueMessageIfReady(String chatId) async {
-    try {
-      final item = await _viewModel.takeNextPendingQueueMessageIfReady(chatId);
-      if (item == null) {
-        return;
-      }
-      await _sendQueuedItemNow(chatId, item, _QueuedMessageSendMode.automatic);
-    } catch (error, stackTrace) {
-      ClientLogger.e(
-        'Failed to dequeue pending chat message',
-        tag: 'AIChatScreen',
-        error: error,
-        stackTrace: stackTrace,
-      );
-    }
-  }
-
   /// Enqueues the current draft in the Rust-owned queue for the active chat.
   void _enqueueDraftToPendingQueue() {
     unawaited(_enqueueDraftToPendingQueueInRuntime());
@@ -1608,7 +1562,9 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
   Future<void> _enqueueDraftToPendingQueueInRuntime() async {
     final draftText = _messageController.text.trim();
     final chatId = _currentChatId;
-    if (_pendingQueueEnqueueInFlight || draftText.isEmpty || chatId == null) {
+    if (_pendingQueueEnqueueInFlight ||
+        (draftText.isEmpty && _attachments.isEmpty) ||
+        chatId == null) {
       return;
     }
     _pendingQueueEnqueueInFlight = true;
@@ -1851,7 +1807,7 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
       }
     }
     if (mode == _QueuedMessageSendMode.guide) {
-      if (queuedText.trim().isEmpty) {
+      if (queuedText.trim().isEmpty && item.attachments.isEmpty) {
         await _viewModel.restorePendingQueueMessage(
           chatId: queueChatId,
           message: item,
@@ -1861,13 +1817,15 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
       await _viewModel.steerMessage(
         chatId: queueChatId,
         messageText: queuedText.trim(),
+        attachments: item.attachments,
+        fromQueue: true,
       );
       return;
     }
     if (shouldSuppressAutoDequeue) {
       await _viewModel.cancelMessage(queueChatId);
     }
-    if (queuedText.trim().isEmpty) {
+    if (queuedText.trim().isEmpty && item.attachments.isEmpty) {
       return;
     }
     if (mounted && _currentChatId == queueChatId) {
@@ -1924,6 +1882,12 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
     if (!mounted || _currentChatId != chatId) {
       return;
     }
+    _applyComposerAttachments(attachments);
+  }
+
+  /// Keep a waiting send intact when the initial attachment read changes nothing.
+  void _applyComposerAttachments(List<AttachmentInfo> attachments) {
+    if (!listEquals(_attachments, attachments)) _finishChatSyncWait(false);
     _attachments = attachments;
     _publishChatContentData();
   }
@@ -2222,8 +2186,7 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
       if (!_isPluginAttachmentRequestCurrent(request)) return;
       final attachments = await _viewModel.attachments();
       if (_isPluginAttachmentRequestCurrent(request)) {
-        _attachments = attachments;
-        _publishChatContentData();
+        _applyComposerAttachments(attachments);
       }
     } catch (error, stackTrace) {
       ClientLogger.e(
@@ -2304,6 +2267,8 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
   /// Rebinds the two per-chat Core watches after the selected chat changes.
   void _bindChatFlows(String? chatId) {
     _watchToolVoice(null);
+    _cancelChatSyncWait();
+    _chatExists = false;
     _requestedChatFlowChatId = chatId;
     IncomingAttachmentService.instance.clearComposer(this);
     _chatSelectionGeneration += 1;
@@ -2322,13 +2287,29 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
       setState(() {
         _loading = false;
         _messages = const [];
+        _inputDraftsByChatId.remove(_currentChatId);
         _currentChatId = null;
+        _currentChatTitle = '';
+        _chatUiContext = null;
+        _isPreparingChatSwitch = false;
+        _pendingChatSwitchTargetId = null;
+        _isMultiSelectMode = false;
+        _selectedMessageTimestamps = const <int>{};
+        _hasOlderDisplayHistory = false;
+        _hasNewerDisplayHistory = false;
+        _isLoadingDisplayWindow = false;
+        _toolPermissionRequests = const [];
+        _replyToMessage = null;
+        _attachments = const [];
+        _restoreInputDraftForChat(null);
         _currentWorkspacePath = null;
         _currentFileDirectory = null;
         _selectWorkspaceSession();
         if (!widget.embedded) _workspaceSession.pluginHostState = const {};
         _inputProcessingState = core_proxy.InputProcessingState.idle();
-        _publishChatContentData();
+        _chatMessagesNotifier.value = _messages;
+        _publishProcessingState();
+        _setChatContentData(_currentChatContentData());
       });
       _updateTopBarActions();
       _mainLayoutController?.refreshAttachment(owner: _mainLayoutOwner);
@@ -2371,9 +2352,28 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
           _publishChatContentData();
         }
       }
+      _publishProcessingState();
       _chatMessagesNotifier.value = _messages;
     }
     if (messages != null) _scheduleScrollToBottom();
+  }
+
+  /// Keeps tool names and progress out of the visible state of bubble-only replies.
+  void _publishProcessingState() {
+    final latest = _messages.lastOrNull;
+    final hideTool =
+        !_hasNewerDisplayHistory &&
+        latest != null &&
+        showsOnlyResponseBubbles(latest) &&
+        switch (_inputProcessingState.tag) {
+          'ExecutingTool' || 'ToolProgress' || 'ProcessingToolResult' => true,
+          _ => false,
+        };
+    _inputProcessingStateNotifier.value = hideTool
+        ? core_proxy.InputProcessingState.processing(
+            message: 'message_processing',
+          )
+        : _inputProcessingState;
   }
 
   /// Shares the current immutable message revisions with the active workspace.
@@ -2406,6 +2406,7 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
       ChatSelectionTransition.complete(request.chatId);
       return;
     }
+    _finishChatSyncWait(false);
     _pendingChatSwitchTargetId = request.chatId;
     _setAutoScrollToBottom(true);
     _mutateChatContentData(() {
@@ -2435,6 +2436,8 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
       _selectedMessageTimestamps = const <int>{};
       _restoreInputDraftForChat(state.currentChatId);
     }
+    _chatExists = state.chatExists;
+    if (_chatExists) _finishChatSyncWait(!chatChanged);
     _currentChatTitle = state.currentChatTitle;
     if (chatChanged) {
       _chatUiContext = null;
@@ -2451,6 +2454,7 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
         message: chatFlowErrorMessage!,
       );
     } else {
+      _errorMessage = null;
       _loading = state.isLoading;
       _inputProcessingState = state.inputProcessingState;
     }
@@ -2469,7 +2473,7 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
       _isPreparingChatSwitch = false;
       ChatSelectionTransition.complete(state.currentChatId);
     }
-    _inputProcessingStateNotifier.value = _inputProcessingState;
+    _publishProcessingState();
     _chatMessagesNotifier.value = _messages;
     _setChatContentData(
       _currentChatContentData(
@@ -2483,7 +2487,6 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
       _updateTopBarActions();
       _mainLayoutController?.refreshAttachment(owner: _mainLayoutOwner);
     }
-    _syncPendingQueueAfterSnapshot();
     _updateIncomingAttachmentReceiver();
   }
 
@@ -2515,6 +2518,7 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
         : error is CoreLinkError
         ? error.message
         : error.toString();
+    _finishChatSyncWait(false);
     _chatFlowError = error;
     if (_pendingChatSwitchTargetId case final chatId?) {
       ChatSelectionTransition.complete(chatId);
@@ -2544,6 +2548,21 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
     );
   }
 
+  /// Releases a submitted draft once, before publishing the next screen state.
+  void _finishChatSyncWait(bool ready) {
+    final pending = _pendingChatSync;
+    _pendingChatSync = null;
+    pending?.complete(ready);
+  }
+
+  /// Leaves the draft in the editor when the user cancels or changes it.
+  void _cancelChatSyncWait() {
+    if (_pendingChatSync == null) return;
+    _finishChatSyncWait(false);
+    _publishChatContentData();
+  }
+
+  /// Submits the current composer draft.
   void _sendMessage() {
     unawaited(_sendMessageWithHooks(_BusyDraftSendMode.queue));
   }
@@ -2580,43 +2599,40 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
 
   /// Applies the submit decision before changing the composer or starting a send.
   Future<void> _sendMessageWithHooksInner(_BusyDraftSendMode busyMode) async {
+    final chatId = _activeChatIdForMessageAction();
+    if (chatId == null) return;
     final text = _messageController.text.trim();
-    final hasAttachments = _attachments.isNotEmpty;
-    if (text.isEmpty && !hasAttachments) {
+    final submittedAttachments = _attachments;
+    if (text.isEmpty && submittedAttachments.isEmpty) {
       return;
     }
     if (text.startsWith('/') && await _tryHandleSubmittedSlashCommand(text)) {
       return;
     }
-    final wasQueueBlocked = _isQueueBlocked;
-    if (wasQueueBlocked &&
-        text.isNotEmpty &&
-        busyMode == _BusyDraftSendMode.queue) {
+    if (_isQueueBlocked && busyMode == _BusyDraftSendMode.queue) {
       _clearMentionSuggestionState();
       _enqueueDraftToPendingQueue();
       return;
     }
-    if (wasQueueBlocked && text.isEmpty) {
+    if (busyMode == _BusyDraftSendMode.guide && _replyToMessage != null) {
+      _showLocalToast(AppLocalizationContext.current.chatGuidanceRemoveReply);
       return;
     }
-    if (busyMode == _BusyDraftSendMode.guide &&
-        (hasAttachments || _replyToMessage != null)) {
-      _showLocalToast(AppLocalizationContext.current.chatGuidanceTextOnly);
-      return;
+    if (_requestedChatFlowChatId != chatId || _isPreparingChatSwitch) return;
+    if (!_chatExists) {
+      if (_pendingChatSync != null || _chatFlowError != null) return;
+      final pending = Completer<bool>();
+      _pendingChatSync = pending;
+      _publishChatContentData();
+      if (!await pending.future || !mounted || _currentChatId != chatId) return;
     }
-    if (_currentChatId == null || _currentChatId!.trim().isEmpty) {
-      _showLocalToast(AppLocalizationContext.current.chatPleaseCreateNewChat);
-      return;
-    }
-
-    final chatId = _currentChatId!;
     final inputValue = _messageController.value;
     final decision = await _viewModel.dispatchChatInputSubmitRequested(
       chatId: chatId,
       text: text,
       selectionStart: inputValue.selection.start,
       selectionEnd: inputValue.selection.end,
-      attachments: _attachments,
+      attachments: submittedAttachments,
       replyToMessageTimestamp: _replyToMessage?.timestamp,
     );
     if (!mounted || _currentChatId != chatId) {
@@ -2654,11 +2670,19 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
 
     final submittedText = _messageController.text.trim();
     if (busyMode == _BusyDraftSendMode.guide) {
-      if (submittedText.isEmpty) {
+      if (submittedText.isEmpty && submittedAttachments.isEmpty) {
         return;
       }
-      await _viewModel.steerMessage(chatId: chatId, messageText: submittedText);
+      await _viewModel.steerMessage(
+        chatId: chatId,
+        messageText: submittedText,
+        attachments: submittedAttachments,
+        fromQueue: false,
+      );
       _clearSubmittedDraft(chatId, submittedText);
+      if (mounted && _currentChatId == chatId && submittedAttachments.isNotEmpty) {
+        await _refreshAttachments();
+      }
       if (mounted && _currentChatId == chatId) {
         _showLocalToast(context.l10n.chatGuidanceAccepted);
       }
@@ -2932,65 +2956,34 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
     );
   }
 
-  /// Previews the exact persisted message and reports failures before requesting confirmation.
+  /// Previews file changes and runs the requested rewind for the same message.
   Future<void> _showWorkspaceChangeConfirm({
     required WorkspaceChangeConfirmMode mode,
     required String chatId,
     required int messageTimestamp,
     required Future<void> Function() onConfirm,
   }) async {
-    final List<WorkspaceFileChange>? changes;
     try {
-      changes = await _viewModel.previewWorkspaceChangesForMessage(
+      final changes = await _viewModel.previewWorkspaceChangesForMessage(
         chatId,
         messageTimestamp,
       );
+      if (!mounted) return;
+      await WorkspaceChangeConfirmDialog.confirmIfAvailable(
+        context: context,
+        mode: mode,
+        changes: changes,
+        onConfirm: onConfirm,
+      );
     } catch (error, stackTrace) {
       ClientLogger.e(
-        'Failed to preview workspace changes',
+        'Failed to rewind chat history',
         tag: 'AIChatScreen',
         error: error,
         stackTrace: stackTrace,
       );
       if (mounted) _showLocalToast(error.toString());
-      return;
     }
-    if (!mounted) {
-      return;
-    }
-    final workspaceChanges = changes;
-    if (workspaceChanges == null) {
-      await showDialog<void>(
-        context: context,
-        builder: (context) {
-          return AlertDialog(
-            title: Text(
-              mode == WorkspaceChangeConfirmMode.rollback
-                  ? context.l10n.chatCannotRollback
-                  : context.l10n.chatCannotEditAndResend,
-            ),
-            content: Text(context.l10n.chatWorkspaceSnapshotOverwritten),
-            actions: <Widget>[
-              TextButton(
-                onPressed: () => Navigator.of(context).pop(),
-                child: Text(context.l10n.settingsRuntimePairingRevokedConfirm),
-              ),
-            ],
-          );
-        },
-      );
-      return;
-    }
-    await showDialog<void>(
-      context: context,
-      builder: (context) {
-        return WorkspaceChangeConfirmDialog(
-          mode: mode,
-          changes: workspaceChanges,
-          onConfirm: onConfirm,
-        );
-      },
-    );
   }
 
   /// Regenerates one AI message identified by its timestamp.
@@ -3019,9 +3012,7 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
       ) {
         debugPrint('Failed to insert summary: $error\n$stackTrace');
         if (mounted) {
-          _showLocalToast(
-            chatCompactionMessage(context.l10n, error) ?? context.l10n.chatCompactionFailed,
-          );
+          _showLocalToast(chatCompactionFailure(context.l10n, error));
         }
         return false;
       }),
@@ -3034,6 +3025,7 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
 
   void _replyToMessageTarget(ChatUiMessage message) {
     _mutateChatContentData(() {
+      _finishChatSyncWait(false);
       _replyToMessage = message;
     });
     _inputFocusNode.requestFocus();
@@ -3448,6 +3440,7 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
           showInput: widget.showInput,
           messagesListenable: _chatMessagesNotifier,
           loading: data.loading,
+          onCancelSyncSend: data.waitingForChatSync ? _cancelChatSyncWait : null,
           errorMessage: data.errorMessage,
           messageController: _messageController,
           inputFocusNode: _inputFocusNode,
@@ -3520,15 +3513,8 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
           onPluginAttachment: (value, expectedChatId) =>
               _handlePluginAttachment(value, expectedChatId, attachmentRequest),
           onAttachFile: () => _runAttachmentAction(_handleAttachFile),
-          onAttachFiles: (paths) {
-            _handleAttachmentPaths(paths).catchError((
-              Object error,
-              StackTrace stackTrace,
-            ) {
-              debugPrint('Failed to attach dropped files: $error\n$stackTrace');
-              return null;
-            });
-          },
+          onAttachFiles: (paths) =>
+              _runAttachmentAction(() => _handleAttachmentPaths(paths)),
           onPasteImages: (images) {
             _handlePastedImages(images).catchError((
               Object error,
@@ -3598,7 +3584,10 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
           loadEntries: _loadMessageLocatorEntries,
           onToggleFavorite: _setMessageFavorite,
           acceptsSidebarRequests: !widget.embedded && _isCurrentMainScreen,
-          child: content,
+          child: ChatAvatarScope(
+            profile: data.chatUiContext?.avatars ?? const ChatAvatarProfile(),
+            child: content,
+          ),
         );
       },
     );
@@ -3654,7 +3643,7 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
   /// Publishes chat-state changes separately from transcript-only revisions.
   void _publishChatContentData() {
     _chatMessagesNotifier.value = _messages;
-    _inputProcessingStateNotifier.value = _inputProcessingState;
+    _publishProcessingState();
     final previousContentData = _chatContentDataNotifier.value;
     _chatContentDataNotifier.value = _currentChatContentData(
       pendingQueueMessages: previousContentData.pendingQueueMessages,
@@ -3677,6 +3666,7 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
   }) {
     return _ChatContentData(
       loading: _loading,
+      waitingForChatSync: _pendingChatSync != null,
       errorMessage: _errorMessage,
       currentChatId: _currentChatId,
       hasOlderDisplayHistory: _hasOlderDisplayHistory,

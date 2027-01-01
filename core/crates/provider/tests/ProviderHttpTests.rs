@@ -20,6 +20,8 @@ fn stream_idle_timeout_prefers_a_valid_provider_override() {
     assert_eq!(stream_idle_timeout_ms(Some(9), Some("10123")), 10_123);
     assert_eq!(stream_idle_timeout_ms(Some(10), None), 10_000);
     assert_eq!(stream_idle_timeout_ms(Some(600), Some("45000")), 600_000);
+    assert_eq!(stream_idle_timeout_ms(Some(2_147_483), None), 2_147_483_000);
+    assert_eq!(stream_idle_timeout_ms(Some(2_147_484), Some("45000")), 45_000);
 }
 
 #[path = "ImmediateResponseScheduler.rs"]

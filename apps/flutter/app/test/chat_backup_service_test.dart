@@ -714,6 +714,40 @@ void main() {
     },
   );
 
+  test('retention is persisted and disabling leaves backups available', () async {
+    final storage = _DirectoryStorage();
+    var now = DateTime(2026, 11, 20, 12);
+    final service = ChatBackupService(storage: storage, now: () => now);
+    addTearDown(service.dispose);
+    await service.selectDirectory();
+    for (var index = 0; index < 3; index++) {
+      now = now.add(const Duration(days: 1));
+      await service.checkAndBackup();
+    }
+    final backups = storage.files.keys.toList();
+    expect(backups, hasLength(3));
+
+    await service.setRetentionCount(2);
+    await service.checkAndBackup();
+    expect(storage.files.keys, unorderedEquals(backups.skip(1)));
+
+    await service.setRetentionCount(0);
+    await manager.initializeForDetachedWindow();
+    expect(service.automaticBackupEnabled, isFalse);
+    final listsBefore = storage.lists.length;
+    now = now.add(const Duration(days: 1));
+    await service.checkAndBackup();
+    expect(storage.lists, hasLength(listsBefore));
+    expect(storage.creates, 3);
+    expect(storage.files.keys, unorderedEquals(backups.skip(1)));
+    expect(await service.listSnapshots(service.directory!), hasLength(2));
+
+    await service.backupNow();
+    expect(storage.creates, 4);
+    expect(storage.files.keys, containsAll(backups.skip(1)));
+    expect(storage.removed, [backups.first]);
+  });
+
   testWidgets(
     'settings only lists backups on request and restores from an independent folder',
     (tester) async {
@@ -807,6 +841,19 @@ void main() {
       await tester.tap(find.text(l10n.ok));
       await tester.pumpAndSettle();
       expect(manager.config.chatBackupDirectory, configured);
+
+      final retention = find.text(l10n.settingsDataBackupRetention);
+      await tester.ensureVisible(retention);
+      await tester.pumpAndSettle();
+      await tester.tap(retention);
+      await tester.pumpAndSettle();
+      expect(find.text(l10n.settingsDataBackupRetentionHelp), findsOneWidget);
+      await tester.enterText(find.byType(TextFormField), '0');
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(FilledButton, l10n.save));
+      await tester.pumpAndSettle();
+      expect(service.automaticBackupEnabled, isFalse);
+      expect(find.text(l10n.settingsDataBackupDisabled), findsOneWidget);
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox.shrink());
       service.dispose();
@@ -831,13 +878,24 @@ void main() {
   ) async {
     final storage = _DirectoryStorage();
     final service = ChatBackupService(storage: storage);
-    await showPanel(tester, ChatBackupDirectoryPanel(service: service));
+    await showPanel(
+      tester,
+      ChatBackupDirectoryPanel.onboarding(
+        service: service,
+        onDeferred: () => fail('Choosing a directory must not defer setup'),
+      ),
+    );
+    expect(find.text('稍后设置'), findsOneWidget);
+    expect(find.textContaining('无法访问'), findsNothing);
     await tester.runAsync(() async {
       await tester.tap(find.text('选择备份目录'));
       await Future<void>.delayed(Duration.zero);
     });
     await tester.pumpAndSettle();
     expect(service.directory, isNotNull);
+    expect(find.text(storage.selection!.label), findsOneWidget);
+    expect(find.text('更改备份目录'), findsOneWidget);
+    expect(find.text('稍后设置'), findsNothing);
     expect(storage.lists, isEmpty);
     expect(storage.creates, 0);
     expect(storage.removed, isEmpty);

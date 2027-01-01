@@ -100,21 +100,22 @@ pub(crate) fn release_host() {}
 
 impl crate::OperitFlutterBridge {
     /// Starts iOS using its native storage roots.
-    pub(crate) fn new() -> Result<Self, String> {
+    pub(crate) async fn new() -> Result<Self, String> {
         let (runtimeRoot, workspaceRoot) = default_native_storage_roots()?;
-        Self::new_with_storage_roots(runtimeRoot, workspaceRoot)
+        Self::new_with_storage_roots(runtimeRoot, workspaceRoot).await
     }
 
     /// Starts iOS with explicit storage roots.
-    pub(crate) fn new_with_storage_roots(
+    pub(crate) async fn new_with_storage_roots(
         runtimeRoot: PathBuf,
         workspaceRoot: PathBuf,
     ) -> Result<Self, String> {
-        crate::PlatformRuntimeFactory::startBridge(BridgeStartup {
+        crate::PlatformRuntimeFactory::startEmbeddedBridge(BridgeStartup {
             runtimeRoot,
             workspaceRoot,
             metadata: StartupMetadata::HostProvided,
         })
+        .await
     }
 }
 

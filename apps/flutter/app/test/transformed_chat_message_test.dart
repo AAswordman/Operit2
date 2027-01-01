@@ -174,6 +174,37 @@ void main() {
     return;
   }
   testWidgets(
+    'a bubble-only revision hides the previous projection while waiting',
+    (tester) async {
+      final bridge = _ProjectionBridge();
+      addTearDown(bridge.revisions.close);
+      final clients = GeneratedCoreProxyClients(bridge);
+      final cache = MessageTransformCache(clients);
+      addTearDown(cache.dispose);
+      await tester.pumpWidget(
+        _rows(clients, [_message()], cache: cache, depthAnchor: 42),
+      );
+      bridge.complete(0, 'previous source');
+      await tester.pumpAndSettle();
+      expect(find.text('previous source'), findsOneWidget);
+      final reply = _message(null, true);
+      final presentation =
+          reply.pluginExtensions[responsePresentationExtension] as Map;
+      presentation['bubblesOnly'] = true;
+      presentation['bubbles'] = [
+        [reply.parts.single.toJson()],
+      ];
+      await tester.pumpWidget(
+        _rows(clients, [reply], cache: cache, depthAnchor: 42),
+      );
+      expect(find.text('previous source'), findsNothing);
+      bridge.complete(1, 'new projection');
+      await tester.pumpAndSettle();
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets(
     'preserves measured bubble height while display projection waits',
     (tester) async {
       final bridge = _ProjectionBridge();

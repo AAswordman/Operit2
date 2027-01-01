@@ -56,7 +56,7 @@ mod surface_stream_tests {
         assert!(slow_future.as_mut().poll(&mut context).is_pending());
         publish_browser_event(RuntimeBrowserSessionEvent {
             sessionId: service_session.into(), eventType: "surfaceFrame".into(), session: None,
-            resultJson: r#"{"frameId":1,"consumers":["fast"],"viewers":["fast::viewer"]}"#.into(),
+            resultJson: String::new(), frameId: Some(1), frameViewers: vec!["fast::viewer".into()],
             frameData: vec![1, 2, 3], frameCodec: Some("image/jpeg".into()),
             frameWidth: Some(1280), frameHeight: Some(720), error: None,
         }).unwrap();
@@ -64,7 +64,12 @@ mod surface_stream_tests {
         assert_eq!(fast_future.as_mut().poll(&mut context), Poll::Ready(()));
         assert_eq!(slow_future.as_mut().poll(&mut context), Poll::Ready(()));
         drop(fast_future); drop(slow_future);
-        assert_eq!(fast_values.iter().filter(|event| event.eventType == "surfaceFrame").count(), 1);
+        let frames: Vec<_> = fast_values.iter().filter(|event| event.eventType == "surfaceFrame").collect();
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0].frameId, Some(1));
+        assert_eq!(frames[0].frameViewers, ["fast::viewer"]);
+        assert_eq!(frames[0].frameData, [1, 2, 3]);
+        assert!(frames[0].resultJson.is_empty());
         assert!(slow_values.iter().all(|event| event.eventType == "surfaceReady"));
         assert!(fast.replay_cache().iter().all(|event| event.frameData.is_empty()));
         assert!(!BROWSER_EVENTS.read().streams.keys().any(|(session, _)| session == service_session));
@@ -109,6 +114,9 @@ pub struct RuntimeBrowserSessionEvent {
     pub resultJson: String,
     #[serde(default, with = "serde_bytes")]
     pub frameData: Vec<u8>,
+    pub frameId: Option<u64>,
+    #[serde(default)]
+    pub frameViewers: Vec<String>,
     pub frameCodec: Option<String>,
     pub frameWidth: Option<i32>,
     pub frameHeight: Option<i32>,
@@ -125,6 +133,9 @@ pub struct RuntimeBrowserStreamEvent {
     pub resultJson: String,
     #[serde(default, with = "serde_bytes")]
     pub frameData: Vec<u8>,
+    pub frameId: Option<u64>,
+    #[serde(default)]
+    pub frameViewers: Vec<String>,
     pub frameCodec: Option<String>,
     pub frameWidth: Option<i32>,
     pub frameHeight: Option<i32>,
@@ -215,7 +226,7 @@ fn browser_event_stream(sessionId: &str, consumerId: Option<String>) -> BrowserS
     let stream = Arc::new(MutableSharedStreamImpl::new(1));
     stream.emit(RuntimeBrowserStreamEvent {
         sequence: 0, sessionId: sessionId.to_string(), eventType: "surfaceReady".into(),
-        session: None, resultJson: String::new(), frameData: Vec::new(),
+        session: None, resultJson: String::new(), frameData: Vec::new(), frameId: None, frameViewers: Vec::new(),
         frameCodec: None, frameWidth: None, frameHeight: None, error: None,
     });
     BROWSER_EVENTS.update(|state| state.streams.entry(key.clone()).or_insert_with(|| stream.clone()).clone())
@@ -228,10 +239,7 @@ fn publish_browser_event(event: RuntimeBrowserSessionEvent) -> Result<(), String
 
 /// Enqueues delivery and detaches streams when the service closes their session.
 fn publish_browser_event_to_streams(event: RuntimeBrowserSessionEvent, close: bool) -> Result<(), String> {
-    let audience = if matches!(event.eventType.as_str(), "surfaceFrame" | "surfaceStreamError") {
-        Some(serde_json::from_str::<BrowserSurfaceAudience>(&event.resultJson)
-            .map_err(|error| format!("Invalid browser surface audience: {error}"))?)
-    } else { None };
+    let targeted = matches!(event.eventType.as_str(), "surfaceFrame" | "surfaceStreamError");
     let sessionId = event.sessionId.clone();
     let framed = Arc::new(RuntimeBrowserStreamEvent {
         sequence: 0,
@@ -240,6 +248,8 @@ fn publish_browser_event_to_streams(event: RuntimeBrowserSessionEvent, close: bo
         session: event.session,
         resultJson: event.resultJson,
         frameData: event.frameData,
+        frameId: event.frameId,
+        frameViewers: event.frameViewers,
         frameCodec: event.frameCodec,
         frameWidth: event.frameWidth,
         frameHeight: event.frameHeight,
@@ -251,9 +261,11 @@ fn publish_browser_event_to_streams(event: RuntimeBrowserSessionEvent, close: bo
         state.sequence = state.sequence.wrapping_add(1);
         let streams = state.streams.iter()
             .filter(|((session, consumer), _)| {
-                session == &framed.sessionId && audience.as_ref().is_none_or(|audience| {
-                    consumer.as_ref().is_some_and(|id| audience.consumers.contains(id))
-                })
+                session == &framed.sessionId && (!targeted || consumer.as_ref().is_some_and(|id| {
+                    framed.frameViewers.iter().any(|viewer| {
+                        viewer.split_once("::").is_some_and(|(owner, _)| owner == id)
+                    })
+                }))
             })
             .map(|(_, stream)| stream.clone())
             .collect();
@@ -274,12 +286,6 @@ fn publish_browser_event_to_streams(event: RuntimeBrowserSessionEvent, close: bo
         }
     }
     Ok(())
-}
-
-#[derive(Deserialize)]
-/// Selects pixel subscribers before allocating their outbound mailbox entries.
-struct BrowserSurfaceAudience {
-    consumers: Vec<String>,
 }
 
 /// Builds a runtime command with common empty fields.
@@ -420,7 +426,7 @@ impl RuntimeBrowserService {
                 eventType: "created".to_string(),
                 session: Some(session.clone()),
                 resultJson: String::new(),
-                frameData: Vec::new(),
+                frameData: Vec::new(), frameId: None, frameViewers: Vec::new(),
                 frameCodec: None,
                 frameWidth: None,
                 frameHeight: None,
@@ -589,7 +595,7 @@ impl RuntimeBrowserService {
                 eventType: "closed".to_string(),
                 session: result.session,
                 resultJson: result.resultJson,
-                frameData: Vec::new(),
+                frameData: Vec::new(), frameId: None, frameViewers: Vec::new(),
                 frameCodec: None,
                 frameWidth: None,
                 frameHeight: None,

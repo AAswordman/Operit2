@@ -1,9 +1,11 @@
 package dev.floating_windows;
 
+import android.app.Dialog;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.Color;
 import android.graphics.Point;
+import android.graphics.drawable.GradientDrawable;
 import android.graphics.Rect;
 import android.hardware.input.InputManager;
 import android.graphics.PixelFormat;
@@ -16,6 +18,7 @@ import android.provider.Settings;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.ViewConfiguration;
+import android.view.Window;
 import android.view.WindowManager;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -49,6 +52,8 @@ public final class FloatingWindowsPlugin implements FlutterPlugin, MethodChannel
         BinaryMessenger owner;
         FlutterEngine engine;
         FlutterView view;
+        Dialog glass;
+        boolean blurEnabled = true;
         WindowManager manager;
         Context windowContext;
         WindowManager.LayoutParams params;
@@ -88,7 +93,7 @@ public final class FloatingWindowsPlugin implements FlutterPlugin, MethodChannel
                 }
                 if (s.dragging) {
                     s.params.x = s.windowX + Math.round(dx); s.params.y = s.windowY + Math.round(dy);
-                    s.manager.updateViewLayout(s.view, s.params);
+                    updateLayout(s, s.params);
                 }
                 boolean consumed = s.dragging;
                 if (action == MotionEvent.ACTION_UP) { s.pointerDown = false; s.dragging = false; }
@@ -202,7 +207,16 @@ public final class FloatingWindowsPlugin implements FlutterPlugin, MethodChannel
         surface.opacity = through && Build.VERSION.SDK_INT >= 31
             ? ((InputManager)context.getSystemService(Context.INPUT_SERVICE)).getMaximumObscuringOpacityForTouch() : 1.0f;
         next.alpha = surface.configured ? surface.opacity : 0.0f;
-        if (surface.attached) surface.manager.updateViewLayout(surface.view,next);
+        if (surface.glass != null) {
+            next.flags |= WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED;
+            GradientDrawable shape = new GradientDrawable();
+            shape.setColor(Color.TRANSPARENT);
+            shape.setCornerRadius(surface.fill ? 0 : density * 28);
+            surface.glass.getWindow().setBackgroundDrawable(shape);
+            surface.blurEnabled = flag(args, "backgroundBlur", surface.blurEnabled);
+            if (surface.attached) applyBlur(surface);
+        }
+        if (surface.attached) updateLayout(surface, next);
         surface.params = next;
     }
     /** Reports display dimensions for match-parent surfaces in the current orientation. */
@@ -215,6 +229,34 @@ public final class FloatingWindowsPlugin implements FlutterPlugin, MethodChannel
         manager.getDefaultDisplay().getRealSize(size);
         return size;
     }
+    /** Applies the current layout's blur to the existing dialog, including after reattachment. */
+    private static void applyBlur(Surface surface) {
+        if (Build.VERSION.SDK_INT >= 31) {
+            float density = surface.windowContext.getResources().getDisplayMetrics().density;
+            surface.glass.getWindow().setBackgroundBlurRadius(surface.blurEnabled ? Math.round(28 * density) : 0);
+        }
+    }
+
+    /** Uses window background blur, which only samples pixels under this surface. */
+    private static void attach(Surface surface) {
+        if (surface.glass == null) {
+            surface.manager.addView(surface.view, surface.params);
+        } else {
+            Window window = surface.glass.getWindow();
+            window.setAttributes(surface.params);
+            surface.glass.show();
+            applyBlur(surface);
+        }
+        surface.attached = true;
+        surface.view.attachToFlutterEngine(surface.engine);
+    }
+
+    /** Updates the actual root for both plain and translucent surfaces. */
+    private static void updateLayout(Surface surface, WindowManager.LayoutParams params) {
+        if (surface.glass == null) surface.manager.updateViewLayout(surface.view, params);
+        else surface.glass.getWindow().setAttributes(params);
+    }
+
     /** Initializes the activity-free platform-view host before starting overlay Dart code. */
     private static void start(Surface surface, FlutterLoader loader, String arguments) {
         surface.engine.getPlatformViewsControllerDelegator().attach(
@@ -222,8 +264,7 @@ public final class FloatingWindowsPlugin implements FlutterPlugin, MethodChannel
         engineConfigurer.configure(surface.engine);
         // Establish the Android parent before enabling engine accessibility callbacks.
         surface.params.alpha=0;
-        surface.manager.addView(surface.view,surface.params); surface.attached=true;
-        surface.view.attachToFlutterEngine(surface.engine);
+        attach(surface);
         surface.engine.getDartExecutor().executeDartEntrypoint(
             new DartExecutor.DartEntrypoint(loader.findAppBundlePath(),"main"),
             java.util.Arrays.asList("floating_windows.window",arguments));
@@ -233,17 +274,18 @@ public final class FloatingWindowsPlugin implements FlutterPlugin, MethodChannel
     private void show(Surface surface) {
         if (!permitted()) throw new IllegalStateException("Overlay permission is missing");
         surface.params.alpha=surface.opacity;
-        if (!surface.attached) {
-            surface.manager.addView(surface.view,surface.params); surface.attached=true;
-            surface.view.attachToFlutterEngine(surface.engine);
-        }
-        else surface.manager.updateViewLayout(surface.view,surface.params);
+        if (!surface.attached) attach(surface);
+        else updateLayout(surface, surface.params);
         surface.engine.getLifecycleChannel().appIsResumed();
     }
     /** Unregisters the accessibility bridge before removing the view's Android parent. */
     private static void hide(Surface surface) {
         surface.view.detachFromFlutterEngine();
-        if (surface.attached) { surface.manager.removeViewImmediate(surface.view); surface.attached=false; }
+        if (surface.attached) {
+            if (surface.glass == null) surface.manager.removeViewImmediate(surface.view);
+            else surface.glass.dismiss();
+            surface.attached = false;
+        }
     }
     /** Disconnects the view before destroying its engine and removing the owned surface. */
     private static void destroy(Surface surface) {
@@ -263,6 +305,7 @@ public final class FloatingWindowsPlugin implements FlutterPlugin, MethodChannel
                 caps.put("positioning",true); caps.put("alwaysOnTop",false);
                 caps.put("clickThrough",true); caps.put("focusable",true);
                 caps.put("recordingEchoCancellation", AcousticEchoCanceler.isAvailable());
+                caps.put("recordingRequiresForegroundService", true);
                 result.success(caps); return;
             }
             case "requestPermission":
@@ -296,6 +339,15 @@ public final class FloatingWindowsPlugin implements FlutterPlugin, MethodChannel
                     Build.VERSION.SDK_INT >= 26 ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY : WindowManager.LayoutParams.TYPE_PHONE,
                     WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,PixelFormat.TRANSLUCENT);
                 surface.params.gravity=Gravity.TOP|Gravity.LEFT;
+                if (Boolean.TRUE.equals(call.argument("backgroundBlur"))) {
+                    surface.glass = new Dialog(windowContext, R.style.FloatingWindowsGlass);
+                    surface.glass.setCancelable(false);
+                    Window window = surface.glass.getWindow();
+                    window.setType(surface.params.type);
+                    if (Build.VERSION.SDK_INT >= 30) window.setDecorFitsSystemWindows(false);
+                    surface.glass.setContentView(surface.view);
+                    surface.params.flags |= WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED;
+                }
                 surfaces.put(surface.id,surface);
                 try {
                     start(surface,loader,call.argument("arguments"));

@@ -7,12 +7,14 @@ import 'package:flutter/material.dart';
 import 'package:operit_ui/operit_ui.dart';
 
 import '../../common/components/RetainedPage.dart';
+import '../../features/chat/components/workspace/WorkspaceTopBarButton.dart';
 import '../MainLayoutController.dart';
 import '../../theme/OperitTheme.dart';
 import '../TopBarController.dart';
 import '../navigation/AppNavigationModels.dart';
 import '../layout/DrawerMotionScope.dart';
 import '../screens/OperitScreens.dart';
+import 'TopBarPluginAction.dart';
 import 'TopBarTitleText.dart';
 
 class AppContent extends StatefulWidget {
@@ -80,7 +82,7 @@ class _AppContentState extends State<AppContent> {
   Timer? _transitionTimer;
   ValueListenable<bool>? _drawerMotion;
   ValueListenable<int>? _drawerContentActivation;
-  String? _drawerSnapshotScreenKey;
+  final _drawerSnapshotScreenKey = ValueNotifier<String?>(null);
 
   /// Mounts the initial page without marking it as an outgoing transition.
   @override
@@ -106,24 +108,20 @@ class _AppContentState extends State<AppContent> {
     _drawerContentActivation = scope?.contentActivation;
     _drawerMotion?.addListener(_handleDrawerMotion);
     _drawerContentActivation?.addListener(_handleDrawerContentActivation);
-    _drawerSnapshotScreenKey = null;
+    _drawerSnapshotScreenKey.value = null;
   }
 
-  /// Freezes only an established page, leaving all entering pages live.
+  /// Notifies the page snapshot without rebuilding the shell or its top bar.
   void _handleDrawerMotion() {
-    setState(() {
-      _drawerSnapshotScreenKey =
-          _drawerMotion?.value == true && !_isTransitioning
-          ? _currentScreenKey
-          : null;
-    });
+    _drawerSnapshotScreenKey.value =
+        _drawerMotion?.value == true && !_isTransitioning
+        ? _currentScreenKey
+        : null;
   }
 
   /// Releases a current-page snapshot when drawer content is activated.
   void _handleDrawerContentActivation() {
-    setState(() {
-      _drawerSnapshotScreenKey = null;
-    });
+    _drawerSnapshotScreenKey.value = null;
   }
 
   /// Caches the new page and retargets the active page transition.
@@ -133,7 +131,7 @@ class _AppContentState extends State<AppContent> {
     final currentScreenKey = _currentScreenKey;
     if (oldWidget.currentRouteEntry.instanceId !=
         widget.currentRouteEntry.instanceId) {
-      _drawerSnapshotScreenKey = null;
+      _drawerSnapshotScreenKey.value = null;
     }
     _ensureScreenCached(currentScreenKey, widget.currentScreen);
     _updateTransition(currentScreenKey, widget.currentScreen);
@@ -170,7 +168,7 @@ class _AppContentState extends State<AppContent> {
       return;
     }
 
-    _drawerSnapshotScreenKey = null;
+    _drawerSnapshotScreenKey.value = null;
     _transitionTimer?.cancel();
     _removePendingScreen(currentScreenKey);
     final canCrossfade =
@@ -207,6 +205,7 @@ class _AppContentState extends State<AppContent> {
   void dispose() {
     _drawerMotion?.removeListener(_handleDrawerMotion);
     _drawerContentActivation?.removeListener(_handleDrawerContentActivation);
+    _drawerSnapshotScreenKey.dispose();
     _transitionTimer?.cancel();
     super.dispose();
   }
@@ -292,7 +291,27 @@ class _AppContentState extends State<AppContent> {
                     animation: widget.topBarController,
                     builder: (context, _) {
                       final titleContent = widget.topBarController.titleContent;
-                      final actions = widget.topBarController.actions;
+                      final actions = <Widget>[
+                        ...?widget.topBarController.actions?.call(context),
+                      ];
+                      final last = actions.lastOrNull;
+                      final workspace = widget.appBarEntries.isNotEmpty &&
+                              last is WorkspaceTopBarButton
+                          ? last
+                          : null;
+                      if (workspace != null) actions.removeLast();
+                      actions.add(
+                        TopBarPluginAction(
+                          entries: widget.appBarEntries,
+                          onSelected: widget.onAppBarEntrySelected,
+                          iconPadding: workspace == null
+                              ? ThemeTopBarChrome.trailingIconPadding
+                              : EdgeInsets.zero,
+                        ),
+                      );
+                      if (workspace != null) {
+                        actions.add(workspace.asTrailingAction());
+                      }
                       final navigationIcon = widget.canGoBack
                           ? Icons.arrow_back
                           : widget.useTabletLayout
@@ -332,16 +351,7 @@ class _AppContentState extends State<AppContent> {
                         contentForeground: appBarContentColor,
                         topPadding: topPadding,
                         flipNavigationIcon: shouldFlipNavigationIcon,
-                        actions: <Widget>[
-                          if (actions != null) ...actions(context),
-                          for (final entry in widget.appBarEntries)
-                            IconButton(
-                              tooltip: entry.title,
-                              onPressed: () =>
-                                  widget.onAppBarEntrySelected(entry),
-                              icon: Icon(entry.icon, color: appBarContentColor),
-                            ),
-                        ],
+                        actions: actions,
                       );
                     },
                   ),
@@ -368,9 +378,7 @@ class _AppContentState extends State<AppContent> {
                               snapshotDuringExit:
                                   screenKey == effectivePreviousKey &&
                                   screenKey != currentScreenKey,
-                              snapshotDuringDrawerMotion:
-                                  screenKey == _drawerSnapshotScreenKey &&
-                                  screenKey == currentScreenKey,
+                              drawerSnapshotScreenKey: _drawerSnapshotScreenKey,
                               isNavigatingBack: widget.isNavigatingBack,
                               enableNavigationAnimation:
                                   widget.enableNavigationAnimation,
@@ -419,7 +427,7 @@ class _AnimatedScreenSlot extends StatefulWidget {
     required this.isActiveInStack,
     required this.isCurrentScreen,
     required this.snapshotDuringExit,
-    required this.snapshotDuringDrawerMotion,
+    required this.drawerSnapshotScreenKey,
     required this.isNavigatingBack,
     required this.enableNavigationAnimation,
     required this.allowCrossfade,
@@ -433,7 +441,7 @@ class _AnimatedScreenSlot extends StatefulWidget {
   final bool isActiveInStack;
   final bool isCurrentScreen;
   final bool snapshotDuringExit;
-  final bool snapshotDuringDrawerMotion;
+  final ValueListenable<String?> drawerSnapshotScreenKey;
   final bool isNavigatingBack;
   final bool enableNavigationAnimation;
   final bool allowCrossfade;
@@ -450,7 +458,7 @@ class _AnimatedScreenSlot extends StatefulWidget {
 class _AnimatedScreenSlotState extends State<_AnimatedScreenSlot> {
   static const Duration _exitPageFadeDuration = Duration(milliseconds: 110);
 
-  late final SnapshotController _snapshotController;
+  final _snapshotController = SnapshotController();
   bool _visible = false;
   int _showRequestId = 0;
 
@@ -458,9 +466,6 @@ class _AnimatedScreenSlotState extends State<_AnimatedScreenSlot> {
   @override
   void initState() {
     super.initState();
-    _snapshotController = SnapshotController(
-      allowSnapshotting: _shouldSnapshot,
-    );
     if (widget.isCurrentScreen) {
       _scheduleShow();
     }
@@ -470,7 +475,6 @@ class _AnimatedScreenSlotState extends State<_AnimatedScreenSlot> {
   @override
   void didUpdateWidget(covariant _AnimatedScreenSlot oldWidget) {
     super.didUpdateWidget(oldWidget);
-    _snapshotController.allowSnapshotting = _shouldSnapshot;
     if (oldWidget.isCurrentScreen == widget.isCurrentScreen) {
       return;
     }
@@ -486,11 +490,6 @@ class _AnimatedScreenSlotState extends State<_AnimatedScreenSlot> {
     _showRequestId++;
     _visible = false;
   }
-
-  /// Keeps backdrop-dependent surfaces live throughout drawer and page motion.
-  bool get _shouldSnapshot =>
-      !widget.preserveBackdrop &&
-      (widget.snapshotDuringExit || widget.snapshotDuringDrawerMotion);
 
   /// Starts entrance motion on the first frame after mounting a page.
   void _scheduleShow() {
@@ -521,12 +520,25 @@ class _AnimatedScreenSlotState extends State<_AnimatedScreenSlot> {
         ? _exitPageFadeDuration
         : widget.duration;
     final screenChild = RepaintBoundary(
-      child: SnapshotWidget(
-        controller: _snapshotController,
-        // Native WebViews must stay in the live scene during transitions.
-        mode: SnapshotMode.permissive,
-        autoresize: true,
+      child: ValueListenableBuilder<String?>(
+        valueListenable: widget.drawerSnapshotScreenKey,
         child: RepaintBoundary(child: widget.child),
+        builder: (context, drawerScreenKey, child) {
+          // Apply drawer and route changes together so an exiting screen can
+          // keep the image it already captured for the drawer.
+          _snapshotController.allowSnapshotting =
+              !widget.preserveBackdrop &&
+              (widget.snapshotDuringExit ||
+                  (widget.isCurrentScreen &&
+                      drawerScreenKey == widget.screenKey));
+          return SnapshotWidget(
+            controller: _snapshotController,
+            // Native WebViews must stay in the live scene during transitions.
+            mode: SnapshotMode.permissive,
+            autoresize: true,
+            child: child,
+          );
+        },
       ),
     );
 

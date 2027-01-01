@@ -99,23 +99,26 @@ test('swipe duration, input clearing and element criteria reach the v2 UI provid
   await tools.set_input_text({ text: '', resource_id: 'editor' });
   await tools.click_element({ text: 'Save', contentDesc: 'Save file', partialMatch: true, index: 1 });
   assert.deepEqual(plain(calls), [
-    ['swipe', -20, 10, 100, 200, 765], ['setText', '', 'editor'],
+    ['swipe', -20, 10, 100, 200, 765, null], ['setText', '', 'editor', null],
     ['clickElement', { text: 'Save', contentDesc: 'Save file', partialMatch: true, index: 1 }],
   ]);
   assert.ok(results.every(result => result.success));
 });
 
-test('screenshots use the system capture tool and register its VFS image', async () => {
+test('explicit input and screenshots carry the target without a focus round trip', async () => {
   const calls = [];
   const path = '/operitapp/data/temp/clean_on_exit/screenshots/test.png';
-  const { tools, results } = runtime({ Media: {
+  const { tools, results } = runtime({ UI: {
+    async screenshot(id) { calls.push(['capture', id]); return path; },
+    async tap(x, y, id) { calls.push(['tap', id]); return {}; },
+    async clickElement(params) { calls.push(['element', params.window_id]); return {}; },
+  }, System: { async sleep() {} }, Media: {
     async registerFromPath(params) { calls.push(plain(params)); return { link: 'image:test' }; },
-  } }, async (name, params) => {
-    calls.push([name, plain(params)]);
-    return path;
-  });
-  await tools.get_page_screenshot_image({});
-  assert.deepEqual(calls, [['capture_screenshot', {}], { type: 'image', path }]);
+  } });
+  await tools.get_page_screenshot_image({window_id:'a'});
+  await tools.double_tap({x:1, y:2, window_id:'b'});
+  await tools.click_element({text:'Permission', window_id:'c'});
+  assert.deepEqual(calls, [['capture', 'a'], { type: 'image', path }, ['tap','b'], ['tap','b'], ['element','c']]);
   assert.deepEqual(plain(results[0].data), { file_path: path, image_link: 'image:test' });
 });
 
@@ -149,7 +152,7 @@ test('app launch reports failure without listing or launching other apps', async
   } });
   await tools.app_launch({ package_name: 'missing.app' });
   assert.deepEqual(calls, ['missing.app']);
-  assert.deepEqual(plain(results[0]), { success: false, message: operation.details, data: { operation } });
+  assert.deepEqual(plain(results[0]), { success: false, message: operation.details, data: { operation, code: "UI_LAUNCH_FAILED", retryable:false } });
 });
 
 test('provider failures remain errors and package main performs no input', async () => {
@@ -185,6 +188,7 @@ function indicatorRuntime({ scope = 'system', permissionGranted = true, closeFai
     } },
     ToolPkg: {
     registerApi(definition) { hooks.set(definition.name, definition.function); },
+    registerInputMenuTogglePlugin(definition) { hooks.set('input_menu', definition.function); },
     registerUiRoute(definition) { routes.set(definition.id, definition); },
     registerNavigationEntry(entry) { navigation.set(entry.surface, entry.route); },
     registerAppLifecycleHook(definition) { hooks.set(definition.event, definition.function); },
@@ -558,7 +562,7 @@ test('registered voice input replaces a pending streamed click and verifies the 
     {kind:'USER',content:JSON.stringify({correction:'请点击数字七'})},
   ]);
   ui.clickElement = async selector => {
-    assert.deepEqual(plain(selector), {resourceId:'calculator:id/digit_7'});
+    assert.deepEqual(plain(selector), {resourceId:'calculator:id/digit_7', window_id:'w'});
     actions.push('7');
   };
   feeds[1].emit('tap id "calculator:id/digit_7"\n');
@@ -598,7 +602,8 @@ test('a paused corrected action reports the revision without replaying the super
     await settleFast();
   }
   await running;
-  assert.equal(results[0].success, true);
+  assert.equal(results[0].success, false);
+  assert.equal(results[0].data.code, "UI_PAUSED");
   assert.equal(results[0].data.status, "paused");
   assert.match(results[0].message, /请点击数字七.*\n执行结果：任务暂停/);
   assert.doesNotMatch(results[0].message, /<image_link/);
@@ -725,7 +730,7 @@ test('serial control uses the configured text UI model and a single explicit sel
   };
   ui.clickElement = async selector => { actions.push(plain(selector)); page.summary = '7'; };
   assert.equal(await session(false, undefined, mode.mode, mode.role).run('press seven'), '7');
-  assert.deepEqual(actions, [{ resourceId: 'calc:id/digit_7' }]);
+  assert.deepEqual(actions, [{ resourceId: 'calc:id/digit_7', window_id:'w' }]);
 });
 
 test('serial mode rejects multiple commands and never applies an answer after stop', async () => {
@@ -835,7 +840,7 @@ test('Flash uses the same relative click, cursor, drag and verification across s
     await settleFast();
     feeds[2].emit('done "checked"\n');
     assert.equal(await run, 'checked');
-    assert.deepEqual(actions[1],[x,y,3*x,y/3,260]);
+    assert.deepEqual(actions[1],[x,y,3*x,y/3,260,'w']);
     const cursors = plugin.commands.filter(c => c[3]).map(c => c[3].cursor);
     assert.equal(cursors.length,2);
     assert.deepEqual(cursors.map(c => [c.x,c.y,c.sourceWidth,c.sourceHeight]), [[x,y,sourceWidth,sourceHeight],[x,y,sourceWidth,sourceHeight]]);
@@ -1378,26 +1383,16 @@ test('instant actions, dry run, confirmation denial and invalid commands issue n
   assert.deepEqual(actions, ['搜索']);
 });
 
-test('status chooses the effective UI model and explains serial operation without controls or screenshots', async () => {
+test('the selected UI controller determines the automation mode', async () => {
   for (const directImage of [true, false]) {
-    const { context, routes } = indicatorRuntime();
+    const { context, load } = indicatorRuntime();
     context.Tools.Models = { async listSummaries() { return {models:[
       {modelId:'unused', capabilities:{directImage:true}},
       {modelId:'bound', functions:['CHAT','UI_CONTROLLER'], capabilities:{directImage}},
     ]}; } };
-    context.module = { exports: { default: routes.get('quick').screen } };
-    vm.runInContext(readSdkScript('ToolPkgComposeDslBridge.rs'), context);
-    vm.runInContext(wrapComposeScript(), context);
-    const fixture = composeStreamFixture(context);
-    fixture.adapt();
-    await context.__operit_render_compose_dsl({});
-    await settleFast();
-    await context.__operit_render_compose_dsl({ __operit_update_inputs: true });
-    const tree = JSON.stringify(fixture.latest.tree);
-    assert.match(tree, /回到主对话/);
-    assert.doesNotMatch(tree, /TextField|打开控制窗|unused/);
-    assert.match(tree, /bound/);
-    assert.match(tree, directImage ? /快速流式/ : /未启用图片输入/);
+    const mode = await load('freefall').automationMode();
+    assert.equal(mode.model, 'bound');
+    assert.equal(mode.mode, directImage ? 'fast' : 'serial');
   }
 });
 
@@ -1439,8 +1434,9 @@ test('sandbox tools reach cold main IPC before provider calls and complete close
   const instance = runtime({ UI: {
     async listWindows() { calls.push('list'); return { windows: [] }; },
     async getPageInfo() { calls.push('tree'); return { summary: 'test' }; },
+    async screenshot() { calls.push('capture'); return '/test.png'; },
   }, Media: { async registerFromPath() { return { link: 'image:test' }; } } },
-  async () => { calls.push('capture'); return '/test.png'; }, { chatId: 'chat' });
+  undefined, { chatId: 'chat' });
   installIpc(instance.context, 'sandbox', async (owner, caller, target, kind, channel, payload) => {
     assert.equal(owner, manifest.toolpkg_id);
     assert.equal(kind, 'main');
@@ -1459,11 +1455,53 @@ test('sandbox tools reach cold main IPC before provider calls and complete close
   assert.deepEqual(plugin.commands.map(([command]) => command), ['open', 'close']);
 });
 
-test('the fast sidebar and automatic indicator have independent surfaces across foreground changes', async () => {
+test('the input menu toggles the shared UI tools without disabling their container', async () => {
+  const { context, hooks } = indicatorRuntime();
+  let enabled = true;
+  context.getLang = () => 'en';
+  context.Tools.Models = { async listSummaries() { return { models: [
+    { modelId: 'chat', functions: ['CHAT'], capabilities: { directImage: true } },
+  ] }; } };
+  context.Tools.SoftwareSettings = {
+    async exec(args) {
+      if (args[2] === 'show') {
+        assert.deepEqual(plain(args), ['--json', 'package', 'show', manifest.toolpkg_id]);
+        return JSON.stringify({ subpackages: [{ subpackageId: metadata.name, packageName: metadata.name, enabled }] });
+      }
+      assert.deepEqual(plain(args), ['--json', 'package', enabled ? 'disable' : 'enable', metadata.name]);
+      enabled = !enabled;
+      return JSON.stringify({ enabled });
+    },
+  };
+  const menu = hooks.get('input_menu');
+  const { toggles: [toggle] } = await menu({ eventPayload: { action: 'create' } });
+  assert.equal(toggle.title, 'UI Automation');
+  assert.equal(toggle.description, 'Standard mode · Windows: 0');
+  assert.equal(toggle.refreshOnRead, true);
+  assert.equal(toggle.isChecked, true);
+  for (const expected of [false, true]) {
+    await menu({ eventPayload: { action: 'toggle', toggleId: toggle.id } });
+    const state = await menu({ eventPayload: { action: 'create' } });
+    assert.equal(state.toggles[0].isChecked, expected);
+  }
+  context.getLang = () => 'zh-CN';
+  context.Tools.Models.listSummaries = async () => ({ models: [
+    { modelId: 'vision', functions: ['UI_CONTROLLER'], capabilities: { directImage: true } },
+  ] });
+  for (const [virtualDisplay, text] of [['available', '虚拟屏可用'], ['open', '虚拟屏已打开'], ['selected', '正在使用虚拟屏'], ['unavailable', '仅主屏幕'], ['needsOverlay', '虚拟屏需悬浮窗权限']]) {
+    context.Tools.UI.listWindows = async () => ({ windows: [], virtualDisplay });
+    const state = await menu({ eventPayload: { action: 'create' } });
+    assert.equal(state.toggles[0].description, '快速模式 · ' + text);
+  }
+  context.Tools.UI.listWindows = async () => { throw Error('No permission'); };
+  const denied = await menu({ eventPayload: { action: 'create' } });
+  assert.equal(denied.toggles[0].description, '快速模式 · 无法访问界面');
+});
+
+test('only the automation indicator is registered and follows foreground changes', async () => {
   const plugin = indicatorRuntime();
-  assert.deepEqual([...plugin.routes.keys()], ['quick', 'indicator']);
-  assert.equal(plugin.navigation.get('main_sidebar_plugins'), plugin.routes.get('quick').route);
-  assert.notEqual(plugin.routes.get('quick').route, plugin.routes.get('indicator').route);
+  assert.deepEqual([...plugin.routes.keys()], ['indicator']);
+  assert.equal(plugin.navigation.size, 0);
   await plugin.tool('elsewhere:tap', 'unrelated');
   await plugin.tool('tap', 'blocked', 'tool_call_requested');
   await plugin.tool('tap', undefined);
@@ -1873,7 +1911,7 @@ test('premature completion after a drag requires a fresh observation without rep
   await settleFast();
   feeds[1].emit('done "checked"\n');
   assert.equal(await pending, 'checked');
-  assert.deepEqual(actions, [[200,100,400,160,260]]);
+  assert.deepEqual(actions, [[200,100,400,160,260,'w']]);
 });
 
 test('consecutive strokes tolerate coordinate readouts but stop if the toolbar changes', async () => {
@@ -1941,7 +1979,7 @@ test('missing control does not consume a one-time input, repeated deliveries sto
   const {session, feeds, actions, ui} = fastFixture();
   let found = false;
   ui.clickElement = async ({text}) => {
-    if (!found) throw Error('UI_TARGET_NOT_FOUND: No accessible element matches the requested selector and index');
+    if (!found) throw Object.assign(Error('No accessible element matches the requested selector and index'), {code:'UI_TARGET_NOT_FOUND', retryable:false});
     actions.push(text);
   };
   const pending = session().run('Create a copy');
@@ -1960,7 +1998,7 @@ test('missing control does not consume a one-time input, repeated deliveries sto
 test('a missing selector can be reobserved without replaying earlier input, and a lost acknowledgement can only trigger read-only verification', async () => {
   const {session, feeds, actions, ui} = fastFixture();
   ui.clickElement = async ({text}) => {
-    if (text==='Gone') throw Error('UI_TARGET_NOT_FOUND: No accessible element matches the requested selector and index');
+    if (text==='Gone') throw Object.assign(Error('No accessible element matches the requested selector and index'), {code:'UI_TARGET_NOT_FOUND', retryable:false});
     actions.push(text);
     if (text==='Uncertain') throw Error('lost acknowledgement');
   };
@@ -2316,7 +2354,7 @@ test('stable table slots survive appended state descriptions but not replacement
 test('a missing target and a malformed line have independent recovery budgets',async () => {
   const {session,actions,feeds,ui} = fastFixture();
   ui.clickElement=async ({text})=>{
-    if(text==='Missing') throw Error('UI_TARGET_NOT_FOUND: No accessible element matches the requested selector and index');
+    if(text==='Missing') throw Object.assign(Error('No accessible element matches the requested selector and index'), {code:'UI_TARGET_NOT_FOUND', retryable:false});
     actions.push(text);
   };
   const active=session(), pending=active.run('choose available control');
@@ -2483,7 +2521,7 @@ test('shared application discovery, key capabilities, selected captures and wind
     Media:{async registerFromPath(){return {link:'captured'};}},
     UI:{
       async getPageInfo(){return {uiElements:{properties:{systemKeys:['TAB']}}};},
-      async focusWindow(id){calls.push(['select',id]);return {};},
+      async screenshot(id){calls.push(['capture',id]);return '/image';},
       async captureFrame(){return {width:460,height:816,sourceWidth:230,sourceHeight:408};},
       async tap(x,y){calls.push(['tap',x,y]);},async pressKey(key){calls.push(['key',key]);}
     }
@@ -2494,7 +2532,7 @@ test('shared application discovery, key capabilities, selected captures and wind
   await tools.tap({x:115,y:204});
   await tools.press_key({key_code:'CMD+N'});
   await tools.press_key({key_code:'tab'});
-  assert.deepEqual(calls,[['apps',true],['select','w'],'capture_screenshot',['tap',115,204],['key','TAB']]);
+  assert.deepEqual(calls,[['apps',true],['capture','w'],['tap',115,204],['key','TAB']]);
   assert.deepEqual(plain(results[1].data.supportedKeys),['TAB']);
   assert.deepEqual(plain(results.map(r=>r.success)),[true,true,true,true,false,true]);
 });
@@ -2595,7 +2633,7 @@ test('all gesture endpoints share window coordinates without extra captures',asy
   await tools.swipe({start_x:100,start_y:200,end_x:150,end_y:100,duration:210});
   assert.ok(results.every(r=>r.success));
   assert.equal(captures,0);
-  assert.deepEqual(calls,[[100,200],[100,200],[50,100],[100,200,150,100,210]]);
+  assert.deepEqual(calls,[[100,200,undefined],[100,200,undefined],[50,100,undefined],[100,200,150,100,210,undefined]]);
 });
 
 test('a trailing prediction never dispatches, never blocks an input and only follows an acknowledged batch',async()=>{
@@ -2774,7 +2812,7 @@ test('an explicit pre-dispatch refusal allows a different action without replayi
   let refused = 0;
   ui.tap = async () => {
     refused++;
-    throw Error(reason);
+    throw Object.assign(Error(reason), {code:"UI_INPUT_REJECTED", retryable:false});
   };
   const active = session(), pending = active.run('navigate to the next item');
   await settleFast();
@@ -2969,7 +3007,7 @@ test('a transient frame loss refreshes the observation without replaying acknowl
   ui.captureFrame = async full => {
     if (full && actions.length && failures === 0) {
       failures++;
-      throw Error('Selected window capture unavailable');
+      throw Object.assign(Error('no frame'), {code:'UI_NOT_READY',retryable:true});
     }
     return capture(full);
   };
@@ -2989,7 +3027,7 @@ test('persistent capture loss is bounded and permissions are never retried', asy
   for (const denied of [false,true]) {
     const {session, feeds, ui, actions} = fastFixture();
     let count = 0;
-    ui.captureFrame = async () => { count++; throw Error(denied?'TCC denied':'Selected window capture unavailable'); };
+    ui.captureFrame = async () => { count++; throw Object.assign(Error(denied?'TCC denied':'no frame'), {code:denied?'UI_PERMISSION_DENIED':'UI_NOT_READY', retryable:!denied}); };
     const run = session().run('inspect a button');
     if (denied) await assert.rejects(run,/TCC denied/);
     else assert.match(await run,/暂时无法取帧/);
@@ -3002,7 +3040,7 @@ test('persistent capture loss is bounded and permissions are never retried', asy
 test('rejected alternatives cannot reset the count of unchanged acknowledged clicks', async () => {
   const {session,feeds,actions,ui}=fastFixture();
   ui.clickElement=async ({text})=>{
-    if(text==='Missing') throw Error('UI_TARGET_NOT_FOUND: missing');
+    if(text==='Missing') throw Object.assign(Error('missing'), {code:'UI_TARGET_NOT_FOUND', retryable:false});
     actions.push(text);
   };
   const run=session().run('select a control');
@@ -3106,7 +3144,7 @@ test('a partial tree with an unchanged dialog tolerates a remote banner but not 
 
 test('an explicit no-delivery rejection can request a different action in a fresh invocation',async()=>{
   const {session,feeds,ui,actions}=fastFixture();
-  ui.tap=async()=>{throw Error('UI_INPUT_REJECTED: unsupported control');};
+  ui.tap=async()=>{throw Object.assign(Error('unsupported control'), {code:'UI_INPUT_REJECTED', retryable:false});};
   const active=session(), run=active.run('inspect current window');
   for(let i=0;i<4;i++){
     await settleFast();
@@ -3150,7 +3188,7 @@ test('fast controller is told to scroll clipped content and reobserve before aim
   assert.match(feeds[1].request.turns.at(-1).content, /Target visible/);
   feeds[1].emit('done "found"\n');
   await pending;
-  assert.deepEqual(actions, [['down', 240, 120]]);
+  assert.deepEqual(actions, [['down', 240, 120, 'w']]);
 });
 
 test('standalone scroll forwards a direction and optional pane independently of swipe', async () => {
@@ -3160,7 +3198,7 @@ test('standalone scroll forwards a direction and optional pane independently of 
   } });
   await tools.scroll({ direction: 'up' });
   await tools.scroll({ direction: 'right', x: 0, y: 70 });
-  assert.deepEqual(calls, [['up'], ['right', 0, 70]]);
+  assert.deepEqual(calls, [['up', undefined, undefined, undefined], ['right', 0, 70, undefined]]);
   assert.ok(results.every(result => result.success));
 });
 
@@ -3168,7 +3206,7 @@ test('a clipped selector rejection allows scrolling and another click without en
   const {session, feeds, ui, actions} = fastFixture();
   let attempts = 0;
   ui.clickElement = async ({text}) => {
-    if (!attempts++) throw Error('UI_INPUT_REJECTED: Selected element has only a clipped edge visible; target=12-26; bounds=[455,143][492,144]');
+    if (!attempts++) throw Object.assign(Error('Selected element has only a clipped edge visible; target=12-26; bounds=[455,143][492,144]'), {code:'UI_INPUT_REJECTED', retryable:false});
     actions.push(text);
     return {};
   };
@@ -3190,4 +3228,38 @@ test('a clipped selector rejection allows scrolling and another click without en
   feeds.at(-1).emit('done "date selected"\n');
   await pending;
   assert.deepEqual(actions, ['up', '12-26']);
+});
+
+
+test('every input accepts a target and a rejected target never falls back to the previous window', async () => {
+  const calls=[];
+  const {tools,results}=runtime({UI:{
+    async tap(x,y,id) {
+      calls.push(id);
+      if(id==='gone') throw Object.assign(Error('closed'), {code:'UI_WINDOW_UNAVAILABLE',retryable:false});
+    },
+    async clickElement(selector){calls.push(plain(selector));return {actionType:'click_element',effectVerified:false};},
+    async focusWindow(){assert.fail('input changed the selection');},
+  }});
+  for (const name of ['tap','double_tap','long_press','click_element','set_input_text','press_key','scroll','swipe']) {
+    assert.ok(metadata.tools.find(t=>t.name===name).parameters.some(p=>p.name==='window_id'&&!p.required));
+  }
+  await tools.click_element({window_id:' a ',text:'Save'});
+  await tools.tap({window_id:'gone',x:1,y:1});
+  await tools.tap({window_id:' ',x:1,y:1});
+  assert.deepEqual(calls,[{text:'Save',window_id:'a'},'gone']);
+  assert.equal(results[0].data.effectVerified,false);
+  assert.equal(results[1].data.code,'UI_WINDOW_UNAVAILABLE');
+  assert.equal(results[2].data.code,'INVALID_ARGUMENT');
+});
+
+test('coded errors survive reads and partial dispatch never requests a blind replay',async()=>{
+  const fail=()=>{throw Object.assign(Error('transient'),{code:'UI_TIMEOUT',retryable:true});};
+  let count=0;
+  const {tools,results}=runtime({UI:{getPageInfo:fail,tap(){if (++count===2)fail();return {actionType:'tap'};}},System:{sleep(){}}});
+  await tools.get_page_info({});
+  await tools.double_tap({x:1,y:1});
+  assert.deepEqual(plain(results[0].data),{code:'UI_TIMEOUT',retryable:true});
+  assert.deepEqual(plain(results[1].data),{code:'UI_TIMEOUT',retryable:false,acknowledged:1,first:{actionType:'tap'}});
+  assert.equal(count,2);
 });

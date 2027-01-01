@@ -7,7 +7,7 @@ use std::fs;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime};
+use operit_host_contract::RuntimeStorageLayout::stagingCutoffMicros;
 #[cfg(windows)]
 use std::{ffi::OsStr, os::windows::ffi::OsStrExt};
 
@@ -24,6 +24,9 @@ pub struct NativeRuntimeStorageHost {
     workspaceRoot: PathBuf,
     localWorkspaceRoot: fn(&Path) -> HostResult<PathBuf>,
 }
+
+// Keep ownership through close and rename, including sessions with a caller-supplied timestamp.
+static ACTIVE_WRITES: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
 
 /// Writes one runtime storage file through a private sibling staging path.
 struct NativeRuntimeStorageWriteSession {
@@ -63,6 +66,7 @@ impl Drop for NativeRuntimeStorageWriteSession {
         if self.temporaryPath.exists() {
             let _ = fs::remove_file(&self.temporaryPath);
         }
+        ACTIVE_WRITES.lock().unwrap().remove(&self.temporaryPath);
     }
 }
 
@@ -109,9 +113,6 @@ impl RuntimeStorageWriteSession for NativeRuntimeStorageWriteSession {
 /// Names the Host-owned temporary archive namespace excluded from portable data.
 pub const ARCHIVE_STAGING_DIRECTORY_NAME: &str = "archive_staging";
 
-/// Bounds retention of legacy archives that predate cross-process ownership leases.
-const LEGACY_ARCHIVE_RETENTION: Duration = Duration::from_secs(7 * 24 * 60 * 60);
-
 /// Stages streamed archive uploads in the runtime-private temporary directory.
 #[derive(Clone, Debug)]
 pub struct NativeArchiveStagingHost {
@@ -124,35 +125,21 @@ pub struct NativeArchiveStagingHost {
 struct NativeArchiveUpload {
     expectedByteLength: Option<u64>,
     sealed: bool,
-    files: NativeArchiveFiles,
-}
-
-/// Holds an archive lease until its temporary files have been removed.
-#[derive(Debug)]
-struct NativeArchiveFiles {
     root: PathBuf,
     id: String,
     lease: Option<fs::File>,
-    removed: bool,
 }
 
-impl NativeArchiveFiles {
-    /// Removes temporary payloads while the caller holds the staging directory lock.
-    fn removeLocked(&mut self) -> HostResult<()> {
-        removeLeasedArchiveFiles(&self.root, &self.id, &mut self.lease)?;
-        self.removed = true;
-        Ok(())
-    }
-
+impl NativeArchiveUpload {
     /// Serializes explicit disposal with archive creation and abandoned-file collection.
     fn remove(&mut self) -> HostResult<()> {
-        if self.removed { return Ok(()); }
+        if self.lease.is_none() { return Ok(()); }
         let _directoryLease = lockArchiveDirectory(&self.root)?;
-        self.removeLocked()
+        removeLeasedArchiveFiles(&self.root, &self.id, &mut self.lease)
     }
 }
 
-impl Drop for NativeArchiveFiles {
+impl Drop for NativeArchiveUpload {
     /// Releases unpublished and sealed archives when their final Host owner closes.
     fn drop(&mut self) {
         if let Err(error) = self.remove() {
@@ -203,12 +190,8 @@ impl NativeArchiveStagingHost {
 
     /// Resolves the archive staging root owned by one runtime root.
     fn stagingRootForRuntimeRoot(runtimeRoot: &Path) -> PathBuf {
-        let parent = runtimeRoot
-            .parent()
-            .expect("runtime root must have a parent for archive staging");
-        let name = runtimeRoot
-            .file_name()
-            .expect("runtime root must have a final segment for archive staging");
+        let parent = runtimeRoot.parent().expect("archive staging parent");
+        let name = runtimeRoot.file_name().expect("archive staging owner");
         parent.join(ARCHIVE_STAGING_DIRECTORY_NAME).join(name)
     }
 
@@ -217,97 +200,69 @@ impl NativeArchiveStagingHost {
         Self::cleanupArchiveNamespace(&runtimeParent.join(ARCHIVE_STAGING_DIRECTORY_NAME), true)
     }
 
-    /// Reclaims retired runtime owners through the same collection policy as the current owner.
-    fn cleanupArchiveNamespace(root: &Path, includeRecentLegacy: bool) -> HostResult<()> {
-        match fs::symlink_metadata(root) {
-            Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => {},
-            Ok(_) => return Err(HostError::new("Archive staging namespace is not a regular directory")),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(error) => return Err(error.into()),
+    /// Only real directories may own archive payloads or leases.
+    fn stagingDirectory(path: &Path) -> HostResult<bool> {
+        match fs::symlink_metadata(path) {
+            Ok(meta) if meta.is_dir() && !isStorageLink(&meta) => Ok(true),
+            Ok(_) => Err(HostError::new("Archive staging root is not a regular directory")),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(error.into()),
         }
+    }
+
+    /// Collect abandoned transfers across runtime owners without creating new hosts.
+    fn cleanupArchiveNamespace(root: &Path, maintenance: bool) -> HostResult<()> {
+        if Self::stagingDirectory(root)? {
+            for entry in fs::read_dir(root)? {
+                Self::cleanupArchiveDirectory(&entry?.path(), maintenance)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Collect transfers and expired legacy files across this staging namespace.
+    pub fn cleanupAbandonedArchives(&self) -> HostResult<()> {
+        Self::cleanupArchiveNamespace(self.stagingRoot.parent().expect("archive namespace"), false)
+    }
+
+    /// Exclusive maintenance can also reclaim recent unleased archives.
+    pub fn cleanupAbandonedArchivesDuringMaintenance(&self) -> HostResult<()> {
+        Self::cleanupArchiveDirectory(&self.stagingRoot, true)
+    }
+
+    /// Group both payloads by ID under the directory lock. Either recent payload protects a legacy transfer.
+    fn cleanupArchiveDirectory(root: &Path, maintenance: bool) -> HostResult<()> {
+        if !Self::stagingDirectory(root)? { return Ok(()); }
+        let _directoryLease = lockArchiveDirectory(root)?;
+        let mut recent = std::collections::BTreeMap::<String, bool>::new();
+        let before = stagingCutoffMicros();
         for entry in fs::read_dir(root)? {
             let entry = entry?;
-            if !entry.file_type()?.is_dir() {
-                return Err(HostError::new("Archive staging owner is not a regular directory"));
-            }
-            Self {
-                stagingRoot: entry.path(),
-                uploads: Arc::new(Mutex::new(HashMap::new())),
-            }.cleanupArchiveDirectory(includeRecentLegacy)?;
-        }
-        Ok(())
-    }
-
-    /// Reclaims abandoned transfers and expired legacy files across this staging namespace.
-    pub fn cleanupAbandonedArchives(&self) -> HostResult<()> {
-        let root = self.stagingRoot.parent().expect("archive staging root must have a namespace");
-        Self::cleanupArchiveNamespace(root, false)
-    }
-
-    /// Also collects recent unleased archives while maintenance owns exclusive storage access.
-    pub fn cleanupAbandonedArchivesDuringMaintenance(&self) -> HostResult<()> {
-        self.cleanupArchiveDirectory(true)
-    }
-
-    /// Locks an existing staging directory before collecting its abandoned transfers.
-    fn cleanupArchiveDirectory(&self, includeRecentLegacy: bool) -> HostResult<()> {
-        match fs::symlink_metadata(&self.stagingRoot) {
-            Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => {},
-            Ok(_) => return Err(HostError::new("Archive staging root is not a regular directory")),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(error) => return Err(error.into()),
-        }
-        let _directoryLease = lockArchiveDirectory(&self.stagingRoot)?;
-        self.cleanupAbandonedArchivesLocked(includeRecentLegacy)
-    }
-
-    /// Collects only recognized archive files under an already locked staging directory.
-    fn cleanupAbandonedArchivesLocked(&self, includeRecentLegacy: bool) -> HostResult<()> {
-        let mut ids = BTreeSet::new();
-        for entry in fs::read_dir(&self.stagingRoot)? {
-            let entry = entry?;
             let path = entry.path();
-            if !matches!(path.extension().and_then(|value| value.to_str()), Some("upload" | "sealed" | "lease")) { continue; }
-            if !entry.file_type()?.is_file() { return Err(HostError::new("Archive staging entry is not a regular file")); }
-            let id = path.file_stem().and_then(|value| value.to_str())
-                .ok_or_else(|| HostError::new("Archive staging filename is not valid UTF-8"))?;
-            self.validateArchiveId(id)?;
-            ids.insert(id.to_owned());
+            let Some(ext @ ("upload" | "sealed" | "lease")) = path.extension().and_then(|s| s.to_str()) else { continue };
+            let meta = entry.metadata()?;
+            if !meta.is_file() || isStorageLink(&meta) { return Err(HostError::new("Invalid archive staging file")); }
+            let id = path.file_stem().and_then(|s| s.to_str()).ok_or_else(|| HostError::new("Invalid archive name"))?;
+            Self::validateArchiveId(id)?;
+            *recent.entry(id.into()).or_default() |= !maintenance && ext != "lease"
+                && modificationMicros(&path, Ok(meta))? >= before;
         }
-        let now = SystemTime::now();
-        for id in ids {
-            let leasePath = self.stagingRoot.join(format!("{id}.lease"));
-            if !includeRecentLegacy && !leasePath.try_exists()? && !self.legacyArchiveExpired(&id, now)? { continue; }
-            let lease = fs::OpenOptions::new().create(true).truncate(false).read(true).write(true).open(&leasePath)?;
+        for (id, keepLegacy) in recent {
+            let path = root.join(format!("{id}.lease"));
+            if keepLegacy && !path.try_exists()? { continue; }
+            let lease = fs::OpenOptions::new().create(true).truncate(false).read(true).write(true).open(path)?;
             match fs2::FileExt::try_lock_exclusive(&lease) {
-                Ok(()) => {
-                    let mut lease = Some(lease);
-                    removeLeasedArchiveFiles(&self.stagingRoot, &id, &mut lease)?;
-                }
-                Err(error) if error.raw_os_error() == fs2::lock_contended_error().raw_os_error() => {},
+                Ok(()) => removeLeasedArchiveFiles(root, &id, &mut Some(lease))?,
+                Err(error) if error.raw_os_error() == fs2::lock_contended_error().raw_os_error() => continue,
                 Err(error) => return Err(error.into()),
             }
         }
         Ok(())
     }
 
-    /// Preserves a legacy transfer if either payload was written within the retention period.
-    fn legacyArchiveExpired(&self, id: &str, now: SystemTime) -> HostResult<bool> {
-        for extension in ["upload", "sealed"] {
-            let path = self.stagingRoot.join(format!("{id}.{extension}"));
-            let metadata = match fs::symlink_metadata(&path) {
-                Ok(metadata) => metadata,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(error) => return Err(error.into()),
-            };
-            if !metadata.is_file() || metadata.file_type().is_symlink() {
-                return Err(HostError::new("Archive staging entry is not a regular file"));
-            }
-            if now.duration_since(metadata.modified()?).unwrap_or_default() < LEGACY_ARCHIVE_RETENTION {
-                return Ok(false);
-            }
-        }
-        Ok(true)
+    /// Keep each operation and its lease under the same upload registry guard.
+    fn uploads(&self) -> HostResult<std::sync::MutexGuard<'_, HashMap<String, NativeArchiveUpload>>> {
+        self.uploads.lock().map_err(|_| HostError::new("Archive staging upload state is poisoned"))
     }
 
     /// Creates an archive with an explicit upload or growable-export length contract.
@@ -319,14 +274,11 @@ impl NativeArchiveStagingHost {
         let path = self.uploadingArchivePath(archiveId)?;
         let sealedPath = self.sealedArchivePath(archiveId)?;
         self.cleanupAbandonedArchives()?;
-        let mut uploads = self
-            .uploads
-            .lock()
-            .map_err(|_| HostError::new("Archive staging upload state is poisoned"))?;
+        let mut uploads = self.uploads()?;
         if uploads.contains_key(archiveId) {
             return Err(HostError::new("Archive staging ID already exists"));
         }
-        fs::create_dir_all(self.stagingRoot())?;
+        fs::create_dir_all(&self.stagingRoot)?;
         let _directoryLease = lockArchiveDirectory(&self.stagingRoot)?;
         if sealedPath.exists() {
             return Err(HostError::new("Archive staging ID already exists"));
@@ -340,29 +292,15 @@ impl NativeArchiveStagingHost {
                 .map_err(|cleanup| HostError::new(format!("{error}; archive lease cleanup failed: {}", cleanup.message)))?;
             return Err(error.into());
         }
-        uploads.insert(
-            archiveId.to_string(),
-            NativeArchiveUpload {
-                expectedByteLength,
-                sealed: false,
-                files: NativeArchiveFiles { root: self.stagingRoot.clone(), id: archiveId.to_owned(), lease: Some(lease), removed: false },
-            },
-        );
+        uploads.insert(archiveId.to_owned(), NativeArchiveUpload {
+            expectedByteLength, sealed: false, root: self.stagingRoot.clone(), id: archiveId.to_owned(), lease: Some(lease),
+        });
         Ok(())
     }
 
-    /// Returns the private directory containing staged archive files.
-    fn stagingRoot(&self) -> PathBuf {
-        self.stagingRoot.clone()
-    }
-
-    /// Validates an opaque archive identifier supplied by the Core API.
-    fn validateArchiveId(&self, archiveId: &str) -> HostResult<()> {
-        if archiveId.is_empty()
-            || !archiveId
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
-        {
+    /// Reject path separators and ambiguous archive identifiers before resolving files.
+    fn validateArchiveId(id: &str) -> HostResult<()> {
+        if id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')) {
             return Err(HostError::new("Archive staging ID is invalid"));
         }
         Ok(())
@@ -371,8 +309,7 @@ impl NativeArchiveStagingHost {
     /// Removes the empty placeholder while retaining its lease for a single picker rename.
     pub fn claimImportPath(&self, archiveId: &str) -> HostResult<PathBuf> {
         let path = self.uploadingArchivePath(archiveId)?;
-        let uploads = self.uploads.lock()
-            .map_err(|_| HostError::new("Archive staging upload state is poisoned"))?;
+        let uploads = self.uploads()?;
         let upload = uploads.get(archiveId)
             .ok_or_else(|| HostError::new("Unknown archive upload"))?;
         if upload.sealed || upload.expectedByteLength.is_none() || fs::metadata(&path)?.len() != 0 {
@@ -384,14 +321,14 @@ impl NativeArchiveStagingHost {
 
     /// Resolves one upload-in-progress path from a validated opaque archive ID.
     fn uploadingArchivePath(&self, archiveId: &str) -> HostResult<PathBuf> {
-        self.validateArchiveId(archiveId)?;
-        Ok(self.stagingRoot().join(format!("{archiveId}.upload")))
+        Self::validateArchiveId(archiveId)?;
+        Ok(self.stagingRoot.join(format!("{archiveId}.upload")))
     }
 
     /// Resolves one immutable sealed path from a validated opaque archive ID.
     fn sealedArchivePath(&self, archiveId: &str) -> HostResult<PathBuf> {
-        self.validateArchiveId(archiveId)?;
-        Ok(self.stagingRoot().join(format!("{archiveId}.sealed")))
+        Self::validateArchiveId(archiveId)?;
+        Ok(self.stagingRoot.join(format!("{archiveId}.sealed")))
     }
 }
 
@@ -411,19 +348,12 @@ impl ArchiveStagingHost for NativeArchiveStagingHost {
         if chunk.len() > 64 * 1024 {
             return Err(HostError::new("Snapshot export chunk exceeds 64 KiB"));
         }
-        let uploads = self
-            .uploads
-            .lock()
-            .map_err(|_| HostError::new("Archive staging state is poisoned"))?;
-        let upload = uploads
-            .get(archiveId)
-            .ok_or_else(|| HostError::new("Archive staging ID does not exist"))?;
+        let uploads = self.uploads()?;
+        let upload = uploads.get(archiveId).ok_or_else(|| HostError::new("Archive staging ID does not exist"))?;
         if upload.sealed || upload.expectedByteLength.is_some() {
             return Err(HostError::new("Archive is not an active snapshot export"));
         }
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .open(self.uploadingArchivePath(archiveId)?)?;
+        let mut file = fs::OpenOptions::new().write(true).open(self.uploadingArchivePath(archiveId)?)?;
         if offset > file.metadata()?.len() {
             return Err(HostError::new(
                 "Snapshot write starts beyond the current output",
@@ -436,13 +366,8 @@ impl ArchiveStagingHost for NativeArchiveStagingHost {
 
     /// Exposes the sealed staging file as a platform-saveable file reference.
     fn archiveFileReference(&self, archiveId: &str) -> HostResult<String> {
-        let uploads = self
-            .uploads
-            .lock()
-            .map_err(|_| HostError::new("Archive staging state is poisoned"))?;
-        let upload = uploads
-            .get(archiveId)
-            .ok_or_else(|| HostError::new("Archive staging ID does not exist"))?;
+        let uploads = self.uploads()?;
+        let upload = uploads.get(archiveId).ok_or_else(|| HostError::new("Archive staging ID does not exist"))?;
         if !upload.sealed {
             return Err(HostError::new("Archive must be sealed before saving"));
         }
@@ -455,31 +380,14 @@ impl ArchiveStagingHost for NativeArchiveStagingHost {
     /// Appends one ordered upload chunk to the private staging file.
     fn appendArchive(&self, archiveId: &str, chunk: &[u8]) -> HostResult<()> {
         let path = self.uploadingArchivePath(archiveId)?;
-        let uploads = self
-            .uploads
-            .lock()
-            .map_err(|_| HostError::new("Archive staging upload state is poisoned"))?;
-        let upload = uploads
-            .get(archiveId)
-            .ok_or_else(|| HostError::new("Archive staging ID does not exist"))?;
+        let uploads = self.uploads()?;
+        let upload = uploads.get(archiveId).ok_or_else(|| HostError::new("Archive staging ID does not exist"))?;
         if upload.sealed {
             return Err(HostError::new("Archive staging upload is already sealed"));
         }
-        let currentByteLength = fs::metadata(&path)?.len();
-        let remainingByteLength = upload
-            .expectedByteLength
-            .ok_or_else(|| HostError::new("Export archives require ranged writes"))?
-            .checked_sub(currentByteLength)
-            .ok_or_else(|| {
-                HostError::new("Archive staging upload exceeds its declared byte length")
-            })?;
-        if u64::try_from(chunk.len())
-            .map_err(|_| HostError::new("Archive staging chunk length does not fit u64"))?
-            > remainingByteLength
-        {
-            return Err(HostError::new(
-                "Archive staging upload exceeds its declared byte length",
-            ));
+        let expected = upload.expectedByteLength.ok_or_else(|| HostError::new("Export archives require ranged writes"))?;
+        if fs::metadata(&path)?.len().checked_add(chunk.len() as u64).is_none_or(|end| end > expected) {
+            return Err(HostError::new("Archive staging upload exceeds its declared byte length"));
         }
         let mut file = fs::OpenOptions::new().append(true).open(path)?;
         file.write_all(chunk)?;
@@ -490,31 +398,16 @@ impl ArchiveStagingHost for NativeArchiveStagingHost {
     fn sealArchive(&self, archiveId: &str) -> HostResult<u64> {
         let uploadingPath = self.uploadingArchivePath(archiveId)?;
         let sealedPath = self.sealedArchivePath(archiveId)?;
-        let mut uploads = self
-            .uploads
-            .lock()
-            .map_err(|_| HostError::new("Archive staging upload state is poisoned"))?;
-        let upload = uploads
-            .get_mut(archiveId)
-            .ok_or_else(|| HostError::new("Archive staging ID does not exist"))?;
+        let mut uploads = self.uploads()?;
+        let upload = uploads.get_mut(archiveId).ok_or_else(|| HostError::new("Archive staging ID does not exist"))?;
         if upload.sealed {
             return Ok(fs::metadata(sealedPath)?.len());
         }
         let actualByteLength = fs::metadata(&uploadingPath)?.len();
-        if upload
-            .expectedByteLength
-            .is_some_and(|expected| actualByteLength != expected)
-        {
-            return Err(HostError::new(
-                "Archive staging upload does not match its declared byte length",
-            ));
+        if upload.expectedByteLength.is_some_and(|expected| expected != actualByteLength) {
+            return Err(HostError::new("Archive staging upload does not match its declared byte length"));
         }
-        let file = fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(&uploadingPath)?;
-        file.sync_all()?;
-        drop(file);
+        fs::OpenOptions::new().read(true).write(true).open(&uploadingPath)?.sync_all()?;
         fs::rename(uploadingPath, &sealedPath)?;
         upload.sealed = true;
         Ok(actualByteLength)
@@ -533,11 +426,10 @@ impl ArchiveStagingHost for NativeArchiveStagingHost {
 
     /// Deletes one private staged upload before releasing its cross-process lease.
     fn removeArchive(&self, archiveId: &str) -> HostResult<()> {
-        self.validateArchiveId(archiveId)?;
-        let mut uploads = self.uploads.lock()
-            .map_err(|_| HostError::new("Archive staging upload state is poisoned"))?;
+        Self::validateArchiveId(archiveId)?;
+        let mut uploads = self.uploads()?;
         if let Some(upload) = uploads.get_mut(archiveId) {
-            upload.files.remove()?;
+            upload.remove()?;
             uploads.remove(archiveId);
         }
         Ok(())
@@ -580,7 +472,7 @@ impl NativeRuntimeStorageHost {
         if normalized == "workspaces" || normalized.starts_with("workspaces/") {
             return Ok(Some(self.workspaceRoot.as_path()));
         }
-        if ["runtime/data/chat_outputs", "runtime/data/chat_attachments", "runtime/data/attachment_sources",
+        if [operit_host_contract::RuntimeStorageLayout::OPERIT1_STAGING.path, "runtime/data/chat_outputs", "runtime/data/chat_attachments", "runtime/data/attachment_sources",
             operit_host_contract::RuntimeStorageLayout::RUNTIME_CLEAN_ON_EXIT_DIR_PATH].iter().any(|root|
             normalized == *root || normalized.starts_with(&format!("{root}/")) || root.starts_with(&format!("{normalized}/"))) {
             return Ok(Some(self.runtimeRoot.as_path()));
@@ -633,6 +525,7 @@ impl NativeRuntimeStorageHost {
             }
         }
         let file = options.open(storageFsPath(&temporaryPath)?)?;
+        ACTIVE_WRITES.lock().unwrap().insert(temporaryPath.clone());
         Ok(Box::new(NativeRuntimeStorageWriteSession {
             targetPath,
             temporaryPath,
@@ -661,21 +554,9 @@ impl RuntimeStorageWriteHost for NativeRuntimeStorageHost {
 }
 
 impl RuntimeStorageHost for NativeRuntimeStorageHost {
-    /// Overlaps independent file flushes with bounded concurrency and no detached writers.
-    fn runFileBatch(&self, files: &mut [Box<dyn FnMut() + Send + '_>]) -> HostResult<()> {
-        if files.is_empty() { return Ok(()); }
-        let width = files.len().div_ceil(8);
-        std::thread::scope(|scope| {
-            let mut groups = files.chunks_mut(width);
-            let local = groups.next().expect("nonempty file batch");
-            for group in groups {
-                std::thread::Builder::new().spawn_scoped(scope, move || {
-                    for file in group { file(); }
-                })?;
-            }
-            for file in local { file(); }
-            Ok(())
-        })
+    /// Let the Host scheduler preserve foreground and replication admission independently.
+    fn submitStorageTask(&self, name: &'static str, task: operit_host_contract::HostRuntimePooledTask) -> operit_host_contract::HostRuntimeTurnFuture {
+        operit_host_native_scheduler::NativeHostRuntimeTaskSchedulerHost::new().scheduleStorageTask(name, task)
     }
 
     /// Native identities share the application secret store across sibling runtimes.
@@ -838,12 +719,41 @@ impl RuntimeStorageHost for NativeRuntimeStorageHost {
 
     /// Lists children in the requested namespace, including overlapping physical roots.
     fn list(&self, prefix: &str) -> HostResult<Vec<RuntimeStorageEntry>> {
-        self.listEntries(prefix, |entry, _| entry)
+        self.listEntries(prefix, None, |entry, _| entry)
+    }
+
+    /// Scan names without loading ordinary file metadata or following linked directories.
+    fn pruneAbandonedWrites(&self, beforeMicros: i64) -> HostResult<()> {
+        use operit_host_contract::FileScan::readPath;
+        let mut dirs = vec![self.resolve("secure")?, self.workspaceRoot.clone(), self.runtimeRoot.clone()];
+        let local = self.localWorkspaceRootDir()?;
+        if !dirs.iter().any(|root| local.starts_with(root)) { dirs.push(local); }
+        while let Some(dir) = dirs.pop() {
+            let name = dir.to_string_lossy();
+            let kind = readPath(&name, storagePathKind(&dir).map_err(Into::into))?;
+            if !matches!(kind, Some(StoragePathKind::Ordinary)) { continue; }
+            let Some(entries) = readPath(&name, fs::read_dir(&dir).map_err(Into::into))? else { continue };
+            for entry in entries {
+                let Some(entry) = readPath(&name, entry.map_err(Into::into))? else { continue };
+                if entry.file_type()?.is_dir() {
+                    let path = entry.path();
+                    if path != self.workspaceRoot && path != self.runtimeRoot { dirs.push(path); }
+                } else if isPartialStagingFile(&entry.file_name().to_string_lossy()) {
+                    pruneStagedWrite(&entry, beforeMicros)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Reclaim private writes during the same directory pass as the committed listing.
+    fn listAndPruneWrites(&self, prefix: &str, beforeMicros: i64) -> HostResult<Vec<RuntimeStorageEntry>> {
+        self.listEntries(prefix, Some(beforeMicros), |entry, _| entry)
     }
 
     /// Reuse the timestamp already returned by directory enumeration on Windows.
     fn listForScan(&self, prefix: &str) -> HostResult<Vec<(RuntimeStorageEntry, HostResult<i64>)>> {
-        self.listEntries(prefix, |entry, metadata| {
+        self.listEntries(prefix, None, |entry, metadata| {
             let stamp = if entry.isDirectory { Ok(0) } else { modificationMicros(Path::new(&entry.path), Ok(metadata)) };
             (entry, stamp)
         })
@@ -852,7 +762,7 @@ impl RuntimeStorageHost for NativeRuntimeStorageHost {
 
 /// Keep enumeration and post-read verification at identical precision.
 #[allow(non_snake_case)]
-fn modificationMicros(path: &Path, metadata: std::io::Result<fs::Metadata>) -> HostResult<i64> {
+pub fn modificationMicros(path: &Path, metadata: std::io::Result<fs::Metadata>) -> HostResult<i64> {
     let time = metadata.and_then(|metadata| metadata.modified())
         .map_err(|error| storageIoError("Read storage metadata", path, error))?;
     let elapsed = time.duration_since(std::time::UNIX_EPOCH).map_err(|e| HostError::new(e.to_string()))?;
@@ -862,7 +772,7 @@ fn modificationMicros(path: &Path, metadata: std::io::Result<fs::Metadata>) -> H
 #[allow(non_snake_case)]
 impl NativeRuntimeStorageHost {
     /// Map each safe entry before dropping its enumeration metadata.
-    fn listEntries<T>(&self, prefix: &str, map: impl Fn(RuntimeStorageEntry, fs::Metadata) -> T) -> HostResult<Vec<T>> {
+    fn listEntries<T>(&self, prefix: &str, pruneBefore: Option<i64>, map: impl Fn(RuntimeStorageEntry, fs::Metadata) -> T) -> HostResult<Vec<T>> {
         let storagePrefix = normalizeStoragePath(prefix)?.join("/");
         let directory = self.resolve(prefix)?;
         let mut entries = Vec::new();
@@ -894,6 +804,9 @@ impl NativeRuntimeStorageHost {
             // process leaves it behind and no listing may ever publish it.
             let name = entry.file_name();
             if isPartialStagingFile(&name.to_string_lossy()) {
+                if let Some(before) = pruneBefore {
+                    pruneStagedWrite(&entry, before)?;
+                }
                 continue;
             }
             // Reserved names can fail metadata access on Windows before the scanner
@@ -991,6 +904,26 @@ fn isPartialStagingFile(name: &str) -> bool {
             .strip_suffix(".partial")
             .and_then(|stem| stem.rsplit_once('.'))
             .is_some_and(|(_, id)| uuid::Uuid::parse_str(id).is_ok())
+}
+
+/// Skip sessions still in use and files published concurrently with enumeration.
+#[allow(non_snake_case)]
+fn pruneStagedWrite(entry: &fs::DirEntry, before: i64) -> HostResult<()> {
+    let path = entry.path();
+    if ACTIVE_WRITES.lock().unwrap().contains(&path) { return Ok(()); }
+    let metadata = match entry.metadata() {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(storageIoError("Inspect staged write", &path, error)),
+    };
+    if metadata.is_file() && !isStorageLink(&metadata) && modificationMicros(&path, Ok(metadata))? < before {
+        if let Err(error) = fs::remove_file(&path) {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                return Err(storageIoError("Remove staged write", &path, error));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Detects symbolic links and Windows junctions without resolving their targets.
@@ -1191,6 +1124,19 @@ impl RuntimeSqliteHost for NativeRuntimeStorageHost {
         }
         openNativeDatabase(&path)
     }
+
+    /// Copies committed pages in batches on a separate reader, including uncheckpointed WAL pages.
+    fn backupSqliteDatabase(&self, source: &str, destination: &str) -> HostResult<()> {
+        let reader = rusqlite::Connection::open_with_flags(
+            self.resolveFile(source)?, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        ).map_err(|error| HostError::new(error.to_string()))?;
+        let destination = self.resolveFile(destination)?;
+        if let Some(parent) = destination.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        reader.backup(rusqlite::DatabaseName::Main, destination, None)
+            .map_err(|error| HostError::new(error.to_string()))
+    }
 }
 
 fn openNativeDatabase(path: &Path) -> HostResult<Box<dyn RuntimeSqliteConnection>> {
@@ -1219,6 +1165,13 @@ macro_rules! sqlite_access {
         queryRowsConnection(&self.$field, sql, params)
     }
 
+    sqlite_read_access!($field, rusqlite::Connection::prepare_cached);
+    };
+}
+
+macro_rules! sqlite_read_access {
+    ($field:ident, $prepare:path) => {
+    /// Returns the byte length of a column in the current snapshot.
     fn columnSize(&mut self,table:&str,column:&str,row:i64)->HostResult<usize> {
         self.$field.blob_open(rusqlite::DatabaseName::Main,table,column,row,true).map(|blob|blob.len()).map_err(|e|HostError::new(e.to_string()))
     }
@@ -1235,7 +1188,7 @@ macro_rules! sqlite_access {
         let previous=self.$field.set_limit(limit,9*1024*1024);
         let result=(|| {
             let params=params.into_iter().map(toRusqliteValue).collect::<Vec<_>>();
-            let mut statement=self.$field.prepare_cached(sql).map_err(|e|HostError::new(e.to_string()))?;
+            let mut statement=$prepare(&self.$field, sql).map_err(|e|HostError::new(e.to_string()))?;
             visitRows(&mut statement,params,visitor)
         })();
         self.$field.set_limit(limit,previous);
@@ -1257,6 +1210,14 @@ impl RuntimeSqliteConnection for RusqliteRuntimeConnection {
     }
 
     sqlite_access!(connection);
+
+    /// Let the first query pin a WAL snapshot without competing with writers.
+    fn beginReadTransaction(&mut self) -> HostResult<Box<dyn RuntimeSqliteTransaction + Send + '_>> {
+        self.connection
+            .execute_batch("BEGIN DEFERRED")
+            .map_err(|error| HostError::new(error.to_string()))?;
+        Ok(Box::new(RusqliteReadSnapshot { connection: &mut self.connection }))
+    }
 
     fn beginTransaction(&mut self) -> HostResult<Box<dyn RuntimeSqliteTransaction + '_>> {
         let transaction = self
@@ -1299,18 +1260,85 @@ impl RuntimeSqliteTransaction for RusqliteRuntimeTransaction<'_> {
     }
 }
 
+struct RusqliteReadSnapshot<'a> {
+    connection: &'a mut rusqlite::Connection,
+}
+
+impl RusqliteReadSnapshot<'_> {
+    /// Prepares a read query while reserving transaction control for the snapshot guard.
+    fn prepare<'a>(connection: &'a rusqlite::Connection, sql: &str) -> HostResult<rusqlite::CachedStatement<'a>> {
+        let statement = connection.prepare_cached(sql)
+            .map_err(|error| HostError::new(error.to_string()))?;
+        if !statement.readonly() || statement.column_count() == 0 {
+            return Err(HostError::new("SQLite read snapshot requires a read query"));
+        }
+        Ok(statement)
+    }
+}
+
+impl Drop for RusqliteReadSnapshot<'_> {
+    /// Releases the snapshot on cancellation while leaving completed transactions alone.
+    fn drop(&mut self) {
+        if !self.connection.is_autocommit() {
+            if let Err(error) = self.connection.execute_batch("ROLLBACK") {
+                eprintln!("Failed to roll back native SQLite read snapshot: {error}");
+            }
+        }
+    }
+}
+
+impl RuntimeSqliteTransaction for RusqliteReadSnapshot<'_> {
+    sqlite_read_access!(connection, Self::prepare);
+
+    /// Rejects writes without acquiring SQLite's writer slot.
+    fn execute(&mut self, _sql: &str, _params: Vec<SqliteValue>) -> HostResult<usize> {
+        Err(HostError::new("SQLite transaction is read-only"))
+    }
+
+    /// Collects rows from the same snapshot across queries.
+    fn query(&mut self, sql: &str, params: Vec<SqliteValue>) -> HostResult<Vec<SqliteRow>> {
+        let mut statement = Self::prepare(self.connection, sql)?;
+        queryRowsStatement(&mut statement, params)
+    }
+
+    /// Streams a column through SQLite's incremental BLOB cursor.
+    fn openColumnReader<'a>(&'a mut self, table: &'a str, column: &'a str, row: i64)
+        -> HostResult<Box<dyn std::io::Read + 'a>> {
+        let blob = self.connection.blob_open(rusqlite::DatabaseName::Main, table, column, row, true)
+            .map_err(|error| HostError::new(error.to_string()))?;
+        Ok(Box::new(blob))
+    }
+
+    /// Commits the read snapshot and propagates SQLite errors.
+    fn commit(self: Box<Self>) -> HostResult<()> {
+        self.connection.execute_batch("COMMIT")
+            .map_err(|error| HostError::new(error.to_string()))
+    }
+
+    /// Rolls back the read snapshot and propagates SQLite errors.
+    fn rollback(self: Box<Self>) -> HostResult<()> {
+        self.connection.execute_batch("ROLLBACK")
+            .map_err(|error| HostError::new(error.to_string()))
+    }
+}
+
 /// Reuses a connection-owned prepared query while keeping each row result owned.
 fn queryRowsConnection(
     connection: &rusqlite::Connection,
     sql: &str,
     params: Vec<SqliteValue>,
 ) -> HostResult<Vec<SqliteRow>> {
-    let params = params.into_iter().map(toRusqliteValue).collect::<Vec<_>>();
     let mut statement = connection
         .prepare_cached(sql)
         .map_err(|error| HostError::new(error.to_string()))?;
+    queryRowsStatement(&mut statement, params)
+}
+
+/// Collects owned rows using the same decoding as streamed queries.
+fn queryRowsStatement(statement: &mut rusqlite::Statement<'_>, params: Vec<SqliteValue>) -> HostResult<Vec<SqliteRow>> {
+    let params = params.into_iter().map(toRusqliteValue).collect::<Vec<_>>();
     let mut rows = Vec::new();
-    visitRows(&mut statement, params, &mut |row| { rows.push(row); Ok(()) })?;
+    visitRows(statement, params, &mut |row| { rows.push(row); Ok(()) })?;
     Ok(rows)
 }
 
@@ -1735,7 +1763,7 @@ mod tests {
             std::env::temp_dir().join(format!("operit-archive-test-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&root).expect("temporary archive test root must be created");
         let host = NativeArchiveStagingHost::new(root.clone());
-        let stagingRoot = host.stagingRoot();
+        let stagingRoot = host.stagingRoot.clone();
 
         host.createArchive("archive", 4)
             .expect("archive must be created");
@@ -1789,7 +1817,7 @@ mod tests {
         active.createExportArchive("active").unwrap();
         active.writeExportArchive("active", 0, b"active payload").unwrap();
         active.sealArchive("active").unwrap();
-        let staging = active.stagingRoot();
+        let staging = active.stagingRoot.clone();
         fs::write(staging.join("interrupted.upload"), b"interrupted payload").unwrap();
         fs::write(staging.join("interrupted.lease"), b"").unwrap();
         fs::write(staging.join("legacy.sealed"), b"legacy payload").unwrap();
@@ -1819,12 +1847,12 @@ mod tests {
         active.createExportArchive("active").unwrap();
         active.writeExportArchive("active", 0, b"active payload").unwrap();
         active.sealArchive("active").unwrap();
-        let staging = active.stagingRoot();
+        let staging = active.stagingRoot.clone();
         let retired = staging.parent().unwrap().join("retired-identity");
         fs::create_dir_all(&retired).unwrap();
         let now = SystemTime::now();
-        let expired = now - Duration::from_secs(36 * 24 * 60 * 60);
-        let recent = now - Duration::from_secs(6 * 24 * 60 * 60);
+        let expired = now - Duration::from_secs(25 * 60 * 60);
+        let recent = now - Duration::from_secs(23 * 60 * 60);
         let writeAt = |path: &Path, modified: SystemTime| {
             fs::write(path, b"legacy payload").unwrap();
             fs::OpenOptions::new().write(true).open(path).unwrap()

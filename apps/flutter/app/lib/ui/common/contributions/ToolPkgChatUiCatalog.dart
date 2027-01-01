@@ -4,8 +4,17 @@ import '../../../core/proxy/generated/CoreProxyClients.g.dart';
 import '../../../core/logging/ClientLogger.dart';
 import '../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
 import '../../features/chat/components/workspace/WorkspaceOverviewModels.dart';
+import '../ChatAvatarScope.dart';
 import 'ChatModelSelection.dart';
 import 'ChatWaitTrace.dart';
+
+/// Associates the public display contributions with one chat.
+typedef ChatUiContext = ({
+  core_proxy.ChatDisplayIdentity? identity,
+  ({core_proxy.ToolPkgUiRoute route, Object? input})? avatarAction,
+  String? backgroundUri,
+  ChatAvatarProfile avatars,
+});
 
 /// Reads registered display contracts without retaining plugin business records.
 class ToolPkgChatUiCatalog {
@@ -175,28 +184,23 @@ class ToolPkgChatUiCatalog {
   }
 
   /// Resolves selector, identity, and background display data from actual owners.
-  Future<
-    ({
-      core_proxy.ChatDisplayIdentity? identity,
-      ({core_proxy.ToolPkgUiRoute route, Object? input})? avatarAction,
-      String? backgroundUri,
-    })
-  >
-  loadContext({required String? chatId}) async {
+  Future<ChatUiContext> loadContext({required String? chatId}) async {
     const api = 'chat.context.actions';
     final owners = await _owners(api);
     final routes = await _routes();
     core_proxy.ChatDisplayIdentity? identity;
     ({core_proxy.ToolPkgUiRoute route, Object? input})? resolvedAvatarAction;
     String? backgroundUri;
+    var avatars = const ChatAvatarProfile();
     for (final owner in owners) {
       final data = _object(
         await _invoke(owner, api, <String, Object?>{'chatId': chatId}),
         'chat context',
       );
-      _fields(data, const <String>{
+      _fields(data, <String>{
         'identity',
         'backgroundUri',
+        if (data.containsKey('avatars')) 'avatars',
       }, 'chat context');
       final rawIdentity = data['identity'];
       if (rawIdentity != null) {
@@ -222,6 +226,14 @@ class ToolPkgChatUiCatalog {
             ? null
             : _action(avatarAction, owner, routes);
       }
+      if (data.containsKey('avatars')) {
+        if (rawIdentity == null) {
+          throw const FormatException(
+            'Chat avatars require a display identity.',
+          );
+        }
+        avatars = _avatars(data['avatars'], owner, identity!.avatarUri);
+      }
       final background = _nullableText(data['backgroundUri'], 'backgroundUri');
       if (background != null) {
         if (backgroundUri != null) {
@@ -233,7 +245,67 @@ class ToolPkgChatUiCatalog {
     return (
       identity: identity,
       avatarAction: resolvedAvatarAction,
+      avatars: avatars,
       backgroundUri: backgroundUri,
+    );
+  }
+
+  /// Binds display-only layers to the authenticated owner of this chat identity.
+  ChatAvatarProfile _avatars(Object? value, String owner, String? previewUri) {
+    final data = _object(value, 'avatars');
+    _fields(data, const {
+      'userName',
+      'user',
+      'participants',
+      'previewParticipantId',
+    }, 'avatars');
+    final participants = _object(data['participants'], 'participants').map(
+      (id, portrait) =>
+          MapEntry(_identity(id, 'participantId'), _portrait(portrait)),
+    );
+    final previewId = _nullableText(
+      data['previewParticipantId'],
+      'previewParticipantId',
+    );
+    if (previewId != null && !participants.containsKey(previewId)) {
+      throw const FormatException('Unknown preview participant.');
+    }
+    return ChatAvatarProfile(
+      owner: owner,
+      userName: _nullableText(data['userName'], 'userName'),
+      user: data['user'] == null ? null : _portrait(data['user']),
+      participants: Map.unmodifiable(participants),
+      previewParticipantId: previewId,
+      previewAiAvatarUri: previewUri,
+    );
+  }
+
+  /// Converts the editor's bounded integer percentages to paint coordinates once.
+  ChatPortrait _portrait(Object? value) {
+    final data = _object(value, 'portrait');
+    _fields(data, const {'uri', 'frame'}, 'portrait');
+    final uri = _nullableText(data['uri'], 'portrait.uri');
+    if (data['frame'] == null) return (uri: uri, frame: null);
+    final frame = _object(data['frame'], 'frame');
+    _fields(frame, const {'uri', 'scale', 'offsetX', 'offsetY'}, 'frame');
+
+    /// Rejects invalid transforms before they can affect a message's paint bounds.
+    double percentage(String field, int min, int max) {
+      final number = frame[field];
+      if (number is! int || number < min || number > max) {
+        throw FormatException('Invalid frame.$field');
+      }
+      return number / 100;
+    }
+
+    return (
+      uri: uri,
+      frame: (
+        uri: _identity(frame['uri'], 'frame.uri'),
+        scale: percentage('scale', 50, 200),
+        offsetX: percentage('offsetX', -50, 50),
+        offsetY: percentage('offsetY', -50, 50),
+      ),
     );
   }
 

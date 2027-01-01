@@ -732,6 +732,20 @@ class LinuxWebViewController extends PlatformWebViewController {
     });
   }
 
+  /// Applies only changed properties on this controller's WebKit view.
+  @override
+  Future<Set<String>> applyBrowserSettings(Map<String, Object?> changes) async {
+    if (changes.isEmpty) {
+      return <String>{};
+    }
+    await _ensureReady();
+    final unsupported = await _channel!.invokeListMethod<String>(
+      'applyBrowserSettings',
+      changes,
+    );
+    return unsupported!.toSet();
+  }
+
   /// Sets whether JavaScript may open windows automatically.
   Future<void> setJavaScriptCanOpenWindowsAutomatically(bool enabled) {
     return _invoke<void>(

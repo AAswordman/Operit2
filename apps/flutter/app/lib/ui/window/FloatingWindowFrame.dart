@@ -6,6 +6,9 @@ import 'dart:async';
 import 'package:floating_windows/floating_windows.dart';
 import 'package:flutter/material.dart';
 
+/// Native bounds used by an expanded, docked or movable surface.
+enum FloatingWindowLayout { floating, fullscreen, bottomHalf, bubble }
+
 /// Changes only the host geometry; its child keeps the live UI and camera.
 class FloatingWindowFrame extends StatefulWidget {
   const FloatingWindowFrame({
@@ -21,8 +24,37 @@ class FloatingWindowFrame extends StatefulWidget {
   State<FloatingWindowFrame> createState() => FloatingWindowFrameState();
 }
 
-class FloatingWindowFrameState extends State<FloatingWindowFrame> {
-  late bool _fullscreen = widget.launch.fill;
+class FloatingWindowFrameState extends State<FloatingWindowFrame>
+    with WidgetsBindingObserver {
+  late FloatingWindowLayout _layout = widget.launch.fill
+      ? FloatingWindowLayout.fullscreen
+      : FloatingWindowLayout.floating;
+
+  /// Keeps toolbar state consistent with the current native bounds.
+  bool get _fullscreen => _layout == FloatingWindowLayout.fullscreen;
+  Size? _dockedDisplay;
+
+  /// Reads the display behind the window, independent of the current view height.
+  Size get _displaySize {
+    final display = View.of(context).display;
+    return display.size / display.devicePixelRatio;
+  }
+
+  /// Repositions a docked surface when the display rotates or changes density.
+  @override
+  void didChangeMetrics() {
+    if (_dockedDisplay != null && _dockedDisplay != _displaySize) {
+      unawaited(setLayout(_layout));
+    }
+  }
+
+  /// Releases the display observer with the live content.
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
   bool _busy = false;
   Future<void> _geometry = Future<void>.value();
   String? _error;
@@ -39,31 +71,72 @@ class FloatingWindowFrameState extends State<FloatingWindowFrame> {
   int? _resizePointer;
 
   /// Serializes UI and plugin requests against the same live geometry.
-  Future<void> setFullscreen(bool value) {
-    final next = _geometry.then((_) => _setFullscreen(value));
+  Future<void> setLayout(FloatingWindowLayout layout) {
+    final next = _geometry.then((_) => _applyLayout(layout));
     _geometry = next.then<void>((_) {}, onError: (Object _, StackTrace _) {});
     return next;
   }
 
-  Future<void> _setFullscreen(bool value) async {
+  /// Applies a single native resize so uncovered content immediately receives input.
+  Future<void> _applyLayout(FloatingWindowLayout layout) async {
     final resizing = _resizing;
     if (resizing != null) await resizing;
     if (!mounted) throw StateError('Window content has closed');
-    if (value == _fullscreen) return;
+    final display = switch (layout) {
+      FloatingWindowLayout.bottomHalf ||
+      FloatingWindowLayout.bubble => _displaySize,
+      _ => null,
+    };
+    if (layout == _layout && display == _dockedDisplay) return;
+    final fullscreen = layout == FloatingWindowLayout.fullscreen;
     setState(() {
       _busy = true;
       _error = null;
     });
     try {
-      if (value) _restore = await FloatingWindows.currentBounds(widget.launch);
+      if (fullscreen && _dockedDisplay == null) {
+        _restore = await FloatingWindows.currentBounds(widget.launch);
+      }
+      const side = 60.0;
+      final options = switch (display) {
+        final Size size when layout == FloatingWindowLayout.bubble =>
+          FloatingWindowOptions(
+            x: size.width - side - 12,
+            y: size.height - side - 80,
+            width: side,
+            height: side,
+            draggable: true,
+          ),
+        final Size size => FloatingWindowOptions(
+          x: 0,
+          y: size.height / 2,
+          width: size.width,
+          height: size.height / 2,
+          draggable: false,
+        ),
+        null when fullscreen => const FloatingWindowOptions(draggable: false),
+        null => _restore.merge(const FloatingWindowOptions(draggable: true)),
+      };
       await FloatingWindows.updateCurrent(
         widget.launch,
-        value
-            ? const FloatingWindowOptions(draggable: false)
-            : _restore.merge(const FloatingWindowOptions(draggable: true)),
-        fill: value,
+        options,
+        fill: fullscreen,
+        backgroundBlur: switch (layout) {
+          FloatingWindowLayout.bubble => false,
+          _ when _layout == FloatingWindowLayout.bubble => true,
+          _ => null,
+        },
       );
-      if (mounted) setState(() => _fullscreen = value);
+      if (!mounted) return;
+      if (_dockedDisplay == null && display != null) {
+        WidgetsBinding.instance.addObserver(this);
+      } else if (display == null) {
+        WidgetsBinding.instance.removeObserver(this);
+      }
+      setState(() {
+        _layout = layout;
+        _dockedDisplay = display;
+      });
     } catch (error) {
       if (mounted) setState(() => _error = error.toString());
       rethrow;
@@ -74,7 +147,11 @@ class FloatingWindowFrameState extends State<FloatingWindowFrame> {
 
   Future<void> _toggleFullscreen() async {
     try {
-      await setFullscreen(!_fullscreen);
+      await setLayout(
+        _fullscreen
+            ? FloatingWindowLayout.floating
+            : FloatingWindowLayout.fullscreen,
+      );
     } catch (_) {
       // The toolbar displays geometry errors; public callers receive them above.
     }

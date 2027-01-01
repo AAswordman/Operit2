@@ -26,6 +26,7 @@ use operit_model::ChatEntity::ChatEntity;
 use operit_model::ChatHistory::ChatHistory;
 use operit_model::ChatMessage::ChatMessage;
 use operit_model::ChatMessageLocatorPreview::ChatMessageLocatorPreview;
+use operit_model::ChatMessagePresentation::PRESENTATION_EXTENSION;
 use operit_model::MessageEntity::MessageEntity;
 use operit_model::MessagePart::MessagePart;
 use operit_model::MessagePartEntity::MessagePartEntity;
@@ -34,6 +35,7 @@ use operit_model::OperitChatArchive::{
     OperitArchivedChat, OperitArchivedMessage, OperitArchivedMessageVariant, OperitChatArchive,
     ARCHIVE_TYPE, CURRENT_FORMAT_VERSION,
 };
+use operit_model::PluginExtensionTarget::PluginExtensionTarget;
 use operit_model::Workspace::{Workspace, WorkspaceFolder};
 use serde::{Deserialize, Serialize};
 
@@ -166,7 +168,7 @@ pub enum ChatHistoryManagerError {
 pub type ChatHistoryManagerResult<T> = Result<T, ChatHistoryManagerError>;
 
 /// Deletes a revision atomically using the Kotlin promotion and adjacent-selection rules.
-fn deleteMessageVariantRevision(
+async fn deleteMessageVariantRevision(
     store: &SqliteStore,
     baseMessage: &MessageEntity,
     variants: &[MessageVariantEntity],
@@ -273,7 +275,7 @@ fn deleteMessageVariantRevision(
             sqliteParams![chatId, messageTimestamp, selectedVariantIndex],
         )?;
         Ok(())
-    })?;
+    }).await?;
     Ok(())
 }
 
@@ -354,7 +356,7 @@ impl ChatHistoryManager {
     ///
     /// Managers are keyed by storage-host identity, so hosts bound to different identity
     /// roots each own a separate manager.
-    pub fn getInstanceWithStorage(
+    pub async fn getInstanceWithStorage(
         storageHost: Arc<dyn RuntimeStorageHost>,
         sqliteHost: Arc<dyn operit_host_api::RuntimeSqliteHost>,
         paths: RuntimeStorePaths,
@@ -367,7 +369,7 @@ impl ChatHistoryManager {
         }
         // Schema imports have transactional completion markers. Build outside the
         // CAS so publication retries never rerun I/O or register another observer.
-        let manager = Self::createWithStorage(storageHost, sqliteHost, paths)?;
+        let manager = Self::createWithStorage(storageHost, sqliteHost, paths).await?;
         let previous = INSTANCES.rcu(|current| {
             if current.as_ref().is_some_and(|instances| instances.contains_key(&key)) {
                 return current.clone();
@@ -384,16 +386,16 @@ impl ChatHistoryManager {
     ///
     /// Process-default entry retained for in-crate tests; see [`Self::getInstanceWithStorage`].
     #[cfg(test)]
-    fn create(paths: RuntimeStorePaths) -> ChatHistoryManagerResult<Self> {
+    async fn create(paths: RuntimeStorePaths) -> ChatHistoryManagerResult<Self> {
         Self::createWithStorage(
             crate::RuntimeStorageHost::defaultRuntimeStorageHost(),
             crate::RuntimeStorageHost::defaultRuntimeSqliteHost(),
             paths,
-        )
+        ).await
     }
 
     /// Opens database handles and the persisted current-chat selection flow.
-    fn createWithStorage(
+    async fn createWithStorage(
         storageHost: Arc<dyn RuntimeStorageHost>,
         sqliteHost: Arc<dyn operit_host_api::RuntimeSqliteHost>,
         paths: RuntimeStorePaths,
@@ -402,24 +404,24 @@ impl ChatHistoryManager {
             storageHost.clone(),
             crate::RuntimeStorageHost::runtimeStoragePath(&paths.current_chat_id_preferences_path()),
         );
-        let database = AppDatabase::getDatabaseWithStorage(sqliteHost, paths.clone())?;
+        let database = AppDatabase::getDatabaseWithStorage(sqliteHost, paths.clone()).await?;
         let chatDao = database.chatDao();
         let workspaceStore = WorkspacePreferenceStore::withStorage(storageHost.clone());
         let messageDao = database.messageDao();
         let messageVariantDao = database.messageVariantDao();
-        let syncStore = SqlChatSyncStore::newWithStorage(storageHost.clone(), paths.clone(), &database)?;
+        let syncStore = SqlChatSyncStore::newWithStorage(storageHost.clone(), paths.clone(), &database).await?;
         let bindingStore =
-            CoreNodeBindingStore::new(storageHost.clone()).map_err(ChatHistoryManagerError::IllegalState)?;
+            CoreNodeBindingStore::new(storageHost.clone()).await.map_err(ChatHistoryManagerError::IllegalState)?;
         let workspacesFlow = workspaceStore.allWorkspacesFlow();
         let workspaceStateFlow = workspacesFlow.stateIn(
             CoroutineScope,
             SharingStarted::Lazily,
-            workspacesFlow.first()?,
+            workspaceStore.getAll().await?,
         );
         let chatHistoriesFlow = combine3(
-            &chatDao.getAllChats()?,
+            &chatDao.getAllChats().await?,
             &workspaceStateFlow,
-            &chatDao.getMessageCountsByChatId()?,
+            &chatDao.getMessageCountsByChatId().await?,
             |chatEntities, workspaces, messageCounts| {
                 attachWorkspaceNames(workspaces, chatEntities, &messageCounts)
             },
@@ -520,28 +522,29 @@ impl ChatHistoryManager {
     }
 
     /// Loads and hydrates a message query from one consistent SQLite snapshot.
-    fn loadMessagesSnapshot(
+    async fn loadMessagesSnapshot(
         &self,
         chatId: &str,
         sql: &str,
         params: Vec<SqliteValue>,
     ) -> ChatHistoryManagerResult<Vec<ChatMessage>> {
-        let snapshot = operit_host_api::anr::run("chat.readMessageSnapshot", || {
-            self.messageDao.getSnapshot(chatId, sql, params)
-        })?;
+        let snapshot = operit_host_api::anr::observe(
+            "chat.readMessageSnapshot",
+            self.messageDao.getSnapshot(chatId, sql, params),
+        ).await?;
         operit_host_api::anr::run("chat.hydrateMessages", || {
             self.hydrateMessages(snapshot.messages, snapshot.variants, snapshot.parts)
         })
     }
 
     /// Converts one chat and its messages into an archive entry.
-    fn buildOperitArchivedChat(
+    async fn buildOperitArchivedChat(
         &self,
         chatHistory: ChatHistory,
     ) -> ChatHistoryManagerResult<OperitArchivedChat> {
         let snapshot = self.messageDao.getSnapshot(&chatHistory.id,
             "SELECT * FROM messages WHERE chatId = ?1 ORDER BY timestamp ASC",
-            sqliteParams![chatHistory.id])?;
+            sqliteParams![chatHistory.id]).await?;
         let archivedMessages = Self::archiveMessageSnapshot(snapshot);
         OperitArchivedChat::fromChatHistory(chatHistory, archivedMessages)
             .map_err(ChatHistoryManagerError::IllegalState)
@@ -617,11 +620,11 @@ impl ChatHistoryManager {
     }
 
     /// Loads the current chat history list directly from persistent storage.
-    pub fn loadChatHistories(&self) -> ChatHistoryManagerResult<Vec<ChatHistory>> {
-        let messageCounts = self.chatDao.getMessageCountsByChatIdDirectly()?;
+    pub async fn loadChatHistories(&self) -> ChatHistoryManagerResult<Vec<ChatHistory>> {
+        let messageCounts = self.chatDao.getMessageCountsByChatIdDirectly().await?;
         Ok(attachWorkspaceNames(
-            self.workspaceStore.getAll()?,
-            self.chatDao.getAllChatsDirectly()?,
+            self.workspaceStore.getAll().await?,
+            self.chatDao.getAllChatsDirectly().await?,
             &messageCounts,
         ))
     }
@@ -634,37 +637,33 @@ impl ChatHistoryManager {
 
     /// Loads one persisted chat history metadata row.
     #[allow(non_snake_case)]
-    pub fn loadChatHistory(&self, chatId: String) -> ChatHistoryManagerResult<Option<ChatHistory>> {
-        let chat = self.chatDao.getChatById(&chatId)?;
-        if chat.is_some() { self.ensureOutputDirectory(&chatId)?; self.fileDirectoryForChat(&chatId)?; }
+    pub async fn loadChatHistory(&self, chatId: String) -> ChatHistoryManagerResult<Option<ChatHistory>> {
+        let chat = self.chatDao.getChatById(&chatId).await?;
+        if chat.is_some() { self.ensureOutputDirectory(&chatId).await?; self.fileDirectoryForChat(&chatId).await?; }
         Ok(chat.map(|chatEntity| chatEntity.toChatHistory(Vec::new())))
     }
 
     /// Persists inherited output bindings independently of mutable parent links.
-    pub fn ensureOutputDirectory(&self, chatId: &str) -> ChatHistoryManagerResult<String> {
-        let outputs = crate::ChatOutputStore::ChatOutputStore::new(self.storageHost.clone());
-        let mut chain = Vec::new();
-        let mut visited = HashSet::new();
-        let mut current = chatId.to_string();
-        let mut directory = loop {
-            if !visited.insert(current.clone()) { return Err(ChatHistoryManagerError::IllegalState("Cyclic parent conversations".into())); }
-            if let Some(directory) = outputs.directory(&current).map_err(ChatHistoryManagerError::IllegalState)? { break Some(directory); }
-            let chat = self.chatDao.getChatById(&current)?.ok_or_else(|| ChatHistoryManagerError::IllegalArgument(format!("Chat not found: {current}")))?;
-            let parent = chat.parentChatId.clone();
-            chain.push(chat);
-            match parent { Some(parent) if self.chatDao.getChatById(&parent)?.is_some() => current = parent, _ => break None }
-        };
-        for chat in chain.iter().rev() {
-            directory = Some(outputs.bind(&chat.id, chat.createdAt, directory.as_deref()).map_err(ChatHistoryManagerError::IllegalState)?);
-        }
-        directory.ok_or_else(|| ChatHistoryManagerError::IllegalState("Missing output directory".into()))
+    pub async fn ensureOutputDirectory(&self, chatId: &str) -> ChatHistoryManagerResult<String> {
+        use crate::ChatOutputStore::{ChatOutputBindingError, ChatOutputStore};
+
+        ChatOutputStore::new(self.storageHost.clone())
+            .resolveDirectoryForChat(&self.chatDao, chatId, None)
+            .await
+            .map_err(|error| match error {
+                ChatOutputBindingError::Sqlite(error) => error.into(),
+                ChatOutputBindingError::ChatNotFound(id) => {
+                    ChatHistoryManagerError::IllegalArgument(format!("Chat not found: {id}"))
+                }
+                ChatOutputBindingError::Binding(error) => ChatHistoryManagerError::IllegalState(error),
+            })
     }
 
     /// Returns the actual relative-path base without treating outputs as a workspace.
-    pub fn fileDirectoryForChat(&self, chatId: &str) -> ChatHistoryManagerResult<String> {
-        let chat = self.chatDao.getChatById(chatId)?.ok_or_else(|| ChatHistoryManagerError::IllegalArgument("Chat does not exist".into()))?;
+    pub async fn fileDirectoryForChat(&self, chatId: &str) -> ChatHistoryManagerResult<String> {
+        let chat = self.chatDao.getChatById(chatId).await?.ok_or_else(|| ChatHistoryManagerError::IllegalArgument("Chat does not exist".into()))?;
         if let Some(id) = chat.workspaceId.as_deref() {
-            if let Some(workspace) = self.getWorkspace(id)? {
+            if let Some(workspace) = self.getWorkspace(id).await? {
                 let path = workspace.primaryFolder().path.clone();
                 if let Some(storage) = operit_vfs::VfsPath::managedStoragePath(&path) {
                     crate::FileSyncPolicy::FileSyncPolicy::ensure(self.storageHost.as_ref(), &storage)
@@ -673,53 +672,53 @@ impl ChatHistoryManager {
                 return Ok(path);
             }
         }
-        let directory = self.ensureOutputDirectory(chatId)?;
+        let directory = self.ensureOutputDirectory(chatId).await?;
         crate::ChatOutputStore::ChatOutputStore::new(self.storageHost.clone()).prepare(chatId)
             .map_err(ChatHistoryManagerError::IllegalState)?;
         Ok(directory)
     }
 
     /// Counts all stored chats.
-    pub fn getTotalChatCount(&self) -> ChatHistoryManagerResult<i32> {
-        Ok(self.chatDao.getTotalChatCount()?)
+    pub async fn getTotalChatCount(&self) -> ChatHistoryManagerResult<i32> {
+        Ok(self.chatDao.getTotalChatCount().await?)
     }
 
     /// Counts all stored messages.
-    pub fn getTotalMessageCount(&self) -> ChatHistoryManagerResult<i32> {
-        Ok(self.messageDao.getTotalMessageCount()?)
+    pub async fn getTotalMessageCount(&self) -> ChatHistoryManagerResult<i32> {
+        Ok(self.messageDao.getTotalMessageCount().await?)
     }
 
     /// Counts messages across the complete chat directory.
-    pub fn getMessageCountsByChatId(&self) -> ChatHistoryManagerResult<HashMap<String, i32>> {
+    pub async fn getMessageCountsByChatId(&self) -> ChatHistoryManagerResult<HashMap<String, i32>> {
         Ok(self
             .messageDao
-            .getMessageCountsByChatId()?
+            .getMessageCountsByChatId().await?
             .into_iter()
             .map(|count| (count.chatId, count.count))
             .collect())
     }
 
     /// Loads only explicitly selected metadata records without materializing message histories.
-    pub fn getMessageCountsForChats(
+    pub async fn getMessageCountsForChats(
         &self,
         ids: &[String],
     ) -> ChatHistoryManagerResult<HashMap<String, i32>> {
         Ok(self
             .messageDao
-            .getMessageCountsForChats(ids)?
+            .getMessageCountsForChats(ids).await?
             .into_iter()
             .map(|count| (count.chatId, count.count))
             .collect())
     }
 
     /// Loads only explicitly selected metadata records without materializing message histories.
-    pub fn loadChatHistoriesByIds(
+    pub async fn loadChatHistoriesByIds(
         &self,
         ids: &[String],
     ) -> ChatHistoryManagerResult<Vec<ChatHistory>> {
         Ok(self
             .chatDao
-            .getChatsByIds(ids)?
+            .getChatsByIds(ids).await?
             .into_iter()
             .map(|chat| chat.toChatHistory(Vec::new()))
             .collect())
@@ -731,40 +730,40 @@ impl ChatHistoryManager {
     }
 
     /// Reads the most recently updated remaining conversation without loading message histories.
-    pub fn mostRecentChatId(&self) -> ChatHistoryManagerResult<Option<String>> {
-        Ok(self.chatDao.getMostRecentChatId()?)
+    pub async fn mostRecentChatId(&self) -> ChatHistoryManagerResult<Option<String>> {
+        Ok(self.chatDao.getMostRecentChatId().await?)
     }
 
     /// Saves host metadata and message edits without overwriting live namespaces or deleting independent variants.
-    fn saveChatHistoryInternal(&self, history: ChatHistory) -> ChatHistoryManagerResult<()> {
-        if self.chatDao.getChatById(&history.id)?.is_some() {
+    async fn saveChatHistoryInternal(&self, history: ChatHistory) -> ChatHistoryManagerResult<()> {
+        if self.chatDao.getChatById(&history.id).await?.is_some() {
             self.chatDao
-                .updateChats(vec![ChatEntity::fromChatHistory(&history)])?;
+                .updateChats(vec![ChatEntity::fromChatHistory(&history)]).await?;
             for message in history.messages {
-                self.updateMessage(history.id.clone(), message)?;
+                self.updateMessage(history.id.clone(), message).await?;
             }
         } else {
-            self.syncStore.commitChatDraft(&history, None)?;
+            self.syncStore.commitChatDraft(&history, None).await?;
         }
         Ok(())
     }
 
     /// Draft creation and individual edits already journal their own message bodies.
-    pub fn saveChatHistory(&self, history: ChatHistory) -> ChatHistoryManagerResult<()> {
+    pub async fn saveChatHistory(&self, history: ChatHistory) -> ChatHistoryManagerResult<()> {
         let chatId = history.id.clone();
-        let isNewChat = self.chatDao.getChatById(&chatId)?.is_none();
-        self.saveChatHistoryInternal(history)?;
+        let isNewChat = self.chatDao.getChatById(&chatId).await?.is_none();
+        self.saveChatHistoryInternal(history).await?;
         if isNewChat {
-            self.createBinding(&chatId)?;
+            self.createBinding(&chatId).await?;
         } else {
-            self.recordChatMetadata(&chatId)?;
+            self.recordChatMetadata(&chatId).await?;
         }
         Ok(())
     }
 
     /// Streams every base message and its variants from one SQLite snapshot in timestamp order.
     /// The emitter runs inside the transaction and must not access the same chat database.
-    pub fn exportChatMessages(
+    pub async fn exportChatMessages(
         &self,
         chatId: &str,
         mut emit: impl FnMut(OperitArchivedMessage) -> Result<(), String>,
@@ -795,23 +794,23 @@ impl ChatHistoryManager {
                     return Ok(());
                 }
             }
-        }).map_err(|error| error.to_string())
+        }).await.map_err(|error| error.to_string())
     }
 
     /// Imports a timestamp-ordered stream into a new chat with bounded message and sync batches.
     /// The reader runs inside the transaction and must not access the same chat database.
-    pub fn importChatMessages(
+    pub async fn importChatMessages(
         &self,
         title: String,
         read: impl FnOnce(&mut dyn FnMut(OperitArchivedMessage) -> Result<(), String>) -> Result<(), String>,
     ) -> Result<String, String> {
         let chat = ChatEntity::create(title);
-        self.writeMessageStream(&chat, false, read)?;
+        self.writeMessageStream(&chat, false, read).await?;
         Ok(chat.id)
     }
 
     /// Restore Room order and original chat metadata while streaming messages from a separate database.
-    pub fn importArchivedChatStream(
+    pub async fn importArchivedChatStream(
         &self,
         metadata: &OperitArchivedChat,
         read: impl FnOnce(&mut dyn FnMut(OperitArchivedMessage) -> Result<(), String>) -> Result<(), String>,
@@ -820,21 +819,22 @@ impl ChatHistoryManager {
             return Err("Streamed import requires metadata without message bodies".into());
         }
         let chat = ChatEntity::fromChatHistory(&metadata.toChatHistory()?);
-        let exists = self.chatExists(chat.id.clone()).map_err(|error| error.to_string())?;
-        self.writeMessageStream(&chat, true, read)?;
+        let exists = self.chatExists(chat.id.clone()).await.map_err(|error| error.to_string())?;
+        self.writeMessageStream(&chat, true, read).await?;
         if !exists {
-            self.createBinding(&chat.id).map_err(|error| error.to_string())?;
+            self.createBinding(&chat.id).await.map_err(|error| error.to_string())?;
         }
         Ok(())
     }
 
     /// Flush full batches without retaining previous messages or rereading the completed chat.
-    fn writeMessageStream(
+    async fn writeMessageStream(
         &self,
         chat: &ChatEntity,
         restore: bool,
         read: impl FnOnce(&mut dyn FnMut(OperitArchivedMessage) -> Result<(), String>) -> Result<(), String>,
     ) -> Result<(), String> {
+        let binding = if restore { None } else { Some(self.bindingStore.prepareLocalCreation(&chat.id).await?) };
         self.syncStore.commitImportedChatMessageBatches(chat, restore, |writeBatch| {
             let mut batch = ChatSyncPayload::default();
             let mut messageCount = 0_i64;
@@ -877,28 +877,25 @@ impl ChatHistoryManager {
             if messageCount == 0 || !batch.messageRows.is_empty() {
                 writeBatch(batch)?;
             }
-            if !restore {
-                self.createBinding(&chat.id).map_err(|error| SqliteStoreError::Message(error.to_string()))?;
-            }
+            if let Some(commit) = binding { commit().map_err(SqliteStoreError::Message)?; }
             Ok(())
-        }).map_err(|error| error.to_string())
+        }).await.map_err(|error| error.to_string())
     }
 
     #[allow(non_snake_case)]
     /// Exports all chats and messages as an Operit chat archive.
-    pub fn exportChatHistoriesToJson(&self) -> ChatHistoryManagerResult<String> {
-        let chats = self
-            .loadChatHistories()?
-            .into_iter()
-            .map(|chatHistory| self.buildOperitArchivedChat(chatHistory))
-            .collect::<ChatHistoryManagerResult<Vec<_>>>()?;
+    pub async fn exportChatHistoriesToJson(&self) -> ChatHistoryManagerResult<String> {
+        let mut chats = Vec::new();
+        for chatHistory in self.loadChatHistories().await? {
+            chats.push(self.buildOperitArchivedChat(chatHistory).await?);
+        }
         let workspaceIds = chats
             .iter()
             .filter_map(|chat| chat.workspaceId.clone())
             .collect::<HashSet<_>>();
         let workspaces = self
             .workspaceStore
-            .getAll()?
+            .getAll().await?
             .into_iter()
             .filter(|workspace| workspaceIds.contains(&workspace.id))
             .collect::<Vec<_>>();
@@ -915,17 +912,17 @@ impl ChatHistoryManager {
 
     #[allow(non_snake_case)]
     /// Imports chats and messages from an Operit chat archive.
-    pub fn importChatHistoriesFromJson(
+    pub async fn importChatHistoriesFromJson(
         &self,
         jsonString: String,
     ) -> ChatHistoryManagerResult<ChatImportResult> {
         let archive: OperitChatArchive = serde_json::from_str(&jsonString)
             .map_err(|error| ChatHistoryManagerError::IllegalArgument(error.to_string()))?;
-        self.importChatArchive(archive, |_, _, _| {}, |_, error| Err(error))
+        self.importChatArchive(archive, |_, _, _| {}, |_, error| Err(error)).await
     }
 
     /// Imports one validated chat archive and reports each persisted chat.
-    pub fn importChatArchiveWithProgress<F>(
+    pub async fn importChatArchiveWithProgress<F>(
         &self,
         archive: OperitChatArchive,
         onChatPersisted: F,
@@ -933,11 +930,11 @@ impl ChatHistoryManager {
     where
         F: FnMut(usize, usize, usize),
     {
-        self.importChatArchive(archive, onChatPersisted, |_, error| Err(error))
+        self.importChatArchive(archive, onChatPersisted, |_, error| Err(error)).await
     }
 
     /// Imports independent chats in one pass and reports failed chats without interrupting later records.
-    pub fn importChatArchiveWithSkipped<F, S>(
+    pub async fn importChatArchiveWithSkipped<F, S>(
         &self,
         archive: OperitChatArchive,
         onChatPersisted: F,
@@ -950,11 +947,11 @@ impl ChatHistoryManager {
         self.importChatArchive(archive, onChatPersisted, |id, error| {
             onChatSkipped(id, error.to_string());
             Ok(())
-        })
+        }).await
     }
 
     /// Validates and imports a chat archive while invoking its persistence callback.
-    fn importChatArchive<F, S>(
+    async fn importChatArchive<F, S>(
         &self,
         archive: OperitChatArchive,
         mut onChatPersisted: F,
@@ -978,7 +975,7 @@ impl ChatHistoryManager {
         }
 
         let mut existingIds = self
-            .loadChatHistories()?
+            .loadChatHistories().await?
             .into_iter()
             .map(|chat| chat.id)
             .collect::<HashSet<_>>();
@@ -988,7 +985,7 @@ impl ChatHistoryManager {
             skippedCount: 0,
         };
         for workspace in archive.workspaces {
-            self.upsertWorkspace(workspace)?;
+            self.upsertWorkspace(workspace).await?;
         }
         let totalChatCount = archive.chats.len();
         let mut processedChatCount = 0;
@@ -997,7 +994,7 @@ impl ChatHistoryManager {
             processedChatCount += 1;
             let id = archivedChat.id.clone();
             let isNewChat = !existingIds.contains(&id);
-            if let Err(error) = self.saveArchivedChat(archivedChat, isNewChat) {
+            if let Err(error) = self.saveArchivedChat(archivedChat, isNewChat).await {
                 onChatError(id, error)?;
                 counters.skippedCount += 1;
                 continue;
@@ -1019,7 +1016,7 @@ impl ChatHistoryManager {
 
     /// Persists one imported chat and optionally creates its initial Binding.
     #[allow(non_snake_case)]
-    fn saveArchivedChat(
+    async fn saveArchivedChat(
         &self,
         archivedChat: OperitArchivedChat,
         createBinding: bool,
@@ -1043,50 +1040,52 @@ impl ChatHistoryManager {
             })
             .collect::<Vec<_>>();
         self.syncStore
-            .commitImportedChatRecords(chatEntity, messages, variants, partEntities)?;
+            .commitImportedChatRecords(chatEntity, messages, variants, partEntities).await?;
         if createBinding {
-            self.createBinding(&chatId)?;
+            self.createBinding(&chatId).await?;
         }
         Ok(())
     }
 
     /// Updates the locked state of a chat and records sync metadata.
-    pub fn updateChatLocked(&self, chatId: String, locked: bool) -> ChatHistoryManagerResult<()> {
+    pub async fn updateChatLocked(&self, chatId: String, locked: bool) -> ChatHistoryManagerResult<()> {
         self.chatDao
-            .updateChatLocked(&chatId, locked, currentTimeMillis())?;
-        self.recordChatMetadata(&chatId)?;
+            .updateChatLocked(&chatId, locked, currentTimeMillis()).await?;
+        self.recordChatMetadata(&chatId).await?;
         Ok(())
     }
 
     /// Updates the pinned state of a chat and records sync metadata.
-    pub fn updateChatPinned(&self, chatId: String, pinned: bool) -> ChatHistoryManagerResult<()> {
+    pub async fn updateChatPinned(&self, chatId: String, pinned: bool) -> ChatHistoryManagerResult<()> {
         self.chatDao
-            .updateChatPinned(&chatId, pinned, currentTimeMillis())?;
-        self.recordChatMetadata(&chatId)?;
+            .updateChatPinned(&chatId, pinned, currentTimeMillis()).await?;
+        self.recordChatMetadata(&chatId).await?;
         Ok(())
     }
 
     /// Detaches a conversation from its parent and publishes the canonical metadata change.
-    pub fn promoteChatToRoot(&self, chatId: String) -> ChatHistoryManagerResult<()> {
-        if !self.chatExists(chatId.clone())? {
+    pub async fn promoteChatToRoot(&self, chatId: String) -> ChatHistoryManagerResult<()> {
+        if !self.chatExists(chatId.clone()).await? {
             return Err(ChatHistoryManagerError::IllegalArgument(format!(
                 "Chat does not exist: {chatId}"
             )));
         }
-        self.ensureOutputDirectory(&chatId)?;
-        self.chatDao.promoteChatToRoot(&chatId, currentTimeMillis())?;
-        self.recordChatMetadata(&chatId)?;
+        self.ensureOutputDirectory(&chatId).await?;
+        self.chatDao.promoteChatToRoot(&chatId, currentTimeMillis()).await?;
+        self.recordChatMetadata(&chatId).await?;
         Ok(())
     }
 
     /// Keeps relative references bound to their saved message revision in every write path.
-    fn bindMessageFileContext(&self, chatId: &str, messageToPersist: &mut ChatMessage) -> ChatHistoryManagerResult<()> {
+    async fn bindMessageFileContext(&self, chatId: &str, messageToPersist: &mut ChatMessage) -> ChatHistoryManagerResult<()> {
         let timestamp = messageToPersist.timestamp;
         let variantIndex = messageToPersist.selectedVariantIndex;
-        let oldParts = self.database.messagePartDao().getPartsForMessage(chatId, timestamp, variantIndex)?;
+        let oldParts = self.database.messagePartDao().getPartsForMessage(chatId, timestamp, variantIndex).await?;
         let oldContext = oldParts.iter().find(|part| part.attributes.contains_key("file_base_path"));
-        let base = oldContext.and_then(|p| p.attributes.get("file_base_path")).cloned()
-            .map(Ok).unwrap_or_else(|| self.fileDirectoryForChat(chatId))?;
+        let base = match oldContext.and_then(|p| p.attributes.get("file_base_path")) {
+            Some(path) => path.clone(),
+            None => self.fileDirectoryForChat(chatId).await?,
+        };
         let node = oldContext.and_then(|p| p.attributes.get("file_node_id")).cloned()
             .or_else(|| crate::CoreNodeIdentityStore::CoreNodeIdentityStore::new(self.storageHost.clone()).identity().ok().map(|identity| identity.nodeId));
         for part in &mut messageToPersist.parts {
@@ -1099,13 +1098,13 @@ impl ChatHistoryManager {
     }
 
     /// Persists message metadata, revision parts, chat ordering, and sync state atomically.
-    fn persistMessageLocked(&self, chatId: &str, message: ChatMessage) -> ChatHistoryManagerResult<ChatMessage> {
-        self.persistMessageIfHistoryUnchanged(chatId, message, None)?
+    async fn persistMessageLocked(&self, chatId: &str, message: ChatMessage) -> ChatHistoryManagerResult<ChatMessage> {
+        self.persistMessageIfHistoryUnchanged(chatId, message, None).await?
             .ok_or_else(|| ChatHistoryManagerError::IllegalState("Unconditional message persistence was skipped".into()))
     }
 
     /// Persists message metadata, revision parts, chat ordering, and sync state atomically.
-    fn persistMessageIfHistoryUnchanged(
+    async fn persistMessageIfHistoryUnchanged(
         &self,
         chatId: &str,
         mut messageToPersist: ChatMessage,
@@ -1118,7 +1117,7 @@ impl ChatHistoryManager {
         }
         let timestamp = messageToPersist.timestamp;
         let variantIndex = messageToPersist.selectedVariantIndex;
-        self.bindMessageFileContext(chatId, &mut messageToPersist)?;
+        self.bindMessageFileContext(chatId, &mut messageToPersist).await?;
         let updatedAt = currentTimeMillis();
         let persisted = self.syncStore.mutateMessage(chatId, timestamp, |transaction| {
             let existing = transaction.queryOne(
@@ -1175,6 +1174,18 @@ impl ChatHistoryManager {
                     }
                 }
             }
+            // A saved presentation describes only the parts of its own revision.
+            if messageToPersist.sender == "ai"
+                && !messageToPersist.pluginExtensions.contains_key(PRESENTATION_EXTENSION)
+                && existing.as_ref().is_some_and(|row| {
+                    variantIndex > 0 || row.pluginExtensions.contains_key(PRESENTATION_EXTENSION)
+                })
+            {
+                let target = PluginExtensionTarget::Message {
+                    chatId: chatId.into(), messageTimestamp: timestamp, variantIndex,
+                };
+                SqlChatSyncStore::setExtensionInTransaction(transaction, &target, PRESENTATION_EXTENSION, None)?;
+            }
             MessagePartDao::replacePartsInTransaction(
                 transaction, chatId, timestamp, variantIndex,
                 messagePartEntities(chatId, timestamp, variantIndex, &messageToPersist.parts),
@@ -1188,12 +1199,12 @@ impl ChatHistoryManager {
                 transaction.execute("UPDATE chats SET updatedAt = ?2 WHERE id = ?1", sqliteParams![chatId, updatedAt])?;
             }
             Ok(Some(()))
-        })?;
+        }).await?;
         Ok(persisted.map(|()| messageToPersist))
     }
 
     /// Resolves an anchored message timestamp against the current stored neighbors.
-    fn resolveAnchoredMessageLocked(
+    async fn resolveAnchoredMessageLocked(
         &self,
         chatId: &str,
         message: ChatMessage,
@@ -1201,7 +1212,7 @@ impl ChatHistoryManager {
         afterTimestamp: Option<i64>,
     ) -> ChatHistoryManagerResult<Option<ChatMessage>> {
         if beforeTimestamp.is_none() && afterTimestamp.is_none() {
-            let hasAnyMessages = !self.messageDao.getMessagesForChatAsc(chatId, 1)?.is_empty();
+            let hasAnyMessages = !self.messageDao.getMessagesForChatAsc(chatId, 1).await?.is_empty();
             return if hasAnyMessages {
                 Ok(None)
             } else {
@@ -1211,10 +1222,10 @@ impl ChatHistoryManager {
 
         let beforeMessage = if let Some(beforeTimestamp) = beforeTimestamp {
             self.messageDao
-                .getMessageByTimestamp(chatId, beforeTimestamp)?
+                .getMessageByTimestamp(chatId, beforeTimestamp).await?
         } else if let Some(afterTimestamp) = afterTimestamp {
             self.messageDao
-                .getMessagesForChatBeforeTimestampExclusiveDesc(chatId, afterTimestamp, 1)?
+                .getMessagesForChatBeforeTimestampExclusiveDesc(chatId, afterTimestamp, 1).await?
                 .into_iter()
                 .next()
         } else {
@@ -1227,12 +1238,12 @@ impl ChatHistoryManager {
                     chatId,
                     beforeTimestamp.expect("beforeTimestamp checked"),
                     1,
-                )?
+                ).await?
                 .into_iter()
                 .next()
         } else if let Some(afterTimestamp) = afterTimestamp {
             self.messageDao
-                .getMessageByTimestamp(chatId, afterTimestamp)?
+                .getMessageByTimestamp(chatId, afterTimestamp).await?
         } else {
             None
         };
@@ -1252,7 +1263,7 @@ impl ChatHistoryManager {
     }
 
     /// Inserts a summary between slice anchors, validating any source snapshot in the write transaction.
-    pub fn addSummaryMessageBetweenSliceNeighbors(
+    pub async fn addSummaryMessageBetweenSliceNeighbors(
         &self,
         chatId: String,
         message: ChatMessage,
@@ -1262,10 +1273,10 @@ impl ChatHistoryManager {
     ) -> ChatHistoryManagerResult<Option<ChatMessage>> {
         let beforeMessage = if let Some(beforeTimestamp) = beforeTimestamp {
             self.messageDao
-                .getMessageByTimestamp(&chatId, beforeTimestamp)?
+                .getMessageByTimestamp(&chatId, beforeTimestamp).await?
         } else if let Some(afterTimestamp) = afterTimestamp {
             self.messageDao
-                .getMessagesForChatBeforeTimestampExclusiveDesc(&chatId, afterTimestamp, 1)?
+                .getMessagesForChatBeforeTimestampExclusiveDesc(&chatId, afterTimestamp, 1).await?
                 .into_iter()
                 .next()
         } else {
@@ -1277,12 +1288,12 @@ impl ChatHistoryManager {
                     &chatId,
                     beforeTimestamp.expect("beforeTimestamp checked"),
                     1,
-                )?
+                ).await?
                 .into_iter()
                 .next()
         } else if let Some(afterTimestamp) = afterTimestamp {
             self.messageDao
-                .getMessageByTimestamp(&chatId, afterTimestamp)?
+                .getMessageByTimestamp(&chatId, afterTimestamp).await?
         } else {
             None
         };
@@ -1297,25 +1308,25 @@ impl ChatHistoryManager {
         }
 
         let messageToPersist =
-            self.resolveAnchoredMessageLocked(&chatId, message, beforeTimestamp, afterTimestamp)?;
+            self.resolveAnchoredMessageLocked(&chatId, message, beforeTimestamp, afterTimestamp).await?;
         if let Some(messageToPersist) = messageToPersist {
-            self.persistMessageIfHistoryUnchanged(&chatId, messageToPersist, expectedHistory)
+            self.persistMessageIfHistoryUnchanged(&chatId, messageToPersist, expectedHistory).await
         } else {
             Ok(None)
         }
     }
 
     /// Adds or replaces a message in a chat and records message sync state.
-    pub fn addMessage(
+    pub async fn addMessage(
         &self,
         chatId: String,
         message: ChatMessage,
     ) -> ChatHistoryManagerResult<ChatMessage> {
-        self.persistMessageLocked(&chatId, message)
+        self.persistMessageLocked(&chatId, message).await
     }
 
     /// Reorders only real chat identifiers and rejects duplicates or nonexistent rows before any write.
-    pub fn updateChatOrder(&self, chatIds: Vec<String>) -> ChatHistoryManagerResult<()> {
+    pub async fn updateChatOrder(&self, chatIds: Vec<String>) -> ChatHistoryManagerResult<()> {
         let mut seen = HashSet::new();
         let mut entities = Vec::new();
         for (index, chatId) in chatIds.iter().enumerate() {
@@ -1324,31 +1335,31 @@ impl ChatHistoryManager {
                     "Duplicate chat id in order: {chatId}"
                 )));
             }
-            let mut entity = self.chatDao.getChatById(chatId)?.ok_or_else(|| {
+            let mut entity = self.chatDao.getChatById(chatId).await?.ok_or_else(|| {
                 ChatHistoryManagerError::IllegalArgument(format!("Chat does not exist: {chatId}"))
             })?;
             entity.displayOrder = index as i64;
             entities.push(entity);
         }
-        self.chatDao.updateChats(entities)?;
+        self.chatDao.updateChats(entities).await?;
         for chatId in chatIds {
-            self.recordChatMetadata(&chatId)?;
+            self.recordChatMetadata(&chatId).await?;
         }
         Ok(())
     }
 
     /// Changes native folder membership atomically without touching plugin namespaces.
-    pub fn updateChatGroups(&self, chatIds: Vec<String>, groupName: Option<String>) -> ChatHistoryManagerResult<()> {
+    pub async fn updateChatGroups(&self, chatIds: Vec<String>, groupName: Option<String>) -> ChatHistoryManagerResult<()> {
         let name = groupName.map(|name| name.trim().to_string()).filter(|name| !name.is_empty());
         let mut chats = Vec::new();
         for id in &chatIds {
-            let mut chat = self.chatDao.getChatById(id)?.ok_or_else(|| ChatHistoryManagerError::IllegalArgument(format!("Chat does not exist: {id}")))?;
+            let mut chat = self.chatDao.getChatById(id).await?.ok_or_else(|| ChatHistoryManagerError::IllegalArgument(format!("Chat does not exist: {id}")))?;
             chat.group = name.clone();
             chat.updatedAt = currentTimeMillis();
             chats.push(chat);
         }
-        self.chatDao.updateChats(chats)?;
-        for id in chatIds { self.recordChatMetadata(&id)?; }
+        self.chatDao.updateChats(chats).await?;
+        for id in chatIds { self.recordChatMetadata(&id).await?; }
         Ok(())
     }
 
@@ -1359,18 +1370,18 @@ impl ChatHistoryManager {
 
     /// Returns the persistent synchronization clock observed by this chat store.
     #[allow(non_snake_case)]
-    pub fn syncClock(&self) -> ChatHistoryManagerResult<crate::SyncOperationStore::SyncClock> {
-        Ok(self.syncStore.localClock()?)
+    pub async fn syncClock(&self) -> ChatHistoryManagerResult<crate::SyncOperationStore::SyncClock> {
+        Ok(self.syncStore.localClock().await?)
     }
 
     /// Deletes one message and records sync deletion state.
-    pub fn deleteMessage(&self, chatId: String, timestamp: i64) -> ChatHistoryManagerResult<()> {
-        self.syncStore.recordMessageDeletion(&chatId, timestamp)?;
+    pub async fn deleteMessage(&self, chatId: String, timestamp: i64) -> ChatHistoryManagerResult<()> {
+        self.syncStore.recordMessageDeletion(&chatId, timestamp).await?;
         Ok(())
     }
 
     /// Deletes one message variant and keeps selected variant state valid.
-    pub fn deleteMessageVariant(
+    pub async fn deleteMessageVariant(
         &self,
         chatId: String,
         messageTimestamp: i64,
@@ -1378,7 +1389,7 @@ impl ChatHistoryManager {
     ) -> ChatHistoryManagerResult<()> {
         let baseMessage = self
             .messageDao
-            .getMessageByTimestamp(&chatId, messageTimestamp)?
+            .getMessageByTimestamp(&chatId, messageTimestamp).await?
             .ok_or_else(|| {
                 ChatHistoryManagerError::IllegalArgument(format!(
                     "Message {messageTimestamp} does not exist in chat {chatId}"
@@ -1386,25 +1397,25 @@ impl ChatHistoryManager {
             })?;
         let variants = self
             .messageVariantDao
-            .getVariantsForMessage(&chatId, messageTimestamp)?;
-        deleteMessageVariantRevision(self.database.store(), &baseMessage, &variants, variantIndex)?;
-        self.touchChatMetadata(&chatId)?;
-        self.recordMessageSnapshot(&chatId, messageTimestamp)?;
+            .getVariantsForMessage(&chatId, messageTimestamp).await?;
+        deleteMessageVariantRevision(self.database.store(), &baseMessage, &variants, variantIndex).await?;
+        self.touchChatMetadata(&chatId).await?;
+        self.recordMessageSnapshot(&chatId, messageTimestamp).await?;
         Ok(())
     }
 
     /// Updates message content and selected variant metadata.
-    pub fn updateMessage(
+    pub async fn updateMessage(
         &self,
         chatId: String,
         message: ChatMessage,
     ) -> ChatHistoryManagerResult<()> {
-        self.persistMessageLocked(&chatId, message)?;
+        self.persistMessageLocked(&chatId, message).await?;
         Ok(())
     }
 
     /// Atomically commits an assistant segment, its usage delta, optional context window, and sync state.
-    pub fn commitAssistantMessageSegment(
+    pub async fn commitAssistantMessageSegment(
         &self,
         chatId: String,
         mut message: ChatMessage,
@@ -1422,18 +1433,18 @@ impl ChatHistoryManager {
         }
         let existingMessage = self
             .messageDao
-            .getMessageByTimestamp(&chatId, message.timestamp)?
+            .getMessageByTimestamp(&chatId, message.timestamp).await?
             .ok_or_else(|| {
                 ChatHistoryManagerError::IllegalState(format!(
                     "Assistant placeholder {} does not exist in chat {chatId}",
                     message.timestamp
                 ))
             })?;
-        let mut chat = self.chatDao.getChatById(&chatId)?.ok_or_else(|| {
+        let mut chat = self.chatDao.getChatById(&chatId).await?.ok_or_else(|| {
             ChatHistoryManagerError::IllegalArgument(format!("Chat does not exist: {chatId}"))
         })?;
         chat.updatedAt = currentTimeMillis();
-        self.bindMessageFileContext(&chatId, &mut message)?;
+        self.bindMessageFileContext(&chatId, &mut message).await?;
         let timestamp = message.timestamp;
         let parts = message.parts.clone();
         let messageEntity = MessageEntity::fromChatMessage(
@@ -1445,29 +1456,29 @@ impl ChatHistoryManager {
         let partEntities = messagePartEntities(&chatId, timestamp, 0, &parts);
         Ok(self
             .syncStore
-            .commitAssistantMessageSegment(chat, messageEntity, partEntities, currentWindowSize)?)
+            .commitAssistantMessageSegment(chat, messageEntity, partEntities, currentWindowSize).await?)
     }
 
     /// Updates favorite state for a message and its selected variant.
-    pub fn setMessageFavorite(
+    pub async fn setMessageFavorite(
         &self,
         chatId: String,
         timestamp: i64,
         isFavorite: bool,
     ) -> ChatHistoryManagerResult<()> {
-        let existingMessage = self.messageDao.getMessageByTimestamp(&chatId, timestamp)?;
+        let existingMessage = self.messageDao.getMessageByTimestamp(&chatId, timestamp).await?;
         if let Some(existingMessage) = existingMessage {
             if existingMessage.isFavorite != isFavorite {
                 self.messageDao
-                    .updateMessageFavorite(&chatId, timestamp, isFavorite)?;
-                self.recordMessageSnapshot(&chatId, timestamp)?;
+                    .updateMessageFavorite(&chatId, timestamp, isFavorite).await?;
+                self.recordMessageSnapshot(&chatId, timestamp).await?;
             }
         }
         Ok(())
     }
 
     /// Adds an alternate AI message variant.
-    pub fn addMessageVariant(
+    pub async fn addMessageVariant(
         &self,
         chatId: String,
         messageTimestamp: i64,
@@ -1497,11 +1508,11 @@ impl ChatHistoryManager {
             )?;
             transaction.execute("UPDATE chats SET updatedAt = ?2 WHERE id = ?1", sqliteParams![chatId, updatedAt])?;
             Ok(Some(nextVariantIndex))
-        })?.ok_or_else(|| ChatHistoryManagerError::IllegalState("Variant insertion was skipped".into()))?)
+        }).await?.ok_or_else(|| ChatHistoryManagerError::IllegalState("Variant insertion was skipped".into()))?)
     }
 
     /// Selects the active variant for one message.
-    pub fn selectMessageVariant(
+    pub async fn selectMessageVariant(
         &self,
         chatId: String,
         messageTimestamp: i64,
@@ -1527,43 +1538,43 @@ impl ChatHistoryManager {
                 return Err(SqliteStoreError::Message(format!("Message {chatId}:{messageTimestamp} does not exist")));
             }
             Ok(Some(()))
-        })?;
+        }).await?;
         Ok(())
     }
 
     /// Deletes messages from a timestamp onward and records sync deletions.
-    pub fn deleteMessagesFrom(
+    pub async fn deleteMessagesFrom(
         &self,
         chatId: String,
         timestamp: i64,
     ) -> ChatHistoryManagerResult<()> {
-        self.syncStore.recordMessagesFromDeletion(&chatId, timestamp)?;
+        self.syncStore.recordMessagesFromDeletion(&chatId, timestamp).await?;
         Ok(())
     }
 
     /// Deletes every message and variant in a chat.
-    pub fn clearChatMessages(&self, chatId: String) -> ChatHistoryManagerResult<()> {
-        self.syncStore.recordAllMessagesForChatDeletion(&chatId)?;
+    pub async fn clearChatMessages(&self, chatId: String) -> ChatHistoryManagerResult<()> {
+        self.syncStore.recordAllMessagesForChatDeletion(&chatId).await?;
         Ok(())
     }
 
     /// Updates a chat title and records chat metadata for sync.
-    pub fn updateChatTitle(&self, chatId: String, title: String) -> ChatHistoryManagerResult<()> {
+    pub async fn updateChatTitle(&self, chatId: String, title: String) -> ChatHistoryManagerResult<()> {
         self.chatDao
-            .updateChatTitle(&chatId, title, currentTimeMillis())?;
-        self.recordChatMetadata(&chatId)?;
+            .updateChatTitle(&chatId, title, currentTimeMillis()).await?;
+        self.recordChatMetadata(&chatId).await?;
         Ok(())
     }
 
     /// Updates cached token counts for a chat.
-    pub fn updateChatTokenCounts(
+    pub async fn updateChatTokenCounts(
         &self,
         chatId: String,
         inputTokens: i64,
         outputTokens: i64,
         currentWindowSize: i64,
     ) -> ChatHistoryManagerResult<()> {
-        if let Some(chat) = self.chatDao.getChatById(&chatId)? {
+        if let Some(chat) = self.chatDao.getChatById(&chatId).await? {
             self.chatDao.updateChatMetadata(
                 &chatId,
                 chat.title,
@@ -1571,79 +1582,79 @@ impl ChatHistoryManager {
                 inputTokens,
                 outputTokens,
                 currentWindowSize,
-            )?;
-            self.recordChatMetadata(&chatId)?;
+            ).await?;
+            self.recordChatMetadata(&chatId).await?;
         }
         Ok(())
     }
 
     /// Persists summary compaction without overwriting totals recorded by a concurrent reply.
-    pub fn updateChatContextWindow(
+    pub async fn updateChatContextWindow(
         &self,
         chatId: String,
         currentWindowSize: i64,
     ) -> ChatHistoryManagerResult<ChatHistory> {
-        self.chatDao.updateChatContextWindow(&chatId, currentWindowSize, currentTimeMillis())?;
-        self.recordChatMetadata(&chatId)?;
-        self.loadChatHistory(chatId.clone())?.ok_or_else(|| {
+        self.chatDao.updateChatContextWindow(&chatId, currentWindowSize, currentTimeMillis()).await?;
+        self.recordChatMetadata(&chatId).await?;
+        self.loadChatHistory(chatId.clone()).await?.ok_or_else(|| {
             ChatHistoryManagerError::IllegalArgument(format!("Chat does not exist: {chatId}"))
         })
     }
 
     /// Persists the active chat id.
-    pub fn setCurrentChatId(&self, chatId: String) -> ChatHistoryManagerResult<()> {
+    pub async fn setCurrentChatId(&self, chatId: String) -> ChatHistoryManagerResult<()> {
         self.currentChatIdDataStore.edit(|preferences| {
             preferences.set(&PreferencesKeys::CURRENT_CHAT_ID(), chatId);
-        })?;
+        }).await?;
         Ok(())
     }
 
     /// Clears the persisted active chat id.
-    pub fn clearCurrentChatId(&self) -> ChatHistoryManagerResult<()> {
+    pub async fn clearCurrentChatId(&self) -> ChatHistoryManagerResult<()> {
         self.currentChatIdDataStore.edit(|preferences| {
             preferences.remove(&PreferencesKeys::CURRENT_CHAT_ID());
-        })?;
+        }).await?;
         Ok(())
     }
 
     /// Returns whether a chat id exists.
-    pub fn chatExists(&self, chatId: String) -> ChatHistoryManagerResult<bool> {
-        Ok(self.chatDao.getChatById(&chatId)?.is_some())
+    pub async fn chatExists(&self, chatId: String) -> ChatHistoryManagerResult<bool> {
+        Ok(self.chatDao.getChatById(&chatId).await?.is_some())
     }
 
     /// Checks one conversation's committed deletion fact through its indexed lifecycle key.
-    pub fn chatIsDeleted(&self, chatId: &str) -> ChatHistoryManagerResult<bool> {
-        Ok(self.syncStore.chatIsDeleted(chatId)?)
+    pub async fn chatIsDeleted(&self, chatId: &str) -> ChatHistoryManagerResult<bool> {
+        Ok(self.syncStore.chatIsDeleted(chatId).await?)
     }
 
     /// Returns whether chat deletion is currently allowed.
-    pub fn canDeleteChatHistory(&self, chatId: String) -> ChatHistoryManagerResult<bool> {
-        match self.chatDao.getChatById(&chatId)? {
+    pub async fn canDeleteChatHistory(&self, chatId: String) -> ChatHistoryManagerResult<bool> {
+        match self.chatDao.getChatById(&chatId).await? {
             Some(chat) => Ok(!chat.locked),
-            None => Ok(self.syncStore.chatIsDeleted(&chatId)?),
+            None => Ok(self.syncStore.chatIsDeleted(&chatId).await?),
         }
     }
 
     /// Deletes a chat when deletion policy allows it.
-    pub fn deleteChatHistory(&self, chatId: String) -> ChatHistoryManagerResult<bool> {
+    pub async fn deleteChatHistory(&self, chatId: String) -> ChatHistoryManagerResult<bool> {
         // Freeze child bindings before removing the row from which they inherit.
-        for child in self.chatDao.getAllChatsDirectly()?.iter().filter(|chat| chat.parentChatId.as_deref() == Some(&chatId)) {
-            self.ensureOutputDirectory(&child.id)?;
+        for child in self.chatDao.getAllChatsDirectly().await?.iter().filter(|chat| chat.parentChatId.as_deref() == Some(&chatId)) {
+            self.ensureOutputDirectory(&child.id).await?;
         }
-        if !self.syncStore.deleteChat(&chatId)? {
+        if !self.syncStore.deleteChat(&chatId).await? {
             return Ok(false);
         }
-        self.deleteBinding(&chatId)?;
+        self.deleteBinding(&chatId).await?;
         if self.currentChatIdFlow()?.as_deref() == Some(chatId.as_str()) {
-            self.clearCurrentChatId()?;
+            self.clearCurrentChatId().await?;
         }
         Ok(true)
     }
 
     /// Lists disposable message-free drafts in one workspace without changing their identities or order.
-    pub fn emptyChatDraftIds(&self, workspaceId: Option<&str>) -> ChatHistoryManagerResult<Vec<String>> {
-        let messageCounts = self.chatDao.getMessageCountsByChatIdDirectly()?;
-        let chats = self.chatDao.getAllChatsDirectly()?;
+    pub async fn emptyChatDraftIds(&self, workspaceId: Option<&str>) -> ChatHistoryManagerResult<Vec<String>> {
+        let messageCounts = self.chatDao.getMessageCountsByChatIdDirectly().await?;
+        let chats = self.chatDao.getAllChatsDirectly().await?;
         let parents: HashSet<&str> = chats.iter().filter_map(|chat| chat.parentChatId.as_deref()).collect();
         Ok(chats.iter()
             .filter(|chat| matches!(chat.title.trim(), "" | "New Chat")
@@ -1656,13 +1667,13 @@ impl ChatHistoryManager {
     }
 
     /// Publishes a single chat's new activity and sidebar position without rewriting its contents.
-    pub fn moveChatToFront(&self, chatId: &str) -> ChatHistoryManagerResult<()> {
-        self.chatDao.moveChatToFront(chatId, currentTimeMillis())?;
-        self.recordChatMetadata(chatId)
+    pub async fn moveChatToFront(&self, chatId: &str) -> ChatHistoryManagerResult<()> {
+        self.chatDao.moveChatToFront(chatId, currentTimeMillis()).await?;
+        self.recordChatMetadata(chatId).await
     }
 
     /// Builds an unpersisted chat draft with explicit plugin namespace objects.
-    pub fn newChatDraft(
+    pub async fn newChatDraft(
         &self,
         title: String,
         pluginExtensions: BTreeMap<String, serde_json::Value>,
@@ -1671,7 +1682,7 @@ impl ChatHistoryManager {
     ) -> ChatHistoryManagerResult<ChatHistory> {
         crate::PluginExtensions::validatePluginExtensions(&pluginExtensions)?;
         if let Some(workspaceId) = &workspaceId {
-            if self.workspaceStore.getById(workspaceId)?.is_none() {
+            if self.workspaceStore.getById(workspaceId).await?.is_none() {
                 return Err(ChatHistoryManagerError::IllegalArgument(format!(
                     "Workspace does not exist: {workspaceId}"
                 )));
@@ -1684,77 +1695,71 @@ impl ChatHistoryManager {
         Ok(entity.toChatHistory(Vec::new()))
     }
 
-    /// Commits a resolved draft and initial messages or a true source branch in one SQLite transaction.
-    pub fn commitChatDraft(
+    /// Commits the draft and binds branches to their source executor and new chats to this node.
+    pub async fn commitChatDraft(
         &self,
         draft: ChatHistory,
         source: Option<(&str, Option<i64>)>,
     ) -> ChatHistoryManagerResult<ChatHistory> {
-        self.commitChatDraftWithBinding(draft, source, None)
-    }
-
-    /// Resolves the executor before persisting the draft, independently of message cloning.
-    pub fn commitChatDraftWithBinding(
-        &self,
-        draft: ChatHistory,
-        source: Option<(&str, Option<i64>)>,
-        bindingSourceChatId: Option<&str>,
-    ) -> ChatHistoryManagerResult<ChatHistory> {
-        let executor = bindingSourceChatId
-            .map(|id| self.bindingStore.binding(id))
+        let sourceBinding = source
+            .map(|(id, _)| self.bindingStore.binding(id))
             .transpose()
             .map_err(ChatHistoryManagerError::IllegalState)?;
-        self.syncStore.commitChatDraft(&draft, source)?;
+        self.syncStore.commitChatDraft(&draft, source).await?;
         let inherited = draft.parentChatId.as_deref().or_else(|| source.map(|(id, _)| id));
-        let directory = inherited.map(|id| self.ensureOutputDirectory(id)).transpose()?;
+        let directory = match inherited {
+            Some(id) => Some(self.ensureOutputDirectory(id).await?),
+            None => None,
+        };
         crate::ChatOutputStore::ChatOutputStore::new(self.storageHost.clone())
             .bind(&draft.id, draft.createdAt.parse().map_err(|_| ChatHistoryManagerError::IllegalArgument("Invalid creation time".into()))?, directory.as_deref())
+            .await
             .map_err(ChatHistoryManagerError::IllegalState)?;
-        match executor {
-            Some(binding) => self.bindingStore.create(&draft.id, &binding.nodeId),
-            None => self.bindingStore.createLocal(&draft.id),
+        match sourceBinding {
+            Some(binding) => self.bindingStore.create(&draft.id, &binding.nodeId).await,
+            None => self.bindingStore.createLocal(&draft.id).await,
         }
         .map_err(ChatHistoryManagerError::IllegalState)?;
-        self.loadChatHistory(draft.id.clone())?.ok_or_else(|| {
+        self.loadChatHistory(draft.id.clone()).await?.ok_or_else(|| {
             ChatHistoryManagerError::IllegalState("Committed draft chat was not found".to_string())
         })
     }
 
     /// Materializes metadata on the executor after Space has installed the
     /// Binding. Reconnects reuse the same chat without changing UI selection.
-    pub fn ensureRoutedChat(&self, chatId: String) -> ChatHistoryManagerResult<()> {
+    pub async fn ensureRoutedChat(&self, chatId: String) -> ChatHistoryManagerResult<()> {
         self.bindingStore
             .binding(&chatId)
             .map_err(ChatHistoryManagerError::IllegalState)?;
-        if self.chatDao.getChatById(&chatId)?.is_none() {
-            self.createChatWithId(chatId, "Edge Chat".into(), false)?;
+        if self.chatDao.getChatById(&chatId).await?.is_none() {
+            self.createChatWithId(chatId, "Edge Chat".into(), false).await?;
         }
         Ok(())
     }
 
     /// Creates only executor routing metadata using a real host-supplied chat id.
-    fn createChatWithId(
+    async fn createChatWithId(
         &self,
         chatId: String,
         title: String,
         createBinding: bool,
     ) -> ChatHistoryManagerResult<ChatHistory> {
         let draft = ChatEntity::new(chatId, title, currentTimeMillis()).toChatHistory(Vec::new());
-        self.syncStore.commitChatDraft(&draft, None)?;
+        self.syncStore.commitChatDraft(&draft, None).await?;
         if createBinding {
-            self.createBinding(&draft.id)?;
+            self.createBinding(&draft.id).await?;
         }
         Ok(draft)
     }
 
     /// Updates the workspace id bound to a chat.
-    pub fn updateChatWorkspaceId(
+    pub async fn updateChatWorkspaceId(
         &self,
         chatId: String,
         workspaceId: Option<String>,
     ) -> ChatHistoryManagerResult<()> {
         if let Some(workspaceId) = workspaceId.as_ref() {
-            let workspace = self.workspaceStore.getById(workspaceId)?.ok_or_else(|| {
+            let workspace = self.workspaceStore.getById(workspaceId).await?.ok_or_else(|| {
                 ChatHistoryManagerError::IllegalArgument(format!(
                     "workspace does not exist: {workspaceId}"
                 ))
@@ -1764,34 +1769,34 @@ impl ChatHistoryManager {
                 .map_err(ChatHistoryManagerError::IllegalArgument)?;
         }
         self.chatDao
-            .updateChatWorkspaceId(&chatId, workspaceId, currentTimeMillis())?;
-        self.recordChatMetadata(&chatId)?;
+            .updateChatWorkspaceId(&chatId, workspaceId, currentTimeMillis()).await?;
+        self.recordChatMetadata(&chatId).await?;
         Ok(())
     }
 
     /// Loads every persisted workspace.
-    pub fn listWorkspaces(&self) -> ChatHistoryManagerResult<Vec<Workspace>> {
-        Ok(self.workspaceStore.getAll()?)
+    pub async fn listWorkspaces(&self) -> ChatHistoryManagerResult<Vec<Workspace>> {
+        Ok(self.workspaceStore.getAll().await?)
     }
 
     /// Loads one workspace by id.
-    pub fn getWorkspace(&self, workspaceId: &str) -> ChatHistoryManagerResult<Option<Workspace>> {
-        Ok(self.workspaceStore.getById(workspaceId)?)
+    pub async fn getWorkspace(&self, workspaceId: &str) -> ChatHistoryManagerResult<Option<Workspace>> {
+        Ok(self.workspaceStore.getById(workspaceId).await?)
     }
 
     /// Loads the workspace bound to a chat.
-    pub fn getWorkspaceForChat(&self, chatId: &str) -> ChatHistoryManagerResult<Option<Workspace>> {
-        let chat = self.chatDao.getChatById(chatId)?.ok_or_else(|| {
+    pub async fn getWorkspaceForChat(&self, chatId: &str) -> ChatHistoryManagerResult<Option<Workspace>> {
+        let chat = self.chatDao.getChatById(chatId).await?.ok_or_else(|| {
             ChatHistoryManagerError::IllegalArgument(format!("Chat does not exist: {chatId}"))
         })?;
         let Some(workspaceId) = chat.workspaceId else {
             return Ok(None);
         };
-        Ok(self.workspaceStore.getById(&workspaceId)?)
+        Ok(self.workspaceStore.getById(&workspaceId).await?)
     }
 
     /// Creates a named workspace with the supplied folders.
-    pub fn createWorkspace(
+    pub async fn createWorkspace(
         &self,
         name: String,
         folders: Vec<WorkspaceFolder>,
@@ -1807,24 +1812,24 @@ impl ChatHistoryManager {
         workspace
             .validate()
             .map_err(ChatHistoryManagerError::IllegalArgument)?;
-        Ok(self.workspaceStore.upsert(workspace)?)
+        Ok(self.workspaceStore.upsert(workspace).await?)
     }
 
     /// Persists an existing workspace record.
-    pub fn upsertWorkspace(&self, workspace: Workspace) -> ChatHistoryManagerResult<Workspace> {
+    pub async fn upsertWorkspace(&self, workspace: Workspace) -> ChatHistoryManagerResult<Workspace> {
         workspace
             .validate()
             .map_err(ChatHistoryManagerError::IllegalArgument)?;
-        Ok(self.workspaceStore.upsert(workspace)?)
+        Ok(self.workspaceStore.upsert(workspace).await?)
     }
 
     /// Renames a workspace.
-    pub fn renameWorkspace(
+    pub async fn renameWorkspace(
         &self,
         workspaceId: String,
         name: String,
     ) -> ChatHistoryManagerResult<Workspace> {
-        let mut workspace = self.workspaceStore.getById(&workspaceId)?.ok_or_else(|| {
+        let mut workspace = self.workspaceStore.getById(&workspaceId).await?.ok_or_else(|| {
             ChatHistoryManagerError::IllegalArgument(format!(
                 "workspace does not exist: {workspaceId}"
             ))
@@ -1834,7 +1839,7 @@ impl ChatHistoryManager {
         workspace
             .validate()
             .map_err(ChatHistoryManagerError::IllegalArgument)?;
-        Ok(self.workspaceStore.upsert(workspace)?)
+        Ok(self.workspaceStore.upsert(workspace).await?)
     }
 
     /// Adds a folder to an existing workspace.
@@ -1842,12 +1847,12 @@ impl ChatHistoryManager {
     /// Mounting stays idempotent: a path that is already mounted under another
     /// name leaves the workspace untouched, and a known folder name whose path
     /// changed is rebound instead of failing validation with a duplicate name.
-    pub fn addWorkspaceFolder(
+    pub async fn addWorkspaceFolder(
         &self,
         workspaceId: String,
         folder: WorkspaceFolder,
     ) -> ChatHistoryManagerResult<Workspace> {
-        let mut workspace = self.workspaceStore.getById(&workspaceId)?.ok_or_else(|| {
+        let mut workspace = self.workspaceStore.getById(&workspaceId).await?.ok_or_else(|| {
             ChatHistoryManagerError::IllegalArgument(format!(
                 "workspace does not exist: {workspaceId}"
             ))
@@ -1859,16 +1864,16 @@ impl ChatHistoryManager {
         workspace
             .validate()
             .map_err(ChatHistoryManagerError::IllegalArgument)?;
-        Ok(self.workspaceStore.upsert(workspace)?)
+        Ok(self.workspaceStore.upsert(workspace).await?)
     }
 
     /// Removes a folder from an existing workspace.
-    pub fn removeWorkspaceFolder(
+    pub async fn removeWorkspaceFolder(
         &self,
         workspaceId: String,
         folderName: String,
     ) -> ChatHistoryManagerResult<Workspace> {
-        let mut workspace = self.workspaceStore.getById(&workspaceId)?.ok_or_else(|| {
+        let mut workspace = self.workspaceStore.getById(&workspaceId).await?.ok_or_else(|| {
             ChatHistoryManagerError::IllegalArgument(format!(
                 "workspace does not exist: {workspaceId}"
             ))
@@ -1884,16 +1889,16 @@ impl ChatHistoryManager {
         workspace
             .validate()
             .map_err(ChatHistoryManagerError::IllegalArgument)?;
-        Ok(self.workspaceStore.upsert(workspace)?)
+        Ok(self.workspaceStore.upsert(workspace).await?)
     }
 
     /// Selects the first working directory without changing folder identities or mounts.
-    pub fn setPrimaryWorkspaceFolder(
+    pub async fn setPrimaryWorkspaceFolder(
         &self,
         workspaceId: String,
         folderName: String,
     ) -> ChatHistoryManagerResult<Workspace> {
-        let mut workspace = self.workspaceStore.getById(&workspaceId)?.ok_or_else(|| {
+        let mut workspace = self.workspaceStore.getById(&workspaceId).await?.ok_or_else(|| {
             ChatHistoryManagerError::IllegalArgument(format!(
                 "workspace does not exist: {workspaceId}"
             ))
@@ -1913,14 +1918,14 @@ impl ChatHistoryManager {
         let folder = workspace.folders.remove(index);
         workspace.folders.insert(0, folder);
         workspace.updatedAt = currentTimeMillis();
-        self.upsertWorkspace(workspace)
+        self.upsertWorkspace(workspace).await
     }
 
     /// Deletes a workspace that is not bound to any chat.
-    pub fn deleteWorkspace(&self, workspaceId: String) -> ChatHistoryManagerResult<()> {
+    pub async fn deleteWorkspace(&self, workspaceId: String) -> ChatHistoryManagerResult<()> {
         let bound = self
             .chatDao
-            .getAllChatsDirectly()?
+            .getAllChatsDirectly().await?
             .into_iter()
             .any(|chat| chat.workspaceId.as_deref() == Some(workspaceId.as_str()));
         if bound {
@@ -1928,25 +1933,25 @@ impl ChatHistoryManager {
                 "workspace is bound to a chat: {workspaceId}"
             )));
         }
-        self.workspaceStore.delete(&workspaceId)?;
+        self.workspaceStore.delete(&workspaceId).await?;
         Ok(())
     }
 
     /// Loads the title for a chat id.
-    pub fn getChatTitle(&self, chatId: String) -> ChatHistoryManagerResult<Option<String>> {
-        Ok(self.chatDao.getChatById(&chatId)?.map(|chat| chat.title))
+    pub async fn getChatTitle(&self, chatId: String) -> ChatHistoryManagerResult<Option<String>> {
+        Ok(self.chatDao.getChatById(&chatId).await?.map(|chat| chat.title))
     }
 
     /// Reads a validated tool page without loading inactive revisions or private part data.
-    pub fn loadChatTranscriptRange(
+    pub async fn loadChatTranscriptRange(
         &self, chatId: &str, descending: bool, offset: i32, limit: i32,
         filter: crate::dao::MessageDao::TranscriptFilter,
     ) -> ChatHistoryManagerResult<Vec<crate::dao::MessageDao::MessageTranscriptRow>> {
-        Ok(self.messageDao.transcriptRange(chatId, descending, offset, limit, filter)?)
+        Ok(self.messageDao.transcriptRange(chatId, descending, offset, limit, filter).await?)
     }
 
     /// Loads hydrated messages inside an inclusive zero-based index range.
-    pub fn loadChatMessagesRange(
+    pub async fn loadChatMessagesRange(
         &self,
         chatId: String,
         order: String,
@@ -1976,11 +1981,11 @@ impl ChatHistoryManager {
             }
         };
         let sql = format!("SELECT * FROM messages WHERE chatId = ?1 ORDER BY timestamp {direction} LIMIT ?2 OFFSET ?3");
-        self.loadMessagesSnapshot(&chatId, &sql, sqliteParams![chatId, limit, start])
+        self.loadMessagesSnapshot(&chatId, &sql, sqliteParams![chatId, limit, start]).await
     }
 
     /// Searches message content and returns matching chat ids.
-    pub fn searchChatIdsByContent(
+    pub async fn searchChatIdsByContent(
         &self,
         query: String,
     ) -> ChatHistoryManagerResult<HashSet<String>> {
@@ -1994,39 +1999,39 @@ impl ChatHistoryManager {
             .replace('_', "\\_");
         Ok(self
             .messageDao
-            .searchChatIdsByContent(&escapedQuery)?
+            .searchChatIdsByContent(&escapedQuery).await?
             .into_iter()
             .collect())
     }
 
     /// Loads branch chats for a parent chat id.
-    pub fn getBranches(&self, parentChatId: String) -> ChatHistoryManagerResult<Vec<ChatHistory>> {
+    pub async fn getBranches(&self, parentChatId: String) -> ChatHistoryManagerResult<Vec<ChatHistory>> {
         Ok(self
             .chatDao
-            .getBranchesByParentId(&parentChatId)?
+            .getBranchesByParentId(&parentChatId).await?
             .into_iter()
             .map(|entity| entity.toChatHistory(Vec::new()))
             .collect())
     }
 
     /// Reads branch chat histories for a parent chat id.
-    pub fn getBranchesFlow(
+    pub async fn getBranchesFlow(
         &self,
         parentChatId: String,
     ) -> ChatHistoryManagerResult<Vec<ChatHistory>> {
-        self.getBranches(parentChatId)
+        self.getBranches(parentChatId).await
     }
 
     /// Returns the latest summary-message timestamp in a chat.
-    pub fn getLatestSummaryTimestamp(
+    pub async fn getLatestSummaryTimestamp(
         &self,
         chatId: String,
     ) -> ChatHistoryManagerResult<Option<i64>> {
-        Ok(self.messageDao.getLatestSummaryTimestamp(&chatId)?)
+        Ok(self.messageDao.getLatestSummaryTimestamp(&chatId).await?)
     }
 
     /// Loads non-summary messages after the latest summary in a timestamp range.
-    pub fn loadMessagesAfterLatestSummaryInRange(
+    pub async fn loadMessagesAfterLatestSummaryInRange(
         &self,
         chatId: String,
         beforeTimestampExclusive: Option<i64>,
@@ -2036,65 +2041,67 @@ impl ChatHistoryManager {
             &chatId,
             MESSAGES_AFTER_SUMMARY_IN_RANGE_SQL,
             sqliteParams![chatId, beforeTimestampExclusive, upToTimestampInclusive],
-        )
+        ).await
     }
 
     /// Returns whether a chat contains at least one user message.
-    pub fn hasUserMessage(&self, chatId: String) -> ChatHistoryManagerResult<bool> {
-        Ok(self.messageDao.existsUserMessage(&chatId)?)
+    pub async fn hasUserMessage(&self, chatId: String) -> ChatHistoryManagerResult<bool> {
+        Ok(self.messageDao.existsUserMessage(&chatId).await?)
     }
 
     /// Checks for a newer committed user turn without loading conversation messages.
-    pub fn hasUserMessageAfter(&self, chatId: &str, timestamp: i64) -> ChatHistoryManagerResult<bool> {
-        Ok(self.messageDao.existsUserMessageAfterTimestamp(chatId, timestamp)?)
+    pub async fn hasUserMessageAfter(&self, chatId: &str, timestamp: i64) -> ChatHistoryManagerResult<bool> {
+        Ok(self.messageDao.existsUserMessageAfterTimestamp(chatId, timestamp).await?)
     }
 
     /// Loads runtime-visible messages for model context.
-    pub fn loadRuntimeChatMessages(
+    pub async fn loadRuntimeChatMessages(
         &self,
         chatId: String,
     ) -> ChatHistoryManagerResult<Vec<ChatMessage>> {
         self.loadMessagesSnapshot(&chatId,
             RUNTIME_CHAT_MESSAGES_SQL,
-            sqliteParams![chatId])
+            sqliteParams![chatId]).await
     }
 
     /// Loads model context through a historical message, including the summary at that point.
-    pub fn loadRuntimeChatMessagesUpTo(
+    pub async fn loadRuntimeChatMessagesUpTo(
         &self,
         chatId: String,
         upToTimestampInclusive: i64,
     ) -> ChatHistoryManagerResult<Vec<ChatMessage>> {
         self.loadMessagesSnapshot(&chatId,
             RUNTIME_CHAT_MESSAGES_UP_TO_SQL,
-            sqliteParams![chatId, upToTimestampInclusive])
+            sqliteParams![chatId, upToTimestampInclusive]).await
     }
 
     /// Counts later persisted messages without hydrating previews, parts or variants.
-    pub fn loadChatMessageDepths(&self, chatId: &str, timestamps: &[i64]) -> ChatHistoryManagerResult<Vec<i32>> {
-        timestamps.iter().map(|timestamp| {
-            Ok(self.messageDao.countMessagesAfterTimestamp(chatId, *timestamp)?)
-        }).collect()
+    pub async fn loadChatMessageDepths(&self, chatId: &str, timestamps: &[i64]) -> ChatHistoryManagerResult<Vec<i32>> {
+        let mut depths = Vec::with_capacity(timestamps.len());
+        for timestamp in timestamps {
+            depths.push(self.messageDao.countMessagesAfterTimestamp(chatId, *timestamp).await?);
+        }
+        Ok(depths)
     }
 
     /// Reads the global message index with bounded previews and no hydrated message bodies.
-    pub fn loadChatMessageLocatorPreviews(
+    pub async fn loadChatMessageLocatorPreviews(
         &self,
         chatId: String,
         query: String,
     ) -> ChatHistoryManagerResult<Vec<ChatMessageLocatorPreview>> {
         Ok(self.messageDao.getMessageLocatorIndex(
             &chatId, query.trim(), LOCATOR_PREVIEW_CHAR_COUNT,
-        )?)
+        ).await?)
     }
 
     /// Resolves one exact persisted message position without reading its body.
-    pub fn loadChatMessageIndexPosition(&self, chatId: &str, timestamp: i64) -> ChatHistoryManagerResult<Option<i32>> {
-        Ok(self.messageDao.getMessageIndexPosition(chatId, timestamp)?)
+    pub async fn loadChatMessageIndexPosition(&self, chatId: &str, timestamp: i64) -> ChatHistoryManagerResult<Option<i32>> {
+        Ok(self.messageDao.getMessageIndexPosition(chatId, timestamp).await?)
     }
 
     /// Loads hydrated messages after a timestamp in ascending order.
-    pub fn loadChatMessagesAscAfter(
+    pub async fn loadChatMessagesAscAfter(
         &self,
         chatId: String,
         afterTimestampExclusive: i64,
@@ -2102,11 +2109,11 @@ impl ChatHistoryManager {
     ) -> ChatHistoryManagerResult<Vec<ChatMessage>> {
         self.loadMessagesSnapshot(&chatId,
             "SELECT * FROM messages WHERE chatId = ?1 AND timestamp > ?2 ORDER BY timestamp ASC LIMIT ?3",
-            sqliteParams![chatId, afterTimestampExclusive, limit])
+            sqliteParams![chatId, afterTimestampExclusive, limit]).await
     }
 
     /// Loads older messages before a timestamp for paged history views.
-    pub fn loadOlderChatMessages(
+    pub async fn loadOlderChatMessages(
         &self,
         chatId: String,
         beforeTimestampExclusive: i64,
@@ -2114,35 +2121,35 @@ impl ChatHistoryManager {
     ) -> ChatHistoryManagerResult<Vec<ChatMessage>> {
         let mut messages = self.loadMessagesSnapshot(&chatId,
             "SELECT * FROM messages WHERE chatId = ?1 AND timestamp < ?2 ORDER BY timestamp DESC LIMIT ?3",
-            sqliteParams![chatId, beforeTimestampExclusive, limit])?;
+            sqliteParams![chatId, beforeTimestampExclusive, limit]).await?;
         messages.reverse();
         Ok(messages)
     }
 
     /// Returns whether a chat has messages before a timestamp.
-    pub fn hasMessagesBefore(
+    pub async fn hasMessagesBefore(
         &self,
         chatId: String,
         beforeTimestampExclusive: i64,
     ) -> ChatHistoryManagerResult<bool> {
         Ok(self
             .messageDao
-            .existsMessagesBeforeTimestamp(&chatId, beforeTimestampExclusive)?)
+            .existsMessagesBeforeTimestamp(&chatId, beforeTimestampExclusive).await?)
     }
 
     /// Returns whether a chat has messages after a timestamp.
-    pub fn hasMessagesAfter(
+    pub async fn hasMessagesAfter(
         &self,
         chatId: String,
         afterTimestampExclusive: i64,
     ) -> ChatHistoryManagerResult<bool> {
         Ok(self
             .messageDao
-            .existsMessagesAfterTimestamp(&chatId, afterTimestampExclusive)?)
+            .existsMessagesAfterTimestamp(&chatId, afterTimestampExclusive).await?)
     }
 
     /// Loads messages in descending timestamp order.
-    pub fn loadChatMessagesDesc(
+    pub async fn loadChatMessagesDesc(
         &self,
         chatId: String,
         limit: i32,
@@ -2151,15 +2158,15 @@ impl ChatHistoryManager {
         match beforeTimestampExclusive {
             Some(timestamp) => self.loadMessagesSnapshot(&chatId,
                 "SELECT * FROM messages WHERE chatId = ?1 AND timestamp < ?2 ORDER BY timestamp DESC LIMIT ?3",
-                sqliteParams![chatId, timestamp, limit]),
+                sqliteParams![chatId, timestamp, limit]).await,
             None => self.loadMessagesSnapshot(&chatId,
                 "SELECT * FROM messages WHERE chatId = ?1 ORDER BY timestamp DESC LIMIT ?2",
-                sqliteParams![chatId, limit]),
+                sqliteParams![chatId, limit]).await,
         }
     }
 
     /// Loads messages in descending order up to an inclusive timestamp.
-    pub fn loadChatMessagesDescUpTo(
+    pub async fn loadChatMessagesDescUpTo(
         &self,
         chatId: String,
         maxTimestampInclusive: i64,
@@ -2167,28 +2174,28 @@ impl ChatHistoryManager {
     ) -> ChatHistoryManagerResult<Vec<ChatMessage>> {
         self.loadMessagesSnapshot(&chatId,
             "SELECT * FROM messages WHERE chatId = ?1 AND timestamp <= ?2 ORDER BY timestamp DESC LIMIT ?3",
-            sqliteParams![chatId, maxTimestampInclusive, limit])
+            sqliteParams![chatId, maxTimestampInclusive, limit]).await
     }
 
     /// Renames role names stored in message rows.
-    pub fn renameRoleNameInMessages(
+    pub async fn renameRoleNameInMessages(
         &self,
         oldName: String,
         newName: String,
     ) -> ChatHistoryManagerResult<i32> {
-        Ok(self.messageDao.renameRoleName(&oldName, &newName)?)
+        Ok(self.messageDao.renameRoleName(&oldName, &newName).await?)
     }
 
     /// Sums persisted input and cached input tokens across measured messages in a chat.
-    pub fn getChatCachedTokenTotals(
+    pub async fn getChatCachedTokenTotals(
         &self,
         chatId: &str,
     ) -> ChatHistoryManagerResult<(i64, i64)> {
-        Ok(self.messageDao.getChatCachedTokenTotals(chatId)?)
+        Ok(self.messageDao.getChatCachedTokenTotals(chatId).await?)
     }
 
-    fn touchChatMetadata(&self, chatId: &str) -> ChatHistoryManagerResult<()> {
-        if let Some(chat) = self.chatDao.getChatById(chatId)? {
+    async fn touchChatMetadata(&self, chatId: &str) -> ChatHistoryManagerResult<()> {
+        if let Some(chat) = self.chatDao.getChatById(chatId).await? {
             self.chatDao.updateChatMetadata(
                 chatId,
                 chat.title,
@@ -2196,34 +2203,35 @@ impl ChatHistoryManager {
                 chat.inputTokens,
                 chat.outputTokens,
                 chat.currentWindowSize,
-            )?;
+            ).await?;
         }
         Ok(())
     }
 
-    fn recordChatMetadata(&self, chatId: &str) -> ChatHistoryManagerResult<()> {
-        self.syncStore.recordChatMetadata(chatId)?;
+    async fn recordChatMetadata(&self, chatId: &str) -> ChatHistoryManagerResult<()> {
+        self.syncStore.recordChatMetadata(chatId).await?;
         Ok(())
     }
 
     /// Creates the local initial Binding for one newly created chat key.
-    fn createBinding(&self, chatId: &str) -> ChatHistoryManagerResult<()> {
+    async fn createBinding(&self, chatId: &str) -> ChatHistoryManagerResult<()> {
         self.bindingStore
-            .createLocal(chatId)
+            .createLocal(chatId).await
             .map_err(ChatHistoryManagerError::IllegalState)?;
         Ok(())
     }
 
     /// Deletes the Binding associated with one deleted chat key.
-    fn deleteBinding(&self, chatId: &str) -> ChatHistoryManagerResult<()> {
+    async fn deleteBinding(&self, chatId: &str) -> ChatHistoryManagerResult<()> {
         self.bindingStore
-            .delete(chatId)
+            .delete(chatId).await
             .map_err(ChatHistoryManagerError::IllegalState)?;
         Ok(())
     }
 
-    fn recordMessageSnapshot(&self, chatId: &str, timestamp: i64) -> ChatHistoryManagerResult<()> {
-        self.syncStore.recordMessageSnapshot(chatId, timestamp)?;
+    /// Records the current synchronized snapshot of one persisted message.
+    async fn recordMessageSnapshot(&self, chatId: &str, timestamp: i64) -> ChatHistoryManagerResult<()> {
+        self.syncStore.recordMessageSnapshot(chatId, timestamp).await?;
         Ok(())
     }
 

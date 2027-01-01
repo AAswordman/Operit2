@@ -138,11 +138,11 @@ pub(crate) fn readCounters(service: &dyn NodeSpaceContext) -> SpaceDoctorCounter
         .unwrap_or_default()
 }
 
-pub(crate) fn updateCounters(
+pub(crate) async fn updateCounters(
     service: &dyn NodeSpaceContext,
     mutate: impl FnOnce(&mut SpaceDoctorCounters),
 ) -> Result<(), String> {
-    PeerStateStore::new(service.storage()).updateRecord(COUNTERS_PATH, COUNTERS_KEY, mutate)
+    PeerStateStore::new(service.storage()).updateRecord(COUNTERS_PATH, COUNTERS_KEY, mutate).await
 }
 
 /// Decodes the command envelope of one control operation, if it still can be.
@@ -183,22 +183,22 @@ fn shadowControlCommands(
 
 /// Runs the full diagnosis; with `repair` it quarantines damaged lines and
 /// verifies the store view against a shadow reconstruction afterwards.
-pub fn diagnose(service: &dyn NodeSpaceContext, repair: bool) -> Result<SpaceHealthReport, String> {
+pub async fn diagnose(service: &dyn NodeSpaceContext, repair: bool) -> Result<SpaceHealthReport, String> {
     let sync = SyncOperationStore::new(service.storage(), RUNTIME_SYNC_DIR_PATH);
     let localNodeId = service.localNodeId();
-    let space = service.spaceStore().initialize()?;
+    let space = service.spaceStore().initialize().await?;
     let spaceId = space.spaceId.clone();
     let mut findings: Vec<SpaceDoctorFinding> = Vec::new();
     let mut divergences = 0u64;
 
     // R4: raw journals, classified line by line (D4), payloads probed (D5).
-    let scanJournals = |sync: &SyncOperationStore,
+    let scanJournals = async |sync: &SyncOperationStore,
                         findings: &mut Vec<SpaceDoctorFinding>|
      -> Result<(Vec<JournalHealth>, Vec<SyncOperation>), String> {
         let mut journals = Vec::new();
         let mut operations = Vec::new();
-        for deviceId in sync.devices().map_err(|error| error.to_string())? {
-            let scan = sync.scanOperationLog(&deviceId).map_err(|error| error.to_string())?;
+        for deviceId in sync.devices().await.map_err(|error| error.to_string())? {
+            let scan = sync.scanOperationLog(&deviceId).await.map_err(|error| error.to_string())?;
             let mut corruptPayloads = Vec::new();
             for operation in &scan.operations {
                 if operation.domain == NETWORK_CONTROL_SYNC_DOMAIN {
@@ -220,7 +220,7 @@ pub fn diagnose(service: &dyn NodeSpaceContext, repair: bool) -> Result<SpaceHea
         }
         Ok((journals, operations))
     };
-    let (mut journals, journalOperations) = scanJournals(&sync, &mut findings)?;
+    let (mut journals, journalOperations) = scanJournals(&sync, &mut findings).await?;
     for journal in &journals {
         if !journal.findings.is_empty() {
             findings.push(SpaceDoctorFinding {
@@ -267,13 +267,13 @@ pub fn diagnose(service: &dyn NodeSpaceContext, repair: bool) -> Result<SpaceHea
     // Repair (§3.1): quarantine moves damaged lines out after a backup and is
     // verified against the shadow reconstruction; the report rescans after it.
     let repairReport = if repair {
-        Some(runRepair(service, &sync, &journals, &spaceId)?)
+        Some(runRepair(service, &sync, &journals, &spaceId).await?)
     } else {
         None
     };
     let mut journals = journals;
     if repairReport.is_some() {
-        let (rescanned, _) = scanJournals(&sync, &mut Vec::new())?;
+        let (rescanned, _) = scanJournals(&sync, &mut Vec::new()).await?;
         journals = rescanned;
     }
 
@@ -354,7 +354,7 @@ pub fn diagnose(service: &dyn NodeSpaceContext, repair: bool) -> Result<SpaceHea
     }
 
     // D3: join review state through the shared commit predicate.
-    let joins = space_join::doctorSummaries(service)?;
+    let joins = space_join::doctorSummaries(service).await?;
     for join in &joins {
         if join.status == SpaceJoinStatus::Approving && !join.committed && join.reassignable {
             findings.push(SpaceDoctorFinding {
@@ -370,7 +370,7 @@ pub fn diagnose(service: &dyn NodeSpaceContext, repair: bool) -> Result<SpaceHea
 
     // D6: dual-copy consistency between journals and the control projection.
     let projectionStore = operit_store::NetworkControlStore::NetworkControlStore::projectionStore(service.storage());
-    let projectionEntries = projectionStore.data().map_err(|error| error.to_string())?.entries();
+    let projectionEntries = projectionStore.committedData().map_err(|error| error.to_string())?.entries();
     let mut projectionOperations = Vec::new();
     for (key, encoded) in &projectionEntries {
         if key == operit_store::PreferencesDataStore::PREFERENCES_SCHEMA_VERSION_KEY_NAME { continue; }
@@ -415,7 +415,7 @@ pub fn diagnose(service: &dyn NodeSpaceContext, repair: bool) -> Result<SpaceHea
     };
 
     if divergences > 0 {
-        let _ = updateCounters(service, |counters| counters.divergencesDetected += divergences);
+        let _ = updateCounters(service, |counters| counters.divergencesDetected += divergences).await;
     }
     let counters = readCounters(service);
     Ok(SpaceHealthReport {
@@ -442,7 +442,7 @@ pub fn diagnose(service: &dyn NodeSpaceContext, repair: bool) -> Result<SpaceHea
 /// verifies the store's control view against the shadow reconstruction over
 /// the surviving raw lines plus the projection copy. Any selfcheck failure
 /// restores the backups and reports the repair as failed.
-fn runRepair(
+async fn runRepair(
     service: &dyn NodeSpaceContext,
     sync: &SyncOperationStore,
     journals: &[JournalHealth],
@@ -477,19 +477,19 @@ fn runRepair(
 
     let mut quarantined = 0u64;
     for (deviceId, offsets) in &quarantineByDevice {
-        let moved = sync.quarantineOperationLines(deviceId, offsets).map_err(|error| error.to_string())?;
+        let moved = sync.quarantineOperationLines(deviceId, offsets).await.map_err(|error| error.to_string())?;
         quarantined += moved.len() as u64;
     }
 
     // Selfcheck: the store's control view must equal the shadow set rebuilt
     // from the surviving raw journal lines plus the projection copy.
     let mut shadowOperations = authorityBefore;
-    for deviceId in sync.devices().map_err(|error| error.to_string())? {
-        let scan = sync.scanOperationLog(&deviceId).map_err(|error| error.to_string())?;
+    for deviceId in sync.devices().await.map_err(|error| error.to_string())? {
+        let scan = sync.scanOperationLog(&deviceId).await.map_err(|error| error.to_string())?;
         shadowOperations.extend(scan.operations.iter().cloned());
     }
     let projectionStore = operit_store::NetworkControlStore::NetworkControlStore::projectionStore(service.storage());
-    for (key, encoded) in projectionStore.data().map_err(|error| error.to_string())?.entries() {
+    for (key, encoded) in projectionStore.committedData().map_err(|error| error.to_string())?.entries() {
         if key == operit_store::PreferencesDataStore::PREFERENCES_SCHEMA_VERSION_KEY_NAME { continue; }
         if let Ok(operation) = serde_json::from_value::<SyncOperation>(encoded) {
             shadowOperations.push(operation);
@@ -536,7 +536,7 @@ fn runRepair(
         } else {
             counters.repairsFailed += 1;
         }
-    });
+    }).await;
     Ok(RepairReport {
         linesQuarantined: if restored { 0 } else { quarantined },
         selfcheckPassed,

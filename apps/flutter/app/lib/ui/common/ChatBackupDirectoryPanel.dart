@@ -13,7 +13,17 @@ class ChatBackupDirectoryPanel extends StatefulWidget {
     this.service,
     this.onSelected,
     this.onDeferred,
-  });
+  }) : _onboarding = false;
+
+  /// Shows the folder action under the onboarding page's own heading.
+  const ChatBackupDirectoryPanel.onboarding({
+    super.key,
+    this.service,
+    required this.onDeferred,
+  }) : onSelected = null,
+       _onboarding = true;
+
+  final bool _onboarding;
   final ChatBackupService? service;
   final VoidCallback? onSelected;
   final VoidCallback? onDeferred;
@@ -65,68 +75,237 @@ class _ChatBackupDirectoryPanelState extends State<ChatBackupDirectoryPanel> {
     builder: (context, _) {
       final l10n = context.l10n;
       final selected = _service.directory;
+      final ready = selected != null && !_service.needsDirectory;
+      final colors = Theme.of(context).colorScheme;
+      final text = Theme.of(context).textTheme;
+      final error = _service.error;
+      final errorMessage = error == null
+          ? null
+          : Semantics(
+              liveRegion: true,
+              child: SelectableText(
+                _service.directorySelectionFailed || _service.needsDirectory
+                    ? l10n.chatBackupDirectoryUnavailable
+                    : error,
+                style: text.bodyMedium?.copyWith(color: colors.error),
+              ),
+            );
+      final choose = FilledButton.icon(
+        onPressed: _busy ? null : _select,
+        style: widget._onboarding
+            ? FilledButton.styleFrom(
+                minimumSize: const Size(184, 46),
+                backgroundColor: ready ? colors.surface : colors.primary,
+                foregroundColor: ready ? colors.primary : colors.onPrimary,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(16),
+                ),
+              )
+            : null,
+        icon: _busy
+            ? const SizedBox.square(
+                dimension: 18,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              )
+            : const Icon(Icons.folder_open_rounded),
+        label: Text(
+          selected == null ? l10n.chatBackupChoose : l10n.chatBackupChange,
+          textAlign: TextAlign.center,
+        ),
+      );
+      final defer = widget.onDeferred == null
+          ? null
+          : TextButton(
+              onPressed: _busy
+                  ? null
+                  : () {
+                      _service.deferDirectoryPrompt();
+                      widget.onDeferred!();
+                    },
+              child: Text(l10n.chatBackupLater),
+            );
+
+      if (widget._onboarding) {
+        return DecoratedBox(
+          decoration: BoxDecoration(
+            color: colors.primaryContainer.withValues(alpha: 0.46),
+            borderRadius: BorderRadius.circular(22),
+          ),
+          child: Padding(
+            padding: EdgeInsets.fromLTRB(18, 24, 18, ready ? 24 : 8),
+            child: Column(
+              children: [
+                _BackupFolderArt(ready: ready),
+                if (selected != null) ...[
+                  const SizedBox(height: 12),
+                  SelectableText(
+                    selected.label,
+                    textAlign: TextAlign.center,
+                    style: text.titleMedium,
+                  ),
+                ],
+                if (ready)
+                  Semantics(
+                    liveRegion: true,
+                    child: Text(
+                      l10n.settingsDataBackupScheduled,
+                      textAlign: TextAlign.center,
+                      style: text.bodySmall?.copyWith(color: colors.primary),
+                    ),
+                  ),
+                if (errorMessage != null) ...[
+                  const SizedBox(height: 12),
+                  errorMessage,
+                ],
+                const SizedBox(height: 18),
+                choose,
+                if (!ready && defer != null) defer,
+              ],
+            ),
+          ),
+        );
+      }
+
       return Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(
-            l10n.chatBackupChooseTitle,
-            style: Theme.of(context).textTheme.titleLarge,
-          ),
+          Text(l10n.chatBackupChooseTitle, style: text.titleLarge),
           const SizedBox(height: 12),
           Text(l10n.chatBackupDescription),
           const SizedBox(height: 12),
           Text(l10n.chatBackupExternalDescription),
           const SizedBox(height: 16),
           if (selected != null) SelectableText(selected.label),
-          Text(
-            selected == null || _service.needsDirectory
-                ? l10n.chatBackupMissing
-                : l10n.chatBackupReady,
-          ),
-          if (_service.error != null) ...[
+          Text(ready ? l10n.chatBackupReady : l10n.chatBackupMissing),
+          if (errorMessage != null) ...[
             const SizedBox(height: 8),
-            SelectableText(
-              _service.directorySelectionFailed || _service.needsDirectory
-                  ? l10n.chatBackupDirectoryUnavailable
-                  : _service.error!,
-              style: TextStyle(color: Theme.of(context).colorScheme.error),
-            ),
+            errorMessage,
           ],
           const SizedBox(height: 16),
-          Wrap(
-            spacing: 12,
-            runSpacing: 8,
-            children: [
-              FilledButton.icon(
-                onPressed: _busy ? null : _select,
-                icon: _busy
-                    ? const SizedBox.square(
-                        dimension: 18,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : const Icon(Icons.folder_open),
-                label: Text(
-                  selected == null
-                      ? l10n.chatBackupChoose
-                      : l10n.chatBackupChange,
-                ),
-              ),
-              if (widget.onDeferred != null)
-                TextButton(
-                  onPressed: _busy
-                      ? null
-                      : () {
-                          _service.deferDirectoryPrompt();
-                          widget.onDeferred!();
-                        },
-                  child: Text(l10n.chatBackupLater),
-                ),
-            ],
-          ),
+          Wrap(spacing: 12, runSpacing: 8, children: [choose, ?defer]),
         ],
       );
     },
   );
+}
+
+/// Illustrates the scheduled chat backup and confirms a validated folder.
+class _BackupFolderArt extends StatelessWidget {
+  /// Switches the clock badge to a check mark once the folder is ready.
+  const _BackupFolderArt({required this.ready});
+
+  final bool ready;
+
+  /// Uses the same palette as the surrounding onboarding controls.
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return ExcludeSemantics(
+      child: SizedBox(
+        width: 176,
+        height: 106,
+        child: Stack(
+          children: [
+            Positioned.fill(
+              child: CustomPaint(painter: _FolderPainter(colors)),
+            ),
+            Positioned(
+              left: 108,
+              top: 64,
+              child: CircleAvatar(
+                radius: 20,
+                backgroundColor: colors.surface,
+                child: Icon(
+                  ready ? Icons.check_circle_rounded : Icons.schedule_rounded,
+                  size: 30,
+                  color: colors.primary,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Draws two chat sheets tucked into an open folder.
+class _FolderPainter extends CustomPainter {
+  /// Keeps the illustration in the active theme's color scheme.
+  const _FolderPainter(this.colors);
+
+  final ColorScheme colors;
+
+  /// Paints the folder back, overlapping sheets and the rounded front flap.
+  @override
+  void paint(Canvas canvas, Size size) {
+    final primary = colors.primary;
+    final paper = colors.surface;
+    final paint = Paint();
+    canvas.drawOval(
+      const Rect.fromLTWH(23, 88, 130, 10),
+      paint..color = primary.withValues(alpha: 0.10),
+    );
+    canvas.drawPath(
+      Path()
+        ..moveTo(36, 81)
+        ..lineTo(31, 25)
+        ..quadraticBezierTo(30, 15, 41, 15)
+        ..lineTo(60, 15)
+        ..cubicTo(69, 15, 69, 25, 77, 25)
+        ..lineTo(128, 25)
+        ..quadraticBezierTo(138, 25, 137, 35)
+        ..lineTo(133, 81)
+        ..close(),
+      paint..color = primary,
+    );
+    for (final angle in [0.14, -0.09]) {
+      canvas.save();
+      canvas.translate(86, 42);
+      canvas.rotate(angle);
+      canvas.drawRRect(
+        RRect.fromLTRBR(-38, -32, 38, 30, const Radius.circular(9)),
+        paint..color = angle > 0 ? Color.lerp(paper, primary, 0.3)! : paper,
+      );
+      canvas.drawCircle(const Offset(-23, -15), 6, paint..color = primary);
+      for (final y in [-18.0, -11.0]) {
+        canvas.drawRRect(
+          RRect.fromLTRBR(
+            -11,
+            y,
+            y == -18 ? 25 : 13,
+            y + 4,
+            const Radius.circular(2),
+          ),
+          paint..color = primary.withValues(alpha: 0.45),
+        );
+      }
+      canvas.restore();
+    }
+    canvas.drawPath(
+      Path()
+        ..moveTo(36, 81)
+        ..lineTo(41, 51)
+        ..quadraticBezierTo(42, 42, 52, 42)
+        ..lineTo(134, 42)
+        ..quadraticBezierTo(145, 42, 142, 53)
+        ..lineTo(135, 84)
+        ..quadraticBezierTo(133, 92, 124, 92)
+        ..lineTo(46, 92)
+        ..quadraticBezierTo(35, 92, 36, 81),
+      Paint()
+        ..shader = LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [Color.lerp(primary, paper, 0.38)!, primary],
+        ).createShader(const Rect.fromLTWH(36, 42, 106, 50)),
+    );
+  }
+
+  /// Updates the illustration when the app palette changes.
+  @override
+  bool shouldRepaint(_FolderPainter oldDelegate) =>
+      colors != oldDelegate.colors;
 }
 
 /// Prompts existing users and repairs revoked or missing directories during normal use.
@@ -190,7 +369,9 @@ class _ChatBackupHostState extends State<ChatBackupHost>
   Widget build(BuildContext context) => Stack(
     children: [
       widget.child,
-      if (_service.needsDirectory && !_service.promptDeferred)
+      if (_service.automaticBackupEnabled &&
+          _service.needsDirectory &&
+          !_service.promptDeferred)
         Positioned.fill(
           child: BlockSemantics(
             child: Stack(

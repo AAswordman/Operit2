@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'support/native_sidebar_bridge.dart';
@@ -7,6 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:operit2/data/preferences/UserPreferencesManager.dart';
+import 'package:operit2/ui/common/components/RetainedPage.dart';
 import 'package:operit2/ui/main/MainLayoutController.dart';
 import 'package:operit2/ui/main/TopBarController.dart';
 import 'package:operit2/ui/main/components/AppContent.dart';
@@ -16,8 +18,10 @@ import 'package:operit2/ui/main/layout/DrawerMotionScope.dart';
 import 'package:operit2/ui/main/layout/PhoneLayout.dart';
 import 'package:operit2/ui/main/navigation/AppNavigationModels.dart';
 import 'package:operit2/ui/main/screens/OperitScreens.dart';
+import 'package:operit2/ui/main/screens/ScreenRouteRegistry.dart';
 import 'package:operit2/ui/theme/OperitTheme.dart';
 import 'package:operit2/ui/theme/OperitGlassSurface.dart';
+import 'package:operit_ui/operit_ui.dart' show ThemeDesktopSidebarSurface;
 
 /// Verifies drawer snapshots do not hide page transitions or loading frames.
 void main() {
@@ -102,6 +106,75 @@ void main() {
         await _expectBlurredPixel(tester, host, const Offset(200, 400));
         await tester.pumpWidget(const SizedBox.shrink());
         expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'a long chat keeps the drawer effects without rebuilding either pane (effects: $effects)',
+      (tester) async {
+        final host = _PhonePageHarness();
+        addTearDown(host.dispose);
+        await host.pump(tester, effects: effects, chat: true);
+        await tester.pumpAndSettle();
+        final rebuilds = <Type, int>{};
+        final previous = debugOnRebuildDirtyWidget;
+        debugOnRebuildDirtyWidget = (element, builtOnce) {
+          previous?.call(element, builtOnce);
+          final widget = element.widget;
+          if (widget is AppContent ||
+              widget is RetainedPage ||
+              widget is ThemeDesktopSidebarSurface) {
+            rebuilds.update(
+              widget.runtimeType,
+              (n) => n + 1,
+              ifAbsent: () => 1,
+            );
+          }
+        };
+        addTearDown(() => debugOnRebuildDirtyWidget = previous);
+        await tester.dragFrom(const Offset(12, 400), const Offset(90, 0));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 16));
+        expect(rebuilds, isNot(contains(AppContent)));
+        rebuilds.clear();
+        final drawer = find.byType(ThemeDesktopSidebarSurface);
+        final x = tester.getTopLeft(drawer).dx;
+        for (var frame = 0; frame < 5; frame++) {
+          await tester.pump(const Duration(milliseconds: 16));
+          expect(_snapshot(tester, 0).controller.allowSnapshotting, isTrue);
+          final surface = tester.getRect(drawer);
+          final progress = 1.0 + surface.left / 300;
+          final scale = effects ? 1.0 - 0.08 * progress : 1.0;
+          final tilt = effects ? 7.0 * progress * math.pi / 180 : 0.0;
+          final page = tester.getRect(find.byType(AppContent));
+          expect(page.width, closeTo(400 * scale * math.cos(tilt), 0.001));
+          expect(page.top, closeTo(effects ? 44 * progress : 0.0, 0.001));
+          expect(
+            surface.height,
+            closeTo(800 * (effects ? 0.92 + 0.08 * progress : 1.0), 0.001),
+          );
+          final fade =
+              tester.widget<ThemeDesktopSidebarSurface>(drawer).child
+                  as FadeTransition;
+          final opacity = effects
+              ? 0.72 + 0.28 * progress
+              : 0.8 + 0.2 * progress;
+          expect(fade.opacity.value, closeTo(opacity.clamp(0.0, 1.0), 0.001));
+        }
+        expect(tester.getTopLeft(drawer).dx, greaterThan(x));
+        expect(rebuilds, isEmpty);
+        await tester.pumpAndSettle();
+
+        host.drawerOpen.value = false;
+        await tester.pumpAndSettle(const Duration(milliseconds: 16));
+        final content = find.byType(AppContent);
+        final clip = tester
+            .element(content)
+            .findAncestorRenderObjectOfType<RenderClipRRect>()!;
+        final transform = tester.renderObject(content).getTransformTo(null);
+        expect(transform, Matrix4.identity());
+        expect(clip.borderRadius, BorderRadius.zero);
+        await tester.pumpWidget(const SizedBox.shrink());
       },
     );
 
@@ -443,20 +516,28 @@ class _PhonePageHarness {
   final lastPaintedTick = List<int>.filled(3, -1);
 
   /// Installs the real phone drawer and page-transition hosts around probes.
-  Future<void> pump(WidgetTester tester, {required bool effects}) async {
+  Future<void> pump(
+    WidgetTester tester, {
+    required bool effects,
+    bool chat = false,
+  }) async {
     tester.view.physicalSize = const Size(400, 800);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
-    final screens = List<_ProbeRoute>.generate(
+    final screens = List<OperitScreen>.generate(
       3,
-      (index) => _ProbeRoute(index, this),
+      (index) => chat && index == 0
+          ? const _ChatProbeRoute()
+          : _ProbeRoute(index, this),
     );
     await tester.pumpWidget(
       OperitTheme(
         initialThemePreferenceSnapshot: ThemePreferenceSnapshot.fromJson({
           ...UserPreferencesManager.defaultThemePreferenceSnapshot.toJson(),
           'transparentSurfaceEnabled': transparentSurface,
+          if (transparentSurface) 'cardSurfaceStyle': 'frosted',
+          if (transparentSurface) 'sidebarSurfaceStyle': 'frosted',
         }),
         initialThemeIsReady: false,
         unconfiguredChildEnabled: true,
@@ -494,7 +575,9 @@ class _PhonePageHarness {
                       ),
                       navigationEntries: const [],
                       pluginSidebarEntries: const [],
-                      selectedRouteId: entries[index].routeId,
+                      selectedRouteId: chat
+                          ? ScreenRouteRegistry.routeIdOf(screens[index])
+                          : entries[index].routeId,
                       drawerConversationState: conversations,
                       drawerWidth: 300,
                       drawerOpenState: drawerOpen,
@@ -527,6 +610,19 @@ class _PhonePageHarness {
     topBar.dispose();
     router.dispose();
   }
+}
+
+/// Exercises the real chat route policy with a scrollable transcript.
+class _ChatProbeRoute extends AiChatScreenRoute {
+  /// Creates a transcript without connecting the test to a running Core.
+  const _ChatProbeRoute();
+
+  /// Keeps a long message in a single row as it moves with the page.
+  @override
+  Widget build(BuildContext context) => ListView(
+    key: const ValueKey<int>(0),
+    children: [Text(List.filled(1000, 'Long message').join('\n'))],
+  );
 }
 
 class _ProbeRoute extends OperitScreen {

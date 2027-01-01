@@ -1,6 +1,7 @@
 {
   "app": {
     "bundleName": "app.operit.hm",
+    "multiAppMode": { "multiAppModeType": "multiInstance", "maxCount": 10 },
     "vendor": "example",
     "versionCode": 1000000,
     "versionName": "1.0.0",

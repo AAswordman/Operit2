@@ -340,6 +340,32 @@ class _WorkspaceWorkstationGrid extends StatelessWidget {
   }
 }
 
+class _WorkspaceCloseButton extends StatelessWidget {
+  /// Keeps the close action separate from the row's selection action.
+  const _WorkspaceCloseButton({required this.label, required this.onPressed});
+
+  final String label;
+  final VoidCallback onPressed;
+
+  /// Announces the action and its target even when the row is also tappable.
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      container: true,
+      button: true,
+      label: label.trimRight(),
+      child: InkWell(
+        onTap: onPressed,
+        borderRadius: BorderRadius.circular(4),
+        child: const Padding(
+          padding: EdgeInsets.all(2),
+          child: Icon(Icons.close_rounded, size: 13),
+        ),
+      ),
+    );
+  }
+}
+
 class _DeviceSurfaceWorkstationCard extends StatelessWidget {
   /// Uses the same title, controls and session density as terminal/browser artifacts.
   const _DeviceSurfaceWorkstationCard({
@@ -482,13 +508,11 @@ class _DeviceSurfaceWorkstationCard extends StatelessWidget {
                           ),
                         ),
                         if (onClose != null)
-                          InkWell(
-                            onTap: () => onClose?.call(surface),
-                            borderRadius: BorderRadius.circular(4),
-                            child: const Padding(
-                              padding: EdgeInsets.all(2),
-                              child: Icon(Icons.close_rounded, size: 13),
+                          _WorkspaceCloseButton(
+                            label: context.l10n.workspaceCloseDeviceSurface(
+                              surface.title,
                             ),
+                            onPressed: () => onClose!.call(surface),
                           ),
                       ],
                     ),
@@ -658,17 +682,13 @@ class _TerminalWorkstationCard extends StatelessWidget {
                                   ),
                                   const SizedBox(width: 6),
                                   if (onCloseSession != null)
-                                    InkWell(
-                                      onTap: () =>
-                                          onCloseSession?.call(session),
-                                      borderRadius: BorderRadius.circular(4),
-                                      child: const Padding(
-                                        padding: EdgeInsets.all(2),
-                                        child: Icon(
-                                          Icons.close_rounded,
-                                          size: 13,
-                                        ),
-                                      ),
+                                    _WorkspaceCloseButton(
+                                      label: context.l10n
+                                          .workspaceCloseTerminalSession(
+                                            session.title,
+                                          ),
+                                      onPressed: () =>
+                                          onCloseSession!.call(session),
                                     ),
                                 ],
                               ),
@@ -858,17 +878,11 @@ class _BrowserWorkstationCard extends StatelessWidget {
                                   ),
                                   const SizedBox(width: 6),
                                   if (onCloseBrowserSession != null)
-                                    InkWell(
-                                      onTap: () =>
-                                          onCloseBrowserSession?.call(tab),
-                                      borderRadius: BorderRadius.circular(4),
-                                      child: const Padding(
-                                        padding: EdgeInsets.all(2),
-                                        child: Icon(
-                                          Icons.close_rounded,
-                                          size: 13,
-                                        ),
-                                      ),
+                                    _WorkspaceCloseButton(
+                                      label: context.l10n
+                                          .workspaceCloseBrowserTab(tab.title),
+                                      onPressed: () =>
+                                          onCloseBrowserSession!.call(tab),
                                     ),
                                 ],
                               ),

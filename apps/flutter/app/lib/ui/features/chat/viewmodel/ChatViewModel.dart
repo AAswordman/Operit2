@@ -14,6 +14,7 @@ import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
 import 'WorkspaceFileModels.dart';
 import '../../../../core/proxy/ToolArguments.dart';
+import '../../../common/ChatResponsePresentation.dart';
 
 typedef ChatMessageLocatorPreview = core_proxy.ChatMessageLocatorPreview;
 typedef WorkspaceFileChange = core_proxy.WorkspaceFileChange;
@@ -239,6 +240,7 @@ class ChatViewModel {
     );
   }
 
+  /// Sends the captured input and clears only attachments taken from the composer.
   Future<void> sendUserMessage(
     String text, {
     ChatUiMessage? replyToMessage,
@@ -252,7 +254,36 @@ class ChatViewModel {
     // A queued send carries its own captured attachments; Core consumed those
     // records from the composer when the draft entered the queue.
     final attachments = attachmentsOverride ?? await _chat.attachments();
-    await _chat.sendUserMessage(
+    await _sendTurn(
+      text,
+      chatIdOverride: chatIdOverride,
+      attachments: attachments,
+      replyToMessage: replyToMessage,
+      automatic: false,
+    );
+    debugPrint('Chat send accepted chatId=${chatIdOverride ?? 'current'}');
+    if (attachmentsOverride == null && attachments.isNotEmpty) {
+      await _chat.clearAttachments();
+    }
+  }
+
+  /// Starts a hidden user turn without reading or changing the current draft.
+  Future<void> continueReply(String chatId, String text) => _sendTurn(
+    text,
+    chatIdOverride: chatId,
+    attachments: const [],
+    automatic: true,
+  );
+
+  /// Leaves submit hooks to Core for turns that did not pass through the composer.
+  Future<void> _sendTurn(
+    String text, {
+    required String? chatIdOverride,
+    required List<AttachmentInfo> attachments,
+    required bool automatic,
+    ChatUiMessage? replyToMessage,
+  }) {
+    return _chat.sendUserMessage(
       promptFunctionType: core_proxy.PromptFunctionType.chat,
       participantId: null,
       chatIdOverride: chatIdOverride,
@@ -262,19 +293,15 @@ class ChatViewModel {
       chatModelIdOverride: null,
       attachments: attachments,
       replyToMessage: replyToMessage,
-      turnOptions: const core_proxy.ChatTurnOptions(
+      turnOptions: core_proxy.ChatTurnOptions(
         persistTurn: true,
         notifyReply: null,
-        hideUserMessage: false,
+        hideUserMessage: automatic,
         disableWarning: false,
         continuation: null,
-        chatInputSubmitRequestedHandled: true,
+        chatInputSubmitRequestedHandled: !automatic,
       ),
     );
-    debugPrint('Chat send accepted chatId=${chatIdOverride ?? 'current'}');
-    if (attachmentsOverride == null && attachments.isNotEmpty) {
-      await _chat.clearAttachments();
-    }
   }
 
   Future<void> dispatchChatInputChanged({
@@ -324,8 +351,15 @@ class ChatViewModel {
   Future<void> steerMessage({
     required String chatId,
     required String messageText,
+    required List<AttachmentInfo> attachments,
+    required bool fromQueue,
   }) {
-    return _chat.steerMessage(chatId: chatId, messageText: messageText);
+    return _chat.steerMessage(
+      chatId: chatId,
+      messageText: messageText,
+      attachments: attachments,
+      fromQueue: fromQueue,
+    );
   }
 
   /// Adds a message to the runtime-owned queue for one chat.
@@ -368,12 +402,6 @@ class ChatViewModel {
   /// Clears the one-shot automatic dequeue suppression for a manually claimed item.
   Future<void> clearPendingQueueAutoDequeueSuppression(String chatId) {
     return _chat.clearPendingQueueAutoDequeueSuppression(chatId: chatId);
-  }
-
-  /// Atomically takes the next queued message when its chat has become ready.
-  Future<core_proxy.PendingQueueMessageItem?>
-  takeNextPendingQueueMessageIfReady(String chatId) {
-    return _chat.takeNextPendingQueueMessageIfReady(chatId: chatId);
   }
 
   /// Restores a queued message after its submit hook rejects delivery.
@@ -809,6 +837,11 @@ extension ChatMessagePresentation on core_proxy.ChatMessage {
 
   /// Returns text from Core-owned parts rendered directly in the transcript.
   String get displayText {
+    if (showsOnlyResponseBubbles(this)) {
+      return readChatResponsePresentation(this)!.bubbles
+          .map((bubble) => bubble.map((part) => part.content).join())
+          .join('\n');
+    }
     final orderedParts = parts.toList(growable: false)
       ..sort((left, right) => left.sequence.compareTo(right.sequence));
     return orderedParts
@@ -825,7 +858,11 @@ extension ChatMessagePresentation on core_proxy.ChatMessage {
   String get copySourceText => displayText;
 
   /// Reconstructs the complete assistant protocol markup from Core parts.
-  String get assistantProtocolMarkup {
+  String get assistantProtocolMarkup =>
+      assistantReplySource(showThinkingProcess: true);
+
+  /// Reconstructs the stored reply with optional thinking for read-only inspection.
+  String assistantReplySource({required bool showThinkingProcess}) {
     final orderedParts = parts.toList(growable: false)
       ..sort((left, right) => left.sequence.compareTo(right.sequence));
     final markup = StringBuffer();
@@ -834,6 +871,7 @@ extension ChatMessagePresentation on core_proxy.ChatMessage {
         case core_proxy.MessagePartKind.markdown:
           markup.write(part.content);
         case core_proxy.MessagePartKind.thinking:
+          if (!showThinkingProcess) continue;
           markup
             ..write('<think>')
             ..write(part.content)

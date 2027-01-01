@@ -6,6 +6,7 @@ import 'package:operit_ui/operit_ui.dart';
 import 'package:operit2/l10n/AppLocalization.dart';
 import '../../../main/MainLayoutController.dart';
 import '../../../main/TopBarController.dart';
+import '../../../main/components/TopBarPluginAction.dart';
 import '../../../main/components/TopBarTitleText.dart';
 import '../../../main/navigation/AppNavigationModels.dart';
 import '../../../main/screens/OperitScreens.dart';
@@ -236,12 +237,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
           actions: <Widget>[
             if (actions != null) ...actions(context),
             if (shellScope != null)
-              for (final entry in shellScope.appBarEntries)
-                IconButton(
-                  tooltip: entry.title,
-                  onPressed: () => shellScope.onAppBarEntrySelected(entry),
-                  icon: Icon(entry.icon, color: colorScheme.onSurface),
-                ),
+              TopBarPluginAction(
+                entries: shellScope.appBarEntries,
+                onSelected: shellScope.onAppBarEntrySelected,
+              ),
           ],
         );
       },

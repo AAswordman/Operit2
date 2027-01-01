@@ -1,3 +1,5 @@
+use super::FirstOutputDeadline::FirstOutputDeadline;
+use super::AIService::InputEstimate;
 use operit_model::MessagePartData::{MessageProviderData, ResponseReasoning, ResponseOutputItem, ResponseText};
 use super::ProviderResponse::{decode_metadata, provider_data};
 use operit_model::AiResponseStream::{AiResponseStream, AiResponseEvent};
@@ -34,7 +36,6 @@ use operit_util::stream::RevisableTextStream::TerminalFailureState;
 use operit_util::stream::Stream::{FnStream, Stream};
 use operit_util::AppLogger::AppLogger;
 use operit_util::ChatUtils::ChatUtils;
-use operit_util::TokenCacheManager::TokenCacheManager;
 
 const PROVIDER_TRANSPORT_LOG_TAG: &str = "ProviderTransport";
 
@@ -84,7 +85,9 @@ impl DeepseekResponsesPayloadAdapter {
     pub fn parse_non_streaming_response(response: &Value) -> Result<ParsedResponseOutput, AiServiceError> {
         OpenAIResponsesPayloadAdapter::parse_response_events(response, |item, events| {
             events.extend(Self::create_reasoning_metadata_tag(item)?);
-            events.extend(Self::reasoning_texts(item).into_iter().map(AiResponseEvent::thinking));
+            for text in Self::reasoning_texts(item) {
+                OpenAIResponsesPayloadAdapter::push_reasoning(events, &text, true);
+            }
             Ok(())
         }, Self::create_commentary_metadata_tag)
     }
@@ -210,7 +213,6 @@ struct DeepseekProviderState {
     reasoningTokenCount: i64,
     outputTokenCount: i64,
     cancelled: bool,
-    tokenCacheManager: TokenCacheManager,
     activeParent: Option<OpenAIProvider>,
     activeParentGeneration: u64,
 }
@@ -313,17 +315,12 @@ impl DeepseekProvider {
         Box::new(operit_model::AiResponseStream::ColdAiResponseStream::new(cold_stream, terminalFailure))
     }
 
-    fn apply_token_counts(&self, token_counts: TokenCounts) {
+    /// Updates the buffered transport counters independently of context measurements.
+    fn apply_token_counts(&self, tokens: TokenCounts) {
         self.state.update(|state| {
-            state
-                .tokenCacheManager
-                .update_actual_tokens(token_counts.input.max(0), token_counts.cached_input.max(0));
-            state
-                .tokenCacheManager
-                .set_output_tokens(token_counts.output.max(0));
-            state.inputTokenCount = state.tokenCacheManager.total_input_token_count();
-            state.cachedInputTokenCount = state.tokenCacheManager.cached_input_token_count();
-            state.outputTokenCount = state.tokenCacheManager.output_token_count();
+            state.inputTokenCount = tokens.input.max(0);
+            state.cachedInputTokenCount = tokens.cached_input.clamp(0, state.inputTokenCount);
+            state.outputTokenCount = tokens.output.max(0);
         });
     }
 
@@ -337,9 +334,9 @@ impl DeepseekProvider {
                 output: parent.output_token_count(),
             },
             None => TokenCounts {
-                input: state.tokenCacheManager.total_input_token_count(),
-                cached_input: state.tokenCacheManager.cached_input_token_count(),
-                output: state.tokenCacheManager.output_token_count(),
+                input: state.inputTokenCount,
+                cached_input: state.cachedInputTokenCount,
+                output: state.outputTokenCount,
             },
         }
     }
@@ -373,27 +370,16 @@ impl DeepseekProvider {
     /// Commits only this transport's usage; a paused request cannot overwrite a newer request.
     fn finishActiveParent(&self, generation: u64) {
         self.state.update(|state| {
-            if state.activeParentGeneration == generation {
-                state.reportedUsage = state
-                    .activeParent
-                    .as_ref()
-                    .and_then(AIService::reported_token_usage);
-                if let Some(parent) = &state.activeParent {
-                    state.tokenCacheManager = parent.token_cache();
-                }
-                state.inputTokenCount = state.tokenCacheManager.total_input_token_count();
-                state.cachedInputTokenCount = state.tokenCacheManager.cached_input_token_count();
-                state.outputTokenCount = state.tokenCacheManager.output_token_count();
-                if let Some((cw, r)) = state.activeParent.as_ref().map(|parent| {
-                    (
-                        parent.cache_write_input_token_count(),
-                        parent.reasoning_token_count(),
-                    )
-                }) {
-                    state.cacheWriteInputTokenCount = cw;
-                    state.reasoningTokenCount = r;
-                }
-                state.activeParent = None;
+            if state.activeParentGeneration != generation {
+                return;
+            }
+            if let Some(parent) = state.activeParent.take() {
+                state.reportedUsage = parent.reported_token_usage();
+                state.inputTokenCount = parent.input_token_count();
+                state.cachedInputTokenCount = parent.cached_input_token_count();
+                state.outputTokenCount = parent.output_token_count();
+                state.cacheWriteInputTokenCount = parent.cache_write_input_token_count();
+                state.reasoningTokenCount = parent.reasoning_token_count();
             }
         });
     }
@@ -716,7 +702,6 @@ impl AIService for DeepseekProvider {
             state.cacheWriteInputTokenCount = 0;
             state.reasoningTokenCount = 0;
             state.outputTokenCount = 0;
-            state.tokenCacheManager.reset_token_counts();
         });
     }
 
@@ -754,7 +739,6 @@ impl AIService for DeepseekProvider {
                 operit_util::AppLogger::VERBOSE_LEVEL_3,
             );
             let mut parent = self.open_ai_parent(self.uses_responses_protocol()?);
-            parent.set_token_cache(&self.state.load().tokenCacheManager);
             let mut result = parent.send_prepared_request(request, request_body).await?;
             AppLogger::v_with_level(
                 PROVIDER_TRANSPORT_LOG_TAG,
@@ -767,30 +751,34 @@ impl AIService for DeepseekProvider {
             return Ok(self.decode_parent_stream(parent, result));
         }
 
-        let input = RequestTokenInput::from_request(&request_body, self.uses_responses_protocol()?);
-        self.state.update(|state| input.count(&mut state.tokenCacheManager, true));
-        let response = super::ProviderHttp::post(&self.api_endpoint)
-            .http_options(&self.http_options)
-            .key_getter(self.key_getter.clone(), KeyAuthentication::Bearer)
-            .headers(self.headers()?)
-            .json(&request_body)
-            .send()
-            .await?;
+        let first_output = FirstOutputDeadline::new(self.http_options.firstOutputTimeoutSeconds);
+        first_output
+            .run(async {
+                let response = super::ProviderHttp::post(&self.api_endpoint)
+                    .http_options(&self.http_options)
+                    .key_getter(self.key_getter.clone(), KeyAuthentication::Bearer)
+                    .headers(self.headers()?)
+                    .json(&request_body)
+                    .send()
+                    .await?;
 
-        let status = response.status();
-        if !status.is_success() {
-            let message = response
-                .text()
-                .await?;
-            return Err(AiServiceError::RequestFailed(format!(
-                "{status}: {message}"
-            )));
-        }
+                let status = response.status();
+                if !status.is_success() {
+                    let message = response
+                        .text()
+                        .await?;
+                    return Err(AiServiceError::RequestFailed(format!(
+                        "{status}: {message}"
+                    )));
+                }
 
-        let json_response: Value = response
-            .json()
-            .await?;
-        Ok(response_stream_from_events(self.parse_response_chunks(&json_response)?))
+                let json_response: Value = response
+                    .json()
+                    .await?;
+                self.parse_response_chunks(&json_response)
+            })
+            .await
+            .map(response_stream_from_events)
     }
 
     async fn test_connection(&self) -> Result<String, AiServiceError> {
@@ -831,17 +819,10 @@ impl AIService for DeepseekProvider {
         }
     }
 
-    async fn calculate_input_tokens(
-        &self,
-        chat_history: &[PromptTurn],
-        available_tools: &[ToolPrompt],
-    ) -> Result<i64, AiServiceError> {
-        let responses = self.uses_responses_protocol()?;
-        let body = self.model_input(Map::new(), chat_history, available_tools, responses)?;
-        let input = RequestTokenInput::from_request(&body, responses);
-        Ok(self
-            .state
-            .update(|state| input.count(&mut state.tokenCacheManager, false)))
+    /// Estimates exactly the input selected by this request's serializer.
+    async fn estimate_input(&self, request: &SendMessageRequest) -> Result<InputEstimate, AiServiceError> {
+        let body = self.create_request_body(request)?;
+        Ok(RequestTokenInput::estimate(&body, self.uses_responses_protocol()?))
     }
 }
 

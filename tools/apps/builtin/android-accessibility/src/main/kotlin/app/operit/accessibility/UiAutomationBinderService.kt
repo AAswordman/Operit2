@@ -27,7 +27,7 @@ class UiAutomationBinderService : Service() {
                         ParcelFileDescriptor.AutoCloseOutputStream(pipe[1]).bufferedWriter(Charsets.UTF_8).use { writer ->
                             val response = try {
                                 val service = UiAccessibilityService.connected
-                                    ?: error("Enable Operit2 Accessibility in Android accessibility settings")
+                                    ?: error("UI_PERMISSION_DENIED: Enable Operit2 Accessibility in Android accessibility settings")
                                 JSONObject().put("success", true).put("data", service.execute(JSONObject(requestJson)))
                             } catch (error: Exception) {
                                 Log.e("OperitUiAutomation", "UI operation failed", error)

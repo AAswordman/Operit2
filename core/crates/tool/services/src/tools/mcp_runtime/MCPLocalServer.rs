@@ -115,8 +115,9 @@ struct SanitizedConfigResult {
 }
 
 impl MCPLocalServer {
+    /// Opens the MCP server using the runtime hosts from this context.
     #[allow(non_snake_case)]
-    pub fn getInstance(context: &HostManager) -> Self {
+    pub async fn getInstance(context: &HostManager) -> Self {
         Self::new(
             RuntimeStorePaths::default(),
             Arc::new(context.vfs().expect("MCPLocalServer requires VFS")),
@@ -126,11 +127,11 @@ impl MCPLocalServer {
                 .expect("MCPLocalServer requires the runtime storage host"),
             context.runtimeSqliteHost.clone().expect("MCP requires runtime SQLite"),
         )
+        .await
     }
 
-    /// Creates an MCP local server with explicit storage-path mapping, file host access, and
-    /// the runtime storage host that owns the extension records it reads.
-    pub fn new(
+    /// Creates an MCP local server with explicit runtime hosts and loads persisted configuration.
+    pub async fn new(
         storePaths: RuntimeStorePaths,
         filesystem: Arc<VisualFileSystem>,
         storageHost: Arc<dyn operit_host_api::RuntimeStorageHost>,
@@ -143,7 +144,7 @@ impl MCPLocalServer {
             sqliteHost,
         };
         let _ = server.ensureMcpPluginsDirectory();
-        let _ = server.loadAllConfigurations();
+        let _ = server.loadAllConfigurations().await;
         server
     }
 
@@ -154,21 +155,22 @@ impl MCPLocalServer {
     }
 
     /// Reloads MCP server and plugin configuration from the runtime store.
-    pub fn reloadConfigurations(&self) -> Result<(), String> {
-        self.loadAllConfigurations()
+    pub async fn reloadConfigurations(&self) -> Result<(), String> {
+        self.loadAllConfigurations().await
     }
 
+    /// Sanitizes persisted definitions and initializes missing status entries.
     #[allow(non_snake_case)]
-    fn loadAllConfigurations(&self) -> Result<(), String> {
+    async fn loadAllConfigurations(&self) -> Result<(), String> {
         self.ensureMcpPluginsDirectory()?;
-        let config = self.readMCPConfig()?;
+        let config = self.readMCPConfig().await?;
         let sanitized = self.sanitizeMCPConfig(config, "loadAllConfigurations");
         let updatedConfig = self.autoFillMissingMetadata(sanitized.config.clone());
         if updatedConfig != sanitized.config
             || !sanitized.removedServerIds.is_empty()
             || !sanitized.removedMetadataIds.is_empty()
         {
-            self.writeMCPConfig(&updatedConfig)?;
+            self.writeMCPConfig(&updatedConfig).await?;
         }
 
         let mut status = self.readServerStatus()?;
@@ -197,9 +199,9 @@ impl MCPLocalServer {
 
     /// Rewrites the MCP configuration file after loading and sanitizing it.
     #[allow(non_snake_case)]
-    pub fn saveMCPConfig(&self) -> Result<(), String> {
-        let config = self.readMCPConfig()?;
-        self.writeMCPConfig(&config)
+    pub async fn saveMCPConfig(&self) -> Result<(), String> {
+        let config = self.readMCPConfig().await?;
+        self.writeMCPConfig(&config).await
     }
 
     /// Rewrites the persisted MCP server status file after loading it.
@@ -211,7 +213,7 @@ impl MCPLocalServer {
 
     /// Adds or replaces a command-based MCP server entry in the local config.
     #[allow(non_snake_case)]
-    pub fn addOrUpdateMCPServer(
+    pub async fn addOrUpdateMCPServer(
         &self,
         serverId: String,
         command: String,
@@ -225,7 +227,7 @@ impl MCPLocalServer {
             return Err(format!("MCP server {serverId} command cannot be empty"));
         }
 
-        let mut config = self.readMCPConfig()?;
+        let mut config = self.readMCPConfig().await?;
         config.mcpServers.insert(
             serverId,
             ServerConfig {
@@ -246,12 +248,12 @@ impl MCPLocalServer {
                 env: cleanEnv(env),
             },
         );
-        self.writeMCPConfig(&config)
+        self.writeMCPConfig(&config).await
     }
 
     /// Adds or replaces a complete MCP server config after validation.
     #[allow(non_snake_case)]
-    pub fn addOrUpdateMCPServerConfig(
+    pub async fn addOrUpdateMCPServerConfig(
         &self,
         serverId: String,
         serverConfig: ServerConfig,
@@ -261,18 +263,18 @@ impl MCPLocalServer {
         else {
             return Err(format!("MCP server {serverId} config is invalid"));
         };
-        let mut config = self.readMCPConfig()?;
+        let mut config = self.readMCPConfig().await?;
         config.mcpServers.insert(serverId, sanitizedServer);
-        self.writeMCPConfig(&config)
+        self.writeMCPConfig(&config).await
     }
 
     /// Removes an MCP server config, metadata, status, and local plugin directory.
     #[allow(non_snake_case)]
-    pub fn removeMCPServer(&self, serverId: &str) -> Result<(), String> {
-        let mut config = self.readMCPConfig()?;
+    pub async fn removeMCPServer(&self, serverId: &str) -> Result<(), String> {
+        let mut config = self.readMCPConfig().await?;
         config.mcpServers.remove(serverId);
         config.pluginMetadata.remove(serverId);
-        self.writeMCPConfig(&config)?;
+        self.writeMCPConfig(&config).await?;
         self.removeServerStatus(serverId)?;
 
         let pluginDir = self.pluginDirectoryPath(serverId)?;
@@ -293,7 +295,7 @@ impl MCPLocalServer {
 
     /// Imports MCP server entries from a JSON config payload and returns the inserted count.
     #[allow(non_snake_case)]
-    pub fn mergeConfigFromJson(&self, jsonConfig: &str) -> Result<usize, String> {
+    pub async fn mergeConfigFromJson(&self, jsonConfig: &str) -> Result<usize, String> {
         let parsedConfig = serde_json::from_str::<MCPConfig>(jsonConfig)
             .map_err(|error| format!("JSON format error: {error}"))?;
         if parsedConfig.mcpServers.is_empty() {
@@ -304,15 +306,15 @@ impl MCPLocalServer {
             return Err("mcpServers is empty".to_string());
         }
 
-        let mut current = self.readMCPConfig()?;
+        let mut current = self.readMCPConfig().await?;
         let mut addedCount = 0usize;
         for (serverId, serverConfig) in sanitized.config.mcpServers {
             current.mcpServers.insert(serverId, serverConfig);
             addedCount += 1;
         }
         current = self.autoFillMissingMetadata(current);
-        self.writeMCPConfig(&current)?;
-        self.initializeMissingServerStatus()?;
+        self.writeMCPConfig(&current).await?;
+        self.initializeMissingServerStatus().await?;
         Ok(addedCount)
     }
 
@@ -330,48 +332,48 @@ impl MCPLocalServer {
 
     /// Returns one MCP server config by id.
     #[allow(non_snake_case)]
-    pub fn getMCPServer(&self, serverId: &str) -> Option<ServerConfig> {
-        self.readMCPConfig().ok()?.mcpServers.get(serverId).cloned()
+    pub async fn getMCPServer(&self, serverId: &str) -> Option<ServerConfig> {
+        self.readMCPConfig().await.ok()?.mcpServers.get(serverId).cloned()
     }
 
     /// Reads definitions without treating corrupted data as a request to remove every server.
     #[allow(non_snake_case)]
-    pub fn getAllMCPServersChecked(&self) -> Result<BTreeMap<String, ServerConfig>, String> {
-        Ok(self.readMCPConfig()?.mcpServers)
+    pub async fn getAllMCPServersChecked(&self) -> Result<BTreeMap<String, ServerConfig>, String> {
+        Ok(self.readMCPConfig().await?.mcpServers)
     }
 
     /// Returns every configured MCP server keyed by server id.
     #[allow(non_snake_case)]
-    pub fn getAllMCPServers(&self) -> BTreeMap<String, ServerConfig> {
-        self.readMCPConfig()
+    pub async fn getAllMCPServers(&self) -> BTreeMap<String, ServerConfig> {
+        self.readMCPConfig().await
             .map(|config| config.mcpServers)
             .unwrap_or_default()
     }
 
     /// Adds or replaces display metadata for an installed MCP plugin.
     #[allow(non_snake_case)]
-    pub fn addOrUpdatePluginMetadata(
+    pub async fn addOrUpdatePluginMetadata(
         &self,
         pluginId: &str,
         metadata: PluginMetadata,
     ) -> Result<(), String> {
-        let mut config = self.readMCPConfig()?;
+        let mut config = self.readMCPConfig().await?;
         config.pluginMetadata.insert(pluginId.to_string(), metadata);
-        self.writeMCPConfig(&config)
+        self.writeMCPConfig(&config).await
     }
 
     /// Removes display metadata for an MCP plugin.
     #[allow(non_snake_case)]
-    pub fn removePluginMetadata(&self, pluginId: &str) -> Result<(), String> {
-        let mut config = self.readMCPConfig()?;
+    pub async fn removePluginMetadata(&self, pluginId: &str) -> Result<(), String> {
+        let mut config = self.readMCPConfig().await?;
         config.pluginMetadata.remove(pluginId);
-        self.writeMCPConfig(&config)
+        self.writeMCPConfig(&config).await
     }
 
     /// Returns display metadata for one MCP plugin.
     #[allow(non_snake_case)]
-    pub fn getPluginMetadata(&self, pluginId: &str) -> Option<PluginMetadata> {
-        self.readMCPConfig()
+    pub async fn getPluginMetadata(&self, pluginId: &str) -> Option<PluginMetadata> {
+        self.readMCPConfig().await
             .ok()?
             .pluginMetadata
             .get(pluginId)
@@ -380,8 +382,8 @@ impl MCPLocalServer {
 
     /// Returns all MCP plugin metadata keyed by plugin id.
     #[allow(non_snake_case)]
-    pub fn getAllPluginMetadata(&self) -> BTreeMap<String, PluginMetadata> {
-        self.readMCPConfig()
+    pub async fn getAllPluginMetadata(&self) -> BTreeMap<String, PluginMetadata> {
+        self.readMCPConfig().await
             .map(|config| config.pluginMetadata)
             .unwrap_or_default()
     }
@@ -471,8 +473,8 @@ impl MCPLocalServer {
 
     /// Returns whether a configured MCP server is enabled.
     #[allow(non_snake_case)]
-    pub fn isServerEnabled(&self, serverId: &str) -> bool {
-        if let Some(serverConfig) = self.getMCPServer(serverId) {
+    pub async fn isServerEnabled(&self, serverId: &str) -> bool {
+        if let Some(serverConfig) = self.getMCPServer(serverId).await {
             return !serverConfig.disabled;
         }
         true
@@ -480,11 +482,11 @@ impl MCPLocalServer {
 
     /// Enables or disables a configured MCP server.
     #[allow(non_snake_case)]
-    pub fn setServerEnabled(&self, serverId: &str, enabled: bool) -> Result<(), String> {
-        let mut config = self.readMCPConfig()?;
+    pub async fn setServerEnabled(&self, serverId: &str, enabled: bool) -> Result<(), String> {
+        let mut config = self.readMCPConfig().await?;
         if let Some(serverConfig) = config.mcpServers.get_mut(serverId) {
             serverConfig.disabled = !enabled;
-            return self.writeMCPConfig(&config);
+            return self.writeMCPConfig(&config).await;
         }
         Err(format!(
             "Cannot set enabled state, server config not found: {serverId}"
@@ -512,8 +514,8 @@ impl MCPLocalServer {
 
     /// Exports one plugin server config as a pretty JSON document.
     #[allow(non_snake_case)]
-    pub fn getPluginConfig(&self, pluginId: &str) -> String {
-        if let Some(serverConfig) = self.getMCPServer(pluginId) {
+    pub async fn getPluginConfig(&self, pluginId: &str) -> String {
+        if let Some(serverConfig) = self.getMCPServer(pluginId).await {
             let mut config = MCPConfig::default();
             config.mcpServers.insert(pluginId.to_string(), serverConfig);
             return serde_json::to_string_pretty(&config).unwrap_or_else(|_| "{}".to_string());
@@ -523,7 +525,7 @@ impl MCPLocalServer {
 
     /// Saves one plugin server config from either a full MCP config JSON or a server JSON.
     #[allow(non_snake_case)]
-    pub fn savePluginConfig(&self, pluginId: &str, configJson: &str) -> Result<bool, String> {
+    pub async fn savePluginConfig(&self, pluginId: &str, configJson: &str) -> Result<bool, String> {
         let parsedServerConfig = serde_json::from_str::<MCPConfig>(configJson)
             .ok()
             .and_then(|config| config.mcpServers.get(pluginId).cloned())
@@ -536,19 +538,19 @@ impl MCPLocalServer {
         else {
             return Ok(false);
         };
-        let mut config = self.readMCPConfig()?;
+        let mut config = self.readMCPConfig().await?;
         config
             .mcpServers
             .insert(pluginId.to_string(), sanitizedServer);
-        self.writeMCPConfig(&config)?;
+        self.writeMCPConfig(&config).await?;
         Ok(true)
     }
 
     /// Exports MCP config and server status as one JSON document.
     #[allow(non_snake_case)]
-    pub fn exportConfigAsJson(&self) -> String {
+    pub async fn exportConfigAsJson(&self) -> String {
         serde_json::json!({
-            "mcpConfig": self.readMCPConfig().unwrap_or_default(),
+            "mcpConfig": self.readMCPConfig().await.unwrap_or_default(),
             "serverStatus": self.readServerStatus().unwrap_or_default(),
             "exportTime": currentTimeMillis(),
             "version": "1.0"
@@ -558,14 +560,14 @@ impl MCPLocalServer {
 
     /// Imports MCP config and server status from an exported JSON document.
     #[allow(non_snake_case)]
-    pub fn importConfigFromJson(&self, json: &str) -> Result<bool, String> {
+    pub async fn importConfigFromJson(&self, json: &str) -> Result<bool, String> {
         let value =
             serde_json::from_str::<serde_json::Value>(json).map_err(|error| error.to_string())?;
         if let Some(configValue) = value.get("mcpConfig") {
             let rawConfig = serde_json::from_value::<MCPConfig>(configValue.clone())
                 .map_err(|error| error.to_string())?;
             let sanitized = self.sanitizeMCPConfig(rawConfig, "importConfigFromJson");
-            self.writeMCPConfig(&self.autoFillMissingMetadata(sanitized.config))?;
+            self.writeMCPConfig(&self.autoFillMissingMetadata(sanitized.config)).await?;
         }
         if let Some(statusValue) = value.get("serverStatus") {
             let status =
@@ -576,9 +578,10 @@ impl MCPLocalServer {
         Ok(true)
     }
 
+    /// Creates status entries for newly configured servers.
     #[allow(non_snake_case)]
-    fn initializeMissingServerStatus(&self) -> Result<(), String> {
-        let config = self.readMCPConfig()?;
+    async fn initializeMissingServerStatus(&self) -> Result<(), String> {
+        let config = self.readMCPConfig().await?;
         let mut status = self.readServerStatus()?;
         let mut changed = false;
         for serverId in config.mcpServers.keys() {
@@ -699,9 +702,9 @@ impl MCPLocalServer {
 
     /// Reads each MCP definition from its independent installation owner.
     #[allow(non_snake_case)]
-    fn readMCPConfig(&self) -> Result<MCPConfig, String> {
+    async fn readMCPConfig(&self) -> Result<MCPConfig, String> {
         let mut config = MCPConfig::default();
-        for record in self.extensionStore().activeRecords("mcp")? {
+        for record in self.extensionStore().activeRecords("mcp").await? {
             let server = serde_json::from_value(record.settings["server"].clone())
                 .map_err(|e| e.to_string())?;
             config.mcpServers.insert(record.id.clone(), server);
@@ -714,7 +717,7 @@ impl MCPLocalServer {
 
     /// Writes MCP config per owner and never synchronizes a local executable deployment.
     #[allow(non_snake_case)]
-    fn writeMCPConfig(&self, config: &MCPConfig) -> Result<(), String> {
+    async fn writeMCPConfig(&self, config: &MCPConfig) -> Result<(), String> {
         let mut config = self.autoFillMissingMetadata(config.clone());
         // Validate every entry before changing any installation, regardless of the caller.
         for (id, server) in &mut config.mcpServers {
@@ -725,7 +728,7 @@ impl MCPLocalServer {
             }
         }
         let store = self.extensionStore();
-        let records = store.activeRecords("mcp")?;
+        let records = store.activeRecords("mcp").await?;
         for record in &records {
             if let Some(server) = config.mcpServers.get(&record.id) {
                 if record.scope == "space"
@@ -746,14 +749,14 @@ impl MCPLocalServer {
                 .ok_or("MCP metadata is missing")?;
             let settings = serde_json::json!({"server": server, "metadata": metadata});
             if records.iter().any(|record| record.id == *id) {
-                store.setSettings("mcp", id, settings)?;
+                store.setSettings("mcp", id, settings).await?;
             } else {
-                store.registerDevice("mcp", id, "", settings)?;
+                store.registerDevice("mcp", id, "", settings).await?;
             }
         }
         for record in &records {
             if !config.mcpServers.contains_key(&record.id) {
-                store.delete("mcp", &record.id, self.sqliteHost.clone())?;
+                store.delete("mcp", &record.id, self.sqliteHost.clone()).await?;
             }
         }
         Ok(())
@@ -761,7 +764,7 @@ impl MCPLocalServer {
 
     /// Validates all imported entries before adding new servers to the selected installation location.
     #[allow(non_snake_case)]
-    pub fn mergeConfigFromJsonWithScope(
+    pub async fn mergeConfigFromJsonWithScope(
         &self,
         jsonConfig: &str,
         scope: &str,
@@ -771,7 +774,7 @@ impl MCPLocalServer {
         if config.mcpServers.is_empty() {
             return Err("MCP configuration has no servers".to_string());
         }
-        let current = self.readMCPConfig()?;
+        let current = self.readMCPConfig().await?;
         for (id, server) in &config.mcpServers {
             if current.mcpServers.contains_key(id) {
                 return Err(format!("MCP already exists: {id}"));
@@ -795,13 +798,13 @@ impl MCPLocalServer {
         let mut merged = current;
         merged.mcpServers.extend(config.mcpServers.clone());
         merged.pluginMetadata.extend(config.pluginMetadata);
-        self.writeMCPConfig(&merged)?;
+        self.writeMCPConfig(&merged).await?;
         for id in config.mcpServers.keys() {
             if scope == "space" {
-                self.extensionStore().moveScope("mcp", id, scope, self.sqliteHost.clone())?;
+                self.extensionStore().moveScope("mcp", id, scope, self.sqliteHost.clone()).await?;
             }
         }
-        self.initializeMissingServerStatus()?;
+        self.initializeMissingServerStatus().await?;
         Ok(count)
     }
 

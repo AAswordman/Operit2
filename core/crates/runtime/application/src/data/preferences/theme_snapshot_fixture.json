@@ -56,6 +56,8 @@
   "aiMarkdownLineHeight": 1.6,
   "aiMarkdownLetterSpacing": 0.35,
   "customUserAvatarUri": null,
+  "userAvatarSize": 32,
+  "aiAvatarSize": 32,
   "avatarShape": "circle",
   "avatarCornerRadius": 8,
   "useCustomFont": false,

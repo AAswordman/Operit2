@@ -51,6 +51,11 @@ impl TestRuntimeStorageHost {
 }
 
 impl RuntimeStorageHost for TestRuntimeStorageHost {
+    /// Exercise the native storage queue even when the caller is a generated proxy test.
+    fn submitStorageTask(&self, name: &'static str, task: operit_host_api::HostRuntimePooledTask) -> operit_host_api::HostRuntimeTurnFuture {
+        self.inner.submitStorageTask(name, task)
+    }
+
     /// Uses the real transaction journal required by preference initialization.
     fn openTransactionDatabase(&self, path: &str) -> HostResult<Box<dyn RuntimeSqliteConnection>> {
         self.inner.openTransactionDatabase(path)
@@ -123,6 +128,11 @@ impl RuntimeStorageHost for TestRuntimeStorageHost {
 }
 
 impl RuntimeSqliteHost for TestRuntimeStorageHost {
+    /// Share the database host's staging and blob storage for snapshot replay.
+    fn runtimeStorage(&self) -> Option<Arc<dyn RuntimeStorageHost>> {
+        self.inner.runtimeStorage()
+    }
+
     /// Opens a SQLite database through the native test host.
     fn openSqliteDatabase(&self, path: &str) -> HostResult<Box<dyn RuntimeSqliteConnection>> {
         self.inner.openSqliteDatabase(path)
@@ -242,8 +252,8 @@ fn browser_result_json() -> String {
     .to_string()
 }
 
-/// Registers isolated runtime roots required by application service constructors.
-fn register_test_runtime_roots() -> Arc<TestRuntimeStorageHost> {
+/// Creates isolated runtime roots and initializes their node identity.
+async fn register_test_runtime_roots() -> Arc<TestRuntimeStorageHost> {
     static NEXT_ROOT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let id = NEXT_ROOT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let root = std::env::temp_dir().join(format!(
@@ -255,18 +265,20 @@ fn register_test_runtime_roots() -> Arc<TestRuntimeStorageHost> {
     std::fs::create_dir_all(&runtime_root).expect("test runtime root must be created");
     std::fs::create_dir_all(&workspace_root).expect("test workspace root must be created");
 
-    Arc::new(TestRuntimeStorageHost::new(runtime_root, workspace_root))
+    let storage = Arc::new(TestRuntimeStorageHost::new(runtime_root, workspace_root));
+    operit_store::CoreNodeIdentityStore::CoreNodeIdentityStore::new(storage.clone())
+        .initialize().await.expect("test identity must be initialized");
+    storage
 }
 
 /// Loads the real configuration provider required by chat creation in stream tests.
-fn proxy_with_loaded_packages(mut hosts: HostManager) -> LocalCoreProxy {
+async fn proxy_with_loaded_packages(mut hosts: HostManager) -> LocalCoreProxy {
     ui_resource_tests::configure_package_hosts(&mut hosts);
-    let app = OperitApplication::newWithContext(hosts.clone());
+    let app = OperitApplication::newWithContext(hosts.clone()).await;
     let packages = app.packageManager();
-    let mut manager = packages.load_full();
-    manager.loadAvailablePackages();
-    assert!(manager.getToolPkgLoadIssues().is_empty(), "embedded test packages must load");
-    drop(manager);
+    operit_tools::tools::packTool::RuntimePackageManager::RuntimePackageManager::reloadRegistry(packages.clone())
+        .await.expect("embedded test package registry must load");
+    assert!(packages.load_full().getToolPkgLoadIssues().is_empty(), "embedded test packages must load");
     LocalCoreProxy::new(app)
 }
 
@@ -332,9 +344,9 @@ async fn generated_proxy_blob_presence_preserves_batch_results() {
         use operit_store::RuntimeFileSyncStore::{RuntimeFileSyncReference, RuntimeFileSyncStore};
         use operit_util::RuntimeStorageLayout::RUNTIME_SYNC_DIR_PATH;
 
-        let storage = register_test_runtime_roots();
+        let storage = register_test_runtime_roots().await;
         let store = RuntimeFileSyncStore::new(storage.clone(), RUNTIME_SYNC_DIR_PATH);
-        let present = store.storeBlob(b"sync blob route regression").unwrap();
+        let present = store.storeBlob(b"sync blob route regression".to_vec()).await.unwrap();
         let missing = RuntimeFileSyncReference { contentHash: "0".repeat(64), size: 0 };
         let invalid = RuntimeFileSyncReference { contentHash: "invalid".into(), size: 0 };
         let wrong_size = RuntimeFileSyncReference { size: present.size + 1, ..present.clone() };
@@ -345,7 +357,7 @@ async fn generated_proxy_blob_presence_preserves_batch_results() {
         hosts.hostSecretStore = Some(Arc::new(TestSecretStore::default()));
         hosts.hostJavaScriptRuntimeHost = Some(Arc::new(NativeHostJavaScriptRuntimeHost::new()));
         hosts.hostRuntimeTaskSchedulerHost = Some(Arc::new(NativeHostRuntimeTaskSchedulerHost::new()));
-        let proxy = LocalCoreProxy::new(OperitApplication::newWithContext(hosts));
+        let proxy = LocalCoreProxy::new(OperitApplication::newWithContext(hosts).await);
 
         let response = CoreLinkSharedClient::call(&proxy, CoreCallRequest::new(
             "blob-presence", "core/application", "syncBlobExists",
@@ -381,63 +393,141 @@ async fn reset_transactions_preserves_plugin_definitions_and_replay() {
     let _guard = SHARED_CONCURRENCY_TEST_LOCK.lock().await;
     tokio::task::LocalSet::new().run_until(async {
         use operit_store::{PluginStorage::{self, PluginStorageSession}, SyncOperationStore::SyncClock};
-        let peer = register_test_runtime_roots();
-        let storage = register_test_runtime_roots();
+        let peer = register_test_runtime_roots().await;
+        let storage = register_test_runtime_roots().await;
         let mut hosts = HostManager::withFileSystemHost(Arc::new(PosixFileSystemHost::new()));
         hosts.runtimeStorageHost = Some(storage.clone());
         hosts.runtimeSqliteHost = Some(storage.clone());
         hosts.hostSecretStore = Some(Arc::new(TestSecretStore::default()));
         hosts.hostJavaScriptRuntimeHost = Some(Arc::new(NativeHostJavaScriptRuntimeHost::new()));
         hosts.hostRuntimeTaskSchedulerHost = Some(Arc::new(NativeHostRuntimeTaskSchedulerHost::new()));
-        let app = OperitApplication::newWithContext(hosts);
+        let app = OperitApplication::newWithContext(hosts).await;
         let session = PluginStorageSession::default();
-        let call = |request: Value| {
+        let call = async |request: Value| {
             serde_json::to_value(session.request(storage.clone(), storage.clone(),
-                serde_json::from_value(request).unwrap(), "reset-source").unwrap()).unwrap()
+                serde_json::from_value(request).unwrap(), "reset-source").await.unwrap()).unwrap()
         };
         let mut captured = Vec::new();
         for kind in ["objects", "sqlite"] {
             let path = format!("runtime/plugin_data/space/reset_test/{kind}.sqlite");
-            let handle = call(json!({"op":"open","path":path,"kind":kind}))["handle"].as_str().unwrap().to_owned();
+            let handle = call(json!({"op":"open","path":path,"kind":kind})).await["handle"].as_str().unwrap().to_owned();
             if kind == "objects" {
                 call(json!({"op":"commit","handle":handle,"mutations":[{
                     "collection":"keys","key":"one","value":{"name":"preserved"},
                     "deleted":false,"checkVersion":false,"expectedVersion":null
-                }]}));
+                }]})).await;
             } else {
                 call(json!({"op":"define_table","handle":handle,"table":{
                     "name":"records","primaryKey":"id","columns":[
                         {"name":"id","affinity":"text","nullable":false},
                         {"name":"value","affinity":"integer","nullable":false}
                     ]
-                }}));
+                }})).await;
                 call(json!({"op":"execute","handle":handle,"statement":{
                     "sql":"INSERT INTO records VALUES('one',42)","params":[]
-                }}));
+                }})).await;
             }
             captured.push((path.clone(),
-                PluginStorage::syncSnapshot(storage.clone(), &path, "reset-source").unwrap().data,
-                PluginStorage::snapshotDefinition(storage.clone(), &path).unwrap()));
+                PluginStorage::syncSnapshot(storage.clone(), &path, "reset-source").await.unwrap().data,
+                PluginStorage::snapshotDefinition(storage.clone(), &path).await.unwrap()));
         }
         for _ in 0..2 {
             let result = app.syncResetTransactions().await.expect("plugin database definitions must accompany reset baselines");
             assert!(result["owners"].as_u64().unwrap() >= 2);
-            let exported = PluginStorage::operationsSince(storage.clone(), &SyncClock::empty(), &[], 100).unwrap();
+            let exported = PluginStorage::operationsSince(storage.clone(), &SyncClock::empty(), &[], 100).await.unwrap();
             assert_eq!(exported.len(), captured.len());
             for operation in &exported {
                 let initialization = operit_store::Transaction::compaction::Initialization::decode(operation).unwrap().unwrap();
                 let (_, data, definition) = captured.iter().find(|(path,_,_)|path == &initialization.data.owner.path).unwrap();
                 assert_eq!(&initialization.data, data);
                 assert_eq!(initialization.definition.as_ref(), Some(definition));
-                PluginStorage::applyOperation(peer.clone(), peer.clone(), operation, &BTreeMap::new()).unwrap();
+                PluginStorage::applyOperation(peer.clone(), peer.clone(), operation, &BTreeMap::new()).await.unwrap();
             }
             for (path, data, definition) in &captured {
-                assert_eq!(&PluginStorage::syncSnapshot(storage.clone(), path, "reset-source").unwrap().data, data);
-                assert_eq!(&PluginStorage::syncSnapshot(peer.clone(), path, "reset-peer").unwrap().data, data);
-                assert_eq!(&PluginStorage::snapshotDefinition(peer.clone(), path).unwrap(), definition);
+                assert_eq!(&PluginStorage::syncSnapshot(storage.clone(), path, "reset-source").await.unwrap().data, data);
+                assert_eq!(&PluginStorage::syncSnapshot(peer.clone(), path, "reset-peer").await.unwrap().data, data);
+                assert_eq!(&PluginStorage::snapshotDefinition(peer.clone(), path).await.unwrap(), definition);
             }
         }
     }).await;
+}
+
+/// Managed files wait their turn without preventing an earlier preference owner from committing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn workspace_wait_does_not_hold_up_mixed_or_restarted_delivery() {
+    let _guard = SHARED_CONCURRENCY_TEST_LOCK.lock().await;
+    use operit_store::{PreferencesDataStore::{PreferencesDataStore, stringPreferencesKey},
+        SyncOperationStore::SyncOperationStore, WorkspaceFileSyncStore::WorkspaceFileSyncStore};
+    let source = register_test_runtime_roots().await;
+    let target = register_test_runtime_roots().await;
+    let space = operit_store::CoreSpaceStore::CoreSpaceStore::new(target.clone()).initialize().await.unwrap();
+    let sync = "runtime/sync";
+    let path = operit_util::RuntimeStorageLayout::API_PREFERENCES_PATH;
+    let source_store = PreferencesDataStore::newWithStorage(source.clone(), path);
+    let source_log = SyncOperationStore::new(source.clone(), sync);
+    let mut hosts = HostManager::withFileSystemHost(Arc::new(PosixFileSystemHost::new()));
+    hosts.runtimeStorageHost = Some(target.clone());
+    hosts.runtimeSqliteHost = Some(target.clone());
+    hosts.hostSecretStore = Some(Arc::new(TestSecretStore::default()));
+    hosts.hostJavaScriptRuntimeHost = Some(Arc::new(NativeHostJavaScriptRuntimeHost::new()));
+    hosts.hostRuntimeTaskSchedulerHost = Some(Arc::new(NativeHostRuntimeTaskSchedulerHost::new()));
+    let proxy = LocalCoreProxy::new(Box::pin(OperitApplication::newWithContext(hosts)).await);
+    for n in 1..=2 {
+        let receipt = source_log.receipt().await.unwrap();
+        source_store.edit(|values| values.set(&stringPreferencesKey("counter"), json!(n))).await.unwrap();
+        source.writeBytes(&format!("workspaces/mixed/{n}.txt"), b"remote").unwrap();
+        WorkspaceFileSyncStore::new(source.clone(), sync).inventory().await.scan().await.unwrap();
+        let mut page = source_log.operationsSince(&receipt, &[], 100).await.unwrap();
+        assert!(page.iter().any(WorkspaceFileSyncStore::owns));
+        if n == 2 {
+            let (files, others): (Vec<_>, Vec<_>) = page.into_iter().partition(WorkspaceFileSyncStore::owns);
+            SyncOperationStore::new(target.clone(), sync).receiveOperations(&files).await.unwrap();
+            page = others;
+        }
+        let inventory = WorkspaceFileSyncStore::new(target.clone(), sync).inventory().await;
+        let call = CoreLinkSharedClient::call(&proxy, CoreCallRequest::new("mixed", "core/application",
+            "syncApplyOperations", toCoreValue(json!({"operations": page})).unwrap()));
+        tokio::pin!(call);
+        let committed = async {
+            loop {
+                if target.exists(path).unwrap() && serde_json::from_slice::<Value>(&target.readBytes(path).unwrap()).unwrap()["counter"] == n { break; }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        tokio::select! {
+            result = &mut call => panic!("delivery must still await inventory: {:?}", result.result),
+            result = tokio::time::timeout(Duration::from_secs(10), committed) => result.unwrap(),
+        }
+        // The foreground must be able to write and read back while sync still awaits inventory.
+        let preferences = LocalCoreProxy::generatedTargetForSchema("preferences.preferenceStorageManager").unwrap();
+        let file = operit_util::RuntimeStorageLayout::CHAT_REPLIES_PREFERENCES_PATH.rsplit('/').next().unwrap();
+        let foreground = async {
+            let set = CoreCallRequest::new("foreground-set", preferences, "setPreference",
+                toCoreValue(json!({"fileName":file, "key":"value", "value":n})).unwrap());
+            CoreLinkSharedClient::call(&proxy, set).await.result.unwrap();
+            let get = CoreCallRequest::new("foreground-get", preferences, "getPreference",
+                toCoreValue(json!({"fileName":file, "key":"value"})).unwrap());
+            let value: Value = fromCoreValue(CoreLinkSharedClient::call(&proxy, get).await.result.unwrap()).unwrap();
+            assert_eq!(value, json!(n));
+            let models = LocalCoreProxy::generatedTargetForSchema("preferences.modelConfigManager").unwrap();
+            let list = CoreCallRequest::new("foreground-models", models, "getAllModelSummaries", CoreValue::emptyMap());
+            let models: Value = fromCoreValue(CoreLinkSharedClient::call(&proxy, list).await.result.unwrap()).unwrap();
+            assert!(models.is_array());
+            let devices = LocalCoreProxy::generatedTargetForSchema("server.runtimeRemoteLinkService").unwrap();
+            let snapshot = CoreCallRequest::new("foreground-devices", devices, "deviceSpace", CoreValue::emptyMap());
+            let current: Value = fromCoreValue(CoreLinkSharedClient::call(&proxy, snapshot).await.result.unwrap()).unwrap();
+            assert_eq!(current, serde_json::to_value(&space).unwrap());
+        };
+        tokio::select! {
+            result = &mut call => panic!("delivery escaped inventory: {:?}", result.result),
+            result = tokio::time::timeout(Duration::from_secs(5), foreground) =>
+                result.expect("foreground requests waited for workspace delivery"),
+        }
+        drop(inventory);
+        let result: Value = fromCoreValue(tokio::time::timeout(Duration::from_secs(10), call).await.unwrap().result.unwrap()).unwrap();
+        assert_eq!(result["pending"], 0, "{result}");
+        assert!(result["applied"].as_u64().unwrap() >= 2, "{result}");
+    }
 }
 
 /// Skipped full files retry the winner, retaining failures until its blob exists.
@@ -446,22 +536,22 @@ async fn skipped_file_states_recover_without_structured_initialization() {
     let _guard = SHARED_CONCURRENCY_TEST_LOCK.lock().await;
     tokio::task::LocalSet::new().run_until(async {
         use operit_store::{RuntimeFileSyncStore::RuntimeFileSyncStore, SyncOperationStore::SyncOperationStore};
-        let source = register_test_runtime_roots();
+        let source = register_test_runtime_roots().await;
         // Ordinary files require their bytes before completion. Mark the earlier state
         // skipped before its successor arrives so neither original can be compacted yet.
         let path = "runtime/extensions/space/recovery.txt";
         let files = RuntimeFileSyncStore::new(source.clone(), "runtime/sync");
         let source_journal = SyncOperationStore::new(source.clone(), "runtime/sync");
         for bytes in [b"superseded".as_slice(), b"second"] {
-            files.writeOrdinaryBytes(path, bytes).unwrap();
+            files.writeOrdinaryBytes(path, bytes).await.unwrap();
             source.openTransactionDatabase("runtime/sync/transactions.sqlite").unwrap()
                 .executeBatch("INSERT OR IGNORE INTO journal_work SELECT id,2 FROM originals WHERE domain='runtime_file'").unwrap();
         }
-        let originals = source_journal.skippedOperations().unwrap();
+        let originals = source_journal.skippedOperations().await.unwrap();
         assert_eq!(originals.len(), 2);
-        let target = register_test_runtime_roots();
+        let target = register_test_runtime_roots().await;
         let journal = SyncOperationStore::new(target.clone(), "runtime/sync");
-        journal.receiveOperations(&originals).unwrap();
+        journal.receiveOperations(&originals).await.unwrap();
         target.openTransactionDatabase("runtime/sync/transactions.sqlite").unwrap()
             .executeBatch("UPDATE journal_work SET status=2 WHERE id IN (SELECT id FROM originals WHERE domain='runtime_file')").unwrap();
         let mut hosts = HostManager::withFileSystemHost(Arc::new(PosixFileSystemHost::new()));
@@ -470,27 +560,27 @@ async fn skipped_file_states_recover_without_structured_initialization() {
         hosts.hostSecretStore = Some(Arc::new(TestSecretStore::default()));
         hosts.hostJavaScriptRuntimeHost = Some(Arc::new(NativeHostJavaScriptRuntimeHost::new()));
         hosts.hostRuntimeTaskSchedulerHost = Some(Arc::new(NativeHostRuntimeTaskSchedulerHost::new()));
-        let app = OperitApplication::newWithContext(hosts);
+        let app = OperitApplication::newWithContext(hosts).await;
         let clock = app.syncClock().await.unwrap();
         assert_eq!(clock["pending"], 2);
         assert_eq!(clock["pendingBlobs"].as_array().unwrap().len(), 1);
         assert_eq!(app.syncApplyOperations(json!([])).await.unwrap()["pending"], 2);
-        assert_eq!(journal.skippedOperations().unwrap().len(), 2);
+        assert_eq!(journal.skippedOperations().await.unwrap().len(), 2);
         // A newer complete state must supersede missing older blobs without a blocked recovery intent.
-        files.writeOrdinaryBytes(path, b"winner").unwrap();
-        let winner = source_journal.operationsSince(&journal.receipt().unwrap(), &[], 100).unwrap().pop().unwrap();
-        journal.receiveOperations(std::slice::from_ref(&winner)).unwrap();
+        files.writeOrdinaryBytes(path, b"winner").await.unwrap();
+        let winner = source_journal.operationsSince(&journal.receipt().await.unwrap(), &[], 100).await.unwrap().pop().unwrap();
+        journal.receiveOperations(std::slice::from_ref(&winner)).await.unwrap();
         assert_eq!(app.syncClock().await.unwrap()["pendingBlobs"].as_array().unwrap().len(), 1);
-        assert_eq!(journal.skippedOperations().unwrap().len(), 2, "preference preparation must not skip a healthy file operation");
+        assert_eq!(journal.skippedOperations().await.unwrap().len(), 2, "preference preparation must not skip a healthy file operation");
         let reference = RuntimeFileSyncStore::requiredBlob(&winner).unwrap().unwrap();
-        RuntimeFileSyncStore::new(target.clone(), "runtime/sync").writeBlob(&reference, &files.readBlob(&reference).unwrap()).unwrap();
+        RuntimeFileSyncStore::new(target.clone(), "runtime/sync").writeBlob(&reference, files.readBlob(&reference).await.unwrap()).await.unwrap();
         assert_eq!(app.syncApplyOperations(json!([winner])).await.unwrap()["pending"], 0);
-        assert!(journal.skippedOperations().unwrap().is_empty());
+        assert!(journal.skippedOperations().await.unwrap().is_empty());
         assert_eq!(target.readBytes(path).unwrap(), b"winner");
         assert_eq!(source.modifiedAt(path).unwrap(), target.modifiedAt(path).unwrap());
         assert_eq!(app.syncApplyOperations(json!([])).await.unwrap()["applied"], 0);
         assert_eq!(app.syncClock().await.unwrap()["pending"], 0);
-        assert!(app.syncConsistency().unwrap()["skipped"].as_object().unwrap().is_empty());
+        assert!(app.syncConsistency().await.unwrap()["skipped"].as_object().unwrap().is_empty());
     }).await;
 }
 
@@ -498,45 +588,48 @@ async fn skipped_file_states_recover_without_structured_initialization() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn preferences_watch_bypasses_unrelated_resolved_holder() {
     let _testGuard = SHARED_CONCURRENCY_TEST_LOCK.lock().await;
-    tokio::task::LocalSet::new()
-        .run_until(async {
-            let storage_host = register_test_runtime_roots();
-            let mut host_manager =
-                HostManager::withFileSystemHost(Arc::new(PosixFileSystemHost::new()));
-            host_manager.runtimeStorageHost = Some(storage_host.clone());
-            host_manager.runtimeSqliteHost = Some(storage_host);
-            host_manager.hostSecretStore = Some(Arc::new(TestSecretStore::default()));
-            host_manager.hostJavaScriptRuntimeHost =
-                Some(Arc::new(NativeHostJavaScriptRuntimeHost::new()));
-            host_manager.hostRuntimeTaskSchedulerHost =
-                Some(Arc::new(NativeHostRuntimeTaskSchedulerHost::new()));
-            let application = OperitApplication::newWithContext(host_manager);
-            let holder = application.chatRuntimeHolder.clone();
-            let proxy = LocalCoreProxy::new(application);
-            let _holderGuard = holder.lock().await;
-            let tts_config_manager_id =
-                LocalCoreProxy::generatedTargetForSchema("preferences.ttsConfigManager")
-                    .expect("TTS config manager object id must be generated");
+    tokio::task::LocalSet::new().run_until(preferences_watch_scenario()).await;
+}
 
-            let event = tokio::time::timeout(
-                Duration::from_millis(500),
-                CoreLinkSharedClient::watchSnapshot(
-                    &proxy,
-                    CoreWatchRequest::new(
-                        "preferences-watch",
-                        tts_config_manager_id,
-                        "ttsConfigListFlow",
-                        toCoreValue(json!({})).unwrap(),
-                    ),
+/// Construct the complete proxy scenario outside the LocalSet poll frame.
+fn preferences_watch_scenario() -> std::pin::Pin<Box<dyn std::future::Future<Output = ()>>> {
+    Box::pin(async {
+        let storage_host = register_test_runtime_roots().await;
+        let mut host_manager =
+            HostManager::withFileSystemHost(Arc::new(PosixFileSystemHost::new()));
+        host_manager.runtimeStorageHost = Some(storage_host.clone());
+        host_manager.runtimeSqliteHost = Some(storage_host);
+        host_manager.hostSecretStore = Some(Arc::new(TestSecretStore::default()));
+        host_manager.hostJavaScriptRuntimeHost =
+            Some(Arc::new(NativeHostJavaScriptRuntimeHost::new()));
+        host_manager.hostRuntimeTaskSchedulerHost =
+            Some(Arc::new(NativeHostRuntimeTaskSchedulerHost::new()));
+        let application = Box::pin(OperitApplication::newWithContext(host_manager)).await;
+        let holder = application.chatRuntimeHolder.clone();
+        let proxy = LocalCoreProxy::new(application);
+        let _holderGuard = holder.lock().await;
+        let tts_config_manager_id =
+            LocalCoreProxy::generatedTargetForSchema("preferences.ttsConfigManager")
+                .expect("TTS config manager object id must be generated");
+
+        let event = tokio::time::timeout(
+            Duration::from_millis(500),
+            CoreLinkSharedClient::watchSnapshot(
+                &proxy,
+                CoreWatchRequest::new(
+                    "preferences-watch",
+                    tts_config_manager_id,
+                    "ttsConfigListFlow",
+                    toCoreValue(json!({})).unwrap(),
                 ),
-            )
-            .await
-            .expect("preferences watch must not wait for the chat runtime holder")
-            .expect("preferences watch snapshot must succeed");
-            let value: Value = fromCoreValue(event.value).expect("watch value must decode");
-            assert!(value.is_array());
-        })
-        .await;
+            ),
+        )
+        .await
+        .expect("preferences watch must not wait for the chat runtime holder")
+        .expect("preferences watch snapshot must succeed");
+        let value: Value = fromCoreValue(event.value).expect("watch value must decode");
+        assert!(value.is_array());
+    })
 }
 
 /// Verifies an owner response can enter Core while the originating Core call is waiting.
@@ -545,7 +638,7 @@ async fn shared_core_accepts_nested_owner_response() {
     let _testGuard = SHARED_CONCURRENCY_TEST_LOCK.lock().await;
     tokio::task::LocalSet::new()
         .run_until(async {
-            let storage_host = register_test_runtime_roots();
+            let storage_host = register_test_runtime_roots().await;
             let mut host_manager =
                 HostManager::withFileSystemHost(Arc::new(PosixFileSystemHost::new()))
                     .withBrowserSessionHost(Arc::new(OwnerInteractionBrowserHost));
@@ -558,7 +651,7 @@ async fn shared_core_accepts_nested_owner_response() {
                 Some(Arc::new(NativeHostRuntimeTaskSchedulerHost::new()));
             let proxy = Arc::new(LocalCoreProxy::new(OperitApplication::newWithContext(
                 host_manager,
-            )));
+            ).await));
             let runtime_host_interaction_service_id =
                 LocalCoreProxy::generatedTargetForSchema("services.runtimeHostInteractionService")
                     .expect("runtime host interaction service object id must be generated");
@@ -675,7 +768,7 @@ async fn generated_proxy_chat_messages_flow_opens_local_flow() {
     let _testGuard = SHARED_CONCURRENCY_TEST_LOCK.lock().await;
     tokio::task::LocalSet::new()
         .run_until(async {
-            let storage_host = register_test_runtime_roots();
+            let storage_host = register_test_runtime_roots().await;
             let mut host_manager =
                 HostManager::withFileSystemHost(Arc::new(PosixFileSystemHost::new()));
             host_manager.runtimeStorageHost = Some(storage_host.clone());
@@ -685,7 +778,7 @@ async fn generated_proxy_chat_messages_flow_opens_local_flow() {
                 Some(Arc::new(NativeHostJavaScriptRuntimeHost::new()));
             host_manager.hostRuntimeTaskSchedulerHost =
                 Some(Arc::new(NativeHostRuntimeTaskSchedulerHost::new()));
-            let proxy = LocalCoreProxy::new(OperitApplication::newWithContext(host_manager));
+            let proxy = LocalCoreProxy::new(OperitApplication::newWithContext(host_manager).await);
             let chat_object_id = LocalCoreProxy::generatedTargetForSchema("chatRuntimeHolderMain")
                 .expect("chatRuntimeHolderMain object id must be generated");
             let mut messages_stream = CoreLinkSharedClient::watch(
@@ -707,19 +800,55 @@ async fn generated_proxy_chat_messages_flow_opens_local_flow() {
         .await;
 }
 
+/// A plugin inspecting another chat must leave the live and persisted foreground selection intact.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn chat_show_reads_latest_messages_without_switching_the_main_chat() {
+    let _testGuard = SHARED_CONCURRENCY_TEST_LOCK.lock().await;
+    tokio::task::LocalSet::new().run_until(async {
+        let storage = register_test_runtime_roots().await;
+        let mut hosts = HostManager::withFileSystemHost(Arc::new(PosixFileSystemHost::new()));
+        hosts.runtimeStorageHost = Some(storage.clone());
+        hosts.runtimeSqliteHost = Some(storage);
+        hosts.hostJavaScriptRuntimeHost = Some(Arc::new(NativeHostJavaScriptRuntimeHost::new()));
+        hosts.hostRuntimeTaskSchedulerHost = Some(Arc::new(NativeHostRuntimeTaskSchedulerHost::new()));
+        let proxy = proxy_with_loaded_packages(hosts).await;
+        let holder = proxy.chatRuntimeHolder();
+        let target = LocalCoreProxy::generatedTargetForSchema("chatRuntimeHolderMain").unwrap();
+        let mut history = holder.lock().await.coreForTarget(target).unwrap().chatHistoryDelegate.clone_for_core();
+        let manager = history.chatHistoryManager.clone();
+        let create = async |title: &str| {
+            let draft = manager.newChatDraft(title.into(), Default::default(), None, None).await.unwrap();
+            manager.commitChatDraft(draft, None).await.unwrap().id
+        };
+        let old = create("Older chat").await;
+        history.openChatHistory(old.clone(), true).await.unwrap();
+        let active = create("Foreground chat").await;
+        history.openChatHistory(active.clone(), true).await.unwrap();
+        manager.addMessage(old.clone(), ChatMessage::new_with_markdown("user".into(), "new content".into())).await.unwrap();
+
+        let exec = proxy.hostManager().coreCommandExecutor.clone().unwrap();
+        let output = exec(vec!["chat".into(), "show".into(), old.clone(), "--json".into()]).await.unwrap();
+        let shown: Value = serde_json::from_str(&output).unwrap();
+        assert_eq!(shown["chat"]["id"], old);
+        assert_eq!(shown["messages"][0]["parts"][0]["content"], "new content");
+        assert_eq!(history.currentChatIdFlow.value().as_ref(), Some(&active));
+        assert_eq!(manager.currentChatIdFlow().unwrap(), Some(active));
+    }).await;
+}
+
 /// Verifies explicit parents survive creation/list projection without cloning source messages or selection.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn child_chat_creation_preserves_parent_without_cloning_history() {
     let _testGuard = SHARED_CONCURRENCY_TEST_LOCK.lock().await;
     tokio::task::LocalSet::new().run_until(async {
-        let storage = register_test_runtime_roots();
+        let storage = register_test_runtime_roots().await;
         let mut hosts = HostManager::withFileSystemHost(Arc::new(PosixFileSystemHost::new()));
         hosts.runtimeStorageHost = Some(storage.clone());
         hosts.runtimeSqliteHost = Some(storage);
         hosts.hostSecretStore = Some(Arc::new(TestSecretStore::default()));
         hosts.hostJavaScriptRuntimeHost = Some(Arc::new(NativeHostJavaScriptRuntimeHost::new()));
         hosts.hostRuntimeTaskSchedulerHost = Some(Arc::new(NativeHostRuntimeTaskSchedulerHost::new()));
-        let proxy = proxy_with_loaded_packages(hosts);
+        let proxy = proxy_with_loaded_packages(hosts).await;
         let holder = proxy.chatRuntimeHolder();
         let mut holder = holder.lock().await;
         let target = LocalCoreProxy::generatedTargetForSchema("chatRuntimeHolderMain").unwrap();
@@ -728,11 +857,11 @@ async fn child_chat_creation_preserves_parent_without_cloning_history() {
         core.chatHistoryDelegate.addMessageToChat(
             ChatMessage::new_with_markdown("user".into(), "parent history must stay in its conversation".into()),
             Some(parent.clone()),
-        );
+        ).await;
         let child = core.createNewChat(false, Some(parent.clone()), Some(parent.clone()), None, None).await.unwrap();
         assert_ne!(child, parent);
         assert_eq!(core.currentChatIdFlow().await.unwrap().value(), Some(parent.clone()));
-        let stored = core.chatHistoryDelegate.chatHistoryManager.loadChatHistory(child.clone()).unwrap().unwrap();
+        let stored = core.chatHistoryDelegate.chatHistoryManager.loadChatHistory(child.clone()).await.unwrap().unwrap();
         assert_eq!(stored.parentChatId, Some(parent.clone()));
         assert!(!stored.messages.iter().any(|message| message.parts.iter().any(|part| part.content == "parent history must stay in its conversation")));
         let summaries = core.chatHistoryListItemsFlow().value();
@@ -744,7 +873,7 @@ async fn child_chat_creation_preserves_parent_without_cloning_history() {
         let empty = core.createNewChat(true, None, None, None, None).await.unwrap();
         let selectedChild = core.createNewChat(true, Some(empty.clone()), Some(empty.clone()), None, None).await.unwrap();
         assert_ne!(selectedChild, empty, "An explicit child cannot reuse its empty source");
-        let selected = core.chatHistoryDelegate.chatHistoryManager.loadChatHistory(selectedChild).unwrap().unwrap();
+        let selected = core.chatHistoryDelegate.chatHistoryManager.loadChatHistory(selectedChild).await.unwrap().unwrap();
         assert_eq!(selected.parentChatId, Some(empty));
     }).await;
 }
@@ -760,14 +889,14 @@ async fn chat_creation_survives_removing_its_model_provider_package() {
 
     let _testGuard = SHARED_CONCURRENCY_TEST_LOCK.lock().await;
     tokio::task::LocalSet::new().run_until(async {
-        let storage = register_test_runtime_roots();
+        let storage = register_test_runtime_roots().await;
         let mut hosts = HostManager::withFileSystemHost(Arc::new(PosixFileSystemHost::new()));
         hosts.runtimeStorageHost = Some(storage.clone());
         hosts.runtimeSqliteHost = Some(storage.clone());
         hosts.hostSecretStore = Some(Arc::new(TestSecretStore::default()));
         hosts.hostJavaScriptRuntimeHost = Some(Arc::new(NativeHostJavaScriptRuntimeHost::new()));
         hosts.hostRuntimeTaskSchedulerHost = Some(Arc::new(NativeHostRuntimeTaskSchedulerHost::new()));
-        let proxy = proxy_with_loaded_packages(hosts);
+        let proxy = proxy_with_loaded_packages(hosts).await;
         let packages = ExtensionStore::new(storage.clone());
         let package = "com.example.removed-provider";
         let file_name = "provider.toolpkg";
@@ -776,7 +905,7 @@ async fn chat_creation_survives_removing_its_model_provider_package() {
         packages.registerDevice("package", package, file_name, json!({
             "members": [package], "builtin": false, "enabledNames": [], "disabledNames": [],
             "subpackageStates": {}, "order": 0, "installationId": "0123456789abcdef0123456789abcdef",
-        })).unwrap();
+        })).await.unwrap();
         let mut profile = ProviderProfile::new(
             "removed-provider".into(), "Removed Provider".into(), ApiProviderType::OTHER, "https://example.test/v1".into(),
         );
@@ -785,8 +914,8 @@ async fn chat_creation_survives_removing_its_model_provider_package() {
         let models = ModelConfigManager::withStorage(storage.clone());
         models.importAllProvidersFromBackupContent(&serde_json::to_string(&[&profile]).unwrap()).await.unwrap();
         let bindings = FunctionalConfigManager::withStorage(storage.clone());
-        bindings.setModelForFunction(FunctionType::CHAT, profile.id.clone(), "removed-model".into()).unwrap();
-        packages.delete("package", package, storage.clone()).unwrap();
+        bindings.setModelForFunction(FunctionType::CHAT, profile.id.clone(), "removed-model".into()).await.unwrap();
+        packages.delete("package", package, storage.clone()).await.unwrap();
         assert!(!models.getProviderIds().unwrap().contains(&profile.id));
 
         let holder = proxy.chatRuntimeHolder();
@@ -805,7 +934,7 @@ async fn generated_proxy_chat_instance_uses_detached_runtime_slot() {
     let _testGuard = SHARED_CONCURRENCY_TEST_LOCK.lock().await;
     tokio::task::LocalSet::new()
         .run_until(async {
-            let storage_host = register_test_runtime_roots();
+            let storage_host = register_test_runtime_roots().await;
             let mut host_manager =
                 HostManager::withFileSystemHost(Arc::new(PosixFileSystemHost::new()));
             host_manager.runtimeStorageHost = Some(storage_host.clone());
@@ -815,7 +944,7 @@ async fn generated_proxy_chat_instance_uses_detached_runtime_slot() {
                 Some(Arc::new(NativeHostJavaScriptRuntimeHost::new()));
             host_manager.hostRuntimeTaskSchedulerHost =
                 Some(Arc::new(NativeHostRuntimeTaskSchedulerHost::new()));
-            let proxy = proxy_with_loaded_packages(host_manager);
+            let proxy = proxy_with_loaded_packages(host_manager).await;
             let chat_object_id = LocalCoreProxy::generatedTargetForSchema("chatRuntimeHolderMain")
                 .expect("chatRuntimeHolderMain object id must be generated");
             let detached_slot_id = "window-slot-a";
@@ -839,7 +968,7 @@ async fn generated_proxy_chat_instance_uses_detached_runtime_slot() {
                 main_core.chatHistoryDelegate.addMessageToChat(
                     ChatMessage::new_with_markdown("user".to_string(), "main".to_string()),
                     Some(main_chat_id.clone()),
-                );
+                ).await;
                 let detached_core = holder
                     .coreForInstanceId(detached_slot_id.to_string())
                     .expect("detached runtime core must exist");
@@ -914,7 +1043,7 @@ async fn local_chat_messages_flow_update_opens_embedded_stream() {
     let _testGuard = SHARED_CONCURRENCY_TEST_LOCK.lock().await;
     tokio::task::LocalSet::new()
         .run_until(async {
-            let storage_host = register_test_runtime_roots();
+            let storage_host = register_test_runtime_roots().await;
             let mut host_manager =
                 HostManager::withFileSystemHost(Arc::new(PosixFileSystemHost::new()));
             host_manager.runtimeStorageHost = Some(storage_host.clone());
@@ -924,7 +1053,7 @@ async fn local_chat_messages_flow_update_opens_embedded_stream() {
                 Some(Arc::new(NativeHostJavaScriptRuntimeHost::new()));
             host_manager.hostRuntimeTaskSchedulerHost =
                 Some(Arc::new(NativeHostRuntimeTaskSchedulerHost::new()));
-            let proxy = proxy_with_loaded_packages(host_manager);
+            let proxy = proxy_with_loaded_packages(host_manager).await;
             let chat_object_id = LocalCoreProxy::generatedTargetForSchema("chatRuntimeHolderMain")
                 .expect("chatRuntimeHolderMain object id must be generated");
             let chat_id = {
@@ -972,7 +1101,7 @@ async fn local_chat_messages_flow_update_opens_embedded_stream() {
                     .coreForTarget(chat_object_id)
                     .expect("chat runtime holder main core must exist");
                 core.chatHistoryDelegate
-                    .addMessageToChat(message, Some(chat_id.clone()));
+                    .addMessageToChat(message, Some(chat_id.clone())).await;
             }
 
             let updated_event = receive_proxy_test_event(&mut messages_stream).await;
@@ -1010,7 +1139,7 @@ async fn local_chat_messages_flow_update_opens_embedded_stream() {
                     .coreForTarget(chat_object_id)
                     .expect("chat runtime holder main core must exist");
                 core.chatHistoryDelegate
-                    .addMessageToChat(completed_message, Some(chat_id.clone()));
+                    .addMessageToChat(completed_message, Some(chat_id.clone())).await;
             }
             let completed_event = receive_proxy_test_event(&mut messages_stream).await;
             let completed_messages = apply_chat_message_event(&mut message_value, completed_event);
@@ -1035,7 +1164,7 @@ async fn local_chat_messages_flow_update_opens_embedded_stream() {
                     .coreForTarget(chat_object_id)
                     .expect("chat runtime holder main core must exist");
                 core.chatHistoryDelegate
-                    .addMessageToChat(second_message, Some(chat_id.clone()));
+                    .addMessageToChat(second_message, Some(chat_id.clone())).await;
             }
             let second_event = receive_proxy_test_event(&mut messages_stream).await;
             let second_messages = apply_chat_message_event(&mut message_value, second_event);
@@ -1072,7 +1201,7 @@ async fn local_chat_messages_flow_update_inside_async_capture_opens_embedded_str
     let _testGuard = SHARED_CONCURRENCY_TEST_LOCK.lock().await;
     tokio::task::LocalSet::new()
         .run_until(async {
-            let storage_host = register_test_runtime_roots();
+            let storage_host = register_test_runtime_roots().await;
             let mut host_manager =
                 HostManager::withFileSystemHost(Arc::new(PosixFileSystemHost::new()));
             host_manager.runtimeStorageHost = Some(storage_host.clone());
@@ -1082,7 +1211,7 @@ async fn local_chat_messages_flow_update_inside_async_capture_opens_embedded_str
                 Some(Arc::new(NativeHostJavaScriptRuntimeHost::new()));
             host_manager.hostRuntimeTaskSchedulerHost =
                 Some(Arc::new(NativeHostRuntimeTaskSchedulerHost::new()));
-            let proxy = proxy_with_loaded_packages(host_manager);
+            let proxy = proxy_with_loaded_packages(host_manager).await;
             let chat_object_id = LocalCoreProxy::generatedTargetForSchema("chatRuntimeHolderMain")
                 .expect("chatRuntimeHolderMain object id must be generated");
             let chat_id = {
@@ -1132,7 +1261,7 @@ async fn local_chat_messages_flow_update_inside_async_capture_opens_embedded_str
                         .coreForTarget(chat_object_id)
                         .expect("chat runtime holder main core must exist");
                     core.chatHistoryDelegate
-                        .addMessageToChat(message, Some(chat_id.clone()));
+                        .addMessageToChat(message, Some(chat_id.clone())).await;
                 }
 
                 let updated_event = receive_proxy_test_event(&mut messages_stream).await;
@@ -1175,7 +1304,7 @@ async fn shared_core_handles_concurrent_application_child_access() {
     let _testGuard = SHARED_CONCURRENCY_TEST_LOCK.lock().await;
     tokio::task::LocalSet::new()
         .run_until(async {
-            let storage_host = register_test_runtime_roots();
+            let storage_host = register_test_runtime_roots().await;
             let mut host_manager =
                 HostManager::withFileSystemHost(Arc::new(PosixFileSystemHost::new()));
             host_manager.runtimeStorageHost = Some(storage_host.clone());
@@ -1187,7 +1316,7 @@ async fn shared_core_handles_concurrent_application_child_access() {
                 Some(Arc::new(NativeHostRuntimeTaskSchedulerHost::new()));
             let proxy = Arc::new(LocalCoreProxy::new(OperitApplication::newWithContext(
                 host_manager,
-            )));
+            ).await));
             let package_manager_id =
                 LocalCoreProxy::generatedTargetForSchema("application.packageManager")
                     .expect("package manager object id must be generated");
@@ -1235,14 +1364,14 @@ async fn shared_core_handles_concurrent_application_child_access() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn owned_package_call_releases_locks_while_registry_is_loading() {
     let _test_guard = SHARED_CONCURRENCY_TEST_LOCK.lock().await;
-    let storage_host = register_test_runtime_roots();
+    let storage_host = register_test_runtime_roots().await;
     let mut hosts = HostManager::withFileSystemHost(Arc::new(PosixFileSystemHost::new()));
     hosts.runtimeStorageHost = Some(storage_host.clone());
     hosts.runtimeSqliteHost = Some(storage_host);
     hosts.hostSecretStore = Some(Arc::new(TestSecretStore::default()));
     hosts.hostJavaScriptRuntimeHost = Some(Arc::new(NativeHostJavaScriptRuntimeHost::new()));
     hosts.hostRuntimeTaskSchedulerHost = Some(Arc::new(NativeHostRuntimeTaskSchedulerHost::new()));
-    let application = OperitApplication::newWithContext(hosts);
+    let application = OperitApplication::newWithContext(hosts).await;
     let manager = application.packageManager();
     let readiness = manager.load_full().packageRegistryReadiness();
     assert!(readiness.claim_initial_load().unwrap());
@@ -1270,7 +1399,7 @@ async fn owned_package_call_releases_locks_while_registry_is_loading() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn owned_core_command_releases_application_while_registry_is_loading() {
     let _test_guard = SHARED_CONCURRENCY_TEST_LOCK.lock().await;
-    let storage_host = register_test_runtime_roots();
+    let storage_host = register_test_runtime_roots().await;
     let mut hosts = HostManager::withFileSystemHost(Arc::new(PosixFileSystemHost::new()));
     hosts.runtimeStorageHost = Some(storage_host.clone());
     hosts.runtimeSqliteHost = Some(storage_host);
@@ -1278,7 +1407,7 @@ async fn owned_core_command_releases_application_while_registry_is_loading() {
     hosts.hostJavaScriptRuntimeHost = Some(Arc::new(NativeHostJavaScriptRuntimeHost::new()));
     hosts.hostRuntimeTaskSchedulerHost = Some(Arc::new(NativeHostRuntimeTaskSchedulerHost::new()));
     ui_resource_tests::configure_package_hosts(&mut hosts);
-    let application = OperitApplication::newWithContext(hosts);
+    let application = OperitApplication::newWithContext(hosts).await;
     let readiness = application.packageManager().load_full().packageRegistryReadiness();
     assert!(readiness.claim_initial_load().unwrap());
     let proxy = LocalCoreProxy::new(application);
@@ -1460,7 +1589,7 @@ mod annotated_route_tests {
         let _test_guard = SHARED_CONCURRENCY_TEST_LOCK.lock().await;
         tokio::task::LocalSet::new()
             .run_until(async {
-                let storage_host = register_test_runtime_roots();
+                let storage_host = register_test_runtime_roots().await;
                 let mut host_manager =
                     HostManager::withFileSystemHost(Arc::new(PosixFileSystemHost::new()));
                 host_manager.runtimeStorageHost = Some(storage_host.clone());
@@ -1470,7 +1599,7 @@ mod annotated_route_tests {
                     Some(Arc::new(NativeHostJavaScriptRuntimeHost::new()));
                 host_manager.hostRuntimeTaskSchedulerHost =
                     Some(Arc::new(NativeHostRuntimeTaskSchedulerHost::new()));
-                let proxy = LocalCoreProxy::new(OperitApplication::newWithContext(host_manager));
+                let proxy = LocalCoreProxy::new(OperitApplication::newWithContext(host_manager).await);
                 let object_id = LocalCoreProxy::generatedTargetForSchema("chatRuntimeHolderMain")
                     .expect("chat proxy object must be registered");
                 assert_ne!(object_id, CORE_INTERNAL_TARGET);

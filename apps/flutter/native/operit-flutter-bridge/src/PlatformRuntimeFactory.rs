@@ -5,7 +5,6 @@
 //! implemented in `PlatformRuntimeExecution.rs`.
 
 use std::path::PathBuf;
-use std::sync::Arc;
 use operit_proxy_local::LocalCoreProxy;
 
 use crate::{current_time_millis_u64, OperitFlutterBridge};
@@ -18,6 +17,7 @@ mod platform;
 pub(crate) use execution::PlatformBridgeState;
 
 /// Carries the startup information required by one selected platform module.
+#[derive(Clone)]
 pub(crate) enum StartupMetadata {
     HostProvided,
     AndroidDevice {
@@ -46,11 +46,46 @@ pub(crate) struct BridgeStartup {
 }
 
 /// Creates one Core tree after the selected platform module has assembled hosts.
+#[cfg(any(windows, target_os = "macos", all(target_os = "linux", not(target_env = "ohos"))))]
 pub(crate) fn startBridge(startup: BridgeStartup) -> Result<OperitFlutterBridge, String> {
     if startup.runtimeRoot.as_os_str().is_empty() || startup.workspaceRoot.as_os_str().is_empty() {
         return Err("Runtime and workspace storage roots must be explicit".to_string());
     }
-    platform::start_core(&startup)
+    platform::start_core(startup)
+}
+
+/// Assembles and initializes an embedded Core before publishing its bridge.
+#[cfg(not(any(windows, target_os = "macos", all(target_os = "linux", not(target_env = "ohos")))))]
+pub(crate) async fn startEmbeddedBridge(startup: BridgeStartup) -> Result<OperitFlutterBridge, String> {
+    if startup.runtimeRoot.as_os_str().is_empty() || startup.workspaceRoot.as_os_str().is_empty() {
+        return Err("Runtime and workspace storage roots must be explicit".to_string());
+    }
+    platform::start_core(startup).await
+}
+
+/// Submits an embedded lifecycle operation to the native Host scheduler.
+#[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
+pub(crate) fn scheduleEmbeddedOperation<F>(
+    name: &'static str,
+    task: impl FnOnce() -> F + Send + 'static,
+) -> Result<(), String>
+where
+    F: std::future::Future<Output = ()> + 'static,
+{
+    use operit_host_api::HostRuntimeTaskSchedulerHost;
+    operit_host_native_common::NativeHostRuntimeTaskSchedulerHost::new()
+        .scheduleHostRuntimeAsyncTask(name, Box::new(move || Box::pin(task())))
+        .map_err(|error| error.to_string())
+}
+
+/// Applies an identity change after the embedded replacement is initialized.
+#[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
+pub(crate) async fn switch_embedded_identity(
+    bridge: &OperitFlutterBridge,
+    runtime: &std::path::Path,
+    workspace: &std::path::Path,
+) -> Result<String, String> {
+    platform::switch_embedded_identity(bridge, runtime, workspace).await
 }
 
 /// Releases registrations owned by the selected platform host module.
@@ -59,12 +94,13 @@ pub(crate) fn release_host() {
 }
 
 /// Applies an identity change through the selected platform Host contract.
-pub(crate) fn switch_gateway_identity(
+#[cfg(any(windows, target_os = "macos", all(target_os = "linux", not(target_env = "ohos"))))]
+pub(crate) fn switch_identity(
     bridge: &OperitFlutterBridge,
     runtime: &std::path::Path,
     workspace: &std::path::Path,
 ) -> Result<String, String> {
-    platform::switch_gateway_identity(bridge, runtime, workspace)
+    platform::switch_identity(bridge, runtime, workspace)
 }
 
 /// Asks the selected platform's gateway to shut down (explicit full stop).
@@ -139,11 +175,4 @@ pub(crate) fn rescue_secret_store(
     root: &std::path::Path,
 ) -> Result<Option<std::sync::Arc<dyn operit_host_api::HostSecretStore>>, String> {
     platform::rescue_secret_store(root)
-}
-
-/// Captures the selected dispatch client through the platform distribution boundary.
-pub(crate) fn dispatch_client(
-    bridge: &OperitFlutterBridge,
-) -> Arc<dyn operit_link::CoreLinkSharedClient + Send + Sync> {
-    platform::dispatch_client(bridge)
 }

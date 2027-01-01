@@ -1,5 +1,5 @@
 //! Desktop process boundary for one explicitly configured identity gateway.
-use super::{BridgeStartup, selected::gateway_host};
+use super::{identity_base, BridgeStartup, selected::gateway_host};
 use operit_host_native_common::GatewayControlClient::{
     gateway_attach, gateway_control_probe, gateway_device_socket_dir, gateway_shutdown_request,
 };
@@ -95,25 +95,12 @@ pub(super) fn switch_identity(
     runtime: &std::path::Path,
     workspace: &std::path::Path,
 ) -> Result<String, String> {
-    let identity = runtime
-        .file_name()
-        .and_then(|name| name.to_str())
-        .ok_or("Identity runtime root must name an identity")?;
-    let runtime_base = identity_base(runtime, identity)?;
-    let workspace_base = identity_base(workspace, identity)?;
-    let (initial_runtime, initial_workspace) = attached_profile_roots(bridge)?;
-    if runtime_base != initial_runtime || workspace_base != initial_workspace {
-        return Err("Live identity switching must retain its configured storage profile".into());
-    }
-    operit_host_data_rescue::bootstrap::check_identity(runtime, workspace)?;
-    let client = bridge
-        .gatewayClient
-        .as_ref()
-        .ok_or("Runtime is not attached to a gateway")?;
+    let identity = super::check_identity(bridge, runtime, workspace)?;
+    let (runtime_base, workspace_base) = attached_profile_roots(bridge)?;
     let socket = control_endpoint(runtime_base, workspace_base);
     let connector = connector();
     let endpoint = gateway_attach(&socket, identity, &connector)?;
-    client.replace(Arc::new(connected_client(endpoint, connector)?));
+    bridge.localCore.replace(Arc::new(connected_client(endpoint, connector)?));
     Ok(identity.into())
 }
 
@@ -128,10 +115,8 @@ pub(super) fn stop_gateway(bridge: &crate::OperitFlutterBridge) -> Result<(), St
 
 /// Resolves both attached roots through the same identity ownership validation.
 fn attached_profile_roots(bridge: &crate::OperitFlutterBridge) -> Result<(&Path, &Path), String> {
-    let (runtime, workspace) = bridge
-        .gatewayRoots
-        .as_ref()
-        .ok_or("Runtime is not attached to a gateway")?;
+    let runtime = &bridge.startup.runtimeRoot;
+    let workspace = &bridge.startup.workspaceRoot;
     let identity = runtime
         .file_name()
         .and_then(|name| name.to_str())
@@ -145,20 +130,6 @@ fn attached_profile_roots(bridge: &crate::OperitFlutterBridge) -> Result<(&Path,
 /// Names the device control endpoint from its complete storage profile.
 fn control_endpoint(runtime: &Path, workspace: &Path) -> PathBuf {
     gateway_host::control_endpoint(&gateway_device_socket_dir(runtime, workspace), "")
-}
-
-/// Requires an identity root rather than deriving or guessing alternate storage locations.
-fn identity_base<'a>(root: &'a Path, identity: &str) -> Result<&'a Path, String> {
-    if root.file_name().and_then(|name| name.to_str()) != Some(identity) {
-        return Err("Runtime and workspace roots must belong to the same identity".into());
-    }
-    let identities = root.parent().ok_or("Identity root has no parent")?;
-    if identities.file_name().and_then(|name| name.to_str()) != Some("identities") {
-        return Err("Identity roots must be inside their configured identities directory".into());
-    }
-    identities
-        .parent()
-        .ok_or("Identity root has no storage base".into())
 }
 
 #[cfg(test)]
@@ -185,9 +156,8 @@ mod tests {
             command.args(["gateway", verb, "--json"]).env("OPERIT_GATEWAY_PROFILE", profile.to_string()).output().unwrap()
         };
         let client = connect(&startup, executable.clone()).unwrap();
-        let bridge = crate::OperitFlutterBridge::start_gateway_client(client, (startup.runtimeRoot, startup.workspaceRoot)).unwrap();
-        assert!(bridge.localCoreProxy.is_none());
-        assert!(bridge.coreApplication.lock().unwrap().is_none());
+        let bridge = crate::OperitFlutterBridge::start_gateway_client(client, startup).unwrap();
+        assert!(bridge.localCore.application().is_none());
         let request = |id: String, method, args| CoreCallRequest::new(id,
             operit_proxy_local::LocalCoreProxy::generatedTargetForSchema("permissions.toolPermissionSystem").unwrap(), method, operit_link::toCoreValue(args).unwrap());
         let first = bridge.dispatchClient();

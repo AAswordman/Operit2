@@ -247,3 +247,41 @@ class _ComposeScrollAreaState extends State<_ComposeScrollArea> {
     ),
   );
 }
+
+/// Rotates the icon independently of any absolute turns on its parent.
+class _SpinningIcon extends StatefulWidget {
+  /// Uses one full revolution per configured period.
+  const _SpinningIcon({required this.period, required this.child});
+
+  final Duration period;
+  final Widget child;
+
+  /// Owns a ticker only while the icon is spinning.
+  @override
+  State<_SpinningIcon> createState() => _SpinningIconState();
+}
+
+class _SpinningIconState extends State<_SpinningIcon>
+    with SingleTickerProviderStateMixin {
+  late final _turns = AnimationController(vsync: this)
+    ..repeat(period: widget.period);
+
+  /// Changes the rotation speed without restarting at zero.
+  @override
+  void didUpdateWidget(_SpinningIcon oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.period != widget.period) _turns.repeat(period: widget.period);
+  }
+
+  /// Releases the ticker when spinning stops or the node is removed.
+  @override
+  void dispose() {
+    _turns.dispose();
+    super.dispose();
+  }
+
+  /// Animates only the rotation transform.
+  @override
+  Widget build(BuildContext context) =>
+      RotationTransition(turns: _turns, child: widget.child);
+}

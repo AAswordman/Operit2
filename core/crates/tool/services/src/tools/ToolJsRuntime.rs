@@ -68,21 +68,22 @@ impl JsPackageRuntime for PackageManagerJsRuntime {
         &self,
         package_name: &str,
         function_name: &str,
-    ) -> Result<operit_plugin_sdk::javascript::JsPackageToolSelection, String> {
-        let manager = self
-            .package_manager
-            .load_full();
-        manager.packageRegistryReadiness().require_ready()?;
-        if !manager.isPackageEnabled(package_name) {
-            return Err(format!("Package is disabled: {package_name}"));
-        }
-        let definition = manager.selectPackageTool(package_name, function_name)?;
-        Ok(operit_plugin_sdk::javascript::JsPackageToolSelection {
-            api_version: manager.packageApiVersion(package_name)
-                .ok_or_else(|| format!("Package not registered: {package_name}"))?.to_string(),
-            definition,
-            active_state_id: manager.getActivePackageStateId(package_name),
-            toolpkg_runtime: manager.resolveToolPkgSubpackageRuntimeInternal(package_name),
+    ) -> operit_plugin_sdk::javascript::JsExecutionCompletion<
+        Result<operit_plugin_sdk::javascript::JsPackageToolSelection, String>,
+    > {
+        let manager = self.package_manager.load_full();
+        let package_name = package_name.to_owned();
+        let function_name = function_name.to_owned();
+        Box::pin(async move {
+            manager.packageRegistryReadiness().require_ready()?;
+            let definition = manager.selectPackageTool(&package_name, &function_name).await?;
+            Ok(operit_plugin_sdk::javascript::JsPackageToolSelection {
+                api_version: manager.packageApiVersion(&package_name)
+                    .ok_or_else(|| format!("Package not registered: {package_name}"))?.to_string(),
+                definition,
+                active_state_id: manager.getActivePackageStateId(&package_name),
+                toolpkg_runtime: manager.resolveToolPkgSubpackageRuntimeInternal(&package_name),
+            })
         })
     }
 
@@ -91,7 +92,7 @@ impl JsPackageRuntime for PackageManagerJsRuntime {
         &self,
         context_key: &str,
         container_package_name: &str,
-    ) -> Result<Arc<dyn JsExecutionEngine>, String> {
+    ) -> operit_plugin_sdk::javascript::JsExecutionCompletion<Result<Arc<dyn JsExecutionEngine>, String>> {
         let engines = self
             .package_manager
             .load_full()
@@ -99,7 +100,11 @@ impl JsPackageRuntime for PackageManagerJsRuntime {
             .clone();
         // Only the Arc-backed engine registry crosses the lock boundary. Engine
         // creation can re-enter the package catalog, so never hold its lock here.
-        engines.getToolPkgExecutionEngine(context_key, container_package_name)
+        let context_key = context_key.to_owned();
+        let container_package_name = container_package_name.to_owned();
+        Box::pin(async move {
+            engines.getToolPkgExecutionEngine(&context_key, &container_package_name).await
+        })
     }
 }
 
@@ -257,7 +262,8 @@ pub async fn invokeToolPkgIpc(
         phases: Vec::new(),
     };
     let identity = enabled.then(|| (request.package_target.clone(), request.channel.clone()));
-    let result = invokeToolPkgIpcMeasured(toolHandler, request, &mut timing).await;
+    let span = operit_host_api::profile::Span::new("ipc", &request.channel, Some(&request.package_target));
+    let result = span.track(invokeToolPkgIpcMeasured(toolHandler, request, &mut timing), Result::is_ok).await;
     if let Some((package, channel)) = identity {
         timing.mark("finishMs")?;
         let phases = timing.phases.iter()
@@ -336,7 +342,8 @@ async fn invokeToolPkgIpcMeasured(
             let containerRuntime = manager
                 .getToolPkgContainerRuntime(&packageTarget)
                 .ok_or_else(|| format!("ToolPkg container not found: {packageTarget}"))?;
-            if !manager.isPackageEnabled(&packageTarget) {
+            let enabledPackages = manager.getEnabledPackageNameSetInternal();
+            if !enabledPackages.contains(&packageTarget) {
                 return Err(format!("ToolPkg package is disabled: {packageTarget}"));
             }
             let mut publicMethod = None;
@@ -352,8 +359,8 @@ async fn invokeToolPkgIpcMeasured(
                 publicMethod = Some(validateDependencyCall(
                     &caller,
                     &containerRuntime,
-                    manager.isPackageEnabled(callerName),
-                    manager.isPackageEnabled(&packageTarget),
+                    enabledPackages.contains(callerName),
+                    enabledPackages.contains(&packageTarget),
                     &channel,
                 )?);
             }
@@ -375,7 +382,7 @@ async fn invokeToolPkgIpcMeasured(
     .await?;
     let (engine, _lease) = if isMainTarget {
         let (engine, lease) = manager
-            .leaseToolPkgMainExecutionEngine(&packageTarget)?;
+            .leaseToolPkgMainExecutionEngine(&packageTarget).await?;
         (engine, Some(lease))
     } else {
         let engine = manager

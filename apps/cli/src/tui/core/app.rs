@@ -1291,6 +1291,7 @@ impl OperitTui {
                 route_permission_error = Some(error.to_string());
                 ChatState {
                     currentChatId: active_chat_id.clone(),
+                    chatExists: chats.iter().any(|chat| chat.id == active_chat_id),
                     currentChatTitle: String::new(),
                     currentWorkspacePath: None,
                     currentFileDirectory: None,
@@ -6685,7 +6686,7 @@ impl OperitTui {
     async fn load_status_panel(&mut self) -> Result<ControlPanelData, String> {
         let text = self.text();
         let mut lines = Vec::new();
-        let (identities, active_id) = crate::bootstrap::cli_identities();
+        let (identities, active_id) = crate::bootstrap::cli_identities()?;
         if let Some(active) = identities.iter().find(|identity| identity.id == active_id) {
             lines.push(text.control_status_identity(&active.id, &active.name));
         }
@@ -7934,6 +7935,9 @@ impl OperitTui {
         match state {
             InputProcessingState::Processing { message } => self.text().processing_message(message),
             InputProcessingState::Connecting { message } => self.text().processing_message(message),
+            InputProcessingState::Retrying { attempt, message } => {
+                self.text().chat_reply_retrying(attempt, message)
+            }
             InputProcessingState::Receiving { message } => self.text().processing_message(message),
             InputProcessingState::ExecutingTool { toolName } => {
                 self.text().executing_tool(toolName.trim())

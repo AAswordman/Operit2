@@ -112,10 +112,12 @@ fn instruction(before: &Snapshot, after: &Snapshot) -> PromptTurn {
     } else {
         &delta
     };
-    PromptTurn::new(PromptTurnKind::SWITCH, format!(
+    let mut turn = PromptTurn::new(PromptTurnKind::SWITCH, format!(
         "已触发执行设备切换：{} → {}。设备类型：{} → {}。\n请延续此前的任务和进度。从这里起，以新设备的环境、路径和可用工具为准，旧设备特有的设置不再适用。以下是提示词差异：\n\n{changes}",
         before.device(), after.device(), before.platform, after.platform,
-    ))
+    ));
+    turn.metadata.insert(SWITCH.into(), true.into());
+    turn
 }
 
 /// Decodes the saved endpoint for replay and validation.
@@ -256,7 +258,7 @@ impl Submission {
     }
 
     /// Compares the executing node only when a real request has finished prompt preparation.
-    pub(crate) fn prepare(&self, system: &mut String) -> Result<Option<PromptTurn>, String> {
+    pub(crate) async fn prepare(&self, system: &mut String, toolsEnabled: bool) -> Result<Option<PromptTurn>, String> {
         if self.prepared.swap(true, Ordering::AcqRel) {
             return Err("Duplicate prompt preparation".into());
         }
@@ -285,7 +287,7 @@ impl Submission {
             }
             return Ok(None);
         };
-        let inheritsPrompt = previous.owner == current.owner && previous.participant == current.participant;
+        let inheritsPrompt = toolsEnabled && previous.owner == current.owner && previous.participant == current.participant;
         let mut marker = ChatMessage::new_with_timestamp(
             "switch".into(),
             switchParts(previous.label(), current.label(), (!inheritsPrompt).then(String::new)),
@@ -296,7 +298,7 @@ impl Submission {
             .pluginExtensions
             .insert(SWITCH.into(), serde_json::json!(previous));
         current.attach(&mut marker);
-        let marker = self.history.commitSwitch(&self.chatId, marker)?;
+        let marker = self.history.commitSwitch(&self.chatId, marker).await?;
         self.committed.store(Some(Arc::new(marker)));
         if inheritsPrompt {
             system.clone_from(&previous.prompt);

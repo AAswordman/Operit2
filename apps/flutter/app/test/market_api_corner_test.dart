@@ -10,6 +10,9 @@ import 'package:operit2/core/proxy/generated/CoreProxyModels.g.dart';
 import 'package:operit2/data/preferences/UserPreferencesManager.dart';
 import 'package:operit2/ui/features/packages/components/ExtensionAvatar.dart';
 import 'package:operit2/ui/features/packages/components/StoreCards.dart';
+import 'package:operit2/ui/features/packages/components/StoreOfficialExtensionRow.dart';
+import 'package:operit2/ui/features/packages/market/MarketFilters.dart';
+import 'package:operit2/ui/features/packages/model/ExtensionCatalogController.dart';
 import 'package:operit2/ui/features/packages/market/MarketInstallStateStore.dart';
 import 'package:operit2/ui/theme/OperitTheme.dart';
 
@@ -34,6 +37,56 @@ class _BadgeBridge extends OperitRuntimeBridge {
 }
 
 void main() {
+  testWidgets(
+    'official scripts and ToolPkg use the declared API for corners and search',
+    (tester) async {
+      final clients = GeneratedCoreProxyClients(_BadgeBridge());
+      const filters = MarketFilters(v2Only: true, platform: 'web');
+      for (final (kind, api, marked) in [
+        ('script', '2.0.0', true),
+        ('toolpkg', '2.0.1', true),
+        ('toolpkg', '1.0.0', false),
+      ]) {
+        final candidate = ExtensionCatalogCandidate.fromJson({
+          'id': 'demo',
+          'kind': kind,
+          'displayName': 'Demo',
+          'description': '',
+          'authors': [],
+          'version': '1.0.0',
+          'apiVersion': api,
+          'category': '',
+          'requiredScope': null,
+          'toolCount': 1,
+          'subpackageCount': 0,
+          'supportedPlatforms': ['web'],
+        });
+        await tester.pumpWidget(
+          OperitTheme(
+            initialThemePreferenceSnapshot:
+                UserPreferencesManager.defaultThemePreferenceSnapshot,
+            initialThemeIsReady: false,
+            unconfiguredChildEnabled: true,
+            hostInteractionHostsEnabled: false,
+            child: Scaffold(
+              body: StoreOfficialExtensionRow(
+                candidate: candidate,
+                controller: ExtensionCatalogController.of(clients),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(_corners, marked ? findsOneWidget : findsNothing);
+        expect(filters.matchesCandidate(candidate), marked);
+        expect(
+          const MarketFilters(platform: 'ios').matchesCandidate(candidate),
+          isFalse,
+        );
+      }
+    },
+  );
+
   for (final (brightness, apiVersion) in [
     (Brightness.light, '2.0.0'),
     (Brightness.dark, '2.0.1'),

@@ -84,6 +84,12 @@ class ThemeTopBarChrome extends StatelessWidget {
   /// Shared vertical geometry for the app bar and desktop sidebar headers.
   static const double toolbarHeight = 64;
 
+  /// Keeps adjacent workspace and plugin actions evenly sized.
+  static const Size actionSize = Size(36, 48);
+
+  /// Insets the last icon by 4 dp without shrinking its tap target.
+  static const trailingIconPadding = EdgeInsetsDirectional.only(end: 8);
+
   final Widget title;
   final IconData? navigationIcon;
   final String? navigationTooltip;
@@ -132,6 +138,8 @@ class ThemeTopBarChrome extends StatelessWidget {
               ] else ...<Widget>[const SizedBox(width: 16)],
               Expanded(child: title),
               ...actions,
+              if (navIcon == null && actions.isNotEmpty)
+                const SizedBox(width: 8),
             ],
           ),
         ),
@@ -148,8 +156,10 @@ class ThemeWorkspaceTopBarButton extends StatelessWidget {
     required this.hasBoundWorkspace,
     required this.onPressed,
     required this.tooltip,
+    this.iconPadding = EdgeInsets.zero,
   });
 
+  final EdgeInsetsGeometry iconPadding;
   final bool open;
   final bool hasBoundWorkspace;
   final VoidCallback onPressed;
@@ -168,25 +178,28 @@ class ThemeWorkspaceTopBarButton extends StatelessWidget {
   <path d="M15 3h3a3 3 0 0 1 3 3v12a3 3 0 0 1-3 3h-3V3z" fill="currentColor"/>
 </svg>''';
 
+  /// Keeps the full button tappable when the trailing icon is inset.
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final iconColor = open ? scheme.primary : scheme.onSurface;
-    return Padding(
-      padding: const EdgeInsetsDirectional.only(end: 4),
-      child: SizedBox(
-        width: 48,
-        height: 48,
-        child: IconButton(
-          onPressed: onPressed,
-          icon: SvgPicture.string(
+    return SizedBox.fromSize(
+      size: ThemeTopBarChrome.actionSize,
+      child: IconButton(
+        padding: iconPadding,
+        onPressed: onPressed,
+        // A label on the SVG itself creates a separate image node.
+        icon: Semantics(
+          label: tooltip,
+          excludeSemantics: true,
+          child: SvgPicture.string(
             open ? _workspaceOpenSvg : _workspaceClosedSvg,
             width: 20,
             height: 20,
             colorFilter: ColorFilter.mode(iconColor, BlendMode.srcIn),
           ),
-          tooltip: tooltip,
         ),
+        tooltip: tooltip,
       ),
     );
   }

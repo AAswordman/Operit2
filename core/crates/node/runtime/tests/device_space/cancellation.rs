@@ -6,8 +6,8 @@ async fn local_admin_assignment_and_cancellation_do_not_require_topology() {
     use crate::PeerStateStore::PeerStateStore;
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
-    let (applicantRouter, applicant) = approvalService("local-review-applicant");
-    let (receiverRouter, receiver) = approvalService("local-review-receiver");
+    let (applicantRouter, applicant) = approvalService("local-review-applicant").await;
+    let (receiverRouter, receiver) = approvalService("local-review-receiver").await;
     let _link = installTestPeer(
         &applicantRouter,
         receiverRouter.localNodeId(),
@@ -32,7 +32,7 @@ async fn local_admin_assignment_and_cancellation_do_not_require_topology() {
     saved["request"]["reviewerDeviceId"] = serde_json::Value::Null;
     saved["request"]["reviewerName"] = serde_json::Value::Null;
     saved["request"]["reviewerHops"] = serde_json::Value::Null;
-    store.putRecord(path, &request.requestId, &saved).unwrap();
+    store.putRecord(path, &request.requestId, &saved).await.unwrap();
     receiverRouter
         .localCore
         .runtimeStorageHost()
@@ -51,7 +51,7 @@ async fn local_admin_assignment_and_cancellation_do_not_require_topology() {
     );
     assert_eq!(refreshed.reviewerHops, Some(1));
     // Force an unassigned pending record again; cancel must not execute discovery.
-    store.putRecord(path, &request.requestId, &saved).unwrap();
+    store.putRecord(path, &request.requestId, &saved).await.unwrap();
     let cancelled = applicant
         .cancelDeviceSpaceJoin(request.requestId.clone())
         .await
@@ -78,8 +78,8 @@ async fn cancellation_records_a_tombstone_before_delayed_submission_arrives() {
     use crate::PeerStateStore::PeerStateStore;
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
-    let (applicantRouter, applicant) = approvalService("cancel-first-applicant");
-    let (receiverRouter, receiver) = approvalService("cancel-first-receiver");
+    let (applicantRouter, applicant) = approvalService("cancel-first-applicant").await;
+    let (receiverRouter, receiver) = approvalService("cancel-first-receiver").await;
     let _link = installTestPeer(
         &applicantRouter,
         receiverRouter.localNodeId(),
@@ -95,7 +95,7 @@ async fn cancellation_records_a_tombstone_before_delayed_submission_arrives() {
         .deleteRecord(
             "runtime/link_access/space_merge_inbound.preferences.json",
             &request.requestId,
-        )
+        ).await
         .unwrap();
     let outbound = PeerStateStore::new(applicantRouter.localCore.runtimeStorageHost());
     let saved = outbound
@@ -122,7 +122,7 @@ async fn cancellation_records_a_tombstone_before_delayed_submission_arrives() {
                 "requestJoin",
                 operit_link::toCoreValue(delayed).unwrap(),
             ),
-        )
+        ).await
         .unwrap();
     let record: serde_json::Value = operit_link::fromCoreValue(response).unwrap();
     assert_eq!(record["request"]["status"], "cancelled");
@@ -138,7 +138,7 @@ async fn cancellation_records_a_tombstone_before_delayed_submission_arrives() {
 async fn withdrawal_preserves_both_spaces_files_permissions_and_identity_after_restart() {
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
-    let pair = IndependentPair::new("withdraw-contract");
+    let pair = IndependentPair::new("withdraw-contract").await;
     pair.a
         .localCore
         .runtimeStorageHost()
@@ -235,7 +235,7 @@ async fn withdrawal_preserves_both_spaces_files_permissions_and_identity_after_r
 async fn lost_cancellation_ack_is_reconciled_without_resubmitting_a_new_request() {
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
-    let pair = IndependentPair::new("cancel-ack");
+    let pair = IndependentPair::new("cancel-ack").await;
     let request = pair.request().await;
     let beforeA = durableFiles(&pair.a);
     let beforeB = durableFiles(&pair.b);
@@ -286,7 +286,7 @@ async fn cancellation_handles_submission_failure_before_and_after_receiver_commi
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
     for after in [false, true] {
-        let pair = IndependentPair::new(&format!("submit-fault-{after}"));
+        let pair = IndependentPair::new(&format!("submit-fault-{after}")).await;
         let beforeA = durableFiles(&pair.a);
         let beforeB = durableFiles(&pair.b);
         pair.aPeer.failNext("requestJoin", after);
@@ -295,7 +295,7 @@ async fn cancellation_handles_submission_failure_before_and_after_receiver_commi
             .requestDeviceSpaceJoin(pair.b.localNodeId())
             .await
             .is_err());
-        let outgoing = pair.applicant.outgoingDeviceSpaceJoins().unwrap();
+        let outgoing = pair.applicant.outgoingDeviceSpaceJoins().await.unwrap();
         assert_eq!(outgoing.len(), 1);
         assert_eq!(
             protocolRecords(&pair.b, INBOUND_RECORDS).len(),
@@ -333,7 +333,7 @@ async fn cancellation_handles_submission_failure_before_and_after_receiver_commi
 async fn cancelled_request_cannot_be_resurrected_by_an_in_flight_poll() {
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
-    let pair = IndependentPair::new("cancel-race");
+    let pair = IndependentPair::new("cancel-race").await;
     let request = pair.request().await;
     let (arrived, release) = pair.aPeer.pauseResponse("joinStatus");
     let id = request.requestId;
@@ -367,7 +367,7 @@ async fn cancelled_request_cannot_be_resurrected_by_an_in_flight_poll() {
 async fn offline_cancellation_can_be_retried_after_reconnection() {
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
-    let pair = IndependentPair::new("cancel-offline");
+    let pair = IndependentPair::new("cancel-offline").await;
     let request = pair.request().await;
     let beforeA = durableFiles(&pair.a);
     let beforeB = durableFiles(&pair.b);
@@ -417,7 +417,7 @@ async fn cancellation_and_reviewer_claim_have_explicit_ordered_outcomes() {
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
     for cancelFirst in [true, false] {
-        let pair = IndependentPair::new(&format!("claim-order-{cancelFirst}"));
+        let pair = IndependentPair::new(&format!("claim-order-{cancelFirst}")).await;
         let request = pair.request().await;
         pair.receiver.incomingDeviceSpaceJoins().await.unwrap();
         let args = serde_json::json!({"requestId": request.requestId, "assignmentVersion": request.assignmentVersion, "approve": true});
@@ -473,7 +473,7 @@ async fn cancellation_and_reviewer_claim_have_explicit_ordered_outcomes() {
 async fn repeated_cancel_reapply_cycles_preserve_files_and_keep_only_one_active_request() {
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
-    let pair = IndependentPair::new("cancel-cycles");
+    let pair = IndependentPair::new("cancel-cycles").await;
     let beforeA = durableFiles(&pair.a);
     let beforeB = durableFiles(&pair.b);
     let mut ids = BTreeSet::new();
@@ -509,7 +509,7 @@ async fn repeated_cancel_reapply_cycles_preserve_files_and_keep_only_one_active_
             .is_empty());
         assert_eq!(
             pair.applicant
-                .outgoingDeviceSpaceJoins()
+                .outgoingDeviceSpaceJoins().await
                 .unwrap()
                 .iter()
                 .filter(|r| r.status == SpaceJoinStatus::Pending)
@@ -527,14 +527,14 @@ async fn repeated_cancel_reapply_cycles_preserve_files_and_keep_only_one_active_
 async fn offline_cancellation_intent_is_durable_and_stops_submission_retries_until_ack() {
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
-    let pair = IndependentPair::new("cancel-offline-intent");
+    let pair = IndependentPair::new("cancel-offline-intent").await;
     let before = pair.applicant.deviceSpace().unwrap();
     let request = pair.request().await;
     let submissions = pair.aPeer.calls.lock().unwrap().iter().filter(|(_, method)| method == "requestJoin").count();
     pair.aPeer.disconnectPeer(&pair.b.localNodeId()).await.unwrap();
     assert!(pair.applicant.cancelDeviceSpaceJoin(request.requestId.clone()).await.is_err());
     let restored = pair.restartApplicant();
-    assert_eq!(restored.outgoingDeviceSpaceJoins().unwrap()[0].status, SpaceJoinStatus::Pending);
+    assert_eq!(restored.outgoingDeviceSpaceJoins().await.unwrap()[0].status, SpaceJoinStatus::Pending);
     assert!(restored.refreshDeviceSpaceJoin(request.requestId.clone()).await.is_err());
     assert!(restored.requestDeviceSpaceJoin(pair.b.localNodeId()).await.is_err());
     assert_eq!(pair.aPeer.calls.lock().unwrap().iter().filter(|(_, method)| method == "requestJoin").count(), submissions);
@@ -552,8 +552,8 @@ async fn offline_cancellation_intent_is_durable_and_stops_submission_retries_unt
 async fn committed_approval_wins_cancellation_and_returns_actual_joined_state() {
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
-    let (applicantRouter, applicant) = approvalService("cancel-approved-applicant");
-    let (gatewayRouter, gateway) = approvalService("cancel-approved-gateway");
+    let (applicantRouter, applicant) = approvalService("cancel-approved-applicant").await;
+    let (gatewayRouter, gateway) = approvalService("cancel-approved-gateway").await;
     let _link = installTestPeer(&applicantRouter, gatewayRouter.localNodeId(),
         TestCoreNodeRouterEndpoint::new(gatewayRouter.clone())).unwrap();
     let request = applicant.requestDeviceSpaceJoin(gatewayRouter.localNodeId()).await.unwrap();
@@ -562,7 +562,7 @@ async fn committed_approval_wins_cancellation_and_returns_actual_joined_state() 
 
     let result = applicant.cancelDeviceSpaceJoin(request.requestId).await.unwrap();
     assert_eq!(result.status, SpaceJoinStatus::Joined);
-    assert_eq!(applicant.outgoingDeviceSpaceJoins().unwrap()[0].status, SpaceJoinStatus::Joined);
+    assert_eq!(applicant.outgoingDeviceSpaceJoins().await.unwrap()[0].status, SpaceJoinStatus::Joined);
     assert_eq!(applicant.deviceSpace().unwrap(), gateway.deviceSpace().unwrap());
 }
 
@@ -571,7 +571,7 @@ async fn committed_approval_wins_cancellation_and_returns_actual_joined_state() 
 async fn delayed_cancellation_response_preserves_joined_state_without_resubmission() {
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
-    let pair = IndependentPair::new("cancel-late-approved-receipt");
+    let pair = IndependentPair::new("cancel-late-approved-receipt").await;
     let request = pair.request().await;
     pair.receiver.incomingDeviceSpaceJoins().await.unwrap();
     pair.receiver.decideDeviceSpaceJoin(request.requestId.clone(), request.assignmentVersion, true).await.unwrap();
@@ -603,7 +603,7 @@ async fn delayed_cancellation_response_preserves_joined_state_without_resubmissi
 async fn acknowledged_submission_polls_projection_without_resending_evidence() {
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
-    let pair = IndependentPair::new("projection-poll");
+    let pair = IndependentPair::new("projection-poll").await;
     let request = pair.request().await;
     assert_eq!(protocolRecords(&pair.a, OUTBOUND_RECORDS)[&request.requestId]["submitted"], true);
     let restarted = pair.restartApplicant();

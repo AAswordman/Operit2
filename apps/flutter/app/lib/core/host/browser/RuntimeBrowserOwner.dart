@@ -728,13 +728,7 @@ class RuntimeBrowserOwner extends ChangeNotifier {
       onSurfaceError: (error, viewers) => _publishBrowserSessionEvent(
         sessionId: tab.id,
         eventType: 'surfaceStreamError',
-        resultJson: jsonEncode({
-          'viewers': viewers,
-          'consumers': viewers
-              .map((id) => id.split('::').first)
-              .toSet()
-              .toList(),
-        }),
+        frameViewers: viewers,
         error: '$error',
       ),
     );
@@ -1395,25 +1389,27 @@ class RuntimeBrowserOwner extends ChangeNotifier {
     required String eventType,
     String resultJson = '',
     Uint8List? frameData,
+    int? frameId,
+    List<String> frameViewers = const [],
     String? frameCodec,
     int? frameWidth,
     int? frameHeight,
     String? error,
   }) {
-    final session = _sessionRegistry.sessions
-        .where((item) => item.sessionId == sessionId)
-        .firstOrNull;
-    if (session == null) {
-      return Future<void>.value();
-    }
+    final session = _sessionRegistry.sessionById(sessionId);
+    if (session == null) return Future<void>.value();
     return _coreClients.servicesRuntimeBrowserService
         .publishBrowserSessionEvent(
           event: RuntimeBrowserSessionEvent(
             sessionId: sessionId,
             eventType: eventType,
-            session: session.toRuntimeBrowserSessionInfo(),
+            session: frameData == null
+                ? session.toRuntimeBrowserSessionInfo()
+                : null,
             resultJson: resultJson,
             frameData: frameData ?? Uint8List(0),
+            frameId: frameId,
+            frameViewers: frameViewers,
             frameCodec: frameCodec,
             frameWidth: frameWidth,
             frameHeight: frameHeight,
@@ -1432,11 +1428,8 @@ class RuntimeBrowserOwner extends ChangeNotifier {
     await _publishBrowserSessionEvent(
       sessionId: sessionId,
       eventType: 'surfaceFrame',
-      resultJson: jsonEncode({
-        'frameId': sequence,
-        'viewers': viewers,
-        'consumers': viewers.map((id) => id.split('::').first).toSet().toList(),
-      }),
+      frameId: sequence,
+      frameViewers: viewers,
       frameData: frame.data,
       frameCodec: 'image/jpeg',
       frameWidth: frame.width,

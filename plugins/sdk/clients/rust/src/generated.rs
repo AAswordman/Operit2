@@ -83,6 +83,8 @@ pub struct SdkToolPackage {
     pub name: String,
     #[serde(rename = "api_version")]
     pub api_version: String,
+    #[serde(rename = "supported_platforms")]
+    pub supported_platforms: Option<Vec<String>>,
     #[serde(rename = "description")]
     pub description: SdkLocalizedText,
     #[serde(rename = "tools")]
@@ -385,6 +387,12 @@ pub struct SdkToolPkgContainerRuntime {
     pub version: String,
     #[serde(rename = "apiVersion")]
     pub apiVersion: String,
+    #[serde(rename = "supportedPlatforms")]
+    pub supportedPlatforms: Option<Vec<String>>,
+    #[serde(rename = "deprecated")]
+    pub deprecated: bool,
+    #[serde(rename = "replacement")]
+    pub replacement: Option<String>,
     #[serde(rename = "publicApi")]
     pub publicApi: Option<String>,
     #[serde(rename = "publicApis")]
@@ -824,6 +832,10 @@ pub struct SdkExtensionCatalogCandidate {
     pub display_name: String,
     #[serde(rename = "description")]
     pub description: String,
+    #[serde(rename = "deprecated")]
+    pub deprecated: bool,
+    #[serde(rename = "replacement")]
+    pub replacement: Option<String>,
     #[serde(rename = "version")]
     pub version: String,
     #[serde(rename = "authors")]
@@ -834,6 +846,10 @@ pub struct SdkExtensionCatalogCandidate {
     pub required_scope: Option<String>,
     #[serde(rename = "toolCount")]
     pub tool_count: usize,
+    #[serde(rename = "supportedPlatforms")]
+    pub supported_platforms: Vec<String>,
+    #[serde(rename = "apiVersion")]
+    pub api_version: String,
     #[serde(rename = "subpackageCount")]
     pub subpackage_count: usize,
 }
@@ -870,6 +886,10 @@ pub struct SdkExtensionCatalogEntry {
     pub display_name: String,
     #[serde(rename = "description")]
     pub description: String,
+    #[serde(rename = "deprecated")]
+    pub deprecated: bool,
+    #[serde(rename = "replacement")]
+    pub replacement: Option<String>,
     #[serde(rename = "version")]
     pub version: String,
     #[serde(rename = "authors")]
@@ -919,6 +939,17 @@ pub struct SdkExtensionCatalogSnapshot {
     pub bundled_available: Vec<SdkExtensionCatalogCandidate>,
     #[serde(rename = "diagnostics")]
     pub diagnostics: Vec<SdkExtensionCatalogDiagnostic>,
+    #[serde(rename = "shadowed")]
+    pub shadowed: Vec<SdkShadowedExtension>,
+}
+
+/// Generated SDK model for `operit_runtime::core::application::ExtensionCatalogSupport::ShadowedExtension`.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct SdkShadowedExtension {
+    #[serde(rename = "kind")]
+    pub kind: String,
+    #[serde(rename = "id")]
+    pub id: String,
 }
 
 /// Generated SDK model for `operit_tools::ConversationMarkupManager::ToolResult`.

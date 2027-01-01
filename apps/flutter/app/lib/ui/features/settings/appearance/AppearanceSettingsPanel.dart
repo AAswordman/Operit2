@@ -33,6 +33,8 @@ import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
 import '../../../../data/preferences/UserPreferencesManager.dart';
 import 'package:operit2/l10n/AppLocalization.dart';
 import '../../chat/components/style/bubble/BubbleSurface.dart';
+import '../../../common/ChatAvatarScope.dart';
+import '../../../common/contributions/ToolPkgChatUiCatalog.dart';
 import '../../../common/components/OperitDialog.dart';
 import '../../../common/layout/ApplicationZoom.dart';
 import '../../../theme/OperitTheme.dart';
@@ -86,6 +88,7 @@ class AppearanceSettingsPanel extends StatelessWidget {
       clients: clients,
       onAppearanceChanged: OperitTheme.of(context).reloadTheme,
       onEdit: (name) {
+        final profile = ToolPkgChatUiCatalog(clients: clients).loadContext(chatId: null);
         final assets = ThemeAssetStore(
           runtimeStorage: clients.repositoryRuntimeStorageRepository,
         );
@@ -96,7 +99,13 @@ class AppearanceSettingsPanel extends StatelessWidget {
               thumbnails: assets.thumbnails,
               diagnostics: ThemeAssetScope.diagnosticsOf(context),
               child: ThemeGlassSurfaceGroup(
-                child: _AppearanceThemeEditor(themeName: name),
+                child: FutureBuilder<ChatUiContext>(
+                  future: profile,
+                  builder: (context, state) => ChatAvatarScope(
+                    profile: state.data?.avatars ?? const ChatAvatarProfile(),
+                    child: _AppearanceThemeEditor(themeName: name),
+                  ),
+                ),
               ),
             ),
           ),
@@ -1254,37 +1263,74 @@ class _AppearanceThemeEditorState extends State<_AppearanceThemeEditor>
                           width: 0.8,
                         ),
                       ),
-                      child: Row(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
                         children: <Widget>[
-                          Icon(
-                            Icons.face_retouching_natural_outlined,
-                            size: 14,
-                            color: scheme.onSurfaceVariant,
-                          ),
-                          const SizedBox(width: 6),
-                          Text(
-                            l10n.settingsAppearanceAvatarSection,
-                            style: theme.textTheme.labelSmall?.copyWith(
-                              fontSize: 11.5,
-                              fontWeight: OperitFontWeight.medium,
-                              color: scheme.onSurfaceVariant,
-                            ),
-                          ),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: _AvatarShapeSelector(
-                              compact: true,
-                              value: _avatarShapeFromSnapshot(
-                                snapshot.avatarShape,
+                          Row(
+                            children: <Widget>[
+                              Icon(
+                                Icons.face_retouching_natural_outlined,
+                                size: 14,
+                                color: scheme.onSurfaceVariant,
                               ),
-                              onChanged: (value) {
-                                unawaited(
-                                  themeController.saveThemeSettings(
-                                    avatarShape: _avatarShapeValue(value),
+                              const SizedBox(width: 6),
+                              Text(
+                                l10n.settingsAppearanceAvatarSection,
+                                style: theme.textTheme.labelSmall?.copyWith(
+                                  fontSize: 11.5,
+                                  fontWeight: OperitFontWeight.medium,
+                                  color: scheme.onSurfaceVariant,
+                                ),
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: _AvatarShapeSelector(
+                                  compact: true,
+                                  value: _avatarShapeFromSnapshot(
+                                    snapshot.avatarShape,
                                   ),
-                                );
-                              },
-                            ),
+                                  onChanged: (value) {
+                                    unawaited(
+                                      themeController.saveThemeSettings(
+                                        avatarShape: _avatarShapeValue(value),
+                                      ),
+                                    );
+                                  },
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 4),
+                          layoutSlider(
+                            icon: Icons.person_outline,
+                            label: l10n.settingsAppearanceUserAvatarSize,
+                            detail: l10n.settingsAppearanceAvatarSizeDetail,
+                            value: snapshot.userAvatarSize,
+                            defaultValue: defaults.userAvatarSize,
+                            min: 24,
+                            max: 64,
+                            step: 1,
+                            format: (value) => '${value.round()} dp',
+                            preview: (value) => themeController
+                                .previewThemeSettings(userAvatarSize: value),
+                            save: (value) => themeController
+                                .saveThemeSettings(userAvatarSize: value),
+                          ),
+                          Container(height: 0.8, color: satin.trackBorder),
+                          layoutSlider(
+                            icon: Icons.smart_toy_outlined,
+                            label: l10n.settingsAppearanceAiAvatarSize,
+                            detail: l10n.settingsAppearanceAvatarSizeDetail,
+                            value: snapshot.aiAvatarSize,
+                            defaultValue: defaults.aiAvatarSize,
+                            min: 24,
+                            max: 64,
+                            step: 1,
+                            format: (value) => '${value.round()} dp',
+                            preview: (value) => themeController
+                                .previewThemeSettings(aiAvatarSize: value),
+                            save: (value) => themeController
+                                .saveThemeSettings(aiAvatarSize: value),
                           ),
                         ],
                       ),
@@ -3916,8 +3962,8 @@ Future<_NinePatchBubbleAutoParams> _parseNinePatchBubbleParams(
       leftMarkers.add(y);
     }
   }
-  final xRange = _buildNinePatchRange(topMarkers, innerWidth);
-  final yRange = _buildNinePatchRange(leftMarkers, innerHeight);
+  final xRange = bubbleRepeatRangeFromMarkers(topMarkers, innerWidth);
+  final yRange = bubbleRepeatRangeFromMarkers(leftMarkers, innerHeight);
 
   return _NinePatchBubbleAutoParams(
     cropLeftRatio: (1 / width).clamp(0.0, 0.45),
@@ -3939,16 +3985,6 @@ bool _isNinePatchMarker(ByteData bytes, int width, int x, int y) {
   final blue = bytes.getUint8(offset + 2);
   final alpha = bytes.getUint8(offset + 3);
   return alpha >= 0x80 && red < 32 && green < 32 && blue < 32;
-}
-
-/// Converts marked pixel positions into normalized stretch bounds.
-(double, double) _buildNinePatchRange(List<int> marked, int innerSize) {
-  if (marked.isEmpty || innerSize <= 0) {
-    throw StateError('nine-patch bubble image is missing stretch markers');
-  }
-  final start = (marked.first / innerSize).clamp(0.0, 1.0);
-  final endExclusive = ((marked.last + 1) / innerSize).clamp(0.0, 1.0);
-  return (start, endExclusive);
 }
 
 /// Opens a source-first image editor and saves only the accepted draft.

@@ -160,20 +160,20 @@ async fn executeCall(side: &InboundSide, request: CoreCallRequest, compact: bool
     let response = match decodeRouted::<CoreCallRequest>(request.args, |request| &mut request.args) {
         Ok(routed) if routed.payload.requestId == id && routed.payload.target == crate::PeerRouter::SPACE_CONNECTION_TARGET
             && routed.payload.methodName == "topology" => {
-            let result = (|| {
+            let result = async {
                 if routed.targetNodeId != side.service.state.nodeId || routed.originNodeId != side.peer
                     || routed.ttl != 0 || routed.routeKind != RoutedCoreRequestKind::Target
                     || side.service.router()?.spaceChannelScope(&side.peer)?.as_ref() != Some(&routed.spaceId) {
                     return Err(error("Topology exchange requires a direct admitted Space channel"));
                 }
-                side.service.exchangeConnectionTopology(&side.peer, routed.payload.args)
-            })();
+                side.service.exchangeConnectionTopology(&side.peer, routed.payload.args).await
+            }.await;
             CoreCallResponse { requestId: id, result }
         },
         Ok(routed) if routed.payload.requestId == id => match side.service.state.router.upgrade() {
             Some(router) => {
                 if compact {
-                    if let Some(encoded) = router.prepareRoutedCall(&side.peer, &routed) { return encoded.map(EncodedMessage::fromBytes); }
+                    if let Some(encoded) = router.prepareRoutedCall(&side.peer, &routed).await { return encoded.map(EncodedMessage::fromBytes); }
                 }
                 router.routedCall(side.peer.clone(), routed).await
             },
@@ -295,7 +295,7 @@ where
                                 }
                                 if compact {
                                     if let Some(router) = call.service.state.router.upgrade() {
-                                        if let Some(encoded) = router.prepareEncodedCall(&call.peer, message.bytesMut()) { return encoded.map(EncodedMessage::fromBytes); }
+                                        if let Some(encoded) = router.prepareEncodedCall(&call.peer, message.bytesMut()).await { return encoded.map(EncodedMessage::fromBytes); }
                                     }
                                 }
                                 match message.decodeWith(PeerMessage::decode) {

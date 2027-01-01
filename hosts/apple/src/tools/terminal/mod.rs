@@ -76,6 +76,14 @@ mod ios {
             Err(HostError::new("iOS does not expose a local PTY host"))
         }
 
+        /// Reports that this platform implementation has no local PTY process.
+        fn waitPtyExitCode<'a>(
+            &'a self,
+            _: &'a str,
+        ) -> operit_host_api::HostOperationFuture<'a, i32> {
+            Box::pin(async { Err(HostError::new("PTY exit status is unavailable on this host")) })
+        }
+
         fn closePtySession(&self, _: &str) -> HostResult<()> {
             Err(HostError::new("iOS does not expose a local PTY host"))
         }
@@ -204,6 +212,14 @@ mod non_apple_target {
             Err(HostError::new(
                 "Apple terminal host is available only on iOS or macOS",
             ))
+        }
+
+        /// Reports that this platform implementation has no local PTY process.
+        fn waitPtyExitCode<'a>(
+            &'a self,
+            _: &'a str,
+        ) -> operit_host_api::HostOperationFuture<'a, i32> {
+            Box::pin(async { Err(HostError::new("PTY exit status is unavailable on this host")) })
         }
 
         fn closePtySession(&self, _: &str) -> HostResult<()> {

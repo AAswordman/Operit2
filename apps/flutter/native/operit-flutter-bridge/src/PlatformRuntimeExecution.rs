@@ -62,16 +62,13 @@ impl PlatformBridgeState {
     /// Stops native peer services before Core destruction.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn beforeShutdown(&self, bridge: &OperitFlutterBridge) {
-        if let Ok(application) = bridge.coreApplication.lock() {
-            if let Some(application) = application.as_ref() {
-                if let Ok(services) = application.nodeServices() {
-                    if let Err(error) = bridge
-                        .runHostRuntimeAsyncTask("operit-flutter-node-stop", move || async move {
-                            services.peers().stop().await
-                        })
-                    {
-                        operit_util::AppLogger::AppLogger::e("OperitFlutterBridge", &error);
-                    }
+        if let Some(application) = bridge.localCore.application() {
+            if let Ok(services) = application.nodeServices() {
+                if let Err(error) = bridge.taskScheduler.scheduleHostRuntimeAsyncTask(
+                    "operit-flutter-node-stop",
+                    Box::new(move || Box::pin(async move { let _ = services.peers().stop().await; })),
+                ) {
+                    operit_util::AppLogger::AppLogger::e("OperitFlutterBridge", &error.to_string());
                 }
             }
         }

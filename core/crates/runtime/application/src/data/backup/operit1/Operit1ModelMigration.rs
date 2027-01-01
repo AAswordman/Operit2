@@ -32,7 +32,7 @@ impl Operit1SnapshotImportManager {
         match mappings {
             Err(error) => issues.push(format!("model_config/bindings: {error}")),
             Ok(mappings) => for (name, value) in mappings {
-                let outcome = (|| -> Result<(), String> {
+                let outcome: Result<(), String> = async {
                     let function: FunctionType = serde_json::from_value(Value::String(name.clone())).map_err(|error| error.to_string())?;
                     let mapping = decodeFunctionMapping(value)?;
                     let (config, index) = parsed.resolveModelBinding(&mapping.configId, mapping.modelIndex)?;
@@ -40,15 +40,15 @@ impl Operit1SnapshotImportManager {
                     let providerId = operit1ProviderId(&config.id);
                     bindings.insert(function.clone(), crate::data::preferences::FunctionalConfigManager::FunctionModelBinding::new(providerId.clone(), model.clone()));
                     if function == FunctionType::CHAT {
-                        result = operit1ModelImportResult(&manager.getProviderProfile(&providerId).map_err(|error| error.to_string())?, model, result.importedModelCount);
+                        result = operit1ModelImportResult(&manager.getProviderProfile(&providerId).await.map_err(|error| error.to_string())?, model, result.importedModelCount);
                     }
                     Ok(())
-                })();
+                }.await;
                 if let Err(error) = outcome { issues.push(format!("model_config/bindings/{name}: {error}")); }
             },
         }
         if !bindings.is_empty() {
-            FunctionalConfigManager::withStorage(self.storageHost.clone()).saveFunctionModelBinding(bindings).map_err(|error| error.to_string())?;
+            FunctionalConfigManager::withStorage(self.storageHost.clone()).saveFunctionModelBinding(bindings).await.map_err(|error| error.to_string())?;
         }
         Ok(result)
     }

@@ -270,6 +270,14 @@ void main() {
           l10n.settingsModelMaxConcurrent,
         ),
       );
+      final firstOutputTimeoutField = find.widgetWithText(
+        TextFormField,
+        l10n.settingsModelFirstOutputTimeout,
+      );
+      expect(
+        tester.widget<TextFormField>(firstOutputTimeoutField).controller!.text,
+        isEmpty,
+      );
       final idleField = find.widgetWithText(
         TextFormField,
         l10n.settingsModelStreamIdleTimeout,
@@ -277,7 +285,8 @@ void main() {
       final idleInput = tester.widget<TextFormField>(idleField);
       expect(idleInput.controller!.text, isEmpty);
       expect(idleInput.validator!('10'), isNull);
-      for (final value in ['9', '10.5', '4294967296']) {
+      expect(idleInput.validator!('2147483'), isNull);
+      for (final value in ['9', '10.5', '2147484', '4294967296']) {
         expect(
           idleInput.validator!(value),
           l10n.settingsModelStreamIdleTimeoutInvalid,
@@ -295,6 +304,7 @@ void main() {
       // Hardware-keyboard text must not reach int.parse in the save callback.
       await tester.enterText(limitField, 'abc');
       await tester.enterText(concurrentField, '1.5');
+      await tester.enterText(firstOutputTimeoutField, '0');
       await tester.enterText(idleField, '9');
       await tester.ensureVisible(saveButton);
       await tester.tap(saveButton);
@@ -308,7 +318,7 @@ void main() {
       );
       expect(
         find.text(l10n.settingsModelProviderInvalidNumber),
-        findsNWidgets(2),
+        findsNWidgets(3),
       );
       expect(
         tester.widget<TextFormField>(concurrentField).controller!.text,
@@ -341,6 +351,7 @@ void main() {
       );
       await tester.enterText(limitField, '12');
       await tester.enterText(concurrentField, '3');
+      await tester.enterText(firstOutputTimeoutField, '240');
       await tester.enterText(idleField, '600');
       FocusManager.instance.primaryFocus?.unfocus();
       await tester.pumpAndSettle();
@@ -348,13 +359,14 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(testButton);
       await tester.pumpAndSettle();
+      expect(bridge.testedProvider!.httpOptions.firstOutputTimeoutSeconds, 240);
       expect(bridge.testedProvider!.httpOptions.streamIdleTimeoutSeconds, 600);
       expect(
         find.text(l10n.settingsModelStreamIdleTimeoutReadWarning),
         findsOneWidget,
       );
 
-      // Clearing the override restores inheritance for the next draft.
+      // Clearing the idle override must keep the custom first-output deadline.
       await tester.enterText(idleField, '');
       FocusManager.instance.primaryFocus?.unfocus();
       await tester.pumpAndSettle();
@@ -388,6 +400,7 @@ void main() {
         expect(profile.httpOptions.gzipRequestBody, isTrue);
         expect(profile.httpOptions.connectTimeoutSeconds, 7);
         expect(profile.httpOptions.readTimeoutSeconds, 90);
+        expect(profile.httpOptions.firstOutputTimeoutSeconds, 240);
       }
     },
   );

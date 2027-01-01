@@ -30,6 +30,7 @@ object AndroidRuntimeAssets {
     private const val perUserRange = 100000
     private const val TAG = "OperitRuntimeAssets"
 
+    /** Installs the packaged filesystem and describes the requested roots. */
     @Synchronized
     fun prepare(
         context: Context,
@@ -85,8 +86,6 @@ object AndroidRuntimeAssets {
         ensureRootfsAbsolutePath(rootfsDir, context.applicationInfo.dataDir)
         ensureRootfsAbsolutePath(rootfsDir, "/data/data/${context.packageName}")
         ensureRootfsAbsolutePath(rootfsDir, "/data/local/tmp")
-        ensureRootfsAbsolutePath(rootfsDir, runtimeRoot.absolutePath)
-        ensureRootfsAbsolutePath(rootfsDir, workspaceRoot.absolutePath)
         File(rootfsDir, "dev/pts").mkdirs()
         File(rootfsDir, "storage").mkdirs()
         File(rootfsDir, "sdcard").mkdirs()
@@ -102,8 +101,6 @@ object AndroidRuntimeAssets {
         Os.setenv("OPERIT_ANDROID_PROOT", proot.absolutePath, true)
         Os.setenv("OPERIT_ANDROID_LOADER", loader.absolutePath, true)
         Os.setenv("OPERIT_ANDROID_ROOTFS_DIR", rootfsDir.absolutePath, true)
-        Os.setenv("OPERIT_ANDROID_RUNTIME_ROOT", runtimeRoot.absolutePath, true)
-        Os.setenv("OPERIT_ANDROID_WORKSPACE_ROOT", workspaceRoot.absolutePath, true)
         Os.setenv("OPERIT_ANDROID_INTERNAL_ROOT", context.filesDir.absolutePath, true)
         Os.setenv("OPERIT_ANDROID_RUNTIME_TMP", tmpDir.absolutePath, true)
 
@@ -158,6 +155,14 @@ object AndroidRuntimeAssets {
                 input.copyTo(output)
             }
         }
+    }
+
+    /** Updates the guest mount points and environment for the selected identity. */
+    fun installIdentityRoots(rootfsDir: File, runtimeRoot: File, workspaceRoot: File) {
+        ensureRootfsAbsolutePath(rootfsDir, runtimeRoot.absolutePath)
+        ensureRootfsAbsolutePath(rootfsDir, workspaceRoot.absolutePath)
+        Os.setenv("OPERIT_ANDROID_RUNTIME_ROOT", runtimeRoot.absolutePath, true)
+        Os.setenv("OPERIT_ANDROID_WORKSPACE_ROOT", workspaceRoot.absolutePath, true)
     }
 
     private fun ensureRootfsAbsolutePath(rootfsDir: File, absolutePath: String) {

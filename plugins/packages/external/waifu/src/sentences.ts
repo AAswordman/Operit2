@@ -4,6 +4,11 @@ const ADDRESS = /^(?:https?:\/\/|www\.)[^\s<>。！？；，、]+|^[A-Za-z0-9._%
 
 export type RawSegment = Segment | { kind: "emotion"; category: string } | { kind: "markup"; content: string };
 
+/** Removes one trailing sentence mark while retaining closing quotes and ellipses. */
+function trimPunctuation(value: string): string {
+  return value.replace(/(?<!\.)[。！？!?；;.]([”’"'」』）)\]]*)$/u, "$1");
+}
+
 /** Removes presentation markers while preserving literal URLs, link targets and inline code. */
 function clean(value: string, removePunctuation: boolean): string {
   const entities: string[] = [];
@@ -28,7 +33,7 @@ function clean(value: string, removePunctuation: boolean): string {
   let result = protectedText.replace(/^\s*(?:#{1,6}\s+|>\s*|[-+*]\s+|\d+\.\s+)/gm, "")
     .replace(/(\*\*\*|___|\*\*|__|~~|\*|_)([^\n]+?)\1/g, "$2")
     .replace(/\s+/g, " ").trim();
-  if (removePunctuation) result = result.replace(/(?<!\.)[。！？!?；;.]([”’"'」』）)\]]*)$/u, "$1");
+  if (removePunctuation) result = trimPunctuation(result);
   return result.replace(/\uE000(\d+)\uE001/g, (_match, key: string) => entities[Number(key)]);
 }
 
@@ -85,7 +90,7 @@ function markupEnd(source: string, start: number, final: boolean): number | null
 }
 
 /** Parses stable sentence boundaries and atomic media without splitting protected Markdown entities. */
-export function splitSnapshot(source: string, final: boolean, settings: Settings): RawSegment[] {
+export function splitSnapshot(source: string, final: boolean, settings: Settings, bySentence = true): RawSegment[] {
   const result: RawSegment[] = [];
   let start = 0, index = 0;
   const inline: string[] = [];
@@ -93,7 +98,10 @@ export function splitSnapshot(source: string, final: boolean, settings: Settings
   /** Emits only nonempty readable text from a completed source range. */
   function flush(end: number, protectedBlock = false): void {
     const raw = source.slice(start, end);
-    const text = protectedBlock ? raw.trim() : clean(raw, settings.removePunctuation);
+    // Explicit AI segments preserve Markdown and their chosen sentence boundaries.
+    let text = raw.trim();
+    if (!protectedBlock && bySentence) text = clean(raw, settings.removePunctuation);
+    else if (!protectedBlock && settings.removePunctuation) text = trimPunctuation(text);
     if (text !== "") result.push({ kind: "text", text });
     start = end;
   }
@@ -186,7 +194,7 @@ export function splitSnapshot(source: string, final: boolean, settings: Settings
     const char = source[index];
     const sentenceEnd = /[。！？!?；;]/u.test(char) || char === "." && (index + 1 === source.length || /\s/.test(source[index + 1]));
     const lineEnd = char === "\n" && /^(?:\s*(?:#{1,6}\s|>\s|[-+*]\s|\d+\.\s))/.test(source.slice(start, index));
-    if ((sentenceEnd || lineEnd) && inline.length === 0) {
+    if (bySentence && (sentenceEnd || lineEnd) && inline.length === 0) {
       let end = index + 1;
       while (end < source.length && /[。！？!?；;.…”’"'」』）)\]]/u.test(source[end])) end++;
       if (!final && end === source.length) return result;

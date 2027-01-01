@@ -1,3 +1,4 @@
+use super::AIService::InputEstimate;
 use super::ApiKeyProvider::KeyGetter;
 use super::FirstOutputDeadline::FirstOutputDeadline;
 use super::ProviderHttp::KeyAuthentication;
@@ -5,7 +6,7 @@ use async_trait::async_trait;
 use base64::{Engine as _, engine::general_purpose};
 use http::header::{CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
 use operit_model::AiResponseStream::{AiResponseEvent, AiResponseStream};
-use operit_model::MessagePart::MessagePartKind;
+use operit_model::MessagePart::{MessagePart, MessagePartKind};
 use operit_model::MessagePartCodec::MessagePartCodec;
 use operit_model::MessagePartData::MessageProviderData;
 use serde_json::{Map, Value, json};
@@ -48,7 +49,7 @@ pub struct GeminiProvider {
     pub api_key_header_name: Option<String>,
     state: Arc<Snapshot<GeminiProviderState>>,
     cancel_signal: Arc<tokio::sync::Notify>,
-    isInThinkingMode: bool,
+    after_signature: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -111,7 +112,7 @@ impl GeminiProvider {
             api_key_header_name,
             state: Arc::new(Snapshot::new(GeminiProviderState::default())),
             cancel_signal: Arc::new(tokio::sync::Notify::new()),
-            isInThinkingMode: false,
+            after_signature: false,
         }
     }
 
@@ -223,10 +224,8 @@ impl GeminiProvider {
             })
     }
 
-    pub fn create_request_body(
-        &mut self,
-        request: &SendMessageRequest,
-    ) -> Result<Value, AiServiceError> {
+    /// Serializes the same system, tools and contents for preview and transmission.
+    fn model_input(&self, request: &SendMessageRequest) -> Result<(Map<String, Value>, i64), AiServiceError> {
         let mut root = Map::new();
         let mut tools = Vec::new();
         if self.external_tools_enabled() && !request.available_tools.is_empty() {
@@ -250,12 +249,21 @@ impl GeminiProvider {
             tools_json.as_deref(),
             request.preserve_think_in_history,
         )?;
-        self.set_input_token_counts(token_count, 0);
         if let Some(system_instruction) = system_instruction {
             root.insert("systemInstruction".to_string(), system_instruction);
         }
         root.insert("contents".to_string(), Value::Array(contents));
 
+        Ok((root, token_count))
+    }
+
+    /// Adds generation options to the model input and starts live accounting.
+    pub fn create_request_body(
+        &mut self,
+        request: &SendMessageRequest,
+    ) -> Result<Value, AiServiceError> {
+        let (mut root, token_count) = self.model_input(request)?;
+        self.set_input_token_counts(token_count, 0);
         root.insert("generationConfig".to_string(), Value::Object(Map::new()));
         let mut request_object = Value::Object(root);
         ThinkingDialect::Gemini.apply(&mut request_object, &request.thinking)?;
@@ -286,15 +294,16 @@ impl GeminiProvider {
             let role = if matches!(turn.kind, PromptTurnKind::ASSISTANT | PromptTurnKind::TOOL_CALL) { "model" } else { "user" };
             let mut parts = Vec::new();
             if !turn.content.is_empty() { parts.extend(self.build_parts_array(&turn.content)); }
-            if !self.enable_tool_call {
-                let textParts: Vec<_> = turn.parts.into_iter().filter(|part| preserve_think_in_history || part.kind != MessagePartKind::Thinking).collect();
-                let text = MessagePartCodec::assistantMarkup(&textParts);
-                if !text.is_empty() { parts.extend(self.build_parts_array(&text)); }
-            } else {
-                for part in &turn.parts {
+            for part in &turn.parts {
+                let start = parts.len();
+                let hidden = part.kind == MessagePartKind::Thinking && !preserve_think_in_history;
+                if !self.enable_tool_call && !hidden {
+                    let text = MessagePartCodec::assistantMarkup(std::slice::from_ref(part));
+                    if !text.is_empty() { parts.extend(self.build_parts_array(&text)); }
+                } else if !hidden {
                     match part.kind {
                         MessagePartKind::Markdown | MessagePartKind::Status if !part.content.is_empty() => parts.extend(self.build_parts_array(&part.content)),
-                        MessagePartKind::Thinking if preserve_think_in_history && !part.content.is_empty() => parts.push(json!({"text": part.content, "thought": true})),
+                        MessagePartKind::Thinking if !part.content.is_empty() => parts.push(json!({"text": part.content, "thought": true})),
                         MessagePartKind::ToolCall if !part.incomplete => {
                             let (name, args) = StructuredToolCallBridge::toolFunction(part);
                             parts.push(json!({"functionCall": {"id": part.toolCallId, "name": name, "args": args}}));
@@ -308,9 +317,13 @@ impl GeminiProvider {
                         }
                         _ => {}
                     }
-                    if let Some(signature) = part.providerData.geminiThoughtSignature.as_ref().filter(|_| part.kind != MessagePartKind::Thinking || preserve_think_in_history) {
-                        if let Some(target) = parts.last_mut() { target["thoughtSignature"] = json!(signature); }
+                }
+                if let Some(signature) = &part.providerData.geminiThoughtSignature {
+                    // A signature belongs to its own part, even without visible text.
+                    if parts.len() == start {
+                        parts.push(json!({"text": ""}));
                     }
+                    parts[start]["thoughtSignature"] = json!(signature);
                 }
             }
             if !parts.is_empty() {
@@ -320,7 +333,10 @@ impl GeminiProvider {
             }
         }
         let system_instruction = (!system.is_empty()).then(|| json!({"parts": [{"text": system.join("\n\n")}]}));
-        let bytes = serde_json::to_vec(&contents).map_err(|error| AiServiceError::RequestFailed(error.to_string()))?.len() + tools_json.map(str::len).unwrap_or(0);
+        let bytes = serde_json::to_vec(&contents)
+            .map_err(|error| AiServiceError::RequestFailed(error.to_string()))?.len()
+            + system_instruction.as_ref().map_or(0, |system| system.to_string().len())
+            + tools_json.map_or(0, str::len);
         Ok((contents, system_instruction, ((bytes + 3) / 4) as i64))
     }
 
@@ -383,11 +399,20 @@ impl GeminiProvider {
                 } else {
                     tool.description.clone()
                 };
-                json!({
+                let mut declaration = json!({
                     "name": tool.name,
                     "description": full_description,
-                    "parameters": build_schema_from_structured(tool.parametersStructured.as_deref().unwrap_or(&[])),
-                })
+                });
+                if let Some(params) = tool.parametersStructured.as_deref().filter(|p| !p.is_empty()) {
+                    // Open-ended objects such as package_proxy.params need JSON Schema maps.
+                    let field = if params.iter().any(|param| param.r#type == "object") {
+                        "parametersJsonSchema"
+                    } else {
+                        "parameters"
+                    };
+                    declaration[field] = build_schema_from_structured(params);
+                }
+                declaration
             })
             .collect()
     }
@@ -402,32 +427,21 @@ impl GeminiProvider {
             if !parameter.isEnabled {
                 continue;
             }
-            match parameter.apiName.as_str() {
-                "temperature" => {
-                    generation_config
-                        .insert("temperature".to_string(), parameter.currentValue.clone());
+            let name = match parameter.apiName.as_str() {
+                "temperature" => "temperature",
+                "top_p" => "topP",
+                "top_k" => "topK",
+                "max_tokens" => "maxOutputTokens",
+                "presence_penalty" if !parameter.isCustom => "presencePenalty",
+                "frequency_penalty" if !parameter.isCustom => "frequencyPenalty",
+                "repetition_penalty" if !parameter.isCustom => continue,
+                name if parameter.category == ParameterCategory::OTHER => {
+                    root.insert(name.to_string(), parameter.currentValue.clone());
+                    continue;
                 }
-                "top_p" => {
-                    generation_config.insert("topP".to_string(), parameter.currentValue.clone());
-                }
-                "top_k" => {
-                    generation_config.insert("topK".to_string(), parameter.currentValue.clone());
-                }
-                "max_tokens" => {
-                    generation_config.insert(
-                        "maxOutputTokens".to_string(),
-                        parameter.currentValue.clone(),
-                    );
-                }
-                api_name => {
-                    if parameter.category == ParameterCategory::OTHER {
-                        root.insert(api_name.to_string(), parameter.currentValue.clone());
-                    } else {
-                        generation_config
-                            .insert(api_name.to_string(), parameter.currentValue.clone());
-                    }
-                }
-            }
+                name => name,
+            };
+            generation_config.insert(name.to_string(), parameter.currentValue.clone());
         }
         Ok(())
     }
@@ -498,7 +512,9 @@ impl GeminiProvider {
         let mut retryCount = 0;
         loop {
             let request_body = self.create_request_body(&request)?;
-            let first_output = FirstOutputDeadline::default();
+            let first_output = FirstOutputDeadline::new(Some(
+                self.http_options.firstOutputTimeoutSeconds.unwrap_or(FirstOutputDeadline::DEFAULT_SECONDS),
+            ));
             let result = first_output
                 .run(async {
                     let response = self
@@ -556,7 +572,9 @@ impl GeminiProvider {
         loop {
             self.reset_token_counts();
             let request_body = self.create_request_body(&request)?;
-            let first_output = FirstOutputDeadline::default();
+            let first_output = FirstOutputDeadline::new(Some(
+                self.http_options.firstOutputTimeoutSeconds.unwrap_or(FirstOutputDeadline::DEFAULT_SECONDS),
+            ));
             let result = first_output
                 .run(async {
                     let response = self
@@ -644,6 +662,16 @@ impl GeminiProvider {
         ))
     }
 
+    /// Start a distinct part after a signature so later text cannot change signed content.
+    fn text_delta(&mut self, kind: MessagePartKind, text: String) -> AiResponseEvent {
+        let boundary = std::mem::take(&mut self.after_signature);
+        if boundary && (self.enable_tool_call || kind == MessagePartKind::Thinking) {
+            AiResponseEvent::TextDelta { partId: uuid::Uuid::new_v4().to_string(), kind, text }
+        } else {
+            AiResponseEvent::Text { kind, text }
+        }
+    }
+
     /// Maps native Gemini parts directly, retaining signatures outside visible text.
     fn extract_content_from_json(&mut self, response: &Value) -> Result<(Vec<AiResponseEvent>, bool), AiServiceError> {
         if let Some(error) = response.get("error") { return Err(AiServiceError::RequestFailed(error.to_string())); }
@@ -657,6 +685,7 @@ impl GeminiProvider {
         if let Some(parts) = response.pointer("/candidates/0/content/parts").and_then(Value::as_array) {
             for (index, part) in parts.iter().enumerate() {
                 if let Some(call) = part.get("functionCall").filter(|_| self.enable_tool_call) {
+                    self.after_signature = false;
                     let mut event = super::ProviderResponse::received_tool_call(
                         call.get("id").and_then(Value::as_str).unwrap_or(""),
                         call.get("name").and_then(Value::as_str).unwrap_or(""),
@@ -669,23 +698,40 @@ impl GeminiProvider {
                     }
                     has_output = true;
                     events.push(event);
+                    continue;
                 }
-                if let Some(text) = part.get("text").and_then(Value::as_str).filter(|text| !text.is_empty()) {
+                let text = part.get("text").and_then(Value::as_str).unwrap_or_default();
+                let kind = if part.get("thought").and_then(Value::as_bool) == Some(true) {
+                    MessagePartKind::Thinking
+                } else {
+                    MessagePartKind::Markdown
+                };
+                if !text.is_empty() {
                     has_output = true;
-                    events.push(if part.get("thought").and_then(Value::as_bool) == Some(true) {
-                        AiResponseEvent::thinking(text)
-                    } else { AiResponseEvent::text(text) });
                     self.add_output_tokens(((text.chars().count() + 3) / 4) as i64);
-                    if let Some(signature) = opt_gemini_thought_signature(part) {
-                        events.push(super::ProviderResponse::provider_data(MessageProviderData { geminiThoughtSignature: Some(signature), ..Default::default() }));
+                }
+                if let Some(signature) = opt_gemini_thought_signature(part) {
+                    self.after_signature = true;
+                    if text.is_empty() || (!self.enable_tool_call && kind == MessagePartKind::Markdown) {
+                        // XML markup must pass through the shared text decoder before metadata.
+                        if !text.is_empty() { events.push(AiResponseEvent::text(text)); }
+                        events.push(super::ProviderResponse::provider_data(MessageProviderData {
+                            geminiThoughtSignature: Some(signature), ..Default::default()
+                        }));
+                    } else {
+                        let mut signed = MessagePart::new(uuid::Uuid::new_v4().to_string(), 0, kind, text.into());
+                        signed.providerData.geminiThoughtSignature = Some(signature);
+                        events.push(AiResponseEvent::Part(signed));
                     }
+                } else if !text.is_empty() {
+                    events.push(self.text_delta(kind, text.into()));
                 }
                 if let Some(data) = part.get("inline_data").or_else(|| part.get("inlineData")) {
                     let mime = data.get("mime_type").or_else(|| data.get("mimeType")).and_then(Value::as_str).unwrap_or("");
                     let b64 = data.get("data").and_then(Value::as_str).unwrap_or("");
                     if mime.starts_with("image/") && !b64.is_empty() {
                         has_output = true;
-                        events.push(AiResponseEvent::text(format!("\n![gemini_image_{index}](data:{mime};base64,{b64})\n")));
+                        events.push(self.text_delta(MessagePartKind::Markdown, format!("\n![gemini_image_{index}](data:{mime};base64,{b64})\n")));
                     }
                 }
             }
@@ -764,7 +810,7 @@ impl AIService for GeminiProvider {
             state.reportedUsage = None;
             state.reportedUsageFields.clear();
         });
-        self.isInThinkingMode = false;
+        self.after_signature = false;
     }
 
     fn cancel_streaming(&mut self) {
@@ -803,34 +849,40 @@ impl AIService for GeminiProvider {
         Ok(Box::new(output))
     }
 
-    async fn calculate_input_tokens(
-        &self,
-        chat_history: &[PromptTurn],
-        available_tools: &[ToolPrompt],
-    ) -> Result<i64, AiServiceError> {
-        let tools_json = if self.external_tools_enabled() && !available_tools.is_empty() {
-            Some(Value::Array(self.build_tool_definitions_for_gemini(available_tools)).to_string())
-        } else if self.gemini_google_search_enabled() {
-            Some(json!([{"googleSearch": {}}]).to_string())
+    /// Estimates exactly the input selected by this request's serializer.
+    async fn estimate_input(&self, request: &SendMessageRequest) -> Result<InputEstimate, AiServiceError> {
+        let (root, tokens) = self.model_input(request)?;
+        let body = Value::Object(root);
+        let contents = body["contents"].as_array().expect("Gemini contents are an array");
+        let thinking = if self.enable_tool_call {
+            contents.iter().flat_map(|item| item["parts"].as_array().into_iter().flatten())
+                .filter(|part| part["thought"] == true)
+                .filter_map(|part| part["text"].as_str())
+                .map(operit_util::ChatUtils::ChatUtils::estimate_token_count)
+                .sum()
+        } else if request.preserve_think_in_history {
+            request.markup_thinking_tokens()
         } else {
-            None
+            0
         };
-        let (_, _, token_count) =
-            self.build_contents_and_count_tokens(chat_history, tools_json.as_deref(), false)?;
-        Ok(token_count)
+        Ok(InputEstimate::new(tokens, thinking, &body["systemInstruction"], &body["tools"], contents))
     }
 }
 
-/// Emits queued Gemini function calls as one model content entry.
+/// Describes the declared arguments of a Gemini function.
 fn build_schema_from_structured(params: &[operit_model::ToolPrompt::ToolParameterSchema]) -> Value {
     let mut properties = Map::new();
     let mut required = Vec::new();
     for param in params {
         let mut property = Map::new();
         property.insert("type".to_string(), json!(param.r#type));
-        property.insert("description".to_string(), json!(param.description));
-        if let Some(default) = &param.default {
-            property.insert("default".to_string(), json!(default));
+        let description = match &param.default {
+            Some(default) => format!("{} (default: {default})", param.description),
+            None => param.description.clone(),
+        };
+        property.insert("description".to_string(), Value::String(description));
+        if param.r#type == "object" {
+            property.insert("additionalProperties".to_string(), Value::Bool(true));
         }
         properties.insert(param.name.clone(), Value::Object(property));
         if param.required {

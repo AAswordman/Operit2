@@ -26,6 +26,14 @@ fn has_blob_key(value: &serde_json::Value) -> bool {
     }
 }
 
+/// Immutable bytes prepared before admission to the journal writer.
+pub(crate) struct PreparedOriginal {
+    fingerprint: String,
+    body: String,
+    #[cfg(feature = "full")]
+    references: bool,
+}
+
 impl Journal {
     /// Opens the ledger and upgrades old files to incremental page reclamation once.
     pub(crate) fn open(host: &dyn RuntimeStorageHost, root: &str) -> Result<Self, Error> {
@@ -77,6 +85,7 @@ impl Journal {
                 COMMIT;")?;
         }
         connection.executeBatch("CREATE INDEX IF NOT EXISTS originals_target ON originals(target,business_time);
+            CREATE INDEX IF NOT EXISTS originals_preference_order ON originals(target,origin,sequence) WHERE domain='preferences';
             CREATE INDEX IF NOT EXISTS originals_bindings ON originals(id) WHERE domain='binding';
             CREATE VIEW IF NOT EXISTS applied_originals AS SELECT * FROM originals o
                 WHERE NOT EXISTS(SELECT 1 FROM journal_work w WHERE w.id=o.id);
@@ -109,7 +118,9 @@ impl Journal {
                     vec![text(origin), SqliteValue::Integer(sequence)])?;
             }
         }
-        Ok(Self(connection))
+        let mut journal = Self(connection);
+        journal.transaction(|tx| Ok(super::receipt_index::install(tx, "originals", "origin", None)?))?;
+        Ok(journal)
     }
 
     /// Let the next ordinary commit checkpoint remaining frames at the normal threshold.
@@ -191,13 +202,31 @@ impl Journal {
         })
     }
 
-    /// Validation and publication share a SQL transaction, including duplicate IDs in a batch.
+    /// Hash plaintext and serialize the stored representation before taking the writer.
+    pub(crate) fn prepare(original: &SyncOperation, stored: &SyncOperation) -> Result<PreparedOriginal, Error> {
+        original.validateIdentity()?;
+        Ok(PreparedOriginal {
+            fingerprint: super::operation_digest(original).map_err(Error::Message)?,
+            body: serde_json::to_string(stored)?,
+            #[cfg(feature = "full")]
+            references: has_blob_key(&stored.payload),
+        })
+    }
+
+    /// Local allocation and legacy import create their originals inside the transaction.
     pub(crate) fn put(tx: &mut dyn RuntimeSqliteTransaction, original: &SyncOperation, stored: &SyncOperation, pending: bool,
+        canonical_stored: impl FnMut(&str, &str) -> Result<String, Error>,
+    ) -> Result<(), Error> {
+        Self::put_prepared(tx, original, Self::prepare(original, stored)?, pending, canonical_stored)
+    }
+
+    /// Validation and publication share a SQL transaction, including duplicate IDs in a batch.
+    pub(crate) fn put_prepared(tx: &mut dyn RuntimeSqliteTransaction, original: &SyncOperation, entry: PreparedOriginal, pending: bool,
         mut canonical_stored: impl FnMut(&str, &str) -> Result<String, Error>,
     ) -> Result<(), Error> {
-        original.validateIdentity()?;
-        let fingerprint = Self::verify_fingerprint(tx, original, &mut canonical_stored)?;
-        if super::compaction::retired(tx,original)? { return Ok(()); }
+        let fingerprint = &entry.fingerprint;
+        Self::verify_fingerprint(tx, original, fingerprint, &mut canonical_stored)?;
+        if super::compaction::retired_with_digest(tx,original,Some(fingerprint))? { return Ok(()); }
         if !tx.query("SELECT 1 FROM _operit_initialization_coverage WHERE id=?1",vec![text(&original.opId)])?.is_empty() { return Ok(()); }
         #[cfg(feature = "full")]
         if original.domain == crate::RuntimeFileSyncStore::RUNTIME_FILE_SYNC_DOMAIN
@@ -215,18 +244,19 @@ impl Journal {
         let _changed = tx.execute("INSERT INTO originals(id,origin,sequence,domain,header,original,fingerprint,business_time,target,format_version)
             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10) ON CONFLICT(id) DO UPDATE SET domain=excluded.domain,header=excluded.header,original=excluded.original,
                 business_time=excluded.business_time,target=excluded.target,format_version=excluded.format_version WHERE originals.original<>excluded.original
-                AND EXISTS(SELECT 1 FROM journal_work WHERE id=excluded.id AND status=1)", Self::parameters(original, stored, fingerprint)?)?;
+                AND EXISTS(SELECT 1 FROM journal_work WHERE id=excluded.id AND status=1)", Self::parameters(original, entry)?)?;
         #[cfg(feature = "full")]
         if _changed > 0 { Self::index_blob_references(tx, &original.opId)?; }
         Ok(())
     }
 
     /// Encode the same immutable identity, routing metadata and stored bytes for every write.
-    fn parameters(original: &SyncOperation, stored: &SyncOperation, fingerprint: String) -> Result<Vec<SqliteValue>, Error> {
+    fn parameters(original: &SyncOperation, entry: PreparedOriginal) -> Result<Vec<SqliteValue>, Error> {
+        let PreparedOriginal { body, fingerprint, .. } = entry;
         let header = JournalRecord::from_operation(original);
         Ok(vec![
             text(&original.opId), text(&original.originDeviceId), SqliteValue::Integer(original.sequence), text(&original.domain),
-            SqliteValue::Text(serde_json::to_string(&header)?), SqliteValue::Text(serde_json::to_string(stored)?), SqliteValue::Text(fingerprint),
+            SqliteValue::Text(serde_json::to_string(&header)?), SqliteValue::Text(body), SqliteValue::Text(fingerprint),
             SqliteValue::Integer(crate::Transaction::Revision::fromOperation(original).createdAt),
             text(original.payload.get("storagePath").and_then(serde_json::Value::as_str).unwrap_or(&original.entityId)),
             SqliteValue::Integer(original.payload.get("schemaVersion").and_then(serde_json::Value::as_i64).unwrap_or(0)),
@@ -234,11 +264,12 @@ impl Journal {
     }
 
     /// Detect identity conflicts, sealed transactions and legacy receipts in one indexed probe.
-    pub(crate) fn put_received<'a>(tx: &mut dyn RuntimeSqliteTransaction, operations: &[&'a SyncOperation],
-        encode: impl Fn(&'a SyncOperation) -> Result<std::borrow::Cow<'a, SyncOperation>, Error>,
+    pub(crate) fn put_received(tx: &mut dyn RuntimeSqliteTransaction, operations: Vec<(&SyncOperation, PreparedOriginal)>,
         mut canonical: impl FnMut(&str, &str) -> Result<String, Error>) -> Result<(), Error> {
-        for batch in operations.chunks(64) {
-            let keys = batch.iter().flat_map(|op| [text(&op.opId), text(&op.originDeviceId), SqliteValue::Integer(op.sequence)]).collect();
+        let mut entries = operations.into_iter();
+        while entries.len() > 0 {
+            let batch = entries.by_ref().take(64).collect::<Vec<_>>();
+            let keys = batch.iter().map(|(op, _)| *op).flat_map(|op| [text(&op.opId), text(&op.originDeviceId), SqliteValue::Integer(op.sequence)]).collect();
             let mut existing = std::collections::HashSet::new();
             let values = vec!["(?,?,?)"; batch.len()].join(",");
             let rows = tx.query(&format!("WITH incoming(id,origin,seq) AS (VALUES {values})
@@ -249,7 +280,7 @@ impl Journal {
                    OR EXISTS(SELECT 1 FROM legacy_receipts WHERE origin=i.origin AND first<=i.seq AND last>=i.seq)"), keys)?;
             for row in rows { existing.insert(row.valueAt(0)?.asString()?); }
             let mut unique = std::collections::HashSet::new();
-            for op in batch {
+            for op in batch.iter().map(|(op, _)| *op) {
                 if !unique.insert(&op.opId) { existing.insert(op.opId.clone()); }
                 #[cfg(feature = "full")]
                 if op.domain == crate::RuntimeFileSyncStore::RUNTIME_FILE_SYNC_DOMAIN
@@ -261,18 +292,15 @@ impl Journal {
             let mut parameters = Vec::with_capacity(batch.len() * 10);
             #[cfg(feature = "full")]
             let mut references = Vec::new();
-            for &op in batch {
-                let stored = encode(op)?;
+            for (op, entry) in batch {
                 if existing.contains(&op.opId) {
-                    Self::put(tx, op, &stored, true, &mut canonical)?;
+                    Self::put_prepared(tx, op, entry, true, &mut canonical)?;
                     continue;
                 }
-                // receiveOperations has validated the identity of every incoming operation.
-                let fingerprint = super::operation_digest(op).map_err(Error::Message)?;
                 fresh.push(text(&op.opId));
-                parameters.extend(Self::parameters(op, &stored, fingerprint)?);
                 #[cfg(feature = "full")]
-                if has_blob_key(&stored.payload) { references.push(&op.opId); }
+                if entry.references { references.push(&op.opId); }
+                parameters.extend(Self::parameters(op, entry)?);
             }
             if fresh.is_empty() { continue; }
             // The insert trigger must see pending work before the corresponding original.
@@ -288,10 +316,9 @@ impl Journal {
     }
 
     /// Admission and completion share verified, atomic upgrades of retained legacy identities.
-    fn verify_fingerprint(tx: &mut dyn RuntimeSqliteTransaction, original: &SyncOperation,
+    fn verify_fingerprint(tx: &mut dyn RuntimeSqliteTransaction, original: &SyncOperation, fingerprint: &str,
         canonical_stored: &mut impl FnMut(&str, &str) -> Result<String, Error>,
-    ) -> Result<String, Error> {
-        let fingerprint = crate::Transaction::operation_digest(original).map_err(Error::Message)?;
+    ) -> Result<(), Error> {
         let previous = tx.query("SELECT fingerprint FROM originals WHERE id=?1
             UNION ALL SELECT fingerprint FROM legacy_fingerprints WHERE id=?1", vec![text(&original.opId)])?;
         for row in &previous {
@@ -305,10 +332,10 @@ impl Journal {
             if !verified { return Err(Error::Message(format!("Conflicting immutable operation {}", original.opId))); }
             for table in ["originals", "legacy_fingerprints", "_operit_compacted"] {
                 tx.execute(&format!("UPDATE {table} SET fingerprint=?1 WHERE id=?2 AND fingerprint=?3"),
-                    vec![text(&fingerprint), text(&original.opId), text(&expected)])?;
+                    vec![text(fingerprint), text(&original.opId), text(&expected)])?;
             }
         }
-        Ok(fingerprint)
+        Ok(())
     }
 
     pub(crate) fn get(&mut self, id: &str) -> Result<Option<SyncOperation>, Error> {
@@ -316,30 +343,91 @@ impl Journal {
             .map(|row| Ok(serde_json::from_str(&row.valueAt(0)?.asString()?)?)).transpose()
     }
 
-    /// Fetches selected stored bodies in one query, preserving per-ID missing records.
-    pub(crate) fn get_many(&mut self, ids: &[String]) -> Result<HashMap<String, Result<String, String>>, Error> {
+    /// Cache only small bodies. NULL marks a large original; an absent ID stays absent.
+    pub(crate) fn get_many(&mut self, ids: &[String]) -> Result<HashMap<String, Option<String>>, Error> {
         let mut originals = HashMap::with_capacity(ids.len());
-        self.0.visitRows("SELECT ids.value,o.original FROM json_each(?1) ids
-            LEFT JOIN originals o ON o.id=ids.value
-            WHERE ids.key=0 OR o.id IS NULL OR octet_length(o.original)<=32768", vec![text(&serde_json::to_string(ids)?)], &mut |row| {
-            let id = row.valueAt(0)?.asString()?;
-            let body = match row.valueAt(1)? {
-                SqliteValue::Null => Err(format!("Missing immutable original {id}")),
-                value => value.asString().map_err(|error| error.to_string()),
-            };
-            originals.insert(id, body);
-            Ok(())
-        })?;
+        self.0.visitRows("SELECT o.id, CASE WHEN octet_length(o.original) <= 32768 THEN o.original END
+            FROM json_each(?1) ids JOIN originals o ON o.id = ids.value",
+            vec![text(&serde_json::to_string(ids)?)], &mut |row| {
+                let id = row.valueAt(0)?.asString()?;
+                let body = row.valueAt(1)?;
+                originals.insert(id, (!body.isNull()).then(|| body.asString()).transpose()?);
+                Ok(())
+            })?;
         Ok(originals)
     }
 
-    /// Replay reads only completed originals for this owner through originals_target.
-    pub(crate) fn preference_originals(&mut self, path: &str, initializations: bool) -> Result<Vec<SyncOperation>, Error> {
-        self.0.query(
-            "SELECT original FROM applied_originals WHERE target=?1 AND domain='preferences'
-                AND (?2 OR json_extract(header,'$.operation')<>'initialize') ORDER BY origin,sequence",
-            vec![text(path), SqliteValue::Integer(i64::from(initializations))],
-        )?.into_iter().map(|row| Ok(serde_json::from_str(&row.valueAt(0)?.asString()?)?)).collect()
+    /// Open the already initialized journal without running migrations on the export connection.
+    pub(crate) fn open_reader(host: &dyn RuntimeStorageHost, root: &str) -> Result<Self, Error> {
+        Ok(Self(host.openTransactionReader(&format!("{root}/transactions.sqlite"))?))
+    }
+
+    /// Keep the row lookup and column cursor in one snapshot, without reserving a writer.
+    pub(crate) fn read_large_original(&mut self, id: &str) -> Result<SyncOperation, Error> {
+        let mut tx = self.0.beginReadTransaction()?;
+        let result = (|| {
+            let rows = tx.query("SELECT rowid FROM originals WHERE id=?1", vec![text(id)])?;
+            let row = rows.first().ok_or_else(|| Error::Message(format!("Missing immutable original {id}")))?;
+            let reader = tx.openColumnReader("originals", "original", row.valueAt(0)?.asI64()?)?;
+            Ok(serde_json::from_reader(std::io::BufReader::with_capacity(64 * 1024, reader))?)
+        })();
+        // End the snapshot on both success and failure without asking the Host to persist a read.
+        tx.rollback()?;
+        result
+    }
+
+    /// Seek by the immutable origin/sequence pair and keep every page in the same WAL snapshot.
+    pub(crate) async fn preference_originals(
+        &mut self, path: &str, initializations: bool, host: &dyn RuntimeStorageHost,
+        mut visit: impl FnMut(SyncOperation) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        let mut tx = self.0.beginReadTransaction()?;
+        let result = async {
+            let mut origin = String::new();
+            let mut sequence = 0;
+            loop {
+                let rows = tx.query("SELECT o.origin,o.sequence,o.rowid,
+                        CASE WHEN octet_length(o.original)<=32768 THEN o.original END
+                    FROM originals o WHERE o.target=?1 AND o.domain='preferences'
+                        AND (o.origin,o.sequence)>(?2,?3)
+                        AND NOT EXISTS(SELECT 1 FROM journal_work w WHERE w.id=o.id)
+                        AND (?4 OR json_extract(o.header,'$.operation')<>'initialize')
+                    ORDER BY o.origin,o.sequence LIMIT 64",
+                    vec![text(path), text(&origin), SqliteValue::Integer(sequence),
+                        SqliteValue::Integer(i64::from(initializations))])?;
+                let count = rows.len();
+                for mut row in rows {
+                    origin = row.valueAt(0)?.asString()?;
+                    sequence = row.valueAt(1)?.asI64()?;
+                    let operation = match row.values.pop() {
+                        Some(SqliteValue::Text(body)) => serde_json::from_str(&body)?,
+                        Some(SqliteValue::Null) => {
+                            let rowid = row.valueAt(2)?.asI64()?;
+                            let length = tx.columnSize("originals", "original", rowid)?;
+                            let mut body = Vec::with_capacity(length);
+                            while body.len() < length {
+                                let take = (length - body.len()).min(256 * 1024);
+                                let bytes = tx.readColumnRange("originals", "original", rowid, body.len(), take)?;
+                                if bytes.is_empty() || bytes.len() > take {
+                                    return Err(Error::Message("Invalid preference original range".into()));
+                                }
+                                body.extend_from_slice(&bytes);
+                                host.yieldStorageTurn().await?;
+                            }
+                            crate::RuntimeStorageHost::storageOperation(host, "decode preference original", move || {
+                                serde_json::from_slice::<SyncOperation>(&body)
+                            }).await??
+                        }
+                        _ => return Err(Error::Message("Invalid preference original".into())),
+                    };
+                    visit(operation)?;
+                }
+                if count < 64 { return Ok(()); }
+                host.yieldStorageTurn().await?;
+            }
+        }.await;
+        tx.rollback()?;
+        result
     }
 
     /// Reads archived preference identities and their business order from journal metadata.
@@ -436,24 +524,25 @@ impl Journal {
             .map(|row| Ok(serde_json::from_str(&row.valueAt(0)?.asString()?)?)).collect()
     }
 
-    // 0 = applied, 1 = retryable, 2 = skipped until file correction. All retain their receipts.
-    pub(crate) fn skip(&mut self, operations: &[SyncOperation]) -> Result<(), Error> {
+    /// Mark only retryable work as skipped until file correction, retaining its receipts.
+    pub(crate) fn skip(&mut self, ids: Vec<String>) -> Result<(), Error> {
         self.transaction(|tx| {
-            for operation in operations {
-                tx.execute("UPDATE journal_work SET status=2 WHERE id=?1 AND status=1", vec![text(&operation.opId)])?;
+            for id in ids {
+                tx.execute("UPDATE journal_work SET status=2 WHERE id=?1 AND status=1", vec![text(&id)])?;
             }
             Ok(())
         })
     }
 
     /// Validate completion in input order and update only the pending rows, in bounded groups.
-    pub(crate) fn complete(&mut self, operations: &[SyncOperation],
+    pub(crate) fn complete(&mut self, operations: &[SyncOperation], fingerprints: &[String],
         mut canonical_stored: impl FnMut(&str, &str) -> Result<String, Error>,
     ) -> Result<(), Error> {
         self.transaction(|tx| {
             // Retiring a file may remove an earlier completed row. Read these and legacy SQL
             // copies in order, batching only consecutive operations that cannot retire rows.
             let independent = |op: &SyncOperation| op.domain != "runtime_file" && !op.isSqlOwned();
+            let mut hashes = fingerprints.iter();
             let runs = operations.chunk_by(|a,b| independent(a) && independent(b));
             for batch in runs.flat_map(|run| run.chunks(128)) {
                 let rows = if let [op] = batch {
@@ -467,9 +556,10 @@ impl Journal {
                 let mut completed = Vec::new();
                 let mut seen = std::collections::HashSet::new();
                 for (index, operation) in batch.iter().enumerate() {
+                    let hash = hashes.next().expect("one digest per operation");
                     let fingerprint = rows.get(index).map(|row| row.valueAt(0)).transpose()?;
                     if matches!(fingerprint, None | Some(SqliteValue::Null)) {
-                        if operation.isSqlOwned() || super::compaction::retired(tx,operation)?
+                        if operation.isSqlOwned() || super::compaction::retired_with_digest(tx,operation,Some(hash))?
                             || !tx.query("SELECT 1 FROM _operit_initialization_coverage WHERE id=?1",vec![text(&operation.opId)])?.is_empty() {
                             continue;
                         }
@@ -477,9 +567,8 @@ impl Journal {
                     }
                     let row = &rows[index];
                     if row.valueAt(1)?.asI64()? == 0 || (batch.len() > 1 && !seen.insert(&operation.opId)) { continue; }
-                    let fingerprint = super::operation_digest(operation).map_err(Error::Message)?;
-                    if row.valueAt(0)?.asString()? != fingerprint {
-                        Self::verify_fingerprint(tx, operation, &mut canonical_stored)?;
+                    if row.valueAt(0)?.asString()? != *hash {
+                        Self::verify_fingerprint(tx, operation, hash, &mut canonical_stored)?;
                     }
                     // File compaction must see earlier completions but never a future one.
                     if batch.len() == 1 {
@@ -499,16 +588,10 @@ impl Journal {
 
     pub(crate) fn receipt(&mut self) -> Result<SyncReceipt, Error> {
         let mut receipt = SyncReceipt::default();
-        self.0.visitRows("SELECT origin,first,last FROM legacy_receipts", vec![], &mut |row| {
+        self.0.visitRows("SELECT origin,first,last FROM legacy_receipts
+            UNION ALL SELECT origin,first,last FROM _operit_receipt_ranges
+            UNION ALL SELECT origin,first,last FROM _operit_initialization_coverage_ranges", vec![], &mut |row| {
             receipt.observeRange(&row.valueAt(0)?.asString()?, row.valueAt(1)?.asI64()?, row.valueAt(2)?.asI64()?);
-            Ok(())
-        })?;
-        self.0.visitRows("SELECT origin,sequence FROM originals UNION SELECT origin,sequence FROM _operit_compacted ORDER BY origin,sequence", vec![], &mut |row| {
-            receipt.observe(&row.valueAt(0)?.asString()?, row.valueAt(1)?.asI64()?);
-            Ok(())
-        })?;
-        self.0.visitRows("SELECT id FROM _operit_initialization_coverage", vec![], &mut |row| {
-            super::compaction::observe_id(&mut receipt,&row.valueAt(0)?.asString()?);
             Ok(())
         })?;
         Ok(receipt)
@@ -605,6 +688,29 @@ impl Journal {
             AND NOT EXISTS(SELECT 1 FROM preference_state_layout WHERE path=?1)", vec![text(path)])?.is_empty())
     }
 
+    /// Pin a read-only snapshot independently of the shared writer.
+    pub(crate) fn read_snapshot<T>(&mut self, read: impl FnOnce(&mut dyn RuntimeSqliteTransaction) -> Result<T, Error>) -> Result<T, Error> {
+        let mut tx = self.0.beginReadTransaction()?;
+        let result = read(tx.as_mut());
+        tx.rollback()?;
+        result
+    }
+
+    /// Materialize the full preference history on a read snapshot without reserving the writer.
+    pub(crate) async fn read_owner(&mut self, path: &str, additions: bool, host: &dyn RuntimeStorageHost)
+        -> Result<Option<super::kernel::OwnerState>, Error> {
+        let mut tx = self.0.beginReadTransaction()?;
+        let result = super::preference_state::load_snapshot(tx.as_mut(), path, additions, host).await;
+        tx.rollback()?;
+        result
+    }
+
+    /// Read only the bounded owner header when revalidating a prepared merge.
+    pub(crate) fn owner_generation(&mut self, path: &str) -> Result<Option<u64>, Error> {
+        self.0.query("SELECT json_extract(state,'$.current.generation') FROM transaction_owners WHERE path=?1", vec![text(path)])?
+            .first().map(|row| Ok(row.valueAt(0)?.asI64()? as u64)).transpose()
+    }
+
     /// Increment batches need current totals and versions, independently of retained contributions.
     pub(crate) fn owner_state_for_write(&mut self, path: &str, additions: bool) -> Result<Option<super::kernel::OwnerState>, Error> {
         self.transaction(|tx| {
@@ -614,8 +720,12 @@ impl Journal {
     }
 
     /// Reads the committed proof independently of the materialized preference snapshot.
-    pub(crate) fn owner_coverage(&mut self, path: &str) -> Result<std::collections::BTreeSet<String>, Error> {
-        self.transaction(|tx| super::preference_state::coverage(tx, path))
+    pub(crate) async fn owner_coverage(&mut self, path: &str, host: &dyn RuntimeStorageHost)
+        -> Result<std::collections::BTreeSet<String>, Error> {
+        let mut tx = self.0.beginReadTransaction()?;
+        let result = super::preference_state::coverage(tx.as_mut(), path, host).await;
+        tx.rollback()?;
+        result
     }
 
     /// Detects uncovered originals at the current or historical owner path without reading payloads.
@@ -739,9 +849,18 @@ impl Journal {
     }
 
     pub(crate) fn retire_covered(tx: &mut dyn RuntimeSqliteTransaction, paths: &[String], covered: &std::collections::BTreeSet<String>) -> Result<(),Error> {
-        for id in covered {
-            tx.execute("INSERT OR IGNORE INTO _operit_initialization_coverage VALUES(?1)",vec![text(id)])?;
+        let mut sealed = SyncReceipt::default();
+        // Only newly covered IDs change the receipt. Avoid a statement per historical edit.
+        let ids = covered.iter().collect::<Vec<_>>();
+        for batch in ids.chunks(512) {
+            let keys = SqliteValue::Text(serde_json::to_string(batch)?);
+            let fresh = tx.query("SELECT value FROM json_each(?1) AS incoming WHERE NOT EXISTS (
+                SELECT 1 FROM _operit_initialization_coverage WHERE id=incoming.value)", vec![keys.clone()])?;
+            if fresh.is_empty() { continue; }
+            tx.execute("INSERT OR IGNORE INTO _operit_initialization_coverage SELECT value FROM json_each(?1)", vec![keys])?;
+            for row in fresh { super::compaction::observe_id(&mut sealed, &row.valueAt(0)?.asString()?); }
         }
+        super::receipt_index::extend_journal_coverage(tx, sealed)?;
         for path in paths {
             let ids = tx.query("SELECT id FROM originals WHERE target=?1 AND domain='preferences'",vec![text(path)])?.into_iter()
                 .map(|row|row.valueAt(0)?.asString()).collect::<Result<Vec<_>,_>>()?;

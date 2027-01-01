@@ -12,6 +12,7 @@ class ArtifactVersionAssetDetail {
     required this.versionId,
     required this.version,
     required this.formatVer,
+    required this.platformNames,
     required this.publishedAt,
     required this.assetUrl,
     required this.assetKind,
@@ -20,6 +21,7 @@ class ArtifactVersionAssetDetail {
   final String versionId;
   final String version;
   final String formatVer;
+  final String platformNames;
   final String? publishedAt;
   final String assetUrl;
   final String assetKind;
@@ -118,6 +120,8 @@ class ArtifactVersionListDialog extends StatelessWidget {
                     subtitle: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: <Widget>[
+                        if (version.platformNames.isNotEmpty)
+                          Text(version.platformNames, style: textTheme.bodySmall),
                         if (version.publishedAt != null)
                           Text(
                             formatMarketDate(version.publishedAt!),
@@ -158,6 +162,7 @@ class ArtifactVersionListDialog extends StatelessWidget {
             versionId: version.id,
             version: version.version,
             formatVer: version.formatVer,
+            platformNames: marketPlatformNames(version.supportedPlatforms),
             publishedAt: version.publishedAt,
             assetUrl: asset?.url ?? '',
             assetKind: asset?.kind ?? '',

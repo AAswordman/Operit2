@@ -33,6 +33,7 @@ class WorkActivityPresentationService with WidgetsBindingObserver {
     final text = AppLocalizationContext.current;
     return (
       openLabel: text.trayOpenApp(operitAppDisplayName),
+      newWindowLabel: text.trayOpenNewWindow,
       exitKeepCoreLabel: text.trayExitKeepCore,
       exitLabel: text.trayExitApp(operitAppDisplayName),
     );

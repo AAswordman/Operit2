@@ -7,6 +7,19 @@ final _peerErrorCode = RegExp(
   r'\b(?:(?:PEER|PAIRING|SPACE|CORE_NODE|RELAY|ROUTE|LINK|CONNECTION_CODE)_[A-Z0-9_]+|INVALID_CONNECTION_CODE)\b',
 );
 
+/// A protocol rejection explains why pairing failed even if other addresses timed out.
+String pairingErrorText(Object error, AppLocalizations l10n) {
+  for (final match in _peerErrorCode.allMatches(error.toString())) {
+    switch (match.group(0)) {
+      case 'PEER_PROTOCOL_MISMATCH':
+      case 'PEER_PROTOCOL_UPGRADE_REQUIRED':
+      case 'PAIRING_PROTOCOL_UPGRADE_REQUIRED':
+        return l10n.peerPairingProtocolIncompatible;
+    }
+  }
+  return peerErrorText(error, l10n);
+}
+
 /// Shares code-based explanations across pairing, topology and sync progress.
 /// Explicit failure details take precedence over cached device advertisements.
 String peerErrorText(
@@ -30,6 +43,7 @@ String peerErrorText(
     'PAIRING_TIMEOUT' ||
     'PEER_CONNECT_TIMEOUT' ||
     'PEER_HEARTBEAT_TIMEOUT' => l10n.peerPairTimeoutHint,
+    'PEER_PAIRING_FAILED' ||
     'CORE_NODE_UNREACHABLE' ||
     'PEER_SYNC_NETWORK_FAILED' => l10n.peerUnreachable,
     'PEER_CONNECTION_CLOSED' ||

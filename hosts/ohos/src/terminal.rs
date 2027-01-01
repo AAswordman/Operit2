@@ -64,14 +64,16 @@ impl OhosVrootRuntime {
     fn isAvailable(&self) -> bool {
         self.customRootfs.as_ref().map_or_else(
             || self.rootfsArchivePath().is_file() && self.rootfsSha256Path().is_file(),
-            |root| root.join("bin/busybox").is_file())
+            |root| verifyGuestShell(root).is_ok())
     }
     /// Installs a verified root once without replacing an existing user's filesystem.
     fn ensureReady(&self) -> HostResult<()> {
         fs::create_dir_all(&self.workspaceRoot)?;
         let mut installed = self.installationLock.lock().map_err(|_| HostError::new("Linux rootfs installation state poisoned"))?;
         if *installed { return Ok(()); }
-        if self.customRootfs.is_none() {
+        if let Some(root) = &self.customRootfs {
+            verifyGuestShell(root)?;
+        } else {
             let root = self.installationDirectory();
             let expected = readRootfsSha256(&self.rootfsSha256Path())?;
             if root.exists() {
@@ -87,8 +89,8 @@ impl OhosVrootRuntime {
                 fs::write(staged.path().join(VROOT_INSTALL_MARKER), expected)?;
                 fs::rename(staged.path(), &root)?;
             }
+            verifyRootfsPayload(&self.rootfsDirectory())?;
         }
-        verifyRootfsPayload(&self.rootfsDirectory())?;
         fs::OpenOptions::new().create(true).append(true).open(self.assetDirectory().join("resolv.conf"))?;
         *installed = true;
         Ok(())
@@ -321,6 +323,7 @@ impl TerminalHost for OhosTerminalHost {
             .get("rootfs")
             .ok_or_else(|| HostError::new("embedded Linux rootfs is required"))?;
         let mut runtime = self.vrootRuntime.clone();
+        runtime.installationLock = Arc::default();
         runtime.customRootfs = Some(PathBuf::from(rootfs));
         runtime.ensureReady()?;
         Ok(Arc::new(Self {
@@ -436,6 +439,15 @@ impl TerminalHost for OhosTerminalHost {
         let backend = self.backendForSession(sessionId)?;
         self.ptyHost(backend).pollPtyExitCode(sessionId)
     }
+
+    /// Awaits the exit notification from the selected OpenHarmony backend.
+    fn waitPtyExitCode<'a>(&'a self, sessionId: &'a str) -> operit_host_api::HostOperationFuture<'a, i32> {
+        Box::pin(async move {
+            let backend = self.backendForSession(sessionId)?;
+            self.ptyHost(backend).waitPtyExitCode(sessionId).await
+        })
+    }
+
 
     /// Closes one recorded OpenHarmony terminal PTY.
     fn closePtySession(&self, sessionId: &str) -> HostResult<()> {
@@ -729,9 +741,25 @@ fn extractRootfsArchive(archivePath: &Path, destination: &Path) -> HostResult<()
     })
 }
 
+/// Checks the shell launched by downloaded systems through the guest link resolver.
+fn verifyGuestShell(root: &Path) -> HostResult<()> {
+    let shell = operit_host_native_common::RootfsSymlink::resolve(root, Path::new("bin/sh"))?;
+    verifyExecutable(&shell)
+}
+
 /// Verifies the runtimes supplied by the offline Alpine image.
 fn verifyRootfsPayload(root: &Path) -> HostResult<()> {
-    let mut file = File::open(root.join("bin/busybox"))?;
+    verifyExecutable(&root.join("bin/busybox"))?;
+    #[cfg(target_arch = "x86_64")]
+    if !root.parent().is_some_and(|parent| parent.join("meta.db").is_file()) {
+        return Err(HostError::new("iSH requires its fakefs metadata database beside data/"));
+    }
+    Ok(())
+}
+
+/// Checks the guest executable against the embedded interpreter.
+fn verifyExecutable(path: &Path) -> HostResult<()> {
+    let mut file = File::open(path)?;
     let mut header = [0u8; 20];
     file.read_exact(&mut header)?;
     #[cfg(target_arch = "x86_64")]
@@ -740,10 +768,6 @@ fn verifyRootfsPayload(root: &Path) -> HostResult<()> {
     let architecture = (2, 183u16);
     if &header[..4] != b"\x7fELF" || header[4] != architecture.0 || u16::from_le_bytes([header[18], header[19]]) != architecture.1 {
         return Err(HostError::new("Linux rootfs executable architecture does not match this interpreter"));
-    }
-    #[cfg(target_arch = "x86_64")]
-    if !root.parent().is_some_and(|parent| parent.join("meta.db").is_file()) {
-        return Err(HostError::new("iSH requires its fakefs metadata database beside data/"));
     }
     Ok(())
 }

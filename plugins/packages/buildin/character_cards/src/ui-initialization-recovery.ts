@@ -12,7 +12,7 @@ interface RecoveryUiState {
 /** Offers explicit recovery inside the management screen without requiring the broken domain service. */
 export function initializationRecoveryUi(ctx: ComposeDslContext, onRecovered: () => void): {
   panel: ComposeNode | null;
-  reportFailure: (failure: unknown) => void;
+  reportFailure: () => void;
 } {
   const [state, setState] = ctx.useState<RecoveryUiState>("initialization-recovery", { failure: "", inspection: null, busy: false, confirmed: false });
   const live = ctx.useRef("initialization-recovery-live", state); live.current = state;
@@ -20,9 +20,9 @@ export function initializationRecoveryUi(ctx: ComposeDslContext, onRecovered: ()
   function update(patch: Partial<RecoveryUiState>): void {
     live.current = { ...live.current, ...patch }; setState(live.current);
   }
-  /** Displays the original failure instead of leaving recovery hidden behind a failed WebView bootstrap. */
-  function reportFailure(failure: unknown): void {
-    update({ failure: String(failure), inspection: null, confirmed: false });
+  /** Offers inspection without displaying the original storage error. */
+  function reportFailure(): void {
+    update({ failure: text("couldNotLoadPleaseTryAgain"), inspection: null, confirmed: false });
   }
   /** Inspects actual records or executes only an expressly confirmed recovery request. */
   async function run(repair: boolean): Promise<void> {
@@ -43,22 +43,21 @@ export function initializationRecoveryUi(ctx: ComposeDslContext, onRecovered: ()
         update({ failure: "", inspection: null });
         onRecovered();
       } else update({ inspection: result });
-    } catch (failure) { update({ failure: String(failure) }); }
+    } catch { update({ failure: text("actionFailed") }); }
     finally { update({ busy: false }); }
   }
   if (state.failure === "") return { panel: null, reportFailure };
   const inspection = state.inspection;
   const repairable = inspection?.status === "repairable" || inspection?.status === "planned";
   const lines: ComposeNode[] = [
-    ctx.UI.Text({ text: text("characterCardInitializationIsIncomplete"), style: "titleLarge" }),
-    ctx.UI.Text({ text: state.failure, style: "bodyMedium" }),
+    ctx.UI.Text({ text: text("characterCardInitializationIsIncomplete"), fontSize: 15, fontWeight: "700" }),
+    ...(inspection ? [] : [ctx.UI.Text({ text: state.failure, fontSize: 12 })]),
     ctx.UI.TextButton({ key: "initialization-inspect", text: state.busy ? (text("working")) : (text("inspectInitializationData")), enabled: !state.busy, onClick: () => run(false) }),
   ];
   if (inspection?.status === "ready") lines.push(ctx.UI.Text({ text: text("initializationMetadataAlreadyExistsThisErrorIsNotCausedByMissing") }));
   if (inspection?.status === "repairable") lines.push(
     ctx.UI.Text({ text: text("anInterruptedFirstInstallationFromAnOlderVersionWasDetectedThisC") }),
     ctx.UI.Text({ text: inspection.source.card.name, fontWeight: "700" }),
-    ctx.UI.Text({ text: inspection.source.card.id, style: "bodySmall" }),
     ctx.UI.Text({ text: text("onlyTheMissingInitializationDataMemorySpaceAndUserMdWillBeAddedE") }),
   );
   if (inspection?.status === "planned") lines.push(ctx.UI.Text({ text: format("anInitializationPlanForAlreadyExistsThisPlanWillContinueKeepingT", inspection.cardName) }));

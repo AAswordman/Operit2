@@ -142,9 +142,9 @@ async fn verify_decorated_goal_routes(
     watch_router: &operit_node_runtime::CoreNodeRouter::CoreNodeRouter,
     chat: &str,
 ) {
-    operit_store::CoreNodeBindingStore::CoreNodeBindingStore::new(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost())
+    operit_store::CoreNodeBindingStore::CoreNodeBindingStore::new(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost()).await
         .unwrap()
-        .create(chat, &router.localNodeId())
+        .create(chat, &router.localNodeId()).await
         .unwrap();
     let value = goal_route(
         router,
@@ -215,7 +215,7 @@ async fn verify_decorated_goal_routes(
 }
 
 /// Installs the actual TypeScript decorator fixture as an isolated Space package.
-fn write_route_fixture(storage: Arc<NativeRuntimeStorageHost>) {
+async fn write_route_fixture(storage: Arc<NativeRuntimeStorageHost>) {
     use std::io::Write;
     let directory = operit_store::RuntimeStorePaths::RuntimeStorePaths::default()
         .runtime_storage_path(
@@ -240,7 +240,7 @@ fn write_route_fixture(storage: Arc<NativeRuntimeStorageHost>) {
             "members": ["route.fixture"], "enabledNames": ["route.fixture"], "disabledNames": [],
             "subpackageStates": {}, "order": 0, "builtin": false,
             "installationId": "00000000000000000000000000000000", "installationScope": "space"
-        }), "space")
+        }), "space").await
         .unwrap();
 }
 
@@ -328,16 +328,16 @@ async fn space_modes_survive_plugin_reload_without_workspace_state() {
                 )),
                 ..HostManager::default()
             };
-            write_route_fixture(storage.clone());
-            let app = OperitApplication::newWithContext(host.clone());
+            write_route_fixture(storage.clone()).await;
+            let app = OperitApplication::newWithContext(host.clone()).await;
             let packages = app.packageManager();
-            packages.load_full().loadAvailablePackages();
+            RuntimePackageManager::reloadRegistry(packages.clone()).await.unwrap();
             let bridge = ToolPkgBridgeRuntime::new(app.aiToolHandler(), host.clone());
             ToolPkgChatViewHookBridge::register(bridge.clone());
             let proxy = operit_proxy_local::LocalCoreProxy::new(app);
             let router = Arc::new(operit_node_runtime::CoreNodeRouter::CoreNodeRouter::new(
                 proxy.coreNodeLocalRuntime(),
-            ).unwrap());
+            ).await.unwrap());
             let peers = operit_node_runtime::HostRuntimePeerService::HostRuntimePeerService::new(
                 Arc::new(host),
                 &router,
@@ -354,7 +354,7 @@ async fn space_modes_survive_plugin_reload_without_workspace_state() {
                 .unwrap();
             operit_store::NetworkControlStore::NetworkControlStore::newNodeLocal(storage.clone())
                 .unwrap()
-                .bootstrapCurrentSpace()
+                .bootstrapCurrentSpace().await
                 .unwrap();
             let chat_id = "space-mode-sync-chat".to_string();
             let snapshot = || packages.load_full().clone();
@@ -368,7 +368,7 @@ async fn space_modes_survive_plugin_reload_without_workspace_state() {
             );
             let watch_router = operit_node_runtime::CoreNodeRouter::CoreNodeRouter::new(
                 proxy.coreNodeLocalRuntime(),
-            ).unwrap();
+            ).await.unwrap();
             verify_decorated_goal_routes(&router, &watch_router, &chat_id).await;
             verify_decorated_reverse_stream(&router, &chat_id).await;
             assert_mode_state(&snapshot(), &chat_id, false).await;
@@ -377,7 +377,7 @@ async fn space_modes_survive_plugin_reload_without_workspace_state() {
             enable_modes(&snapshot(), &chat_id).await;
 
             // A scan destroys both JS instances while leaving identical hook registrations.
-            packages.load_full().loadAvailablePackages();
+            RuntimePackageManager::reloadRegistry(packages.clone()).await.unwrap();
             let manager = snapshot();
             ToolPkgChatViewHookBridge::syncAndReplayToolPkgRegistrations(
                 &bridge,

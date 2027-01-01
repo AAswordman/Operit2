@@ -63,8 +63,8 @@ fn staleModel(id: &str) -> ModelProfile {
 }
 
 /// Reidentifies every remote model offline, preserves provider settings, and runs only once.
-#[test]
-fn schema_eight_reidentifies_models_and_initializes_context_and_tools_once() {
+#[tokio::test]
+async fn schema_eight_reidentifies_models_and_initializes_context_and_tools_once() {
     let root = std::env::temp_dir().join(format!(
         "operit-model-config-migration-{}",
         uuid::Uuid::new_v4()
@@ -149,7 +149,7 @@ fn schema_eight_reidentifies_models_and_initializes_context_and_tools_once() {
 
     let manager = ModelConfigManager::withStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost());
     for providerId in ["remote", "unindexed"] {
-        let migrated = manager.getProviderProfile(providerId).unwrap();
+        let migrated = manager.getProviderProfile(providerId).await.unwrap();
         let mut expected = if providerId == "remote" {
             provider.clone()
         } else {
@@ -166,7 +166,7 @@ fn schema_eight_reidentifies_models_and_initializes_context_and_tools_once() {
             ("migration-no-tools", 400_000, 0.75, false),
             ("migration-unknown", 200_000, 0.85, true),
         ] {
-            let profile = manager.getModelProfile(providerId, modelId).unwrap();
+            let profile = manager.getModelProfile(providerId, modelId).await.unwrap();
             assert!(profile.pricingOverride.is_none());
             assert!(profile.contextOverride.is_none());
             assert!(profile.listed.is_none());
@@ -186,7 +186,7 @@ fn schema_eight_reidentifies_models_and_initializes_context_and_tools_once() {
                 profile.capabilitiesOverride.toolCall,
                 (modelId == "migration-unknown").then_some(true)
             );
-            let resolved = manager.getResolvedModelConfig(providerId, modelId).unwrap();
+            let resolved = manager.getResolvedModelConfig(providerId, modelId).await.unwrap();
             assert_eq!(resolved.context.maxContextTokens, context);
             assert_eq!(resolved.capabilities.toolCall, tools);
             assert_eq!(resolved.request.supportsStructuredTools, tools);
@@ -201,13 +201,13 @@ fn schema_eight_reidentifies_models_and_initializes_context_and_tools_once() {
 
     // Choices made after migration survive an independent storage reopen.
     let mut edited = manager
-        .getModelProfile("remote", "migration-unknown")
+        .getModelProfile("remote", "migration-unknown").await
         .unwrap();
     edited.capabilitiesOverride.toolCall = Some(false);
     edited.requestOverride.supportsStructuredTools = Some(false);
     edited.summary.summaryTokenThreshold = 0.61;
     manager
-        .updateModelProfile("remote", edited.clone())
+        .updateModelProfile("remote", edited.clone()).await
         .unwrap();
     let reopened = PreferencesDataStore::newWithStorage(
         Arc::new(NativeRuntimeStorageHost::new(
@@ -217,8 +217,8 @@ fn schema_eight_reidentifies_models_and_initializes_context_and_tools_once() {
         MODEL_CONFIGS_PREFERENCES_PATH,
     )
     .withMigration(10, |_, _| panic!("completed migration must not run again"));
-    assert_eq!(reopened.schemaVersion().unwrap(), 10);
-    let persisted = reopened.data().unwrap();
+    assert_eq!(reopened.schemaVersion().await.unwrap(), 10);
+    let persisted = reopened.data().await.unwrap();
     let savedLocal: ProviderProfile = serde_json::from_value(
         persisted
             .get(&stringPreferencesKey("provider_local"))

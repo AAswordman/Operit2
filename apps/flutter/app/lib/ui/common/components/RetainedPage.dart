@@ -36,6 +36,7 @@ class RetainedPage extends StatefulWidget {
 }
 
 class _RetainedPageState extends State<RetainedPage> {
+  final Set<int> _pointers = <int>{};
   late bool _renderActive;
   late final _RetainedBuildScheduler _buildScheduler;
 
@@ -56,6 +57,11 @@ class _RetainedPageState extends State<RetainedPage> {
     if (widget.active) {
       _renderActive = true;
     } else if (oldWidget.active) {
+      // Flutter keeps the original hit path until release. Cancel it while the
+      // page is still attached so a late tap cannot target parked render boxes.
+      for (final pointer in _pointers) {
+        WidgetsBinding.instance.cancelPointer(pointer);
+      }
       // Focus changes are delivered asynchronously. Let EditableText finish its
       // current frame and close its input connection before parking the tree.
       WidgetsBinding.instance.addPostFrameCallback(_finishDeactivation);
@@ -83,12 +89,20 @@ class _RetainedPageState extends State<RetainedPage> {
       enabled: widget.active,
       child: ExcludeFocus(
         excluding: !widget.active,
-        child: _RetainedPageBody(
-          active: _renderActive,
-          child: Overlay.wrap(
-            child: Material(
-              type: MaterialType.transparency,
-              child: widget.child,
+        child: IgnorePointer(
+          ignoring: !widget.active,
+          child: Listener(
+            onPointerDown: (event) => _pointers.add(event.pointer),
+            onPointerUp: (event) => _pointers.remove(event.pointer),
+            onPointerCancel: (event) => _pointers.remove(event.pointer),
+            child: _RetainedPageBody(
+              active: _renderActive,
+              child: Overlay.wrap(
+                child: Material(
+                  type: MaterialType.transparency,
+                  child: widget.child,
+                ),
+              ),
             ),
           ),
         ),

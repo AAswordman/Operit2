@@ -52,6 +52,8 @@ impl WindowsSystemOperationHost {
 
 #[operit_host_api::async_trait]
 impl SystemOperationHost for WindowsSystemOperationHost {
+    fn supports_app_management(&self) -> bool { true }
+    fn screenshot_scope(&self) -> &'static str { "display" }
     /// Reversibly exposes embedded CAB data to the shared package delta decoder.
     fn transformApplicationUpdate(
         &self,

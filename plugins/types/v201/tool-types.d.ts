@@ -6,6 +6,7 @@ import type { AgentStatusResultData, AppListData, AppOperationData, AppUsageTime
  * Maps every built-in tool name to its concrete public result type.
  */
 export interface ToolResultMap {
+  ui_capabilities: JsonResultData;
   list_windows: JsonResultData;
   capture_ui_frame: JsonResultData;
   focus_window: UIActionResultData;

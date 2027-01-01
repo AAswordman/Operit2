@@ -163,6 +163,11 @@ export class OhosWebViewHostApiChannel implements MethodCallHandler {
             call.argument('historyUrl')
           ));
           return;
+        case 'WebView.applyBrowserSettings':
+          this.finishPromise(result, this.webViewApi.applyBrowserSettings(
+            call.argument('instanceId'), call.argument('changes')
+          ));
+          return;
         case 'WebView.loadUrl':
           this.finishPromise(result, this.webViewApi.loadUrl(
             call.argument('instanceId'),

@@ -26,8 +26,11 @@ void chainVerticalPointerScroll(BuildContext context, double delta) {
 
 /// Lets capped message content hand unused user scrolling to its ancestors.
 class ChainedScrollController extends ScrollController {
-  ChainedScrollController({super.debugLabel});
+  ChainedScrollController({super.debugLabel, this.shouldAlignBottom});
 
+  final ValueGetter<bool>? shouldAlignBottom;
+
+  /// Preserves edge handoff while allowing live content to follow its tail.
   @override
   ScrollPosition createScrollPosition(
     ScrollPhysics physics,
@@ -42,6 +45,7 @@ class ChainedScrollController extends ScrollController {
       keepScrollOffset: keepScrollOffset,
       oldPosition: oldPosition,
       debugLabel: debugLabel,
+      shouldAlignBottom: shouldAlignBottom,
     );
   }
 }
@@ -50,11 +54,26 @@ class _ChainedScrollPosition extends ScrollPositionWithSingleContext {
   _ChainedScrollPosition({
     required super.physics,
     required super.context,
+    required this.shouldAlignBottom,
     super.initialPixels,
     super.keepScrollOffset,
     super.oldPosition,
     super.debugLabel,
   });
+
+  final ValueGetter<bool>? shouldAlignBottom;
+
+  /// Resolve variable-height sliver estimates before the viewport paints.
+  @override
+  bool applyContentDimensions(double minScrollExtent, double maxScrollExtent) {
+    if (shouldAlignBottom?.call() == true &&
+        !isScrollingNotifier.value &&
+        (pixels - maxScrollExtent).abs() > precisionErrorTolerance) {
+      correctPixels(maxScrollExtent);
+      return false;
+    }
+    return super.applyContentDimensions(minScrollExtent, maxScrollExtent);
+  }
 
   Iterable<ScrollPosition> get _ancestors =>
       _scrollAncestors(context, axisDirection);

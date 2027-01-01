@@ -173,7 +173,7 @@ test("failed native binding commit stays in the same modal and permits explicit 
     failure => failure === original,
   );
   const tree = ui.render().tree; assert.equal(tree.type, "Dialog"); assert.equal(keyedNode(tree, "selector-close").props.enabled, true);
-  assert.match(keyedNode(tree, "selector-commit-error").props.text, /Controlled original native namespace write failure/); assert.equal((await runtime.binding("selector-chat")), null);
+  assert.match(keyedNode(tree, "selector-commit-error").props.text, /未能切换角色，请重试/); assert.equal((await runtime.binding("selector-chat")), null);
   const cancelled = await ui.dispatch(keyedNode(tree, "selector-close").props.onClick); assert.equal(cancelled.actionResult.type, "toolpkg.presentation.cancel");
 });
 
@@ -185,7 +185,7 @@ test("invalid real chat marker is not repaired from active and load failures are
   await assert.rejects(runtime.api("chat.context.actions", { chatId: "selector-chat" }), /version/);
   const ui = mountRegisteredSelector(runtime, presentation("native-bad-marker", "selector-chat")), before = runtime.calls.length;
   await assert.rejects(ui.load(), /version/); const tree = ui.render().tree;
-  assert.equal(tree.type, "Dialog"); assert.match(keyedNode(tree, "selector-load-error").props.text, /version/);
+  assert.equal(tree.type, "Dialog"); assert.match(keyedNode(tree, "selector-load-error").props.text, /无法加载角色，请重新打开/);
   await assert.rejects(ui.load(), /version/); assert.equal(runtime.calls.length, before);
   assert.equal(writes(runtime).length, 0); const result = await ui.dispatch(keyedNode(tree, "selector-close").props.onClick); assert.equal(result.actionResult.type, "toolpkg.presentation.cancel");
 });

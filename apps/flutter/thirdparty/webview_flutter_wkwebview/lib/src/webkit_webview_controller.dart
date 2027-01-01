@@ -738,16 +738,41 @@ class WebKitWebViewController extends PlatformWebViewController {
     ]);
   }
 
+  late final Future<WKPreferences> _browserPreferences =
+      _webView.configuration.getPreferences();
+  late final Future<void> _initialWindowPolicy = _initializeWindowPolicy();
+
+  /// Applies the creation policy once so later script-mode changes preserve overrides.
+  Future<void> _initializeWindowPolicy() async {
+    final preferences = await _browserPreferences;
+    final enabled = _webKitParams.javaScriptCanOpenWindowsAutomatically;
+    if (enabled != null) {
+      await preferences.setJavaScriptCanOpenWindowsAutomatically(enabled);
+    }
+  }
+
+  /// Applies mutable preferences after the native view has been registered.
+  @override
+  Future<Set<String>> applyBrowserSettings(Map<String, Object?> changes) async {
+    if (changes.containsKey('javaScriptCanOpenWindowsAutomatically')) {
+      await _initialWindowPolicy;
+    } else if (changes.containsKey('safeBrowsingEnabled')) {
+      await _browserPreferences;
+    } else {
+      return changes.keys.toSet();
+    }
+    final unsupported = await const MethodChannel('operit/webview_theme')
+        .invokeListMethod<String>('applyBrowserSettings', {
+          'viewIdentifier': webViewIdentifier,
+          'changes': changes,
+        });
+    return unsupported!.toSet();
+  }
+
   @override
   Future<void> setJavaScriptMode(JavaScriptMode javaScriptMode) async {
-    final bool? javaScriptCanOpenWindowsAutomatically =
-        _webKitParams.javaScriptCanOpenWindowsAutomatically;
-    if (javaScriptCanOpenWindowsAutomatically != null) {
-      final WKPreferences preferences = await _webView.configuration
-          .getPreferences();
-      await preferences.setJavaScriptCanOpenWindowsAutomatically(
-        javaScriptCanOpenWindowsAutomatically,
-      );
+    if (_webKitParams.javaScriptCanOpenWindowsAutomatically != null) {
+      await _initialWindowPolicy;
     }
 
     // Attempt to set the value that requires iOS 14+.

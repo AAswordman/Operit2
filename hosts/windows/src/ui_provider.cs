@@ -133,7 +133,7 @@ public static partial class OperitUiInput {
     private static IntPtr SelectedWindow(string id) {
         var window = id == null ? GetForegroundWindow() : new IntPtr(Int64.Parse(id));
         if (window == IntPtr.Zero || !IsWindow(window))
-            throw new InvalidOperationException("The selected window is unavailable or no longer exists");
+            throw new InvalidOperationException("UI_WINDOW_UNAVAILABLE: The selected window is unavailable or no longer exists");
         return window;
     }
 
@@ -161,12 +161,12 @@ public static partial class OperitUiInput {
         var root = AutomationElement.FromHandle(window);
         if (root == null) throw new ElementNotAvailableException();
         var matches = root.FindAll(TreeScope.Subtree, condition);
-        if (matches.Count != 1) throw new InvalidOperationException("Select one unique input field");
+        if (matches.Count != 1) throw new InvalidOperationException("UI_INPUT_TARGET: Select one unique input field");
         var element = matches[0];
         object pattern;
         if (!element.Current.IsEnabled || !element.TryGetCurrentPattern(ValuePattern.Pattern, out pattern) ||
             ((ValuePattern)pattern).Current.IsReadOnly)
-            throw new InvalidOperationException("The selected control has no writable value");
+            throw new InvalidOperationException("UI_INPUT_TARGET: The selected control has no writable value");
         if (!p.hosted_window) return ((ValuePattern)pattern).SetValue;
 
         // Bind the exact observed control to a client that never requests foreground focus.
@@ -183,7 +183,7 @@ public static partial class OperitUiInput {
         if (accessible != null) return accessible.SetValue;
         var value = target.GetCurrentPattern(ValuePattern.Pattern.Id) as NativeUI.IUIAutomationValuePattern;
         if (value == null || value.CurrentIsReadOnly != 0)
-            throw new InvalidOperationException("The input field is no longer writable");
+            throw new InvalidOperationException("UI_INPUT_TARGET: The input field is no longer writable");
         return value.SetValue;
     }
 
@@ -209,7 +209,7 @@ public static partial class OperitUiInput {
             int x = Convert.ToInt32(px), y = Convert.ToInt32(py);
             if (p.hosted_window) { WindowMouse(window, x, y, flags); return; }
             if (p.window_id != null && (x < 0 || y < 0 || x >= frame[2] || y >= frame[3]))
-                throw new ArgumentOutOfRangeException("Input coordinate is outside the selected window");
+                throw new ArgumentOutOfRangeException(null, "UI_INVALID_COORDINATES: Input coordinate is outside the selected window");
             if (!SetCursorPos(x + ox, y + oy)) throw new InvalidOperationException("SetCursorPos failed");
             if (flags != 1) Mouse(flags);
         };
@@ -235,19 +235,17 @@ public static partial class OperitUiInput {
         var window = SelectedWindow(p.window_id);
         if (operation == "focus_window") {
             if (IsIconic(window)) ShowWindow(window, p.hosted_window ? 4 : 9);
-            if (!p.hosted_window) {
-                SetForegroundWindow(window);
-                if (GetForegroundWindow() != window) throw new InvalidOperationException("Windows denied foreground activation of the selected window");
-            }
+            // Selection and inspection work without foreground activation. Input checks it below.
+            if (!p.hosted_window && GetForegroundWindow() != window) SetForegroundWindow(window);
             return "{}";
         }
-        if (selected && IsIconic(window)) throw new InvalidOperationException("Focus the minimized window before inspecting or operating it");
+        if (selected && IsIconic(window)) throw new InvalidOperationException("UI_FOCUS_REQUIRED: Focus the minimized window before inspecting or operating it");
         var frame = Frame(window);
         int ox = selected ? frame[0] : desktop.Left, oy = selected ? frame[1] : desktop.Top;
         if (operation == "capture_screenshot") return Screenshot(window, frame);
         if (operation == "get_page_info") return OperitUiTree.Read(window, ox, oy, selected);
         if (selected && !p.hosted_window && GetForegroundWindow() != window)
-            throw new InvalidOperationException("Focus the selected window before sending input");
+            throw new InvalidOperationException("UI_FOCUS_REQUIRED: Focus the selected window before sending input");
         switch (operation) {
             case "tap":
                 if (p.hosted_window)
@@ -271,7 +269,7 @@ public static partial class OperitUiInput {
             case "set_input_text": SetText(window, p); break;
             case "press_key":
                 ushort key;
-                if (!keys.TryGetValue(p.key_code, out key)) throw new ArgumentException("Unsupported key. Use " + String.Join(", ", keys.Keys));
+                if (!keys.TryGetValue(p.key_code, out key)) throw new ArgumentException("UI_UNSUPPORTED_KEY: Unsupported key. Use " + String.Join(", ", keys.Keys));
                 if (p.hosted_window) WindowKey(window, key);
                 else Key(key);
                 break;

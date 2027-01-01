@@ -31,10 +31,12 @@ class RuntimeBrowserAutomationController {
   late final _surfaceStream = RuntimeBrowserSurfaceStream(
     start: _startSurfaceStream,
     stop: _stopSurfaceStream,
+    setMotion: (motion) =>
+        _requireWindowsController().setBrowserSurfaceMotion(motion),
     publish: onSurfaceFrame,
     reportError: onSurfaceError,
   );
-  StreamSubscription<String>? _surfaceSubscription;
+  StreamSubscription<WindowsBrowserStreamFrame>? _surfaceSubscription;
   int _surfaceGeneration = 0;
   final List<Map<String, Object?>> _consoleMessages = <Map<String, Object?>>[];
   final List<Map<String, Object?>> _networkRequests = <Map<String, Object?>>[];
@@ -611,7 +613,12 @@ if (start && end) {
     final platform = _requireWindowsController();
     final generation = ++_surfaceGeneration;
     _surfaceSubscription = platform.browserSurfaceStreamFrames.listen(
-      (json) => unawaited(_acceptSurfaceFrame(platform, json, generation)),
+      (frame) {
+        if (generation != _surfaceGeneration) return;
+        _surfaceStream.offer(
+          RuntimeBrowserSurfacePacket(frame.data, frame.width, frame.height),
+        );
+      },
       onError: (Object error) {
         if (generation == _surfaceGeneration) {
           unawaited(_surfaceStream.fail(error));
@@ -619,34 +626,6 @@ if (start && end) {
       },
     );
     await platform.startBrowserSurfaceStream();
-  }
-
-  /// Converts CDP's local base64 once; remote Link carries only compressed bytes.
-  Future<void> _acceptSurfaceFrame(
-    WindowsWebViewController platform,
-    String json,
-    int generation,
-  ) async {
-    if (generation != _surfaceGeneration) return;
-    try {
-      final event = jsonDecode(json) as Map<String, Object?>;
-      final metadata = event['metadata'] as Map<String, Object?>;
-      final encoded = event['data'] as String;
-      if (encoded.length >
-          (RuntimeBrowserSurfaceStream.maxFrameBytes + 2) ~/ 3 * 4) {
-        throw StateError('Browser compositor frame exceeds the binary budget');
-      }
-      _surfaceStream.offer(
-        RuntimeBrowserSurfacePacket(
-          base64Decode(encoded),
-          (metadata['deviceWidth'] as num).round(),
-          (metadata['deviceHeight'] as num).round(),
-        ),
-      );
-      await platform.acknowledgeBrowserSurfaceStream(event['sessionId'] as int);
-    } catch (error) {
-      if (generation == _surfaceGeneration) await _surfaceStream.fail(error);
-    }
   }
 
   /// Releases native capture even when the page is static.

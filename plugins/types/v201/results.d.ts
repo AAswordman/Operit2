@@ -92,6 +92,10 @@ export interface UIPageResultData {
  * Describes an executed UI action and its optional target coordinates or element identifier.
  */
 export interface UIActionResultData {
+  /**
+   * Input acknowledgement does not establish the application effect.
+   */
+  effectVerified: boolean;
   actionType: string;
   actionDescription: string;
   coordinates?: [number, number];

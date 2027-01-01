@@ -1,6 +1,6 @@
 //! Platform selection lives here so the factory file reads as one common pipeline.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use operit_host_api::HostManager::HostManager;
@@ -66,7 +66,7 @@ mod desktop_gateway;
 
 /// Admits and switches a desktop identity while preserving the bridge transport.
 #[cfg(any(windows, target_os = "macos", all(target_os = "linux", not(target_env = "ohos"))))]
-pub(crate) fn switch_gateway_identity(
+pub(crate) fn switch_identity(
     bridge: &crate::OperitFlutterBridge,
     runtime: &std::path::Path,
     workspace: &std::path::Path,
@@ -88,53 +88,95 @@ pub(crate) fn stop_gateway(
     Err("This runtime has no external gateway to stop".into())
 }
 
-/// Rejects live switching for embedded runtimes whose lifecycle requires a restart.
-#[cfg(not(any(windows, target_os = "macos", all(target_os = "linux", not(target_env = "ohos")))))]
-pub(crate) fn switch_gateway_identity(
-    _bridge: &crate::OperitFlutterBridge,
-    _runtime: &std::path::Path,
-    _workspace: &std::path::Path,
+/// Requires an identity root rather than deriving or guessing alternate storage locations.
+fn identity_base<'a>(root: &'a Path, identity: &str) -> Result<&'a Path, String> {
+    if root.file_name().and_then(|name| name.to_str()) != Some(identity) {
+        return Err("Runtime and workspace roots must belong to the same identity".into());
+    }
+    let identities = root.parent().ok_or("Identity root has no parent")?;
+    if identities.file_name().and_then(|name| name.to_str()) != Some("identities") {
+        return Err("Identity roots must be inside their configured identities directory".into());
+    }
+    identities
+        .parent()
+        .ok_or("Identity root has no storage base".into())
+}
+
+/// Checks the complete storage profile and database before starting another identity.
+#[cfg(not(target_arch = "wasm32"))]
+fn check_identity<'a>(
+    bridge: &crate::OperitFlutterBridge,
+    runtime: &'a Path,
+    workspace: &Path,
+) -> Result<&'a str, String> {
+    let identity = runtime.file_name().and_then(|name| name.to_str())
+        .ok_or("Identity runtime root must name an identity")?;
+    let initial = &bridge.startup;
+    let original = initial.runtimeRoot.file_name().and_then(|name| name.to_str())
+        .ok_or("Initial runtime root must name an identity")?;
+    if identity_base(runtime, identity)? != identity_base(&initial.runtimeRoot, original)?
+        || identity_base(workspace, identity)? != identity_base(&initial.workspaceRoot, original)?
+    {
+        return Err("Live identity switching must retain its configured storage profile".into());
+    }
+    operit_host_data_rescue::bootstrap::check_identity(runtime, workspace)?;
+    Ok(identity)
+}
+
+/// Keeps the owner, scheduler and Flutter connections alive across embedded Core changes.
+#[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
+pub(crate) async fn switch_embedded_identity(
+    bridge: &crate::OperitFlutterBridge,
+    runtime: &Path,
+    workspace: &Path,
 ) -> Result<String, String> {
-    Err("This runtime uses restart-based identity switching".into())
+    let _switch = bridge.identitySwitch.lock().await;
+    let identity = check_identity(bridge, runtime, workspace)?;
+    let active = bridge.localCore.application().ok_or("Missing embedded Core owner")?;
+    let (core, device) = embedded_core(&BridgeStartup {
+        runtimeRoot: runtime.to_owned(),
+        workspaceRoot: workspace.to_owned(),
+        metadata: bridge.startup.metadata.clone(),
+    }).await?;
+    let next = crate::OperitFlutterBridge::startApplication(core, device, Some(&active)).await?;
+    bridge.platform.beforeShutdown(bridge);
+    bridge.localCore.replaceApplication(next);
+    Ok(identity.to_owned())
 }
 
 /// Attaches desktop frontends to the App-owned identity gateway.
 #[cfg(any(windows, target_os = "macos", all(target_os = "linux", not(target_env = "ohos"))))]
 pub(crate) fn start_core(
-    startup: &BridgeStartup,
+    startup: BridgeStartup,
 ) -> Result<crate::OperitFlutterBridge, String> {
-    let client = desktop_gateway::connect(startup, selected::gateway_executable()?)?;
-    crate::OperitFlutterBridge::start_gateway_client(
-        client,
-        (startup.runtimeRoot.clone(), startup.workspaceRoot.clone()),
-    )
+    let client = desktop_gateway::connect(&startup, selected::gateway_executable()?)?;
+    crate::OperitFlutterBridge::start_gateway_client(client, startup)
 }
 
 /// Constructs the embedded Core on platforms without desktop gateway attachment.
 #[cfg(not(any(windows, target_os = "macos", all(target_os = "linux", not(target_env = "ohos")))))]
-pub(crate) fn start_core(
-    startup: &BridgeStartup,
+pub(crate) async fn start_core(
+    startup: BridgeStartup,
 ) -> Result<crate::OperitFlutterBridge, String> {
+    let (core, device) = embedded_core(&startup).await?;
+    crate::OperitFlutterBridge::start(core, device, startup).await
+}
+
+/// Assembles the platform hosts for exactly one pair of identity roots.
+#[cfg(not(any(windows, target_os = "macos", all(target_os = "linux", not(target_env = "ohos")))))]
+async fn embedded_core(
+    startup: &BridgeStartup,
+) -> Result<(operit_proxy_local::LocalCoreProxy, operit_link::LinkDeviceInfo), String> {
     let context = operit_runtime::services::OwnerViewHosts::installOwnerViewHosts(
         selected::create_host_context(startup)?,
     ).map_err(|error| error.to_string())?;
     let device = selected::startup_device_info(&context, &startup.metadata)?;
-    crate::OperitFlutterBridge::start(
+    Ok((
         operit_proxy_local::LocalCoreProxy::new(
-            operit_runtime::core::application::OperitApplication::OperitApplication::newWithContext(
-                context,
-            ),
+            Box::pin(
+                operit_runtime::core::application::OperitApplication::OperitApplication::newWithContext(context),
+            ).await,
         ),
         device,
-    )
-}
-
-/// Captures the current client before queueing work on a native bridge.
-pub(crate) fn dispatch_client(
-    bridge: &crate::OperitFlutterBridge,
-) -> Arc<dyn operit_link::CoreLinkSharedClient + Send + Sync> {
-    match &bridge.gatewayClient {
-        Some(client) => client.currentClient(),
-        None => bridge.localCore.clone(),
-    }
+    ))
 }

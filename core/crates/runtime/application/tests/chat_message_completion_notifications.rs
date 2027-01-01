@@ -56,8 +56,8 @@ impl HostRuntimeTaskSchedulerHost for NotificationScheduler {
 }
 
 /// Exercises checkpoint routing during selection changes and notifications after terminal commits.
-#[test]
-fn streaming_checkpoints_preserve_chat_identity_and_only_notify_on_completion() {
+#[tokio::test]
+async fn streaming_checkpoints_preserve_chat_identity_and_only_notify_on_completion() {
     let root = std::env::temp_dir().join(format!(
         "operit-message-completion-{}",
         uuid::Uuid::new_v4()
@@ -74,27 +74,27 @@ fn streaming_checkpoints_preserve_chat_identity_and_only_notify_on_completion() 
     setDefaultRuntimeSqliteHost(host);
     let scheduler = Arc::new(NotificationScheduler::default());
     setDefaultHostRuntimeTaskSchedulerHost(scheduler.clone());
-    let database = AppDatabase::getDatabaseWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost(), RuntimeStorePaths::default()).unwrap();
+    let database = AppDatabase::getDatabaseWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost(), RuntimeStorePaths::default()).await.unwrap();
     database
         .chatDao()
-        .insertChat(ChatEntity::new("chat".into(), "Completion test".into(), 1))
+        .insertChat(ChatEntity::new("chat".into(), "Completion test".into(), 1)).await
         .unwrap();
-    let mut history = ChatHistoryDelegate::withManager(ChatSelectionMode::FOLLOW_GLOBAL, operit_store::repository::ChatHistoryManager::ChatHistoryManager::getInstanceWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(), operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost(), operit_store::RuntimeStorePaths::RuntimeStorePaths::default()).unwrap());
+    let mut history = ChatHistoryDelegate::withManager(ChatSelectionMode::FOLLOW_GLOBAL, operit_store::repository::ChatHistoryManager::ChatHistoryManager::getInstanceWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(), operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost(), operit_store::RuntimeStorePaths::RuntimeStorePaths::default()).await.unwrap());
     let placeholder = ChatMessage::new_with_markdown_timestamp("ai".into(), String::new(), 123);
-    history.addMessageToChat(placeholder.clone(), Some("chat".into()));
+    history.addMessageToChat(placeholder.clone(), Some("chat".into())).await;
     let snapshot = ChatMessage::new_with_markdown_timestamp("ai".into(), "x".repeat(4610), 123);
     for _ in 0..100 {
-        history.addMessageToChat(snapshot.clone(), Some("chat".into()));
+        history.addMessageToChat(snapshot.clone(), Some("chat".into())).await;
     }
     let parts = database
         .messagePartDao()
-        .getPartsForMessage("chat", 123, 0)
+        .getPartsForMessage("chat", 123, 0).await
         .unwrap();
     assert_eq!(parts[0].content, "x".repeat(4610));
     assert_eq!(
         database
             .messageDao()
-            .getMessageByTimestamp("chat", 123)
+            .getMessageByTimestamp("chat", 123).await
             .unwrap()
             .unwrap()
             .completedAt,
@@ -112,18 +112,18 @@ fn streaming_checkpoints_preserve_chat_identity_and_only_notify_on_completion() 
         ..snapshot
     };
     history
-        .commitAssistantMessageSegment("chat".into(), completed, None)
+        .commitAssistantMessageSegment("chat".into(), completed, None).await
         .unwrap();
     assert_eq!(
         database
             .messageDao()
-            .getMessageByTimestamp("chat", 123)
+            .getMessageByTimestamp("chat", 123).await
             .unwrap()
             .unwrap()
             .completedAt,
         456
     );
-    let chat = database.chatDao().getChatById("chat").unwrap().unwrap();
+    let chat = database.chatDao().getChatById("chat").await.unwrap().unwrap();
     assert_eq!(
         (chat.inputTokens, chat.outputTokens, chat.currentWindowSize),
         (13, 7, 0),
@@ -137,28 +137,28 @@ fn streaming_checkpoints_preserve_chat_identity_and_only_notify_on_completion() 
     );
     assert_eq!(tasks[0].0, "operit-toolpkg-notifications");
     drop(tasks);
-    assert_checkpoint_stays_in_owning_chat_during_selection_change(&database);
+    assert_checkpoint_stays_in_owning_chat_during_selection_change(&database).await;
     AppDatabase::closeDatabase();
     std::fs::remove_dir_all(root).unwrap();
 }
 
 /// Switches the shared selection during the real database write, before the checkpoint is published.
-fn assert_checkpoint_stays_in_owning_chat_during_selection_change(database: &AppDatabase) {
+async fn assert_checkpoint_stays_in_owning_chat_during_selection_change(database: &AppDatabase) {
     for chat_id in ["race-a", "race-b"] {
         database
             .chatDao()
-            .insertChat(ChatEntity::new(chat_id.into(), chat_id.into(), 1))
+            .insertChat(ChatEntity::new(chat_id.into(), chat_id.into(), 1)).await
             .unwrap();
     }
-    let mut history = ChatHistoryDelegate::withManager(ChatSelectionMode::LOCAL_ONLY, operit_store::repository::ChatHistoryManager::ChatHistoryManager::getInstanceWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(), operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost(), operit_store::RuntimeStorePaths::RuntimeStorePaths::default()).unwrap());
+    let mut history = ChatHistoryDelegate::withManager(ChatSelectionMode::LOCAL_ONLY, operit_store::repository::ChatHistoryManager::ChatHistoryManager::getInstanceWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(), operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost(), operit_store::RuntimeStorePaths::RuntimeStorePaths::default()).await.unwrap());
     let original =
         ChatMessage::new_with_markdown_timestamp("ai".into(), "first chat reply".into(), 2001);
     let other =
         ChatMessage::new_with_markdown_timestamp("ai".into(), "second chat reply".into(), 2002);
-    history.addMessageToChat(original.clone(), Some("race-a".into()));
-    history.addMessageToChat(other.clone(), Some("race-b".into()));
-    let first_flow = history.chatMessageFlowForChat("race-a".into());
-    let second_flow = history.chatMessageFlowForChat("race-b".into());
+    history.addMessageToChat(original.clone(), Some("race-a".into())).await;
+    history.addMessageToChat(other.clone(), Some("race-b".into())).await;
+    let first_flow = history.chatMessageFlowForChat("race-a".into()).await;
+    let second_flow = history.chatMessageFlowForChat("race-b".into()).await;
     let second_messages = second_flow.value();
     assert_eq!(second_messages.len(), 1);
     assert_eq!(second_messages[0].displayText(), other.displayText());
@@ -169,7 +169,7 @@ fn assert_checkpoint_stays_in_owning_chat_during_selection_change(database: &App
     let switched_for_observer = switched.clone();
     database
         .store()
-        .addInvalidationObserver(move |_| {
+        .addInvalidationObserver(async move |_| {
             if !switched_for_observer.swap(true, Ordering::SeqCst) {
                 selection.set_value(Some("race-b".into()));
             }
@@ -182,7 +182,7 @@ fn assert_checkpoint_stays_in_owning_chat_during_selection_change(database: &App
         "updated first chat reply".into(),
         2001,
     );
-    writer.addMessageToChat(checkpoint.clone(), Some("race-a".into()));
+    writer.addMessageToChat(checkpoint.clone(), Some("race-a".into())).await;
 
     assert!(
         switched.load(Ordering::SeqCst),
@@ -198,7 +198,7 @@ fn assert_checkpoint_stays_in_owning_chat_during_selection_change(database: &App
     assert!(
         database
             .messageDao()
-            .getMessageByTimestamp("race-b", 2001)
+            .getMessageByTimestamp("race-b", 2001).await
             .unwrap()
             .is_none()
     );
@@ -209,7 +209,7 @@ fn assert_checkpoint_stays_in_owning_chat_during_selection_change(database: &App
         "next first chat checkpoint".into(),
         2001,
     );
-    writer.addMessageToChat(next.clone(), Some("race-a".into()));
+    writer.addMessageToChat(next.clone(), Some("race-a".into())).await;
     assert_eq!(first_flow.value(), vec![next]);
     assert_eq!(second_flow.value(), second_messages);
 
@@ -218,7 +218,7 @@ fn assert_checkpoint_stays_in_owning_chat_during_selection_change(database: &App
         ..checkpoint
     };
     writer
-        .commitAssistantMessageSegment("race-a".into(), completed, None)
+        .commitAssistantMessageSegment("race-a".into(), completed, None).await
         .unwrap();
     assert_eq!(first_flow.value()[0].completedAt, 3000);
     assert_eq!(second_flow.value(), second_messages);

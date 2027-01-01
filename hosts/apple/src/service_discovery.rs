@@ -5,7 +5,7 @@ mod ffi;
 
 use ffi::*;
 use operit_host_api::ServiceDiscovery::{
-    DiscoveredService, DiscoveryAdvertisement, DiscoveryCallback, DiscoverySubscription,
+    DiscoveredService, DiscoveryAdvertisement, DiscoveryCallback, DiscoverySnapshot, DiscoverySubscription,
     ServiceAdvertisement, ServiceDiscoveryHost,
 };
 use operit_host_api::{HostError, HostResult};
@@ -697,23 +697,21 @@ impl ServiceDiscoveryHost for AppleServiceDiscoveryHost {
         Ok(Box::new(Advertisement { _worker: worker }))
     }
 
-    /// Actively refreshes Bonjour and returns a bounded discovery snapshot.
-    fn discover(&self, serviceType: &str, timeoutMs: u64) -> HostResult<Vec<DiscoveredService>> {
-        if timeoutMs == 0 {
-            return Err(hostError("service discovery timeout must be positive"));
-        }
+    /// Starts a query and keeps its browser alive until the snapshot is read or cancelled.
+    fn startDiscovery<'a>(&'a self, serviceType: &'a str) -> HostResult<DiscoverySnapshot<'a>> {
         let browser = self.browser(serviceType, true)?;
-        std::thread::sleep(Duration::from_millis(timeoutMs));
-        let records = browser.state.lock().map_err(hostError)?.snapshot()?;
-        operit_host_api::tryLogHostConsole(
-            4,
-            "ServiceDiscovery",
-            &format!(
-                "Bonjour scan service={serviceType} records={}",
-                records.len()
-            ),
-        );
-        Ok(records)
+        Ok(Box::new(move || {
+            let records = browser.state.lock().map_err(hostError)?.snapshot()?;
+            operit_host_api::tryLogHostConsole(
+                4,
+                "ServiceDiscovery",
+                &format!(
+                    "Bonjour scan service={serviceType} records={}",
+                    records.len()
+                ),
+            );
+            Ok(records)
+        }))
     }
 
     /// Registers listeners independently of query health so they survive initialization failures.

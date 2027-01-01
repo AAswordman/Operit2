@@ -137,7 +137,7 @@ async fn market_install_markers_survive_reentry_and_do_not_mark_failed_updates_a
             hostJavaScriptRuntimeHost: Some(Arc::new(NativeHostJavaScriptRuntimeHost::new())),
             hostRuntimeTaskSchedulerHost: Some(Arc::new(NativeHostRuntimeTaskSchedulerHost::new())),
             ..HostManager::default()
-        });
+        }).await;
         let proxy = LocalCoreProxy::new(app);
         assert!(versions(&proxy).await.is_empty());
 

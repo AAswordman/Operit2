@@ -36,6 +36,31 @@ Widget _app(PreferenceBridge bridge) => MaterialApp(
 /// Exercises manual, timed and failed writes on the new Satin surface at both layout widths.
 void main() {
   tearDown(AppToastController.instance.reset);
+  testWidgets('tool display previews four steps without committing a drag', (
+    tester,
+  ) async {
+    await tester.pumpWidget(_app(PreferenceBridge()));
+    await tester.pumpAndSettle();
+    final slider = find.byKey(const ValueKey('settings.toolDisplayMode'));
+    await tester.ensureVisible(slider);
+
+    /// Reads the snapped value from the mounted settings panel.
+    SatinScrubCapsule control() => tester.widget<SatinScrubCapsule>(slider);
+    expect(control().valueText, 'Standard');
+    expect(control().max, 3);
+    const labels = ['Detailed', 'Expand while running', 'Standard', 'Minimal'];
+    for (final (step, label) in labels.indexed) {
+      control().onChanged(step.toDouble());
+      await tester.pump();
+      expect(control().valueText, label);
+    }
+    expect(
+      UserPreferencesManager.toolDisplayMode.value,
+      ToolDisplayMode.standard,
+    );
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   for (final width in [390.0, 920.0]) {
     testWidgets('Satin voice pause control at $width', (tester) async {
       tester.view.physicalSize = Size(width, 900);

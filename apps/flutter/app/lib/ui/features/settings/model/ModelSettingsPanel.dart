@@ -989,6 +989,7 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
   late final TextEditingController _customHeadersController;
   late final TextEditingController _connectTimeout;
   late final TextEditingController _readTimeout;
+  late final TextEditingController _firstOutputTimeout;
   late final TextEditingController _streamIdleTimeout;
   late bool _gzipRequestBody;
   late final TextEditingController _requestLimitController;
@@ -1049,8 +1050,11 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
     _readTimeout = TextEditingController(
       text: (http?.readTimeoutSeconds ?? 1000).toString(),
     );
+    _firstOutputTimeout = TextEditingController(
+      text: http?.firstOutputTimeoutSeconds?.toString(),
+    );
     _streamIdleTimeout = TextEditingController(
-      text: http?.streamIdleTimeoutSeconds?.toString() ?? '',
+      text: http?.streamIdleTimeoutSeconds?.toString(),
     );
     _customHeadersController = TextEditingController(
       text: provider?.customHeaders ?? '{}',
@@ -1059,7 +1063,7 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
       text: (provider?.requestLimitPerMinute ?? 0).toString(),
     );
     _maxConcurrentController = TextEditingController(
-      text: (provider?.maxConcurrentRequests ?? 1).toString(),
+      text: (provider?.maxConcurrentRequests ?? 0).toString(),
     );
     _customBalancePathController = TextEditingController()
       ..addListener(_markProbeConfigDirty);
@@ -1130,6 +1134,7 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
     _customHeadersController.dispose();
     _connectTimeout.dispose();
     _readTimeout.dispose();
+    _firstOutputTimeout.dispose();
     _streamIdleTimeout.dispose();
     _requestLimitController.dispose();
     _maxConcurrentController.dispose();
@@ -1427,6 +1432,7 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
       } else {
         if (_validateTimeout(_connectTimeout.text) != null ||
             _validateTimeout(_readTimeout.text) != null ||
+            _validateFirstOutputTimeout(_firstOutputTimeout.text) != null ||
             _validateStreamIdleTimeout(_streamIdleTimeout.text) != null) {
           _validateProviderForm();
           return;
@@ -1740,19 +1746,32 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
     );
   }
 
-  /// Parses whole seconds within the Core unsigned integer range.
-  int? _timeoutSeconds(String? text, {int minimum = 1}) {
+  /// Validates positive seconds within the Core unsigned integer range.
+  String? _validateTimeout(String? text) {
     final seconds = int.tryParse(text ?? '', radix: 10);
-    return seconds != null && seconds >= minimum && seconds <= 0xffffffff
+    return seconds != null && seconds > 0 && seconds <= 0xffffffff
+        ? null
+        : context.l10n.settingsModelProviderInvalidNumber;
+  }
+
+  /// Both output timers must fit the browser Host's signed millisecond delay.
+  int? _timerSeconds(String? text, {int minimum = 1}) {
+    final seconds = int.tryParse(text ?? '', radix: 10);
+    return seconds != null &&
+            seconds >= minimum &&
+            seconds <= 0x7fffffff ~/ 1000
         ? seconds
         : null;
   }
 
-  String? _validateTimeout(String? text) => _timeoutSeconds(text) == null
-      ? context.l10n.settingsModelProviderInvalidNumber
-      : null;
+  String? _validateFirstOutputTimeout(String? text) {
+    if (text == null || text.trim().isEmpty) return null;
+    return _timerSeconds(text) == null
+        ? context.l10n.settingsModelProviderInvalidNumber
+        : null;
+  }
 
-  int? _streamIdleSeconds(String? text) => _timeoutSeconds(text, minimum: 10);
+  int? _streamIdleSeconds(String? text) => _timerSeconds(text, minimum: 10);
 
   /// A blank override inherits the process setting, including on existing profiles.
   String? _validateStreamIdleTimeout(String? text) {
@@ -1762,30 +1781,25 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
         : null;
   }
 
-  /// Explains when the HTTP read timeout could interrupt a long pause.
+  /// Explain when the independent HTTP read timer could end the request first.
   Widget _buildStreamIdleTimeout() {
     return ListenableBuilder(
       listenable: Listenable.merge([_readTimeout, _streamIdleTimeout]),
       builder: (context, _) {
         final l10n = context.l10n;
-        final read = _timeoutSeconds(_readTimeout.text);
+        final read = int.tryParse(_readTimeout.text, radix: 10);
         final idle = _streamIdleSeconds(_streamIdleTimeout.text);
-        final shorterRead = read != null && idle != null && read < idle;
-        return TextFormField(
+        final shorterRead =
+            read != null && read > 0 && idle != null && read < idle;
+        return _DialogTextField(
           controller: _streamIdleTimeout,
+          label: l10n.settingsModelStreamIdleTimeout,
           keyboardType: TextInputType.number,
-          style: Theme.of(
-            context,
-          ).textTheme.bodyMedium?.copyWith(fontSize: 13.5),
-          decoration: _satinFieldDecoration(
-            context,
-            label: l10n.settingsModelStreamIdleTimeout,
-            helperText: shorterRead
-                ? l10n.settingsModelStreamIdleTimeoutReadWarning
-                : l10n.settingsModelStreamIdleTimeoutHint,
-            helperMaxLines: 5,
-            errorMaxLines: 3,
-          ),
+          helperText: shorterRead
+              ? l10n.settingsModelStreamIdleTimeoutReadWarning
+              : l10n.settingsModelStreamIdleTimeoutHint,
+          helperMaxLines: 5,
+          errorMaxLines: 3,
           validator: _validateStreamIdleTimeout,
         );
       },
@@ -1798,6 +1812,7 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
         gzipRequestBody: _gzipRequestBody,
         connectTimeoutSeconds: int.parse(_connectTimeout.text, radix: 10),
         readTimeoutSeconds: int.parse(_readTimeout.text, radix: 10),
+        firstOutputTimeoutSeconds: _timerSeconds(_firstOutputTimeout.text),
         streamIdleTimeoutSeconds: _streamIdleSeconds(_streamIdleTimeout.text),
       );
 
@@ -2748,8 +2763,15 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
                                           ),
                                         ],
                                       ),
-                                      _buildStreamIdleTimeout(),
                                       const SizedBox(height: 12),
+                                      _DialogTextField(
+                                        controller: _firstOutputTimeout,
+                                        label: l10n.settingsModelFirstOutputTimeout,
+                                        helperText: l10n.settingsModelFirstOutputTimeoutDefault,
+                                        keyboardType: TextInputType.number,
+                                        validator: _validateFirstOutputTimeout,
+                                      ),
+                                      _buildStreamIdleTimeout(),
                                     ],
                                     ProviderCustomHeadersEditor(
                                       controller: _customHeadersController,
@@ -10055,6 +10077,9 @@ class _DialogTextField extends StatelessWidget {
     this.numberOnly = false,
     this.readOnly = false,
     this.keyboardType,
+    this.helperText,
+    this.helperMaxLines = 2,
+    this.errorMaxLines,
     this.inputFormatters,
     this.suffixIcon,
     this.validator,
@@ -10067,6 +10092,9 @@ class _DialogTextField extends StatelessWidget {
   final bool numberOnly;
   final bool readOnly;
   final TextInputType? keyboardType;
+  final String? helperText;
+  final int helperMaxLines;
+  final int? errorMaxLines;
   final List<TextInputFormatter>? inputFormatters;
   final Widget? suffixIcon;
   final String? Function(String? value)? validator;
@@ -10094,6 +10122,9 @@ class _DialogTextField extends StatelessWidget {
           context,
           label: label,
           suffixIcon: suffixIcon,
+          helperText: helperText,
+          helperMaxLines: helperMaxLines,
+          errorMaxLines: errorMaxLines,
         ),
         validator: (value) {
           final text = value?.trim() ?? '';

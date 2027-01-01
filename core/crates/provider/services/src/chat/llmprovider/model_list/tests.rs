@@ -55,8 +55,8 @@ fn google_operation(provider_type: &ApiProviderType) -> ProviderOperationSpec {
 }
 
 /// Uses query-key authentication for both Gemini provider types.
-#[test]
-fn google_model_list_uses_query_key_without_generated_bearer() {
+#[tokio::test]
+async fn google_model_list_uses_query_key_without_generated_bearer() {
     for provider_type in [ApiProviderType::GOOGLE, ApiProviderType::GEMINI_GENERIC] {
         let mut provider = test_provider("google-test-key", "{}");
         provider.providerType = provider_type;
@@ -64,13 +64,13 @@ fn google_model_list_uses_query_key_without_generated_bearer() {
         let operation = google_operation(&provider.providerType);
         assert_eq!(
             DiscoveryProtocol::for_provider(&provider.providerType)
-                .authenticated_url(&provider, &operation)
+                .authenticated_url(&provider, &operation).await
                 .unwrap(),
             "https://example.com/v1beta/models?key=google-test-key"
         );
         assert_eq!(
             DiscoveryProtocol::for_provider(&provider.providerType)
-                .authenticated_headers(&provider, &operation)
+                .authenticated_headers(&provider, &operation).await
                 .unwrap(),
             vec![("Content-Type".to_string(), "application/json".to_string())]
         );
@@ -78,8 +78,8 @@ fn google_model_list_uses_query_key_without_generated_bearer() {
 }
 
 /// Preserves configured origins and versions without redirecting to another service.
-#[test]
-fn google_model_list_preserves_configured_origin_and_version() {
+#[tokio::test]
+async fn google_model_list_preserves_configured_origin_and_version() {
     let mut provider = test_provider("google-test-key", "{}");
     provider.providerType = ApiProviderType::GEMINI_GENERIC;
     let operation = google_operation(&provider.providerType);
@@ -120,20 +120,20 @@ fn google_model_list_preserves_configured_origin_and_version() {
         provider.endpoint = endpoint.to_string();
         assert_eq!(
             DiscoveryProtocol::for_provider(&provider.providerType)
-                .authenticated_url(&provider, &operation)
+                .authenticated_url(&provider, &operation).await
                 .unwrap(),
             format!("{expected}?key=google-test-key")
         );
     }
     provider.endpoint = "https://example.com/unknown-path".to_string();
     assert!(DiscoveryProtocol::for_provider(&provider.providerType)
-        .authenticated_url(&provider, &operation)
+        .authenticated_url(&provider, &operation).await
         .is_err());
 }
 
 /// Encodes selected key-pool entries as one query parameter without leaking old keys.
-#[test]
-fn google_model_list_encodes_preferred_api_key() {
+#[tokio::test]
+async fn google_model_list_encodes_preferred_api_key() {
     use operit_model::ApiKeyInfo::ApiKeyInfo;
     let mut provider = test_provider("unused", "{}");
     provider.providerType = ApiProviderType::GOOGLE;
@@ -150,7 +150,7 @@ fn google_model_list_encodes_preferred_api_key() {
     let operation = google_operation(&provider.providerType);
     let url = url::Url::parse(
         &DiscoveryProtocol::for_provider(&provider.providerType)
-            .authenticated_url(&provider, &operation)
+            .authenticated_url(&provider, &operation).await
             .unwrap(),
     )
     .unwrap();
@@ -160,27 +160,27 @@ fn google_model_list_encodes_preferred_api_key() {
     assert_eq!(query[0].1, "key+&=? /");
     provider.apiKeyPool.clear();
     assert!(DiscoveryProtocol::for_provider(&provider.providerType)
-        .authenticated_url(&provider, &operation)
+        .authenticated_url(&provider, &operation).await
         .is_err());
 }
 
 /// Rejects missing query credentials even when custom OAuth headers are present.
-#[test]
-fn google_model_list_requires_configured_api_key() {
+#[tokio::test]
+async fn google_model_list_requires_configured_api_key() {
     let mut provider = test_provider(" ", r#"{"Authorization":"Bearer custom"}"#);
     provider.providerType = ApiProviderType::GOOGLE;
     provider.endpoint = "https://example.com/v1beta/models".to_string();
     assert_eq!(
         DiscoveryProtocol::for_provider(&provider.providerType)
-            .authenticated_url(&provider, &google_operation(&provider.providerType))
+            .authenticated_url(&provider, &google_operation(&provider.providerType)).await
             .unwrap_err(),
         "provider api key is required"
     );
 }
 
 /// Applies explicit custom headers without generating authentication headers.
-#[test]
-fn google_model_list_preserves_explicit_custom_headers() {
+#[tokio::test]
+async fn google_model_list_preserves_explicit_custom_headers() {
     let mut provider = test_provider(
         "google-test-key",
         r#"{"content-type":"application/custom","Authorization":"Token custom","X-Test":"test"}"#,
@@ -189,7 +189,7 @@ fn google_model_list_preserves_explicit_custom_headers() {
     provider.endpoint = "https://example.com/v1beta/models".into();
     let operation = google_operation(&provider.providerType);
     let request_headers = DiscoveryProtocol::for_provider(&provider.providerType)
-        .authenticated_headers(&provider, &operation)
+        .authenticated_headers(&provider, &operation).await
         .unwrap();
     for (name, expected) in [
         ("Content-Type", "application/custom"),
@@ -205,7 +205,7 @@ fn google_model_list_preserves_explicit_custom_headers() {
     }
     provider.customHeaders = r#"{"X-Test":123}"#.to_string();
     assert!(DiscoveryProtocol::for_provider(&provider.providerType)
-        .authenticated_headers(&provider, &operation)
+        .authenticated_headers(&provider, &operation).await
         .is_err());
 }
 
@@ -296,8 +296,8 @@ fn google_model_list_rejects_invalid_generation_metadata() {
 }
 
 /// Keeps official and generic Anthropic model requests on the same protocol.
-#[test]
-fn anthropic_model_list_uses_version_and_api_key_headers() {
+#[tokio::test]
+async fn anthropic_model_list_uses_version_and_api_key_headers() {
     for provider_type in [
         ApiProviderType::ANTHROPIC,
         ApiProviderType::ANTHROPIC_GENERIC,
@@ -305,7 +305,7 @@ fn anthropic_model_list_uses_version_and_api_key_headers() {
         let mut provider = test_provider("sk-ant-test", "{}");
         provider.providerType = provider_type;
         let headers = DiscoveryProtocol::for_provider(&provider.providerType)
-            .authenticated_headers(&provider, &test_operation(true))
+            .authenticated_headers(&provider, &test_operation(true)).await
             .unwrap();
         assert_eq!(
             headers,
@@ -319,15 +319,15 @@ fn anthropic_model_list_uses_version_and_api_key_headers() {
 }
 
 /// Applies explicit Anthropic header overrides without duplicate header names.
-#[test]
-fn anthropic_custom_headers_override_protocol_headers_case_insensitively() {
+#[tokio::test]
+async fn anthropic_custom_headers_override_protocol_headers_case_insensitively() {
     let mut provider = test_provider(
         "sk-ant-test",
         r#"{"X-Api-Key":"custom-key","Anthropic-Version":"2023-06-01","X-Test":"keep-me"}"#,
     );
     provider.providerType = ApiProviderType::ANTHROPIC_GENERIC;
     let headers = DiscoveryProtocol::for_provider(&provider.providerType)
-        .authenticated_headers(&provider, &test_operation(true))
+        .authenticated_headers(&provider, &test_operation(true)).await
         .unwrap();
     for (name, expected) in [
         ("x-api-key", "custom-key"),
@@ -347,8 +347,8 @@ fn anthropic_custom_headers_override_protocol_headers_case_insensitively() {
 }
 
 /// Rejects missing or explicitly emptied Anthropic protocol headers.
-#[test]
-fn anthropic_invalid_authentication_and_version_are_reported() {
+#[tokio::test]
+async fn anthropic_invalid_authentication_and_version_are_reported() {
     for (api_key, custom_headers) in [
         ("", "{}"),
         ("", r#"{"Authorization":"Bearer custom"}"#),
@@ -359,14 +359,14 @@ fn anthropic_invalid_authentication_and_version_are_reported() {
         let mut provider = test_provider(api_key, custom_headers);
         provider.providerType = ApiProviderType::ANTHROPIC;
         assert!(DiscoveryProtocol::for_provider(&provider.providerType)
-            .authenticated_headers(&provider, &test_operation(true))
+            .authenticated_headers(&provider, &test_operation(true)).await
             .is_err());
     }
 }
 
 /// Authenticates Anthropic discovery with the preferred enabled entry.
-#[test]
-fn anthropic_model_list_uses_the_selected_api_key_pool_entry() {
+#[tokio::test]
+async fn anthropic_model_list_uses_the_selected_api_key_pool_entry() {
     use operit_model::ApiKeyInfo::ApiKeyInfo;
     let mut provider = test_provider("unused", "{}");
     provider.providerType = ApiProviderType::ANTHROPIC;
@@ -381,23 +381,23 @@ fn anthropic_model_list_uses_the_selected_api_key_pool_entry() {
     ];
     provider.currentKeyIndex = 3;
     let headers = DiscoveryProtocol::for_provider(&provider.providerType)
-        .authenticated_headers(&provider, &test_operation(true))
+        .authenticated_headers(&provider, &test_operation(true)).await
         .unwrap();
     assert!(headers
         .iter()
         .any(|(name, value)| name == "x-api-key" && value == "sk-ant-second"));
     provider.apiKeyPool.clear();
     assert!(DiscoveryProtocol::for_provider(&provider.providerType)
-        .authenticated_headers(&provider, &test_operation(true))
+        .authenticated_headers(&provider, &test_operation(true)).await
         .is_err());
 }
 
 /// Verifies generated authorization survives empty custom header.
-#[test]
-fn generated_authorization_survives_empty_custom_header() {
+#[tokio::test]
+async fn generated_authorization_survives_empty_custom_header() {
     let provider = test_provider("sk-test", r#"{"Authorization":""}"#);
     let headers = DiscoveryProtocol::for_provider(&provider.providerType)
-        .authenticated_headers(&provider, &test_operation(true))
+        .authenticated_headers(&provider, &test_operation(true)).await
         .expect("headers should build");
     let authorization = headers
         .iter()
@@ -414,11 +414,11 @@ fn generated_authorization_survives_empty_custom_header() {
 }
 
 /// Verifies non empty custom authorization is preserved.
-#[test]
-fn non_empty_custom_authorization_is_preserved() {
+#[tokio::test]
+async fn non_empty_custom_authorization_is_preserved() {
     let provider = test_provider("sk-test", r#"{"authorization":"Token custom"}"#);
     let headers = DiscoveryProtocol::for_provider(&provider.providerType)
-        .authenticated_headers(&provider, &test_operation(true))
+        .authenticated_headers(&provider, &test_operation(true)).await
         .expect("headers should build");
     let authorization = headers
         .iter()
@@ -447,8 +447,8 @@ fn opencode_operation() -> ProviderOperationSpec {
 }
 
 /// Verifies opencode model urls preserve zen and go base paths.
-#[test]
-fn opencode_model_urls_preserve_zen_and_go_base_paths() {
+#[tokio::test]
+async fn opencode_model_urls_preserve_zen_and_go_base_paths() {
     for (endpoint, expected) in [
         (
             "https://opencode.ai/zen",
@@ -482,7 +482,7 @@ fn opencode_model_urls_preserve_zen_and_go_base_paths() {
         let provider = opencode_provider(endpoint, "sk-test", "{}");
         assert_eq!(
             DiscoveryProtocol::for_provider(&provider.providerType)
-                .authenticated_url(&provider, &opencode_operation())
+                .authenticated_url(&provider, &opencode_operation()).await
                 .unwrap(),
             expected
         );
@@ -490,15 +490,15 @@ fn opencode_model_urls_preserve_zen_and_go_base_paths() {
 }
 
 /// Verifies opencode model listing sets agent user agent.
-#[test]
-fn opencode_model_listing_sets_agent_user_agent() {
+#[tokio::test]
+async fn opencode_model_listing_sets_agent_user_agent() {
     let provider = opencode_provider(
         "https://opencode.ai/zen/go",
         "sk-test",
         r#"{"user-agent":"custom-client","X-Test":"keep-me"}"#,
     );
     let headers = DiscoveryProtocol::for_provider(&provider.providerType)
-        .authenticated_headers(&provider, &opencode_operation())
+        .authenticated_headers(&provider, &opencode_operation()).await
         .unwrap();
     let user_agents: Vec<_> = headers
         .iter()
@@ -514,11 +514,11 @@ fn opencode_model_listing_sets_agent_user_agent() {
 }
 
 /// Verifies opencode public model catalog does not require an api key.
-#[test]
-fn opencode_public_model_catalog_does_not_require_an_api_key() {
+#[tokio::test]
+async fn opencode_public_model_catalog_does_not_require_an_api_key() {
     let provider = opencode_provider("https://opencode.ai/zen", "", "{}");
     let headers = DiscoveryProtocol::for_provider(&provider.providerType)
-        .authenticated_headers(&provider, &opencode_operation())
+        .authenticated_headers(&provider, &opencode_operation()).await
         .unwrap();
     assert!(!headers
         .iter()
@@ -526,23 +526,23 @@ fn opencode_public_model_catalog_does_not_require_an_api_key() {
 }
 
 /// Verifies ordinary provider operations keep their catalog paths.
-#[test]
-fn ordinary_provider_operations_keep_their_catalog_paths() {
+#[tokio::test]
+async fn ordinary_provider_operations_keep_their_catalog_paths() {
     let provider = test_provider("sk-test", "{}");
     assert_eq!(
         DiscoveryProtocol::for_provider(&provider.providerType)
-            .authenticated_url(&provider, &test_operation(true))
+            .authenticated_url(&provider, &test_operation(true)).await
             .unwrap(),
         "https://example.com/v1/models"
     );
     assert!(DiscoveryProtocol::Bearer
-        .authenticated_headers(&test_provider("", "{}"), &test_operation(true))
+        .authenticated_headers(&test_provider("", "{}"), &test_operation(true)).await
         .is_err());
 }
 
 /// Preserves every gateway path segment for OpenAI-compatible discovery protocols.
-#[test]
-fn catalog_model_urls_preserve_nested_gateway_paths() {
+#[tokio::test]
+async fn catalog_model_urls_preserve_nested_gateway_paths() {
     for provider_type in [
         ApiProviderType::OPENAI,
         ApiProviderType::XAI,
@@ -591,7 +591,7 @@ fn catalog_model_urls_preserve_nested_gateway_paths() {
         ] {
             provider.endpoint = format!("https://example.com:8443{path}");
             assert_eq!(
-                protocol.authenticated_url(&provider, &operation).unwrap(),
+                protocol.authenticated_url(&provider, &operation).await.unwrap(),
                 format!("https://example.com:8443{expected}"),
                 "provider={} endpoint={}",
                 provider.providerType.name(),
@@ -602,8 +602,8 @@ fn catalog_model_urls_preserve_nested_gateway_paths() {
 }
 
 /// Preserves provider-specific namespaces instead of copying their catalog path twice.
-#[test]
-fn catalog_model_urls_preserve_provider_namespaces() {
+#[tokio::test]
+async fn catalog_model_urls_preserve_provider_namespaces() {
     for (provider_type, endpoint_path, expected) in [
         (
             ApiProviderType::OPENROUTER,
@@ -673,7 +673,7 @@ fn catalog_model_urls_preserve_provider_namespaces() {
                 .unwrap();
         assert_eq!(
             DiscoveryProtocol::for_provider(&provider.providerType)
-                .authenticated_url(&provider, &operation)
+                .authenticated_url(&provider, &operation).await
                 .unwrap(),
             format!("https://example.com{expected}"),
         );
@@ -681,8 +681,8 @@ fn catalog_model_urls_preserve_provider_namespaces() {
 }
 
 /// Rejects malformed operation paths before they can produce a discovery request.
-#[test]
-fn catalog_model_urls_reject_invalid_operation_paths() {
+#[tokio::test]
+async fn catalog_model_urls_reject_invalid_operation_paths() {
     let endpoint = url::Url::parse("https://example.com/a/b/c").unwrap();
     for path in [
         "v1/models",
@@ -695,20 +695,20 @@ fn catalog_model_urls_reject_invalid_operation_paths() {
     let mut provider = test_provider("sk-test", "{}");
     provider.endpoint = "not a URL".to_string();
     assert!(DiscoveryProtocol::Bearer
-        .authenticated_url(&provider, &test_operation(true))
+        .authenticated_url(&provider, &test_operation(true)).await
         .is_err());
 }
 
 /// Verifies opencode optional auth preserves custom authorization.
-#[test]
-fn opencode_optional_auth_preserves_custom_authorization() {
+#[tokio::test]
+async fn opencode_optional_auth_preserves_custom_authorization() {
     let provider = opencode_provider(
         "https://opencode.ai/zen",
         "sk-test",
         r#"{"authorization":"Bearer custom"}"#,
     );
     let headers = DiscoveryProtocol::for_provider(&provider.providerType)
-        .authenticated_headers(&provider, &opencode_operation())
+        .authenticated_headers(&provider, &opencode_operation()).await
         .unwrap();
     let authorization: Vec<_> = headers
         .iter()
@@ -719,8 +719,8 @@ fn opencode_optional_auth_preserves_custom_authorization() {
 }
 
 /// Uses the physical preferred entry without advancing it during header construction.
-#[test]
-fn opencode_optional_auth_uses_preferred_pool_entry() {
+#[tokio::test]
+async fn opencode_optional_auth_uses_preferred_pool_entry() {
     use operit_model::ApiKeyInfo::ApiKeyInfo;
     let mut provider = opencode_provider("https://opencode.ai/zen/go", "unused", "{}");
     provider.useMultipleApiKeys = true;
@@ -734,19 +734,19 @@ fn opencode_optional_auth_uses_preferred_pool_entry() {
     ];
     provider.currentKeyIndex = 3;
     let headers = DiscoveryProtocol::for_provider(&provider.providerType)
-        .authenticated_headers(&provider, &opencode_operation())
+        .authenticated_headers(&provider, &opencode_operation()).await
         .unwrap();
     assert!(headers.contains(&("Authorization".to_string(), "Bearer sk-second".to_string())));
     provider.apiKeyPool.clear();
     assert!(DiscoveryProtocol::for_provider(&provider.providerType)
-        .authenticated_headers(&provider, &opencode_operation())
+        .authenticated_headers(&provider, &opencode_operation()).await
         .is_err());
 }
 
 /// Exercises final request authentication through the production transport encoder.
 impl DiscoveryProtocol {
     /// Resolves an isolated test profile through the actual key decision policy.
-    fn authenticated_request(
+    async fn authenticated_request(
         self,
         provider: &ProviderProfile,
         operation: &ProviderOperationSpec,
@@ -757,9 +757,9 @@ impl DiscoveryProtocol {
         let provider = provider.clone();
         let getter = KeyGetter::from_callbacks(
             std::sync::Arc::new(move || {
-                ApiKeyPoolState::default().reserve(&mut provider.clone(), 0)
+                Box::pin(std::future::ready(ApiKeyPoolState::default().reserve(&mut provider.clone(), 0)))
             }),
-            std::sync::Arc::new(|_, _, _| Ok(())),
+            std::sync::Arc::new(|_, _, _| Box::pin(std::future::ready(Ok(())))),
         );
         let getter = if operation.requiresApiKey || self == Self::Gemini {
             getter.required()
@@ -767,25 +767,25 @@ impl DiscoveryProtocol {
             getter
         };
         let getter = self.authentication().getter(&request, getter);
-        apply_key(&mut request, &self.authentication(), &getter.acquire()?)
+        apply_key(&mut request, &self.authentication(), &getter.acquire().await?)
             .map_err(|error| error.to_string())?;
         Ok(request)
     }
     /// Returns the authenticated URL observed at the HTTP boundary.
-    fn authenticated_url(
+    async fn authenticated_url(
         self,
         provider: &ProviderProfile,
         operation: &ProviderOperationSpec,
     ) -> Result<String, String> {
-        Ok(self.authenticated_request(provider, operation)?.url)
+        Ok(self.authenticated_request(provider, operation).await?.url)
     }
     /// Returns the authenticated headers observed at the HTTP boundary.
-    fn authenticated_headers(
+    async fn authenticated_headers(
         self,
         provider: &ProviderProfile,
         operation: &ProviderOperationSpec,
     ) -> Result<Vec<(String, String)>, String> {
-        Ok(self.authenticated_request(provider, operation)?.headers)
+        Ok(self.authenticated_request(provider, operation).await?.headers)
     }
 }
 

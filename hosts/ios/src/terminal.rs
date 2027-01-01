@@ -19,6 +19,8 @@ const PLATFORM: &str = "macos";
 const ARM64_TERMINAL: &str = "arm64";
 const SYSTEM_SHELL_TERMINAL: &str = "shell";
 const NATIVE_TERMINAL: &str = "native";
+// Rootless bootstraps expose the system tools below /var/jb; rootful installs use /.
+const SYSTEM_SHELL_PATH: &str = "/var/jb/bin:/var/jb/usr/bin:/var/jb/usr/sbin:/var/jb/sbin:/bin:/usr/bin:/usr/sbin:/sbin";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum IosTerminalBackend {
@@ -32,12 +34,11 @@ struct IosTerminalState {
     sessionBackends: BTreeMap<String, IosTerminalBackend>,
 }
 
-/// Hosts ARM64 terminals and privileged system /bin/sh terminals on iOS.
+/// Hosts ARM64 terminals and privileged system sh terminals on iOS.
 #[derive(Clone)]
 pub struct IosTerminalHost {
     state: Arc<Mutex<IosTerminalState>>,
-    systemShell: NativePtyTerminalHost,
-    systemShellAvailable: bool,
+    systemShell: HostResult<NativePtyTerminalHost>,
 }
 
 impl Default for IosTerminalHost {
@@ -48,14 +49,15 @@ impl Default for IosTerminalHost {
 }
 
 impl IosTerminalHost {
-    /// Creates the iOS terminal host and checks whether /bin/sh can actually start in a PTY.
+    /// Verify the installed sh with the same PTY and prompt protocol used for sessions.
     pub fn new() -> Self {
-        let systemShell = NativePtyTerminalHost::systemShell();
-        let systemShellAvailable = systemShell.probe("/").is_ok();
+        let systemShell = NativePtyTerminalHost::systemShellIn(SYSTEM_SHELL_PATH).and_then(|host| {
+            host.probe("/")?;
+            Ok(host)
+        });
         Self {
             state: Arc::new(Mutex::new(IosTerminalState::default())),
             systemShell,
-            systemShellAvailable,
         }
     }
 
@@ -64,9 +66,13 @@ impl IosTerminalHost {
     pub(crate) fn arm64Only() -> Self {
         Self {
             state: Arc::new(Mutex::new(IosTerminalState::default())),
-            systemShell: NativePtyTerminalHost::systemShell(),
-            systemShellAvailable: false,
+            systemShell: Err(HostError::new("The macOS host owns its native shell")),
         }
+    }
+
+    /// Return the probed host or the original discovery or PTY error.
+    fn systemShell(&self) -> HostResult<&NativePtyTerminalHost> {
+        self.systemShell.as_ref().map_err(Clone::clone)
     }
 
     /// Shares a host directory with ARM64 at the same absolute path.
@@ -98,12 +104,9 @@ impl IosTerminalHost {
     ) -> HostResult<IosTerminalBackend> {
         match (terminal.trim(), terminalType.trim()) {
             (ARM64_TERMINAL, SHELL_TERMINAL_TYPE) => Ok(IosTerminalBackend::Arm64),
-            (SYSTEM_SHELL_TERMINAL, SHELL_TERMINAL_TYPE) if self.systemShellAvailable => {
-                Ok(IosTerminalBackend::SystemShell)
+            (SYSTEM_SHELL_TERMINAL, SHELL_TERMINAL_TYPE) => {
+                self.systemShell().map(|_| IosTerminalBackend::SystemShell)
             }
-            (SYSTEM_SHELL_TERMINAL, SHELL_TERMINAL_TYPE) => Err(HostError::new(
-                "iOS system /bin/sh is unavailable because this host cannot start a privileged PTY",
-            )),
             (implementation, kind) => Err(HostError::new(format!(
                 "Unsupported iOS terminal implementation and type: {implementation}/{kind}"
             ))),
@@ -216,7 +219,7 @@ impl IosTerminalHost {
                 self.requireArm64Configuration(&response)?;
                 requiredString(&response, "sessionId")?
             }
-            IosTerminalBackend::SystemShell => self.systemShell.startPtySession(
+            IosTerminalBackend::SystemShell => self.systemShell()?.startPtySession(
                 &sessionName,
                 NATIVE_TERMINAL,
                 SHELL_TERMINAL_TYPE,
@@ -256,7 +259,7 @@ impl IosTerminalHost {
                 }
             }
             IosTerminalBackend::SystemShell => {
-                systemSessionInfo(self.systemShell.createOrGetSession(&sessionName)?)
+                systemSessionInfo(self.systemShell()?.createOrGetSession(&sessionName)?)
             }
         };
         self.recordSession(&data.sessionId, backend)?;
@@ -286,7 +289,7 @@ impl TerminalHost for IosTerminalHost {
             IosTerminalBackend::SystemShell => {
                 let mut selected = request.clone();
                 selected.terminal = NATIVE_TERMINAL.into();
-                systemSessionInfo(self.systemShell.openTerminalSession(&selected)?)
+                systemSessionInfo(self.systemShell()?.openTerminalSession(&selected)?)
             },
             IosTerminalBackend::Arm64 => {
                 let response = callArm64Terminal("terminalStart", json!({ "sessionName": request.sessionName,
@@ -347,10 +350,9 @@ impl TerminalHost for IosTerminalHost {
         let systemShell = TerminalTypeInfo {
             terminal: SYSTEM_SHELL_TERMINAL.to_string(),
             terminalType: SHELL_TERMINAL_TYPE.to_string(),
-            available: self.systemShellAvailable,
+            available: self.systemShell.is_ok(),
             nameKey: Some("terminalBuiltinIosSystem".into()),
-            description: "iOS system /bin/sh; requires a jailbroken or otherwise privileged host"
-                .to_string(),
+            description: "iOS system sh terminal".into(),
         };
         let arm64 = TerminalTypeInfo {
             terminal: ARM64_TERMINAL.to_string(),
@@ -393,7 +395,7 @@ impl TerminalHost for IosTerminalHost {
                 )?;
                 requiredBytes(&response, "bytes")
             }
-            IosTerminalBackend::SystemShell => self.systemShell.readPtySession(sessionId),
+            IosTerminalBackend::SystemShell => self.systemShell()?.readPtySession(sessionId),
         }
     }
 
@@ -402,7 +404,7 @@ impl TerminalHost for IosTerminalHost {
         Box::pin(async move {
             match self.sessionBackend(sessionId)? {
                 IosTerminalBackend::Arm64 => crate::bridge::readArm64TerminalOutput(sessionId).await,
-                IosTerminalBackend::SystemShell => self.systemShell.nextPtySessionOutput(sessionId).await,
+                IosTerminalBackend::SystemShell => self.systemShell()?.nextPtySessionOutput(sessionId).await,
             }
         })
     }
@@ -417,7 +419,7 @@ impl TerminalHost for IosTerminalHost {
                 if accepted != data.len() { return Err(HostError::new("ARM64 terminal returned an invalid input queue receipt")); }
                 Ok(accepted)
             }
-            IosTerminalBackend::SystemShell => self.systemShell.writePtySession(sessionId, data),
+            IosTerminalBackend::SystemShell => self.systemShell()?.writePtySession(sessionId, data),
         }
     }
 
@@ -436,7 +438,7 @@ impl TerminalHost for IosTerminalHost {
                 Ok(())
             }
             IosTerminalBackend::SystemShell => {
-                self.systemShell.resizePtySession(sessionId, rows, cols)
+                self.systemShell()?.resizePtySession(sessionId, rows, cols)
             }
         }
     }
@@ -459,8 +461,24 @@ impl TerminalHost for IosTerminalHost {
                     Some(_) => Err(HostError::new("ARM64 terminal exit code is invalid")),
                 }
             }
-            IosTerminalBackend::SystemShell => self.systemShell.pollPtyExitCode(sessionId),
+            IosTerminalBackend::SystemShell => self.systemShell()?.pollPtyExitCode(sessionId),
         }
+    }
+
+    /// Waits for the guest or system shell's process status independently of PTY output.
+    fn waitPtyExitCode<'a>(
+        &'a self,
+        sessionId: &'a str,
+    ) -> operit_host_api::HostOperationFuture<'a, i32> {
+        Box::pin(async move {
+            if sessionId
+                .strip_prefix(PLATFORM)
+                .is_some_and(|suffix| suffix.starts_with("-arm64-"))
+            {
+                return crate::bridge::waitArm64TerminalExit(sessionId).await;
+            }
+            self.systemShell()?.waitPtyExitCode(sessionId).await
+        })
     }
 
     /// Closes one iOS terminal PTY and removes its backend registration.
@@ -472,7 +490,7 @@ impl TerminalHost for IosTerminalHost {
                     json!({"sessionId": requiredText(sessionId, "session_id")?}),
                 )?;
             }
-            IosTerminalBackend::SystemShell => self.systemShell.closePtySession(sessionId)?,
+            IosTerminalBackend::SystemShell => self.systemShell()?.closePtySession(sessionId)?,
         }
         self.removeSession(sessionId)
     }
@@ -494,8 +512,8 @@ impl TerminalHost for IosTerminalHost {
             self.recordSession(&session.sessionId, IosTerminalBackend::Arm64)?;
             sessions.push(session);
         }
-        if self.systemShellAvailable {
-            for session in self.systemShell.listSessions()? {
+        if let Ok(shell) = &self.systemShell {
+            for session in shell.listSessions()? {
                 let session = systemSessionListEntry(session);
                 self.recordSession(&session.sessionId, IosTerminalBackend::SystemShell)?;
                 sessions.push(session);
@@ -559,7 +577,7 @@ impl TerminalHost for IosTerminalHost {
                     events, timeoutMs, collected: Vec::new() }))
             }
             IosTerminalBackend::SystemShell => {
-                let execution = Arc::new(self.systemShell.clone()).beginInSessionStreaming(sessionId, command, timeoutMs)?;
+                let execution = Arc::new(self.systemShell()?.clone()).beginInSessionStreaming(sessionId, command, timeoutMs)?;
                 Ok(operit_host_api::TerminalCommand::mapTerminalCommandExecution(execution, systemCommandOutput))
             }
         }
@@ -629,7 +647,7 @@ impl TerminalHost for IosTerminalHost {
     /// Closes an idle process atomically on its actual backend queue.
     fn closeSessionIfIdle(&self, sessionId: &str, sessionName: &str) -> HostResult<TerminalCloseOutput> {
         let result = match self.sessionBackend(sessionId)? {
-            IosTerminalBackend::SystemShell => self.systemShell.closeSessionIfIdle(sessionId, sessionName)?,
+            IosTerminalBackend::SystemShell => self.systemShell()?.closeSessionIfIdle(sessionId, sessionName)?,
             IosTerminalBackend::Arm64 => {
                 callArm64Terminal("terminalCloseIfIdle", json!({"sessionId": sessionId, "sessionName": sessionName}))?;
                 TerminalCloseOutput { sessionId: sessionId.into(), success: true, message: "Idle terminal session closed".into() }
@@ -659,7 +677,7 @@ impl TerminalHost for IosTerminalHost {
                 })
             }
             IosTerminalBackend::SystemShell => {
-                systemScreenOutput(self.systemShell.getSessionScreen(sessionId)?)
+                systemScreenOutput(self.systemShell()?.getSessionScreen(sessionId)?)
             }
         }
     }
@@ -677,7 +695,7 @@ fn systemSessionInfo(mut data: TerminalSessionInfo) -> TerminalSessionInfo {
 fn systemCommandOutput(mut data: TerminalCommandOutput) -> HostResult<TerminalCommandOutput> {
     if data.terminalType != SHELL_TERMINAL_TYPE {
         return Err(HostError::new(
-            "system /bin/sh returned an unexpected terminal type",
+            "system sh returned an unexpected terminal type",
         ));
     }
     data.platform = PLATFORM.to_string();
@@ -697,7 +715,7 @@ fn systemSessionListEntry(mut data: TerminalSessionListEntry) -> TerminalSession
 fn systemScreenOutput(mut data: TerminalScreenOutput) -> HostResult<TerminalScreenOutput> {
     if data.terminalType != SHELL_TERMINAL_TYPE {
         return Err(HostError::new(
-            "system /bin/sh returned an unexpected terminal type",
+            "system sh returned an unexpected terminal type",
         ));
     }
     data.platform = PLATFORM.to_string();

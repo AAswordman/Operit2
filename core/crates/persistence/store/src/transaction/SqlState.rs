@@ -1,5 +1,5 @@
 //! Incremental logical SQL state. Triggers retain changed keys; indexed SHA-256 partitions retain the current logical state.
-use std::collections::{BTreeMap, BTreeSet};
+use std::{collections::{BTreeMap, BTreeSet}, sync::Arc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -7,13 +7,15 @@ use crate::sync::SqlChatSyncStore::scopes;
 use crate::Transaction::Revision;
 use crate::PluginExtensions::{decodePluginExtensions, encodePluginExtensions};
 use crate::SqliteStore::{SqliteRowGet, SqliteStoreError, SqliteTransaction};
-use operit_host_api::{HostError, SqliteValue};
+use operit_host_api::{HostError, RuntimeSqliteConnection, SqliteValue};
 use super::{Cell, Owner, Result, Snapshot, sql_identifier};
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS _operit_state_layout(id INTEGER PRIMARY KEY CHECK(id=1),schema_version INTEGER NOT NULL,owner TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS _operit_state_tables(name TEXT PRIMARY KEY,definition TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS _operit_state_dirty(name TEXT NOT NULL,key TEXT NOT NULL,PRIMARY KEY(name,key)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS _operit_state_dirty_buckets(name TEXT NOT NULL,kind INTEGER NOT NULL,prefix INTEGER NOT NULL,
+    PRIMARY KEY(name,kind,prefix)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS _operit_state_rows(name TEXT NOT NULL,key TEXT NOT NULL,raw TEXT,raw_bytes INTEGER,content TEXT,content_bytes INTEGER,PRIMARY KEY(name,key)) WITHOUT ROWID;";
 
 const SUMMARY_SCHEMA: &str = "
@@ -172,12 +174,11 @@ impl ScopeVersion {
 }
 
 /// Materializes only small scope clocks into an indexed staging table, never message bodies.
-fn stage_scopes(tx: &mut SqliteTransaction<'_>, columns: &[String]) -> Result<()> {
-    if tx.queryOne("SELECT 1 FROM sqlite_master WHERE type='table' AND name='sync_sql_versions'", vec![]).map_err(|e| e.to_string())?.is_some() { return Ok(()); }
+fn stage_scopes(tx: &mut SqliteTransaction<'_>, source: &mut dyn RuntimeSqliteConnection, columns: &[String]) -> Result<()> {
     tx.execute("CREATE TABLE sync_sql_versions(kind TEXT NOT NULL,chatId TEXT NOT NULL,timestamp INTEGER NOT NULL,variantIndex INTEGER NOT NULL,createdAt INTEGER NOT NULL,origin TEXT NOT NULL,sequence INTEGER NOT NULL,PRIMARY KEY(kind,chatId,timestamp,variantIndex)) WITHOUT ROWID", vec![]).map_err(|e| e.to_string())?;
     let mut last = String::new();
     loop {
-        let rows = tx.queryRows("SELECT value FROM rows WHERE name='sync_sql_versions' AND value>?1 ORDER BY value LIMIT 256", vec![text(&last)]).map_err(|e| e.to_string())?;
+        let rows = source.query("SELECT value FROM rows WHERE name='sync_sql_versions' AND value>?1 ORDER BY value LIMIT 256", vec![text(&last)]).map_err(|e| e.to_string())?;
         if rows.is_empty() { break; }
         for row in rows {
             last = row.get(0).map_err(|e| e.to_string())?;
@@ -281,88 +282,109 @@ fn write_snapshot_hashes(tx: &mut SqliteTransaction<'_>, kind: i64, name: &str, 
 }
 
 /// Hashes snapshot rows in bounded pages; raw tables share their tree with the business projection.
-fn staged(sql: &super::sql_snapshot::SqlSnapshot, owner: &Owner, projected: bool) -> Result<Summary> {
-    sql.store().transaction(|tx| {
+pub(super) fn staged(sql: &super::sql_snapshot::SqlSnapshot, owner: &Owner, projected: bool) -> Result<Arc<super::sql_snapshot::StateIndex>> {
+    let projection = if !projected {
+        0
+    } else if owner.path == operit_util::RuntimeStorageLayout::SQLITE_DATABASE_PATH {
+        1
+    } else {
+        2
+    };
+    let slot = &sql.indexes[projection];
+    if let Some(index) = slot.load_full() { return Ok(index); }
+    let mut source = sql.open_rows()?;
+    // Index the immutable carrier in a separate, exclusively owned database.
+    let (_index, mut writer) = super::sql_snapshot::SqlSnapshot::staging(sql.storage.clone())?;
+    let index = SqliteTransaction::run(writer.as_mut(), |tx| {
         for statement in SUMMARY_SCHEMA.split(';').filter(|sql| !sql.trim().is_empty()) { tx.execute(statement, vec![])?; }
         tx.execute("CREATE TABLE IF NOT EXISTS _operit_state_snapshot(kind INTEGER NOT NULL,name TEXT NOT NULL,hash TEXT NOT NULL,bytes INTEGER NOT NULL,copies INTEGER NOT NULL,PRIMARY KEY(kind,name,hash)) WITHOUT ROWID", vec![])?;
         if projected {
             for (name, columns) in &sql.columns {
-                if chat_scopes(owner, name) { stage_scopes(tx, columns).map_err(error)?; }
+                if chat_scopes(owner, name) { stage_scopes(tx, source.as_mut(), columns).map_err(error)?; }
             }
         }
         let mut schema = BTreeMap::new();
         let mut summaries = BTreeMap::new();
+        let mut raw_partitions = BTreeMap::new();
         for (name, columns) in &sql.columns {
             if projected && columns.is_empty() { return Err(error(format!("Missing synchronized SQL table: {name}"))); }
             let local = local_columns(owner, name);
             let kind = i64::from(projected && needs_projection(owner, name));
-            if tx.queryOne("SELECT 1 FROM _operit_state_roots WHERE kind=?1 AND name=?2", vec![SqliteValue::Integer(kind), text(name)])?.is_none() {
-                if kind == 1 && aliases(owner, name) {
-                    // Alias meaning depends on the complete equivalence graph, independently of payload size.
-                    let mut rows = Vec::new();
-                    tx.visitRows("SELECT value,copies FROM rows WHERE name=?1", vec![text(name)], &mut |row| {
+            if kind == 1 && aliases(owner, name) {
+                // Alias meaning depends on the complete equivalence graph, independently of payload size.
+                let mut rows = Vec::new();
+                source.visitRows("SELECT value,copies FROM rows WHERE name=?1", vec![text(name)], &mut |row| {
+                    let encoded: String = row.get(0).map_err(|e|HostError::new(e.to_string()))?;
+                    let copies: i64 = row.get(1).map_err(|e|HostError::new(e.to_string()))?;
+                    let value: Value = serde_json::from_str(&encoded).map_err(|e|HostError::new(e.to_string()))?;
+                    for _ in 0..copies { rows.push(value.clone()); }
+                    Ok(())
+                })?;
+                let value = super::project_sql_alias_closure(&serde_json::json!({"columns":columns,"rows":rows}), local, "remote_key", "canonical_key").map_err(error)?;
+                let mut hashes = Vec::new();
+                for row in value["rows"].as_array().ok_or_else(||error("Missing alias rows"))? {
+                    let row: Vec<Cell> = serde_json::from_value(row.clone()).map_err(error)?;
+                    let (hash, bytes) = record(&row).map_err(error)?;
+                    hashes.push((hash, bytes, 1));
+                    if hashes.len() == 128 { write_snapshot_hashes(tx, kind, name, &hashes).map_err(error)?; hashes.clear(); }
+                }
+                write_snapshot_hashes(tx, kind, name, &hashes).map_err(error)?;
+            } else {
+                let mut last = String::new();
+                loop {
+                    let mut hashes = Vec::new();
+                    let boundary = last.clone();
+                    let mut scope_rows = Vec::new();
+                    source.visitRows("SELECT value,copies FROM rows WHERE name=?1 AND value>?2 ORDER BY value LIMIT 256", vec![text(name), text(&boundary)], &mut |row| {
                         let encoded: String = row.get(0).map_err(|e|HostError::new(e.to_string()))?;
                         let copies: i64 = row.get(1).map_err(|e|HostError::new(e.to_string()))?;
-                        let value: Value = serde_json::from_str(&encoded).map_err(|e|HostError::new(e.to_string()))?;
-                        for _ in 0..copies { rows.push(value.clone()); }
+                        if kind == 1 && chat_scopes(owner, name) {
+                            scope_rows.push((serde_json::from_str::<Vec<Cell>>(&encoded).map_err(|e|HostError::new(e.to_string()))?, copies));
+                            last = encoded;
+                            return Ok(());
+                        }
+                        let (hash, bytes) = if kind == 0 { (format!("{:x}",Sha256::digest(encoded.as_bytes())),encoded.len() as u64) }
+                            else {
+                                let cells: Vec<Cell> = serde_json::from_str(&encoded).map_err(|e|HostError::new(e.to_string()))?;
+                                record(&project(owner, name, columns, &cells).map_err(HostError::new)?).map_err(HostError::new)?
+                            };
+                        hashes.push((hash,bytes,copies));
+                        last = encoded;
                         Ok(())
                     })?;
-                    let value = super::project_sql_alias_closure(&serde_json::json!({"columns":columns,"rows":rows}), local, "remote_key", "canonical_key").map_err(error)?;
-                    let mut hashes = Vec::new();
-                    for row in value["rows"].as_array().ok_or_else(||error("Missing alias rows"))? {
-                        let row: Vec<Cell> = serde_json::from_value(row.clone()).map_err(error)?;
-                        let (hash, bytes) = record(&row).map_err(error)?;
-                        hashes.push((hash, bytes, 1));
-                        if hashes.len() == 128 { write_snapshot_hashes(tx, kind, name, &hashes).map_err(error)?; hashes.clear(); }
-                    }
-                    write_snapshot_hashes(tx, kind, name, &hashes).map_err(error)?;
-                } else {
-                    let mut last = String::new();
-                    loop {
-                        let mut hashes = Vec::new();
-                        let boundary = last.clone();
-                        let mut scope_rows = Vec::new();
-                        tx.visitRows("SELECT value,copies FROM rows WHERE name=?1 AND value>?2 ORDER BY value LIMIT 256", vec![text(name), text(&boundary)], &mut |row| {
-                            let encoded: String = row.get(0).map_err(|e|HostError::new(e.to_string()))?;
-                            let copies: i64 = row.get(1).map_err(|e|HostError::new(e.to_string()))?;
-                            if kind == 1 && chat_scopes(owner, name) {
-                                scope_rows.push((serde_json::from_str::<Vec<Cell>>(&encoded).map_err(|e|HostError::new(e.to_string()))?, copies));
-                                last = encoded;
-                                return Ok(());
-                            }
-                            let (hash, bytes) = if kind == 0 { (format!("{:x}",Sha256::digest(encoded.as_bytes())),encoded.len() as u64) }
-                                else {
-                                    let cells: Vec<Cell> = serde_json::from_str(&encoded).map_err(|e|HostError::new(e.to_string()))?;
-                                    record(&project(owner, name, columns, &cells).map_err(HostError::new)?).map_err(HostError::new)?
-                                };
-                            hashes.push((hash,bytes,copies));
-                            last = encoded;
-                            Ok(())
-                        })?;
-                        for (cells, copies) in scope_rows {
-                            if ScopeVersion::decode(columns, &cells).and_then(|scope| scope.visible(tx)).map_err(error)? {
-                                let (hash, bytes) = record(&project(owner, name, columns, &cells).map_err(error)?).map_err(error)?;
-                                hashes.push((hash, bytes, copies));
-                            }
+                    for (cells, copies) in scope_rows {
+                        if ScopeVersion::decode(columns, &cells).and_then(|scope| scope.visible(tx)).map_err(error)? {
+                            let (hash, bytes) = record(&project(owner, name, columns, &cells).map_err(error)?).map_err(error)?;
+                            hashes.push((hash, bytes, copies));
                         }
-                        if last == boundary { break; }
-                        write_snapshot_hashes(tx, kind, name, &hashes).map_err(error)?;
                     }
+                    if last == boundary { break; }
+                    write_snapshot_hashes(tx, kind, name, &hashes).map_err(error)?;
                 }
-                let query = format!("SELECT hash,bytes,copies FROM _operit_state_snapshot WHERE kind={kind} AND name=?1 AND hash>?2 ORDER BY hash LIMIT 256");
-                build_buckets(tx, kind, name, kind == 1, &query).map_err(error)?;
             }
+            let query = format!("SELECT hash,bytes,copies FROM _operit_state_snapshot WHERE kind={kind} AND name=?1 AND hash>?2 ORDER BY hash LIMIT 256");
+            build_buckets(tx, kind, name, kind == 1, &query).map_err(error)?;
             let summary = table_summary(tx, kind, name).map_err(error)?;
             summaries.insert(name.clone(), summary);
+            if !projected {
+                let hashes = partitions(tx, kind, name).map_err(error)?.into_iter()
+                    .map(|(id, summary)| (id, summary.hash)).collect();
+                raw_partitions.insert(name.clone(), hashes);
+            }
             schema.insert(name.clone(), columns.iter().filter(|column| !projected || !local.contains(&column.as_str())).cloned().collect());
         }
-        combine(&schema, &summaries).map_err(error)
-    }).map_err(|e|e.to_string())
+        Ok(Arc::new(super::sql_snapshot::StateIndex {
+            summary: combine(&schema, &summaries).map_err(error)?,
+            partitions: raw_partitions,
+        }))
+    }).map_err(|error| error.to_string())?;
+    slot.store(Some(index.clone()));
+    Ok(index)
 }
 
 /// Computes the same deterministic summary for a transferred snapshot without changing its immutable encoding.
 pub(crate) fn snapshot(snapshot: &Snapshot, projected: bool) -> Result<Summary> {
-    if let Some(sql) = &snapshot.data.sql { return staged(sql, &snapshot.data.owner, projected); }
+    if let Some(sql) = &snapshot.data.sql { return staged(sql, &snapshot.data.owner, projected).map(|index| index.summary.clone()); }
     let columns = snapshot.data.values.iter().map(|(name, value)| serde_json::from_value(value["columns"].clone())
         .map(|columns| (name.clone(), columns)).map_err(|e| e.to_string())).collect::<Result<BTreeMap<String, Vec<String>>>>()?;
     let mut deletions = BTreeMap::<String, Vec<ScopeVersion>>::new();
@@ -490,7 +512,22 @@ pub(super) fn prepare(tx: &mut SqliteTransaction<'_>, owner: &Owner, names: &[&s
             ["insert", "delete", "update"].map(|suffix| text(&format!("_operit_state_{}_{suffix}", table.name))).to_vec())
             .map_err(|e|e.to_string())?.ok_or("Missing trigger count")?.get(0).map_err(|e|e.to_string())?;
         if previous.remove(&table.name).as_ref() == Some(&definition) && tracked == 3 && install.is_none() { continue; }
-        rebuild_records(tx, owner, table, install.as_deref_mut())?;
+        tx.execute("DELETE FROM _operit_state_dirty_buckets WHERE name=?1", vec![text(&table.name)]).map_err(|e| e.to_string())?;
+        // Bootstrap live chat databases from keys only. The same triggers track edits
+        // while successive transactions build the row fingerprints.
+        if install.is_none() && owner.path == operit_util::RuntimeStorageLayout::SQLITE_DATABASE_PATH {
+            for index in ["_operit_state_rows", "_operit_state_nodes", "_operit_state_dirty"] {
+                tx.execute(&format!("DELETE FROM {index} WHERE name=?1"), vec![text(&table.name)]).map_err(|e| e.to_string())?;
+            }
+            for kind in 0..=i64::from(needs_projection(owner, &table.name)) {
+                publish_root(tx, kind, &table.name, &BTreeMap::new())?;
+            }
+            tx.execute(&format!("INSERT INTO _operit_state_dirty SELECT ?1,{} FROM {}",
+                table.key_sql(""), sql_identifier(&table.name)), vec![text(&table.name)]).map_err(|e| e.to_string())?;
+        } else {
+            rebuild_records(tx, owner, table, install.as_deref_mut())?;
+            rebuilt.push(table);
+        }
         for (suffix, action, qualifiers) in [("insert", "INSERT", &["NEW."][..]), ("delete", "DELETE", &["OLD."][..]), ("update", "UPDATE", &["OLD.", "NEW."][..])] {
             let trigger = sql_identifier(&format!("_operit_state_{}_{suffix}", table.name));
             tx.execute(&format!("DROP TRIGGER IF EXISTS {trigger}"), vec![]).map_err(|e| e.to_string())?;
@@ -501,13 +538,12 @@ pub(super) fn prepare(tx: &mut SqliteTransaction<'_>, owner: &Owner, names: &[&s
             }).collect::<String>();
             tx.execute(&format!("CREATE TRIGGER {trigger} AFTER {action} ON {} BEGIN {body} END", sql_identifier(&table.name)), vec![]).map_err(|e| e.to_string())?;
         }
-        rebuilt.push(table);
         tx.execute("INSERT INTO _operit_state_tables VALUES(?1,?2) ON CONFLICT(name) DO UPDATE SET definition=excluded.definition",
             vec![text(&table.name), text(&definition)]).map_err(|e|e.to_string())?;
     }
     for name in previous.keys() {
         invalidate_table(tx, name)?;
-        for (table, column) in [("_operit_state_dirty", "name"), ("_operit_state_rows", "name"), ("_operit_state_nodes", "name"), ("_operit_state_roots", "name"), ("_operit_state_tables", "name")] {
+        for (table, column) in [("_operit_state_dirty", "name"), ("_operit_state_dirty_buckets", "name"), ("_operit_state_rows", "name"), ("_operit_state_nodes", "name"), ("_operit_state_roots", "name"), ("_operit_state_tables", "name")] {
             tx.execute(&format!("DELETE FROM {table} WHERE {column}=?1"), vec![text(name)]).map_err(|e|e.to_string())?;
         }
     }
@@ -640,6 +676,8 @@ fn refresh_buckets(tx: &mut SqliteTransaction<'_>, name: &str, dirty: &[BTreeSet
             let summary = buckets.finish().remove(prefix);
             save_bucket(tx, kind as i64, name, *prefix, summary.as_ref())?;
         }
+        if tx.queryOne("SELECT 1 FROM _operit_state_dirty_buckets WHERE name=?1 AND kind=?2 LIMIT 1",
+            vec![text(name), SqliteValue::Integer(kind as i64)]).map_err(|e| e.to_string())?.is_some() { continue; }
         let all_buckets = partitions(tx, kind as i64, name)?;
         publish_root(tx, kind as i64, name, &all_buckets)?;
     }
@@ -761,7 +799,7 @@ fn publish_table(tx: &mut SqliteTransaction<'_>, owner: &Owner, table: &Table) -
 }
 
 /// Refreshes changed primary keys with indexed lookups; alias graphs retain graph-wide normalization.
-fn refresh_table(tx: &mut SqliteTransaction<'_>, owner: &Owner, table: &Table) -> Result<()> {
+fn refresh_table(tx: &mut SqliteTransaction<'_>, owner: &Owner, table: &Table, keys: &[String]) -> Result<()> {
     if aliases(owner, &table.name) {
         rebuild_records(tx, owner, table, None)?;
         return publish_table(tx, owner, table);
@@ -769,25 +807,60 @@ fn refresh_table(tx: &mut SqliteTransaction<'_>, owner: &Owner, table: &Table) -
     let mut buckets = [BTreeSet::new(), BTreeSet::new()];
     let query = format!("SELECT {} FROM {} WHERE {}", table.columns.iter().map(|column| sql_identifier(column)).collect::<Vec<_>>().join(","), sql_identifier(&table.name),
         table.keys.iter().map(|column| format!("{} IS ?", sql_identifier(column))).collect::<Vec<_>>().join(" AND "));
-    loop {
-        let dirty = tx.queryRows("SELECT key FROM _operit_state_dirty WHERE name=?1 ORDER BY key LIMIT 256", vec![text(&table.name)]).map_err(|e| e.to_string())?;
-        if dirty.is_empty() { break; }
-        let mut completed = vec![text(&table.name)];
-        for dirty in dirty {
-            let key: String = dirty.get(0).map_err(|e| e.to_string())?;
-            let values: Vec<Value> = serde_json::from_str(&key).map_err(|e| e.to_string())?;
-            let params = values.into_iter().map(|value| match value {
-                Value::String(value) => Ok(SqliteValue::Text(value)), Value::Null => Ok(SqliteValue::Null),
-                Value::Number(value) => value.as_i64().map(SqliteValue::Integer).ok_or("Invalid SQL state primary key"),
-                _ => Err("Invalid SQL state primary key"),
-            }).collect::<std::result::Result<Vec<_>, _>>()?;
-            let row = tx.queryOne(&query, params).map_err(|e| e.to_string())?.map(|row| row.values.into_iter().map(Cell::from).collect::<Vec<_>>());
-            update_row(tx, owner, table, &key, row.as_deref(), &mut buckets)?;
-            completed.push(text(&key));
-        }
-        tx.execute(&format!("DELETE FROM _operit_state_dirty WHERE name=? AND key IN ({})", vec!["?"; completed.len() - 1].join(",")), completed).map_err(|e|e.to_string())?;
+    let mut completed = vec![text(&table.name)];
+    for key in keys {
+        let values: Vec<Value> = serde_json::from_str(key).map_err(|e| e.to_string())?;
+        let params = values.into_iter().map(|value| match value {
+            Value::String(value) => Ok(SqliteValue::Text(value)), Value::Null => Ok(SqliteValue::Null),
+            Value::Number(value) => value.as_i64().map(SqliteValue::Integer).ok_or("Invalid SQL state primary key"),
+            _ => Err("Invalid SQL state primary key"),
+        }).collect::<std::result::Result<Vec<_>, _>>()?;
+        let row = tx.queryOne(&query, params).map_err(|e| e.to_string())?.map(|row| row.values.into_iter().map(Cell::from).collect::<Vec<_>>());
+        update_row(tx, owner, table, key, row.as_deref(), &mut buckets)?;
+        completed.push(text(key));
     }
-    refresh_buckets(tx, &table.name, &buckets)
+    tx.execute(&format!("DELETE FROM _operit_state_dirty WHERE name=? AND key IN ({})", vec!["?"; completed.len() - 1].join(",")), completed).map_err(|e|e.to_string())?;
+    // Persist invalidations with the row changes. An interrupted refresh can never
+    // lose a bucket, and a large edit rehashes each affected partition only once.
+    for (kind, prefixes) in buckets.iter().enumerate() {
+        if prefixes.is_empty() { continue; }
+        let params = prefixes.iter().map(|prefix| SqliteValue::Integer(*prefix as i64));
+        tx.execute(&format!("INSERT OR IGNORE INTO _operit_state_dirty_buckets VALUES {}",
+            vec!["(?1,?2,?)"; prefixes.len()].join(",")),
+            [text(&table.name), SqliteValue::Integer(kind as i64)].into_iter().chain(params).collect()).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// Advance one batch of tracked keys or partitions. Only a clean index can supply a manifest.
+fn refresh_step(tx: &mut SqliteTransaction<'_>, owner: &Owner, tables: &[Table]) -> Result<bool> {
+    let mut keys = BTreeMap::<String, Vec<String>>::new();
+    for row in tx.queryRows("SELECT name,key FROM _operit_state_dirty ORDER BY name,key LIMIT 128", vec![]).map_err(|e| e.to_string())? {
+        let name: String = row.get(0).map_err(|e| e.to_string())?;
+        keys.entry(name).or_default().push(row.get(1).map_err(|e| e.to_string())?);
+    }
+    for (name, batch) in keys {
+        let table = tables.iter().find(|table| table.name == name).ok_or("Unknown dirty SQL table")?;
+        refresh_table(tx, owner, table, &batch)?;
+    }
+    if tx.queryOne("SELECT 1 FROM _operit_state_dirty LIMIT 1", vec![]).map_err(|e| e.to_string())?.is_some() {
+        return Ok(false);
+    }
+    let rows = tx.queryRows("SELECT name,kind,prefix FROM _operit_state_dirty_buckets ORDER BY name,kind,prefix LIMIT 16",
+        vec![]).map_err(|e| e.to_string())?;
+    if rows.is_empty() { return Ok(true); }
+    let mut dirty = BTreeMap::<String, [BTreeSet<u8>; 2]>::new();
+    for row in rows {
+        let name: String = row.get(0).map_err(|e| e.to_string())?;
+        let kind: i64 = row.get(1).map_err(|e| e.to_string())?;
+        let prefix: i64 = row.get(2).map_err(|e| e.to_string())?;
+        dirty.entry(name).or_default().get_mut(kind as usize).ok_or("Invalid SQL projection")?
+            .insert(u8::try_from(prefix).map_err(|e| e.to_string())?);
+    }
+    tx.execute("DELETE FROM _operit_state_dirty_buckets WHERE (name,kind,prefix) IN
+        (SELECT name,kind,prefix FROM _operit_state_dirty_buckets ORDER BY name,kind,prefix LIMIT 16)", vec![]).map_err(|e| e.to_string())?;
+    for (name, buckets) in dirty { refresh_buckets(tx, &name, &buckets)?; }
+    Ok(tx.queryOne("SELECT 1 FROM _operit_state_dirty_buckets LIMIT 1", vec![]).map_err(|e| e.to_string())?.is_none())
 }
 
 /// Preserve only the first image of each key changed after a chat correction.
@@ -877,13 +950,13 @@ impl Table {
 
 /// Export just the rows whose raw partitions differ, preserving canonical wire order.
 pub(super) fn capture_delta(tx: &mut SqliteTransaction<'_>, names: &[&str], reuse: &super::sql_snapshot::Reuse,
-    delta: &mut super::sql_snapshot::SqlSnapshot) -> Result<()> {
+    delta: &mut super::sql_snapshot::SqlSnapshot, stage: &mut SqliteTransaction<'_>) -> Result<()> {
     for table in tables(tx, names)? {
         let select = format!("SELECT * FROM {} WHERE {}", sql_identifier(&table.name), table.key_predicate());
         for key in changed_keys(tx, &table, reuse)?.into_values() {
             let row = tx.queryOne(&select, vec![text(&key)]).map_err(|e| e.to_string())?.ok_or("Missing indexed chat row")?;
             let cells = row.values.into_iter().map(Cell::from).collect::<Vec<_>>();
-            delta.insert(&table.name, &cells)?;
+            super::sql_snapshot::SqlSnapshot::insert(stage, &table.name, &cells).map_err(|error| error.to_string())?;
         }
         delta.columns.insert(table.name, table.columns);
     }
@@ -895,12 +968,14 @@ pub(super) fn capture_delta(tx: &mut SqliteTransaction<'_>, names: &[&str], reus
 pub(super) fn patch_chat(tx: &mut SqliteTransaction<'_>, names: &[&str], reuse: &super::sql_snapshot::Reuse,
     delta: &super::sql_snapshot::SqlSnapshot) -> Result<()> {
     if delta.columns.len() != names.len() { return Err("Unexpected chat correction tables".into()); }
+    let mut reader = Some(delta.open_rows()?);
     for table in tables(tx, names)? {
         let name = &table.name;
         if delta.columns.get(name) != Some(&table.columns) { return Err("Chat correction schema differs".into()); }
         let mut obsolete = changed_keys(tx, &table, reuse)?;
         let mut incoming = BTreeSet::new();
-        delta.visit_encoded(name, |value, copies| {
+        let connection = reader.as_deref_mut().ok_or("Missing chat correction row reader")?;
+        super::sql_snapshot::SqlSnapshot::visit_encoded_from(connection, name, |value, copies| {
             let hash = format!("{:x}", Sha256::digest(value.as_bytes()));
             if copies != 1 || !incoming.insert(hash) { return Err(HostError::new("Duplicate chat correction row")); }
             Ok(())
@@ -918,7 +993,7 @@ pub(super) fn patch_chat(tx: &mut SqliteTransaction<'_>, names: &[&str], reuse: 
             // Remove obsolete unique keys before inserting a reordered sequence.
             for key in obsolete.values() { tx.execute(&delete, vec![text(key)]).map_err(|e| e.to_string())?; }
         }
-        delta.visit(name, &mut |row| {
+        delta.visit_from(&mut reader, name, &mut |row| {
             if !incoming.remove(&record(&row)?.0) { return Ok(()); }
             tx.execute(&insert, row.into_iter().map(SqliteValue::from).collect()).map_err(|e| e.to_string())?;
             Ok(())
@@ -937,9 +1012,19 @@ pub(super) fn patch_chat(tx: &mut SqliteTransaction<'_>, names: &[&str], reuse: 
 /// Reads current raw and business roots after refreshing only transactionally recorded changes.
 pub(crate) fn current(tx: &mut SqliteTransaction<'_>, owner: &Owner, names: &[&str]) -> Result<[Summary; 2]> {
     let tables = prepare(tx, owner, names, None)?;
-    let dirty = tx.queryRows("SELECT DISTINCT name FROM _operit_state_dirty", vec![]).map_err(|e| e.to_string())?.iter()
-        .map(|row| row.get::<_, String>(0).map_err(|e| e.to_string())).collect::<Result<BTreeSet<_>>>()?;
-    for table in &tables { if dirty.contains(&table.name) { refresh_table(tx, owner, table)?; } }
+    while !refresh_step(tx, owner, &tables)? {}
+    summaries(tx, owner, tables)
+}
+
+/// Release the owner connection between batches. The final read shares the metadata transaction.
+pub(crate) fn manifest_step(tx: &mut SqliteTransaction<'_>, owner: &Owner, names: &[&str]) -> Result<Option<[Summary; 2]>> {
+    let tables = prepare(tx, owner, names, None)?;
+    if !refresh_step(tx, owner, &tables)? { return Ok(None); }
+    summaries(tx, owner, tables).map(Some)
+}
+
+/// Combine the roots after the last pending partition has been published.
+fn summaries(tx: &mut SqliteTransaction<'_>, owner: &Owner, tables: Vec<Table>) -> Result<[Summary; 2]> {
     let mut summaries = [BTreeMap::new(), BTreeMap::new()];
     let mut columns = [BTreeMap::new(), BTreeMap::new()];
     for table in tables {
@@ -1023,30 +1108,30 @@ mod tests {
     }
     impl Fixture {
         /// Creates real Host-backed SQLite records with all supported cell types.
-        fn new() -> Self {
+        async fn new() -> Self {
             let root = std::env::temp_dir().join(format!("operit-sql-state-{}", uuid::Uuid::new_v4()));
             let host = Arc::new(NativeRuntimeStorageHost::new(root.join("runtime"), root.join("workspace")));
             let store = SqliteStore::openWithHost(host.clone(), "runtime/records.sqlite").unwrap();
-            store.executeBatch("CREATE TABLE records(id TEXT PRIMARY KEY NOT NULL,value TEXT UNIQUE,amount REAL,body BLOB)").unwrap();
+            store.executeBatch("CREATE TABLE records(id TEXT PRIMARY KEY NOT NULL,value TEXT UNIQUE,amount REAL,body BLOB)").await.unwrap();
             store.transaction(|tx| {
                 for index in 0..600 {
                     tx.execute("INSERT INTO records VALUES(?1,?2,?3,?4)", vec![text(&index.to_string()), text(&format!("value-{index}")), SqliteValue::Real(0.25), SqliteValue::Blob(vec![0, 127, 255])])?;
                 }
                 Ok(())
-            }).unwrap();
+            }).await.unwrap();
             let owner = Owner { backend: super::super::Backend::Sql, path: "runtime/records.sqlite".into(), format: 1, layout: 1 };
             Self { root, host, store, owner }
         }
 
         /// Reads the maintained state through the production transaction boundary.
-        fn summary(&self) -> [Summary; 2] {
-            self.store.transaction(|tx| current(tx, &self.owner, &["records"]).map_err(error)).unwrap()
+        async fn summary(&self) -> [Summary; 2] {
+            self.store.transaction(|tx| current(tx, &self.owner, &["records"]).map_err(error)).await.unwrap()
         }
 
         /// Independently reconstructs the transferable snapshot and verifies both state definitions.
-        fn verify(&self) {
-            let actual = self.summary();
-            let sql = self.store.transaction(|tx| super::super::sql_snapshot::SqlSnapshot::capture(self.host.clone(), tx, &["records"])).unwrap();
+        async fn verify(&self) {
+            let actual = self.summary().await;
+            let sql = self.store.transaction(|tx| super::super::sql_snapshot::SqlSnapshot::capture(self.host.clone(), tx, &["records"])).await.unwrap();
             let mut data = super::super::Data::empty(self.owner.clone());
             data.sql = Some(sql);
             let source = Snapshot { node: "device".into(), data, covered: BTreeSet::new(), generation: 0, damage: None };
@@ -1063,61 +1148,61 @@ mod tests {
     }
 
     /// Direct SQL writes, primary-key changes, deletes and rollback preserve the exact current state.
-    #[test]
-    fn sql_tracking_refreshes_only_changed_records_and_reopens() {
-        let f = Fixture::new();
-        let initial = f.summary();
-        let partitions: i64 = f.store.queryOne("SELECT count(*) FROM _operit_state_nodes",vec![]).unwrap().unwrap().get(0).unwrap();
+    #[tokio::test]
+    async fn sql_tracking_refreshes_only_changed_records_and_reopens() {
+        let f = Fixture::new().await;
+        let initial = f.summary().await;
+        let partitions: i64 = f.store.queryOne("SELECT count(*) FROM _operit_state_nodes",vec![]).await.unwrap().unwrap().get(0).unwrap();
         assert!(partitions <= 256, "summary storage is bounded independently of row count");
         f.store.executeBatch("CREATE TABLE observed_state_writes(key TEXT);
-            CREATE TRIGGER observe_state_update AFTER UPDATE ON _operit_state_rows BEGIN INSERT INTO observed_state_writes VALUES(new.key); END;").unwrap();
+            CREATE TRIGGER observe_state_update AFTER UPDATE ON _operit_state_rows BEGIN INSERT INTO observed_state_writes VALUES(new.key); END;").await.unwrap();
         // Install the fixture's instrumentation before measuring incremental work.
-        f.verify();
-        f.store.execute("DELETE FROM observed_state_writes", vec![]).unwrap();
-        f.store.execute("UPDATE records SET value='changed' WHERE id='17'", vec![]).unwrap();
-        f.verify();
-        let changed: i64 = f.store.queryOne("SELECT count(*) FROM observed_state_writes", vec![]).unwrap().unwrap().get(0).unwrap();
+        f.verify().await;
+        f.store.execute("DELETE FROM observed_state_writes", vec![]).await.unwrap();
+        f.store.execute("UPDATE records SET value='changed' WHERE id='17'", vec![]).await.unwrap();
+        f.verify().await;
+        let changed: i64 = f.store.queryOne("SELECT count(*) FROM observed_state_writes", vec![]).await.unwrap().unwrap().get(0).unwrap();
         assert_eq!(changed, 1);
-        assert_ne!(f.summary(), initial);
-        let before: i64 = f.store.queryOne("SELECT total_changes()", vec![]).unwrap().unwrap().get(0).unwrap();
-        f.summary();
-        let after: i64 = f.store.queryOne("SELECT total_changes()", vec![]).unwrap().unwrap().get(0).unwrap();
+        assert_ne!(f.summary().await, initial);
+        let before: i64 = f.store.queryOne("SELECT total_changes()", vec![]).await.unwrap().unwrap().get(0).unwrap();
+        f.summary().await;
+        let after: i64 = f.store.queryOne("SELECT total_changes()", vec![]).await.unwrap().unwrap().get(0).unwrap();
         assert_eq!(before, after, "unchanged state performs no index writes");
-        let committed = f.summary();
+        let committed = f.summary().await;
         let result: std::result::Result<(), SqliteStoreError> = f.store.transaction(|tx| {
             tx.execute("UPDATE records SET id='moved',value='rolled back' WHERE id='17'", vec![])?;
             current(tx, &f.owner, &["records"]).map_err(error)?;
             Err(error("rollback"))
-        });
+        }).await;
         assert!(result.is_err());
-        assert_eq!(f.summary(), committed);
-        f.store.execute("UPDATE records SET id='moved' WHERE id='17'", vec![]).unwrap();
-        f.store.execute("DELETE FROM records WHERE id='18'", vec![]).unwrap();
-        f.verify();
-        f.store.execute("INSERT OR REPLACE INTO records VALUES('replacement','value-19',1.0,NULL)", vec![]).unwrap();
-        f.verify();
+        assert_eq!(f.summary().await, committed);
+        f.store.execute("UPDATE records SET id='moved' WHERE id='17'", vec![]).await.unwrap();
+        f.store.execute("DELETE FROM records WHERE id='18'", vec![]).await.unwrap();
+        f.verify().await;
+        f.store.execute("INSERT OR REPLACE INTO records VALUES('replacement','value-19',1.0,NULL)", vec![]).await.unwrap();
+        f.verify().await;
         let reopened = SqliteStore::openWithHost(Arc::new(NativeRuntimeStorageHost::new(f.root.join("runtime"), f.root.join("workspace"))), "runtime/records.sqlite").unwrap();
-        assert_eq!(reopened.transaction(|tx| current(tx, &f.owner, &["records"]).map_err(error)).unwrap(), f.summary());
-        f.store.execute("ALTER TABLE records ADD COLUMN extra INTEGER", vec![]).unwrap();
-        f.verify();
+        assert_eq!(reopened.transaction(|tx| current(tx, &f.owner, &["records"]).map_err(error)).await.unwrap(), f.summary().await);
+        f.store.execute("ALTER TABLE records ADD COLUMN extra INTEGER", vec![]).await.unwrap();
+        f.verify().await;
     }
 
     /// Projected duplicates retain their logical record until the final physical row is removed.
-    #[test]
-    fn projected_partition_preserves_duplicate_reference_counts() {
-        let mut f = Fixture::new();
+    #[tokio::test]
+    async fn projected_partition_preserves_duplicate_reference_counts() {
+        let mut f = Fixture::new().await;
         f.owner.path = operit_util::RuntimeStorageLayout::SQLITE_DATABASE_PATH.into();
         f.store.executeBatch("CREATE TABLE messages(messageId TEXT PRIMARY KEY,value TEXT);
-            INSERT INTO messages VALUES('a','same'),('b','same')").unwrap();
-        let read = || f.store.transaction(|tx| current(tx,&f.owner,&["messages"]).map_err(error)).unwrap();
-        let initial = read();
+            INSERT INTO messages VALUES('a','same'),('b','same')").await.unwrap();
+        let read = async || f.store.transaction(|tx| current(tx,&f.owner,&["messages"]).map_err(error)).await.unwrap();
+        let initial = read().await;
         assert_eq!(initial[0].rows,2);
         assert_eq!(initial[1].rows,1);
-        f.store.execute("DELETE FROM messages WHERE messageId='a'",vec![]).unwrap();
-        let remaining = read();
+        f.store.execute("DELETE FROM messages WHERE messageId='a'",vec![]).await.unwrap();
+        let remaining = read().await;
         assert_ne!(remaining[0],initial[0]);
         assert_eq!(remaining[1],initial[1]);
-        f.store.execute("DELETE FROM messages WHERE messageId='b'",vec![]).unwrap();
-        assert_eq!(read()[1].rows,0);
+        f.store.execute("DELETE FROM messages WHERE messageId='b'",vec![]).await.unwrap();
+        assert_eq!(read().await[1].rows,0);
     }
 }

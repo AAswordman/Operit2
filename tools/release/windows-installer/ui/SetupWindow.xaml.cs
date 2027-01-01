@@ -345,6 +345,13 @@ namespace Operit.Installer
                     ? DeleteData ? "本机用户数据和 Operit2 凭据已删除。其他设备与云端的数据未被修改。" : "聊天记录和个人设置已保留。"
                     : Operation == SetupOperation.Update ? "Operit2 已更新到新版本。\n你的聊天记录和个人设置已保留。"
                     : "你可以从桌面或开始菜单打开 Operit2。\n\n让下一个想法，从这里开始。";
+                if (diagnostics.CleanupWarningCount > 0)
+                {
+                    if (Operation == SetupOperation.Install) Heading.Text = "安装成功";
+                    if (Operation == SetupOperation.Repair) Heading.Text = "修复成功";
+                    Description.Text = SetupDiagnostics.CleanupWarning;
+                    DiagnosticsPanel.Visibility = Visibility.Visible;
+                }
                 MainButton.Content = Operation == SetupOperation.Remove ? "完成" : "打开 Operit2";
             }
             else

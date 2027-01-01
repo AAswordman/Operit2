@@ -310,7 +310,9 @@ fn legacy_extra_file_resume_preserves_local_data() {
         let mut storage_nodes = Vec::new();
         let mut verified_files = Vec::new();
         for (role, root) in NativeRescueHost::publication_targets(&host.application, &host.roots, true).unwrap() {
-            let plan = host.publication(&id, &role, root).unwrap();
+            let mut plan = host.publication(&id, &role, root).unwrap();
+            plan.staged = target.0.join(format!(".operit-rescue-{id}-{role}"));
+            plan.retained = target.0.join(format!(".operit-retained-{id}-{role}"));
             fs::create_dir_all(&plan.staged).unwrap();
             if role == "application-other" {
                 let folder = plan.staged.join("profileInstalled");
@@ -322,6 +324,9 @@ fn legacy_extra_file_resume_preserves_local_data() {
             publications.push(plan);
         }
         let mut extra = host.publication(&id, "application-profileInstalled", target.0.join("profileInstalled")).unwrap();
+        // This interrupted application-wide import predates per-import directories.
+        extra.staged = target.0.join(format!(".operit-rescue-{id}-application-profileInstalled"));
+        extra.retained = target.0.join(format!(".operit-retained-{id}-application-profileInstalled"));
         fs::write(&extra.staged, b"foreign").unwrap();
         collect_files(&extra.staged, "application/profileInstalled", &mut verified_files, &mut storage_nodes, &host).unwrap();
         verified_files.last_mut().unwrap().sha256 = format!("{:x}", Sha256::digest(b"foreign"));
@@ -448,6 +453,247 @@ fn interrupted_publication_requires_explicit_resume_and_keeps_originals() {
         assert!(restored["retainedData"].as_array().unwrap().iter().any(|path| Path::new(path.as_str().unwrap()).join("old").is_file()));
     }
     assert!(StorageLease::acquire(&target.0.join("runtime"), false).is_ok());
+}
+
+
+/// Abandons a fully published journal whose secret step failed: originals return, secrets revert.
+#[test]
+fn abort_after_published_failure_restores_originals_and_previous_secrets() {
+    let source = Fixture::new();
+    source.write("runtime/new", b"imported payload");
+    let exporting_secrets = Arc::new(Secrets::default());
+    exporting_secrets.values.lock().unwrap().insert(SECRET_KEYS[0].into(), b"imported key".to_vec());
+    let mut exporting = source.session(Some(exporting_secrets));
+    let archive = exporting.execute(json!({"operation": "export"})).unwrap();
+    let target = Fixture::new();
+    target.write("runtime/old", b"original data");
+    target.write("workspaces/project/file", b"original workspace");
+    let secrets = Arc::new(Secrets::default());
+    secrets.values.lock().unwrap().insert(SECRET_KEYS[0].into(), b"previous key".to_vec());
+    secrets.fail_writes.store(true, Ordering::SeqCst);
+    let mut importing = target.session(Some(secrets.clone()));
+    let id = transfer(&archive, &mut importing);
+    assert!(importing.execute(json!({"operation":"restore","archiveId":id})).is_err());
+    // Import published every directory; only the secret step failed.
+    assert_eq!(fs::read(target.0.join("runtime/new")).unwrap(), b"imported payload");
+    assert!(StorageLease::acquire(&target.0.join("runtime"), false).is_err());
+    secrets.fail_writes.store(false, Ordering::SeqCst);
+    let aborted = importing.execute(json!({"operation":"abortRestore"})).unwrap();
+    assert_eq!(aborted["aborted"], true);
+    assert_eq!(fs::read(target.0.join("runtime/old")).unwrap(), b"original data");
+    assert!(!target.0.join("runtime/new").exists());
+    assert_eq!(fs::read(target.0.join("workspaces/project/file")).unwrap(), b"original workspace");
+    assert_eq!(secrets.readSecret(SECRET_KEYS[0]).unwrap().unwrap(), b"previous key");
+    assert!(!target.0.join("data-rescue/commit.json").exists());
+    let catalog = PathBuf::from(aborted["abortedCatalog"].as_str().unwrap());
+    assert!(catalog.is_file());
+    let parked: Vec<_> = aborted["importedData"].as_array().unwrap().iter()
+        .map(|p| PathBuf::from(p.as_str().unwrap())).collect();
+    assert!(parked.iter().any(|p| p.join("new").is_file()), "imported payload must be parked, not deleted");
+    // A second abort has no journal left and reports the concrete missing catalog.
+    assert!(importing.execute(json!({"operation":"abortRestore"})).is_err());
+    drop(importing);
+    assert!(StorageLease::acquire(&target.0.join("runtime"), false).is_ok());
+}
+
+/// Aborts a mid-publication journal (some targets still originalRetained) and keeps untouched roots.
+#[test]
+fn abort_mid_publication_reverts_each_recorded_phase() {
+    let source = Fixture::new();
+    source.write("runtime/new", b"imported runtime");
+    source.write("workspaces/new", b"imported workspace");
+    let mut exporting = source.session(None);
+    let archive = exporting.execute(json!({"operation": "export"})).unwrap();
+    let target = Fixture::new();
+    target.write("runtime/old", b"original runtime");
+    target.write("workspaces/old", b"original workspace");
+    let mut importing = target.session(None);
+    let id = transfer(&archive, &mut importing);
+    importing.execute(json!({"operation":"restore","archiveId":id})).unwrap();
+    // Rewind the journal to a crash between the two publications: runtime published, workspaces prepared.
+    let completed_path = fs::read_dir(target.0.join("data-rescue")).unwrap()
+        .map(|e| e.unwrap().path()).filter(|p| p.is_dir() && p.join("completed.json").is_file())
+        .next().unwrap();
+    let mut journal: Journal = serde_json::from_slice(&fs::read(completed_path.join("completed.json")).unwrap()).unwrap();
+    for plan in journal.publications.iter_mut() {
+        if plan.target == target.0.join("workspaces") {
+            durable_rename(&plan.target, &plan.staged).unwrap();
+            durable_rename(&plan.retained, &plan.target).unwrap();
+            plan.phase = "originalRetained".into();
+            durable_rename(&plan.target, &plan.retained).unwrap();
+        }
+    }
+    fs::write(target.0.join("data-rescue/commit.json"), serde_json::to_vec(&journal).unwrap()).unwrap();
+    fs::remove_file(completed_path.join("completed.json")).unwrap();
+    let aborted = importing.execute(json!({"operation":"abortRestore"})).unwrap();
+    assert_eq!(aborted["aborted"], true);
+    assert_eq!(fs::read(target.0.join("runtime/old")).unwrap(), b"original runtime");
+    assert_eq!(fs::read(target.0.join("workspaces/old")).unwrap(), b"original workspace");
+    assert!(!target.0.join("runtime/new").exists());
+    assert!(!target.0.join("workspaces/new").exists());
+    assert!(!target.0.join("data-rescue/commit.json").exists());
+    drop(importing);
+    assert!(StorageLease::acquire(&target.0.join("runtime"), false).is_ok());
+}
+
+/// Returns Host-private execution storage from the parked import back into the restored original.
+#[test]
+fn abort_reclaims_host_private_storage_into_restored_original() {
+    let source = Fixture::new();
+    source.write("runtime/new", b"imported runtime");
+    let exporting_secrets = Arc::new(Secrets::default());
+    exporting_secrets.values.lock().unwrap().insert(SECRET_KEYS[0].into(), b"imported key".to_vec());
+    let mut exporting = source.session(Some(exporting_secrets));
+    let archive = exporting.execute(json!({"operation": "export"})).unwrap();
+    let target = Fixture::new();
+    target.write("runtime/old", b"original runtime");
+    target.write("runtime/terminal/rootfs/local/record", b"local Host environment");
+    target.write("runtime/identities/local/sync/local_device_id", b"node identity");
+    let secrets = Arc::new(Secrets::default());
+    secrets.fail_writes.store(true, Ordering::SeqCst);
+    let mut importing = target.session(Some(secrets.clone()));
+    let id = transfer(&archive, &mut importing);
+    assert!(importing.execute(json!({"operation":"restore","archiveId":id})).is_err());
+    // After publish the private roots live inside the imported tree, not the retained original.
+    assert!(target.0.join("runtime/terminal/rootfs/local/record").is_file());
+    secrets.fail_writes.store(false, Ordering::SeqCst);
+    let aborted = importing.execute(json!({"operation":"abortRestore"})).unwrap();
+    assert_eq!(aborted["aborted"], true);
+    assert_eq!(fs::read(target.0.join("runtime/old")).unwrap(), b"original runtime");
+    assert_eq!(fs::read(target.0.join("runtime/terminal/rootfs/local/record")).unwrap(), b"local Host environment");
+    assert_eq!(fs::read(target.0.join("runtime/identities/local/sync/local_device_id")).unwrap(), b"node identity");
+    assert!(!target.0.join("runtime/new").exists());
+    drop(importing);
+    assert!(StorageLease::acquire(&target.0.join("runtime"), false).is_ok());
+}
+
+/// An interrupted abort resumes from its persisted reverting checkpoint without double moves.
+#[test]
+fn interrupted_abort_resumes_from_reverting_checkpoint() {
+    let source = Fixture::new();
+    source.write("runtime/new", b"imported payload");
+    let exporting_secrets = Arc::new(Secrets::default());
+    exporting_secrets.values.lock().unwrap().insert(SECRET_KEYS[0].into(), b"imported key".to_vec());
+    let mut exporting = source.session(Some(exporting_secrets));
+    let archive = exporting.execute(json!({"operation": "export"})).unwrap();
+    let target = Fixture::new();
+    target.write("runtime/old", b"original data");
+    let secrets = Arc::new(Secrets::default());
+    secrets.fail_writes.store(true, Ordering::SeqCst);
+    let mut importing = target.session(Some(secrets.clone()));
+    let id = transfer(&archive, &mut importing);
+    assert!(importing.execute(json!({"operation":"restore","archiveId":id})).is_err());
+    secrets.fail_writes.store(false, Ordering::SeqCst);
+    // Simulate a crash after the reverting checkpoint but before any rename.
+    let journal_path = target.0.join("data-rescue/commit.json");
+    let mut journal: Journal = serde_json::from_slice(&fs::read(&journal_path).unwrap()).unwrap();
+    for plan in journal.publications.iter_mut() {
+        if plan.phase == "published" { plan.phase = "reverting".into(); }
+    }
+    fs::write(&journal_path, serde_json::to_vec(&journal).unwrap()).unwrap();
+    let aborted = importing.execute(json!({"operation":"abortRestore"})).unwrap();
+    assert_eq!(aborted["aborted"], true);
+    assert_eq!(fs::read(target.0.join("runtime/old")).unwrap(), b"original data");
+    assert!(!target.0.join("runtime/new").exists());
+    drop(importing);
+    assert!(StorageLease::acquire(&target.0.join("runtime"), false).is_ok());
+}
+
+/// Re-entering abort after the first secret was already reverted restores remaining secrets without skipping.
+#[test]
+fn abort_secret_revert_is_resumable_across_all_keys() {
+    let source = Fixture::new();
+    source.write("runtime/new", b"imported payload");
+    let exporting_secrets = Arc::new(Secrets::default());
+    exporting_secrets.values.lock().unwrap().insert(SECRET_KEYS[0].into(), b"imported key0".to_vec());
+    exporting_secrets.values.lock().unwrap().insert(SECRET_KEYS[1].into(), b"imported key1".to_vec());
+    let mut exporting = source.session(Some(exporting_secrets));
+    let archive = exporting.execute(json!({"operation": "export"})).unwrap();
+    let target = Fixture::new();
+    target.write("runtime/old", b"original data");
+    let secrets = Arc::new(Secrets::default());
+    secrets.values.lock().unwrap().insert(SECRET_KEYS[0].into(), b"previous key0".to_vec());
+    secrets.values.lock().unwrap().insert(SECRET_KEYS[1].into(), b"previous key1".to_vec());
+    let mut importing = target.session(Some(secrets.clone()));
+    let id = transfer(&archive, &mut importing);
+    importing.execute(json!({"operation":"restore","archiveId":id})).unwrap();
+    // Simulate a crash during abort after reverting the last key while key0 still holds imported data.
+    let completed_path = fs::read_dir(target.0.join("data-rescue")).unwrap()
+        .map(|e| e.unwrap().path()).filter(|p| p.is_dir() && p.join("completed.json").is_file())
+        .next().unwrap();
+    let journal_path = target.0.join("data-rescue/commit.json");
+    durable_rename(&completed_path.join("completed.json"), &journal_path).unwrap();
+    let mut journal: Journal = serde_json::from_slice(&fs::read(&journal_path).unwrap()).unwrap();
+    assert_eq!(journal.secret_index, SECRET_KEYS.len());
+    assert_eq!(secrets.readSecret(SECRET_KEYS[0]).unwrap().unwrap(), b"imported key0");
+    assert_eq!(secrets.readSecret(SECRET_KEYS[1]).unwrap().unwrap(), b"imported key1");
+    secrets.values.lock().unwrap().insert(SECRET_KEYS[1].into(), b"previous key1".to_vec());
+    journal.secret_index = 1;
+    fs::write(&journal_path, serde_json::to_vec(&journal).unwrap()).unwrap();
+    let aborted = importing.execute(json!({"operation":"abortRestore"})).unwrap();
+    assert_eq!(aborted["aborted"], true);
+    assert_eq!(secrets.readSecret(SECRET_KEYS[0]).unwrap().unwrap(), b"previous key0");
+    assert_eq!(secrets.readSecret(SECRET_KEYS[1]).unwrap().unwrap(), b"previous key1");
+}
+
+/// Abort refuses a journal for a different identity or mismatched root layout before moving data.
+#[test]
+fn abort_rejects_mismatched_journal_roots_before_touching_data() {
+    let source = Fixture::new();
+    source.write("runtime/new", b"imported payload");
+    let mut exporting = source.session(None);
+    let archive = exporting.execute(json!({"operation": "export"})).unwrap();
+    let target = Fixture::new();
+    target.write("runtime/old", b"original data");
+    let mut importing = target.session(None);
+    let id = transfer(&archive, &mut importing);
+    importing.execute(json!({"operation":"restore","archiveId":id})).unwrap();
+    // Forge a pending journal pointing at a different workspace root.
+    let mut journal = Journal {
+        id: uuid::Uuid::new_v4().to_string(),
+        runtime_root: target.0.join("runtime"),
+        workspace_root: target.0.join("elsewhere"),
+        cli_config_root: None,
+        managed_roots_only: true,
+        identity_id: None,
+        publications: Vec::new(),
+        secret_envelope: None,
+        secret_index: 0,
+        verified_files: Vec::new(),
+        storage_nodes: Vec::new(),
+    };
+    fs::write(target.0.join("data-rescue/commit.json"), serde_json::to_vec(&journal).unwrap()).unwrap();
+    assert!(importing.execute(json!({"operation":"abortRestore"})).is_err());
+    assert!(target.0.join("data-rescue/commit.json").exists());
+}
+
+/// A missing retained original produces an exact manual-recovery list and keeps the journal.
+#[test]
+fn abort_with_missing_retained_reports_manual_recovery_and_keeps_journal() {
+    let source = Fixture::new();
+    source.write("runtime/new", b"imported payload");
+    let exporting_secrets = Arc::new(Secrets::default());
+    exporting_secrets.values.lock().unwrap().insert(SECRET_KEYS[0].into(), b"imported key".to_vec());
+    let mut exporting = source.session(Some(exporting_secrets));
+    let archive = exporting.execute(json!({"operation": "export"})).unwrap();
+    let target = Fixture::new();
+    target.write("runtime/old", b"original data");
+    let secrets = Arc::new(Secrets::default());
+    secrets.fail_writes.store(true, Ordering::SeqCst);
+    let mut importing = target.session(Some(secrets.clone()));
+    let id = transfer(&archive, &mut importing);
+    assert!(importing.execute(json!({"operation":"restore","archiveId":id})).is_err());
+    secrets.fail_writes.store(false, Ordering::SeqCst);
+    let journal: Journal = serde_json::from_slice(&fs::read(target.0.join("data-rescue/commit.json")).unwrap()).unwrap();
+    let runtime_plan = journal.publications.iter().find(|p| p.target == target.0.join("runtime")).unwrap();
+    fs::remove_dir_all(&runtime_plan.retained).unwrap();
+    let error = importing.execute(json!({"operation":"abortRestore"})).unwrap_err();
+    assert!(error.starts_with("Abort finished with unrecoverable originals"), "{error}");
+    assert!(error.contains("runtime"), "{error}");
+    assert!(target.0.join("data-rescue/commit.json").is_file(), "journal must stay for manual recovery");
+    // Retry reports the same missing original instead of silently completing.
+    let retry = importing.execute(json!({"operation":"abortRestore"})).unwrap_err();
+    assert!(retry.starts_with("Abort finished with unrecoverable originals"), "{retry}");
 }
 
 /// Creates the directory aliases used by Unix application containers.
@@ -652,7 +898,7 @@ fn external_cli_profile_roots_share_one_publication_tree() {
     let source_storage = Fixture::new();
     source_storage.write("profile/runtime/data", &vec![41; 140_000]);
     source_storage.write("profile/runtime/workspaces/project/file", b"workspace payload");
-    source_storage.write("profile/storage.json", br#"{"runtimeRoot":"old","workspaceRoot":"old"}"#);
+    source_storage.write("profile/storage.json", br#"{"runtimeRoot":"old","workspaceRoot":"old","identities":[]}"#);
     let source_roots = RescueRoots {
         runtime_root: source_storage.0.join("profile/runtime"),
         workspace_root: source_storage.0.join("profile/runtime/workspaces"),
@@ -1264,6 +1510,34 @@ fn write_identity_registry(fixture: &Fixture, ids: &[&str]) {
     fixture.write("client/link/local_runtime_storage.json", &serde_json::to_vec(&registry).unwrap());
 }
 
+/// A damaged descriptor cannot block admission or settings writes for other identities.
+#[test]
+fn rescue_manages_identities_without_opening_a_damaged_sibling() {
+    let fixture = Fixture::new();
+    let runtime = fixture.0.join("runtime");
+    write_identity_registry(&fixture, &["identity-bad", "identity-ok"]);
+    let bad = "runtime/identities/identity-bad/identity.json";
+    fixture.write(bad, b"{broken");
+    fixture.write("runtime/identities/identity-ok/identity.json", br#"{"id":"identity-ok","name":"OK","createdAt":1,"pending":true}"#);
+    assert!(bootstrap::check_startup(&runtime).is_err());
+    let mut session = NativeRescueSession::open(runtime.clone(), None).unwrap();
+    session.execute(json!({"operation":"configureAutomatic","scope":"identity"})).unwrap();
+    let create = json!({"operation":"createIdentity","identity":{"id":"identity-new","name":"New","createdAt":42}});
+    assert_eq!(session.execute(create.clone()).unwrap()["activeIdentityId"], "identity-new");
+    assert!(session.execute(create).is_err());
+    bootstrap::check_startup(&runtime).unwrap();
+    assert!(session.execute(json!({"operation":"switchIdentity","identityId":"identity-bad"})).is_err());
+    assert_eq!(session.execute(json!({"operation":"switchIdentity","identityId":"identity-ok"})).unwrap()["activeIdentityId"], "identity-ok");
+    let config = bootstrap::read(&runtime).unwrap().unwrap();
+    bootstrap::write(&runtime, &config).unwrap();
+    assert!(session.execute(json!({"operation":"deleteIdentity","identityId":"identity-ok"})).is_err());
+    let removed = session.execute(json!({"operation":"deleteIdentity","identityId":"identity-bad"})).unwrap();
+    assert_eq!(removed["identities"].as_array().unwrap().len(), 2);
+    assert_eq!(fs::read(fixture.0.join(bad)).unwrap(), b"{broken");
+    drop(session);
+    assert_eq!(serde_json::from_str::<Value>(&bootstrap::read(&runtime).unwrap().unwrap()).unwrap()["activeIdentityId"], "identity-ok");
+}
+
 /// Exports one runtime, guards shared keys, and preserves identity and Host-owned files on replacement.
 #[test]
 fn identity_snapshot_replaces_only_the_selected_runtime() {
@@ -1314,6 +1588,12 @@ fn identity_snapshot_replaces_only_the_selected_runtime() {
         ("runtime/identities/identity-b/data/local_workspaces/file", "private project"),
         ("workspaces/identities/identity-b/project", "destination workspace"),
     ] { assert_eq!(fs::read(fixture.0.join(path)).unwrap(), contents.as_bytes()); }
+    let report = session.execute(json!({"operation":"rescueStorage", "identityId":"identity-b"})).unwrap();
+    assert!(report["usedBytes"].as_u64().unwrap() > 0);
+    assert!(report["backupBytes"].as_u64().unwrap() > 0);
+    assert!(report["availableBytes"].is_u64());
+    assert_copy_retention(&fixture, "completed.json");
+    assert_eq!(fs::read(fixture.0.join("runtime/identities/identity-b/data/record")).unwrap(), b"source");
     let destination = fixture.0.join("runtime/identities/identity-a/identity.json");
     assert!(session.execute(json!({"operation":"saveArchive","identityId":"identity-b","archiveId":archive,"destination":destination})).is_err());
     session.execute(json!({"operation":"setRescuePlugin","identityId":"identity-b","id":"broken","enabled":false})).unwrap();
@@ -1325,6 +1605,85 @@ fn identity_snapshot_replaces_only_the_selected_runtime() {
 /// Persists the selected identity across an interrupted secret publication and a new session.
 #[test]
 fn identity_snapshot_resumes_for_the_journal_identity() {
+    interrupted_identity_snapshot(false);
+}
+
+/// Simulates termination while extracting files, before any journal is durable.
+#[test]
+fn expired_staging_respects_pending_and_retained_data() {
+    let fixture = Fixture::new();
+    let runtime = fixture.roots().runtime_root;
+    let id = uuid::Uuid::new_v4();
+    let base = format!("data-rescue/{id}");
+    fixture.write(&format!("{base}/staged/runtime/data"), b"partial");
+    fixture.write(&format!("{base}/host-secrets.json"), b"partial");
+    let dir = fixture.0.join(&base);
+    let data = dir.join("staged/runtime/data");
+    cleanup_expired_copies(&runtime).unwrap();
+    assert!(data.exists());
+    fixture.write("data-rescue/commit.json", b"pending");
+    storage::cleanup_at(&runtime, None, i64::MAX).unwrap();
+    assert!(data.exists());
+    fs::remove_file(fixture.0.join("data-rescue/commit.json")).unwrap();
+    fixture.write(&format!("{base}/retained/runtime/original"), b"original");
+    storage::cleanup_at(&runtime, None, i64::MAX).unwrap();
+    assert!(dir.join("retained/runtime/original").exists());
+    fs::remove_dir_all(dir.join("retained/runtime")).unwrap();
+    storage::cleanup_at(&runtime, None, i64::MAX).unwrap();
+    assert!(!dir.exists());
+}
+
+/// Only the selected external publication with a matching local catalog is reclaimed.
+#[test]
+fn expired_staging_uses_selected_external_roots() {
+    let fixture = Fixture::new();
+    let external = Fixture::new();
+    let mut roots = fixture.roots();
+    roots.cli_config_root = Some(external.0.join("cli"));
+    let runtime = roots.runtime_root.clone();
+    let host = NativeRescueHost::new(&runtime, roots, None).unwrap();
+    let id = uuid::Uuid::new_v4();
+    let base = format!("data-rescue/{id}/staged");
+    fixture.write(&format!("{base}/client/file"), b"partial");
+    external.write(&format!("{base}/cli-config/file"), b"partial");
+    external.write("cli/user", b"live");
+    storage::cleanup_at(&runtime, None, i64::MAX).unwrap();
+    assert!(!fixture.0.join(&base).exists());
+    assert!(external.0.join(&base).exists());
+    let local = NativeRescueHost::new(&runtime, fixture.roots(), None).unwrap();
+    storage::cleanup_at(&runtime, Some(&local), i64::MAX).unwrap();
+    storage::cleanup_at(&runtime, Some(&host), i64::MAX).unwrap();
+    assert!(!external.0.join(&base).exists());
+    assert!(external.0.join("cli/user").exists());
+}
+
+/// Recent recovery copies survive maintenance and expired copies are reclaimed automatically.
+fn assert_copy_retention(fixture: &Fixture, name: &str) {
+    let runtime = fixture.0.join("runtime");
+    let record = fs::read_dir(fixture.0.join("data-rescue")).unwrap()
+        .map(|entry| entry.unwrap().path().join(name)).find(|path| path.is_file()).unwrap();
+    let journal: Journal = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
+    let plan = &journal.publications[0];
+    let dir = record.parent().unwrap();
+    assert_eq!(plan.staged, dir.join("staged/runtime"));
+    assert_eq!(plan.retained, dir.join("retained/runtime"));
+    let path = if name == "completed.json" { &plan.retained } else { &plan.staged };
+    cleanup_expired_copies(&runtime).unwrap();
+    assert!(path.is_dir());
+    storage::cleanup_at(&runtime, None, i64::MAX).unwrap();
+    assert!(!path.exists());
+    assert!(!record.exists());
+    assert!(!dir.exists());
+}
+
+/// Checks that pending copies stay protected and aborted imports can be reclaimed.
+#[test]
+fn identity_snapshot_cleans_abandoned_copies() {
+    interrupted_identity_snapshot(true);
+}
+
+/// Exercises either terminal state of a failed identity import.
+fn interrupted_identity_snapshot(abort: bool) {
     let source = Fixture::new();
     write_identity_registry(&source, &["identity-source"]);
     source.write("runtime/identities/identity-source/data/record", b"source");
@@ -1355,7 +1714,17 @@ fn identity_snapshot_resumes_for_the_journal_identity() {
     let mut session = open();
     assert_eq!(session.execute(setup).unwrap()["pendingIdentityId"], "identity-target");
     assert!(session.execute(json!({"operation":"resumeRestore","identityId":"identity-other"})).is_err());
+    assert!(session.execute(json!({"operation":"createIdentity","identity":{"id":"identity-new","name":"New","createdAt":42}})).is_err());
     secrets.fail_writes.store(false, Ordering::SeqCst);
+    let usage = json!({"operation":"rescueStorage", "identityId":"identity-target"});
+    assert!(session.execute(usage).unwrap()["backupBytes"].is_null());
+    cleanup_expired_copies(&target.0.join("runtime")).unwrap();
+    if abort {
+        session.execute(json!({"operation":"abortRestore", "identityId":"identity-target"})).unwrap();
+        assert_copy_retention(&target, "aborted.json");
+        assert_eq!(fs::read(target.0.join("runtime/identities/identity-target/identity.json")).unwrap(), b"destination descriptor");
+        return;
+    }
     assert_eq!(session.execute(json!({"operation":"resumeRestore","identityId":"identity-target"})).unwrap()["restored"], true);
     assert_eq!(secrets.readSecret(SECRET_KEYS[0]).unwrap().unwrap(), b"restored key");
     assert_eq!(fs::read(target.0.join("runtime/identities/identity-target/identity.json")).unwrap(), b"destination descriptor");
@@ -1376,4 +1745,98 @@ fn diagnostic_logs_are_bounded_and_identity_scoped() {
     assert!(core.ends_with("new") && !core.contains("old"));
     assert_eq!(core.lines().last().unwrap().len(), 1024 * 1024);
     assert!(result["client"].is_null() && result["clientError"].is_string());
+}
+
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+mod desktop_registry {
+    use super::*;
+    use bootstrap::{desktop::{self, CliProfile}, Identity};
+
+    /// Constructs one complete CLI profile in an isolated fixture.
+    fn profile(fixture: &Fixture, suffix: &str) -> CliProfile {
+        let id = format!("identity-{suffix}");
+        CliProfile {
+            runtime_root: fixture.0.join("runtime"),
+            workspace_root: fixture.0.join("workspaces"),
+            active_identity_id: id.clone(),
+            identities: vec![Identity {id, name: suffix.into(), created_at: 1}],
+        }
+    }
+
+    /// A first CLI launch must immediately produce a valid Flutter selection.
+    #[test]
+    fn cli_first_launch_is_readable_by_flutter() {
+        let fixture = Fixture::new();
+        let runtime = fixture.0.join("runtime");
+        let dir = fixture.0.join("cli");
+        let cli = desktop::update_cli(&runtime, &dir, || profile(&fixture, "first"), |_| Ok(())).unwrap();
+        bootstrap::check_startup(&runtime).unwrap();
+        let gui: Value = serde_json::from_str(&bootstrap::read(&runtime).unwrap().unwrap()).unwrap();
+        assert_eq!(gui["activeIdentityId"], cli.active_identity_id);
+        assert_eq!(gui["identities"][0]["id"], cli.active_identity_id);
+        assert_eq!(desktop::rescue_roots(&runtime, &dir).unwrap().runtime_root, runtime);
+    }
+
+    /// Merges legacy metadata once, retains both selections and rejects stale GUI writes.
+    #[test]
+    fn migration_and_edits_preserve_frontend_ownership() {
+        let fixture = Fixture::new();
+        let dir = fixture.0.join("cli");
+        let runtime = fixture.0.join("runtime");
+        let mut gui = json!(profile(&fixture, "gui"));
+        gui["confirmed"] = json!(true);
+        gui["updatedAt"] = json!(10);
+        gui["startupThemeMode"] = json!("dark");
+        bootstrap::write(&runtime, &gui.to_string()).unwrap();
+        fixture.write("cli/storage.json", &serde_json::to_vec(&profile(&fixture, "cli")).unwrap());
+        let edit = |op: fn(&mut CliProfile) -> Result<(), String>| {
+            desktop::update_cli(&runtime, &dir, || panic!("existing installation"), op).unwrap()
+        };
+        let cli = edit(|_| Ok(()));
+        assert_eq!(cli.identities.len(), 2);
+        assert_eq!(cli.active_identity_id, "identity-cli");
+        assert_eq!(serde_json::from_slice::<Value>(&fs::read(dir.join("storage.json")).unwrap()).unwrap(),
+            json!({"activeIdentityId":"identity-cli"}));
+        gui["expectedUpdatedAt"] = json!(10);
+        assert!(bootstrap::write(&runtime, &gui.to_string()).is_err());
+        edit(|cli| {
+            cli.identities[1].name = "renamed".into();
+            cli.identities.push(Identity {id: "identity-new".into(), name: "new".into(), created_at: 2});
+            Ok(())
+        });
+        edit(|cli| { cli.active_identity_id = "identity-new".into(); Ok(()) });
+        let mut saved: Value = serde_json::from_str(&bootstrap::read(&runtime).unwrap().unwrap()).unwrap();
+        assert_eq!(saved["activeIdentityId"], "identity-gui");
+        assert_eq!(saved["startupThemeMode"], "dark");
+        assert_eq!(saved["identities"][1]["name"], "renamed");
+        assert_eq!(saved["identities"][2]["id"], "identity-new");
+        saved["expectedUpdatedAt"] = saved["updatedAt"].clone();
+        saved["identities"].as_array_mut().unwrap().remove(1);
+        bootstrap::write(&runtime, &saved.to_string()).unwrap();
+        let cli = edit(|_| Ok(()));
+        assert_eq!(cli.active_identity_id, "identity-new");
+        assert_eq!(cli.identities.len(), 2);
+        assert!(runtime.join("identities/identity-cli/identity.json").exists());
+    }
+
+    /// Invalid roots must leave the full legacy record intact, including custom paths.
+    #[test]
+    fn migration_preserves_custom_roots_and_rejects_conflicts() {
+        let fixture = Fixture::new();
+        let runtime = fixture.0.join("runtime");
+        let dir = fixture.0.join("cli");
+        let mut old = profile(&fixture, "original");
+        old.runtime_root = fixture.0.join("custom-runtime");
+        old.workspace_root = fixture.0.join("custom-workspaces");
+        fixture.write("cli/storage.json", &serde_json::to_vec(&old).unwrap());
+        let load = || desktop::update_cli(&runtime, &dir, || panic!(), |_| Ok(()));
+        assert_eq!(load().unwrap(), old);
+        let conflicting = serde_json::to_vec(&profile(&fixture, "other")).unwrap();
+        fixture.write("cli/storage.json", &conflicting);
+        assert!(load().is_err());
+        assert_eq!(fs::read(dir.join("storage.json")).unwrap(), conflicting);
+        let saved: Value = serde_json::from_str(&bootstrap::read(&runtime).unwrap().unwrap()).unwrap();
+        assert_eq!(saved["runtimeRoot"], json!(old.runtime_root));
+        assert_eq!(saved["workspaceRoot"], json!(old.workspace_root));
+    }
 }

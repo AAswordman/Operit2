@@ -52,11 +52,11 @@ internal object DataRescueHandoff {
                     return
                 }
                 val delivery = goAsync()
-                HostTaskScheduler.execute(Runnable {
+                host.runBackgroundAsync {
                     try {
                         if (!host.canExitForRescue()) {
                             reply.send(BUSY, null)
-                            return@Runnable
+                            return@runBackgroundAsync
                         }
                         host.destroy()
                         context.stopService(Intent(context, OperitCoreService::class.java))
@@ -71,7 +71,7 @@ internal object DataRescueHandoff {
                     } finally {
                         delivery.finish()
                     }
-                })
+                }
             }
         }
         ContextCompat.registerReceiver(context.applicationContext, receiver,

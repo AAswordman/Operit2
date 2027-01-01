@@ -39,6 +39,8 @@ test("management native lists expose card/group editing, activation, memory, imp
   const group = await plugin.api("group.create", { values: { name: "原生群组", members: [{ characterCardId: card.id, orderIndex: 0 }] } });
   const ui = mountRegisteredComposeRoute(plugin, null, "main"); await ui.load(); nativeOnly(ui);
   for (const key of ["create-card", "import-card", "bind-chats", "create-group", "import-group", "card:" + card.id + "-open", "card-memory:" + card.id, "card-user:" + card.id, "group:" + group.id + "-open"]) keyedNode(ui.render().tree, key);
+  assert.equal(keyedNode(ui.render().tree, "card:" + card.id).type, "Row");
+  assert.equal(keyedNode(ui.render().tree, "card-more:" + card.id).type, "MenuAnchor");
   await action(ui, "card-activate:" + card.id); assert.equal((await plugin.web({ action: "snapshot" })).active.CharacterCard.id, card.id);
   await action(ui, "group-activate:" + group.id); assert.equal((await plugin.web({ action: "snapshot" })).active.CharacterGroup.id, group.id);
   assert.equal(composeNodes(ui.render().tree, node => node.props.key === "management-query").length, 0);
@@ -50,7 +52,8 @@ test("native batch binding preserves hidden selections, writes only on submit an
   plugin.records.set("other-chat", { extension: null });
   const ui = mountRegisteredComposeRoute(plugin, null, "main"); await ui.load(); const active = plain((await plugin.web({ action: "snapshot" })).active);
   await action(ui, "card-bind:" + card.id); nativeOnly(ui);
-  await action(ui, "binding-check:selector-chat", "onCheckedChange", true);
+  await action(ui, "binding-chat:selector-chat");
+  assert.equal(keyedNode(ui.render().tree, "binding-check:selector-chat").props.checked, true);
   await action(ui, "binding-query", "onValueChange", "other-chat"); await action(ui, "binding-check:other-chat", "onCheckedChange", true);
   assert.equal(await plugin.binding(), null); assert.equal(await plugin.binding("other-chat"), null);
   await action(ui, "binding-submit");
@@ -75,9 +78,15 @@ test("native group batch binding supports existing assignments and switching to 
   await action(ui, "group-bind:" + group.id);
   const picker = keyedNode(ui.render().tree, "binding-selection");
   const choices = [...(await plugin.api("character.list", {})).map(card => "card:" + card.id), ...(await plugin.api("group.list", {})).map(group => "group:" + group.id)];
-  await ui.dispatch(picker.props.onClick, choices.indexOf("card:" + card.id));
+  assert.equal(picker.type, "MenuAnchor");
+  await ui.dispatch(picker.props.onSelect, choices.indexOf("card:" + card.id));
   assert.equal(keyedNode(ui.render().tree, "binding-check:selector-chat").props.enabled, true);
-  await action(ui, "binding-select-visible"); await action(ui, "binding-submit");
+  await action(ui, "binding-select-visible");
+  assert.equal(keyedNode(ui.render().tree, "binding-status").props.text, "将替换 2 条绑定");
+  await action(ui, "binding-filter:unbound");
+  assert.equal(keyedNode(ui.render().tree, "binding-select-visible").props.enabled, false);
+  assert.equal(keyedNode(ui.render().tree, "binding-status").props.text, "将替换 2 条绑定");
+  await action(ui, "binding-submit");
   assert.equal((await plugin.binding()).selection, "card:" + card.id);
   assert.equal((await plugin.binding("other-chat")).selection, "card:" + card.id);
   assert.deepEqual(plain(await plugin.api("activePrompt.get", {})), active);
@@ -100,6 +109,12 @@ test("memory native forms save all fields, preserve drafts on rejection and canc
   await action(ui, "memory-create"); nativeOnly(ui);
   assert.equal(composeNodes(ui.render().tree, node => node.props.key === "memory-source").length, 0);
   await action(ui, "memory-advanced");
+  const expanded = ui.render().tree;
+  assert.equal(composeNodes(expanded, node => node.props.modifier?.__modifierOps.some(op => op.name === "onSizeChanged")).length, 0,
+    "Keyboard animation must not dispatch page measurements to the memory plugin");
+  const panel = keyedNode(expanded, "memory-form-dialog").children[0];
+  assert.equal(panel.props.height, 770, "The expanded form must have its requested height before any page measurement");
+  assert.deepEqual(plain(panel.props.modifier.__modifierOps[0]), { name: "padding", args: [16, 20] });
   for (const [key, value] of [["memory-title", "迁移记忆"], ["memory-content", "第一行\n第二行"], ["memory-content-type", "text/markdown"], ["memory-source", "test"], ["memory-credibility", 0.9], ["memory-importance", 0.6], ["memory-folder", "生活/日常"], ["memory-tags", "标签一,标签二"]]) await action(ui, key, "onValueChange", value);
   await action(ui, "memory-save"); const items = (await plugin.web({ action: "memoryPage", ownerKey: "character:default" })).items; const item = items.find(item => item.title === "迁移记忆"); assert.ok(item);
   assert.equal(item.content, "第一行\n第二行"); assert.equal(item.contentType, "text/markdown"); assert.equal(item.credibility, 0.9); assert.equal(item.importance, 0.6); assert.equal(item.folderPath, "生活/日常"); assert.deepEqual(plain(item.tags.map(tag => tag.name)).sort(), ["标签一", "标签二"]);
@@ -141,7 +156,7 @@ test("settings load authoritative values, validate numeric drafts and persist on
   assert.equal(keyedNode(ui.render().tree, "memory-debug-threshold").type, "Slider");
   await action(ui, "memory-keywordWeight-input", "onValueChange", "");
   await action(ui, "memory-settings-save");
-  assert.match(keyedNode(ui.render().tree, "memory-settings-error").props.text, /keywordWeight/);
+  assert.match(keyedNode(ui.render().tree, "memory-settings-error").props.text, /关键词权重/);
   await action(ui, "memory-keywordWeight-input", "onValueChange", "12.5");
   assert.equal(keyedNode(ui.render().tree, "memory-keywordWeight-input").props.value, "12.5");
   await action(ui, "memory-keywordWeight", "onValueChange", 2.5); await action(ui, "memory-tagWeight", "onValueChange", 0.8); await action(ui, "memory-settings-save");
@@ -175,9 +190,14 @@ test("memory settings restore saved embedding batch and history window values wh
 test("attachment owner/folder selection uses exact persisted records and emits the existing result", async t => {
   const plugin = await environment(t), ownerKey = "character:default"; await seed(plugin, ownerKey, "根目录"); await seed(plugin, ownerKey, "工作记忆", "工作"); await seed(plugin, ownerKey, "子目录记忆", "工作/子目录");
   const ui = mountRegisteredComposeRoute(plugin, { requestId: "attachment-native", input: { mode: "memory-attachment", ownerKey: null, folderPath: null } }, "memory-attachment"); await ui.load(); nativeOnly(ui);
+  assert.equal(ui.render().tree.type, "Dialog"); assert.equal(composeNodes(ui.render().tree, node => node.type === "Dialog" || node.type === "AlertDialog").length, 1); assert.equal(ui.render().tree.props.closeOnDismissRequest, false);
   await action(ui, "attachment-owner:" + ownerKey); await action(ui, "attachment-folder:工作"); const result = await action(ui, "attachment-confirm"); assert.equal(result.actionResult.type, "toolpkg.presentation.complete"); assert.match(result.actionResult.value.content, /工作记忆/); assert.doesNotMatch(result.actionResult.value.content, /子目录记忆|根目录/);
   const locked = mountRegisteredComposeRoute(plugin, { requestId: "attachment-locked", input: { mode: "memory-attachment", ownerKey, folderPath: "工作" } }, "memory-attachment"); await locked.load(); assert.equal(composeNodes(locked.render().tree, node => node.props.key === "attachment-back").length, 0); nativeOnly(locked);
   assert.throws(() => locked.retarget({ requestId: "other", input: { mode: "memory-attachment", ownerKey: null, folderPath: null } }), /owner changed/);
+  const cancelled = mountRegisteredComposeRoute(plugin, { requestId: "attachment-cancel-test", input: { mode: "memory-attachment", ownerKey: null, folderPath: null } }, "memory-attachment"); await cancelled.load();
+  const cancelResult = await action(cancelled, "attachment-cancel"); assert.deepEqual(plain(cancelResult.actionResult), { type: "toolpkg.presentation.cancel", requestId: "attachment-cancel-test" });
+  const dismissedByHost = mountRegisteredComposeRoute(plugin, { requestId: "attachment-dismiss-test", input: { mode: "memory-attachment", ownerKey: null, folderPath: null } }, "memory-attachment"); await dismissedByHost.load();
+  const dismissResult = await dismissedByHost.dispatch(dismissedByHost.render().tree.props.onDismissRequest); assert.deepEqual(plain(dismissResult.actionResult), { type: "toolpkg.presentation.cancel", requestId: "attachment-dismiss-test" });
 });
 
 
@@ -341,4 +361,21 @@ test("50000 memories load, filter, page and search through bounded production re
   assert.equal(JSON.stringify(canvas).includes("用户工作与生活记录。"), false);
   await assert.rejects(plugin.web({ action: "memoryPage", ownerKey, limit: 201 }), /between 1 and 200/);
   t.diagnostic(JSON.stringify({ count: 50000, loadMs: Math.round(loadMs), coldSearchMs: Math.round(coldMs), warmSearchMs: Math.round(warmMs), heapMB: Math.round(process.memoryUsage().heapUsed / 1048576) }));
+});
+
+/** Verifies that status hints follow the structured issue even when the diagnostic is unrelated. */
+test("memory settings hide provider diagnostics and use explicit issue codes", async t => {
+  const plugin = await environment(t), ownerKey = "character:default";
+  const ui = mountRegisteredComposeRoute(plugin, null, "memory");
+  await ui.load();
+  await action(ui, "library-settings:" + ownerKey); await action(ui, "memory-settings-root", "onLoad");
+  await action(ui, "memory-settings-tabs:search");
+  await action(ui, "memory-embedding", "onCheckedChange", true);
+  await action(ui, "memory-settings-save");
+  assert.match(keyedNode(ui.render().tree, "memory-settings-error").props.text, /检查服务地址/);
+  await action(ui, "memory-settings-back");
+  const { memoryQueueDescription } = loadModule("src/ui-memory-status.ts", { getLang: () => "zh" });
+  const queue = { pendingCandidates: 0, processingCandidates: 0, failedCandidates: 21, lastError: "private server details" };
+  assert.equal(memoryQueueDescription(queue, true), "有内容未能整理，可稍后重试。");
+  assert.equal(memoryQueueDescription({ ...queue, issue: "credentials" }, true), "请在「检索」中检查记忆服务的 API 密钥。");
 });

@@ -3,29 +3,93 @@ use operit_host_api::{HostManager::HostManager, RuntimeStorageHost};
 use operit_link::CoreCallRequest;
 use operit_local_models::LocalInference::LocalChatResponse;
 use operit_local_models::LocalModelProvider::LocalModelProvider;
-use operit_model::ModelConfigData::LocalModelRuntimeSettings;
 use operit_store::CoreNodeBindingStore::CoreNodeBindingStore;
 use operit_store::CoreNodeIdentityStore::CoreNodeIdentityStore;
 use serde_json::Value;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use tokio::sync::{oneshot, Mutex};
+
+// All bindings on this device share the native engine's single weight cache.
+static ENGINE: Mutex<()> = Mutex::const_new(());
+static UNLOAD_GENERATION: AtomicUsize = AtomicUsize::new(0);
+
+/// Keeps each generation tied to the cache lifetime in which it was submitted.
+enum EngineTask {
+    Generate(usize),
+    Unload,
+}
+
+impl EngineTask {
+    /// Captures the cache lifetime before resolving the model or queueing work.
+    fn generate() -> Self {
+        Self::Generate(UNLOAD_GENERATION.load(Ordering::Acquire))
+    }
+
+    /// Invalidates active and queued requests without interrupting cache destruction.
+    fn cancelled(&self) -> bool {
+        matches!(self, Self::Generate(id) if *id != UNLOAD_GENERATION.load(Ordering::Acquire))
+    }
+}
+
+/// Serializes cache access asynchronously. The worker keeps ownership even if its caller leaves.
+async fn runEngineTask<T: Send + 'static>(
+    context: &HostManager,
+    task: EngineTask,
+    work: impl FnOnce(&(dyn Fn() -> bool + Sync)) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    let scheduler = context.hostRuntimeTaskSchedulerHost.as_ref()
+        .ok_or("Local inference requires a task scheduler")?;
+    let name = match task {
+        EngineTask::Generate(_) => "local-llm-inference",
+        EngineTask::Unload => {
+            UNLOAD_GENERATION.fetch_add(1, Ordering::AcqRel);
+            "local-llm-unload"
+        }
+    };
+    let guard = ENGINE.lock().await;
+    if task.cancelled() {
+        return Err("Local inference cancelled".into());
+    }
+    let (sender, receiver) = oneshot::channel();
+    scheduler.scheduleHostRuntimeTask(name, Box::new(move || {
+        let result = work(&|| task.cancelled() || sender.is_closed());
+        drop(guard);
+        let _ = sender.send(result);
+    })).map_err(|error| error.to_string())?;
+    receiver.await.map_err(|error| error.to_string())?
+}
+
+/// Requests cancellation before waiting for the worker to release the cached weights.
+pub(crate) async fn unloadLocalLlm(context: &HostManager) -> Result<(), String> {
+    let host = context.localInferenceHost.clone().ok_or("LocalInferenceHost is not configured")?;
+    runEngineTask(context, EngineTask::Unload, move |_| {
+        host.unloadLocalChat().map_err(|error| error.to_string())
+    }).await
+}
+
+/// Identifies the automatic binding for one installation of a model revision.
+pub(crate) fn localLlmBindingKey(node: &str, modelBinding: &str) -> String {
+    format!("local-llm:{node}:{modelBinding}")
+}
 
 /// Allocates a stable inference Binding on the device holding these weights.
-pub(crate) fn ensureLocalLlmBinding(
+pub(crate) async fn ensureLocalLlmBinding(
     storage: Arc<dyn RuntimeStorageHost>,
     modelBinding: &str,
 ) -> Result<String, String> {
     let node = CoreNodeIdentityStore::new(storage.clone())
-        .initialize()?
+        .initialize().await?
         .nodeId;
-    let key = format!("local-llm:{node}:{modelBinding}");
-    let store = CoreNodeBindingStore::new(storage)?;
+    let key = localLlmBindingKey(&node, modelBinding);
+    let store = CoreNodeBindingStore::new(storage).await?;
     match store.bindingOptional(&key)? {
         Some(binding) if binding.nodeId != node => {
             return Err("Local inference Binding no longer belongs to this device".into())
         }
         Some(_) => {}
         None => {
-            store.create(&key, &node)?;
+            store.create(&key, &node).await?;
         }
     }
     Ok(key)
@@ -89,9 +153,9 @@ async fn generateWithRoute(
     }
     if !bindingKey.is_empty() {
         let node = CoreNodeIdentityStore::new(storage.clone())
-            .initialize()?
+            .initialize().await?
             .nodeId;
-        let binding = CoreNodeBindingStore::new(storage.clone())?.binding(&bindingKey)?;
+        let binding = CoreNodeBindingStore::new(storage.clone()).await?.binding(&bindingKey)?;
         if binding.nodeId != node {
             return Err(
                 "The model's inference device is unavailable; start its Core route connection"
@@ -110,6 +174,7 @@ pub(crate) async fn executeLocalLlm(
     settingsJson: String,
     onToken: Option<Box<dyn Fn(bool, &str) + Send>>,
 ) -> Result<LocalChatResponse, String> {
+    let task = EngineTask::generate();
     let selection =
         super::LocalProviderService::LocalProviderService::parseModelBinding(modelBinding)?;
     let storage = context
@@ -138,30 +203,13 @@ pub(crate) async fn executeLocalLlm(
     }
     let modelPath = operit_vfs::VfsPath::joinVfsPath(&runtime.modelDirectory, relative)?;
     let model = context.vfs()?.file(&modelPath)?;
-    let host = context
-        .localInferenceHost
-        .clone()
-        .ok_or("LocalInferenceHost is not configured")?;
-    let scheduler = context
-        .hostRuntimeTaskSchedulerHost
-        .clone()
-        .ok_or("Local inference requires a task scheduler")?;
-    let (sender, receiver) = tokio::sync::oneshot::channel();
-    scheduler
-        .scheduleHostRuntimeTask(
-            "local-llm-inference",
-            Box::new(move || {
-                let result = host
-                    .generateLocalChat(engine, &model, &requestJson, &settingsJson, onToken)
-                    .map_err(|error| error.to_string())
-                    .and_then(|result| {
-                        serde_json::from_str(&result).map_err(|error| error.to_string())
-                    });
-                let _ = sender.send(result);
-            }),
-        )
-        .map_err(|error| error.to_string())?;
-    receiver.await.map_err(|error| error.to_string())?
+    let host = context.localInferenceHost.clone().ok_or("LocalInferenceHost is not configured")?;
+    runEngineTask(&context, task, move |cancelled| {
+        let result = host.generateLocalChat(
+            engine, &model, &requestJson, &settingsJson, onToken, cancelled,
+        ).map_err(|error| error.to_string())?;
+        serde_json::from_str(&result).map_err(|error| error.to_string())
+    }).await
 }
 
 #[cfg(test)]
@@ -173,6 +221,29 @@ mod tests {
         CoreWatchRequest,
     };
     use std::{future::Future, pin::Pin, sync::Mutex};
+
+    /// Unload immediately signals the active request and skips queued work before cache cleanup.
+    #[tokio::test]
+    async fn unload_cancels_active_and_queued_inference() {
+        use operit_host_native_scheduler::NativeHostRuntimeTaskSchedulerHost;
+        let context = HostManager::default().withHostRuntimeTaskSchedulerHost(
+            Arc::new(NativeHostRuntimeTaskSchedulerHost::new()),
+        );
+        let active = EngineTask::generate();
+        let owner = ENGINE.lock().await;
+        let mut queued = Box::pin(runEngineTask(&context, EngineTask::generate(), |_| {
+            Err::<(), _>("stale work reached the native worker".to_string())
+        }));
+        assert!(futures_util::poll!(&mut queued).is_pending());
+        assert!(!active.cancelled());
+        let mut unload = Box::pin(runEngineTask(&context, EngineTask::Unload, |_| Ok(())));
+        assert!(futures_util::poll!(&mut unload).is_pending());
+        assert!(active.cancelled());
+        drop(owner);
+        assert_eq!(queued.await.unwrap_err(), "Local inference cancelled");
+        unload.await.unwrap();
+        assert!(!EngineTask::generate().cancelled());
+    }
 
     #[derive(Default)]
     struct InferenceRoute {
@@ -240,8 +311,9 @@ mod tests {
             root.join("workspace"),
         ));
         CoreNodeBindingStore::new(storage.clone())
+            .await
             .unwrap()
-            .create("remote-model", "another-node")
+            .create("remote-model", "another-node").await
             .unwrap();
         let context = HostManager::default().withRuntimeStorageHost(storage);
         let error = generateWithRoute(

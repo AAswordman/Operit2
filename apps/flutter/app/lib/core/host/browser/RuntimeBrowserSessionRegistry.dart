@@ -186,6 +186,10 @@ class RuntimeBrowserSessionRegistry extends ChangeNotifier {
   List<WorkspaceBrowserSessionInfo> get sessions =>
       List<WorkspaceBrowserSessionInfo>.unmodifiable(_sessions.values);
 
+  /// Looks up one publisher without materializing every tab on each frame.
+  WorkspaceBrowserSessionInfo? sessionById(String sessionId) =>
+      _sessions[sessionId];
+
   /// Registers the host callback that creates real browser tabs.
   void setBrowserSessionOpener({
     required Future<String> Function({

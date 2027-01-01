@@ -2,7 +2,7 @@ import type { MemorySearchConfig, MemorySearchOptions, MemorySearchDebug, Memory
 import type { CharacterMemoryDatabase } from "./storage/memory";
 import type { SourceEmbedding } from "./memory-jobs/embeddings";
 import { embedTexts } from "./memory-jobs/embeddings";
-import { withMemoryIndex } from "./search/state";
+import { withSearchIndex, type SearchOwner } from "./search/repair";
 import type { MemoryIndex, Scope } from "./search/state";
 export const MEMORY_SEARCH_THRESHOLD = 0.025;
 
@@ -45,7 +45,6 @@ async function ranked(index: MemoryIndex, scope: Scope, options: MemorySearchOpt
   const lexical = new Set([...keywords.keys(), ...tags.keys()]);
   let semantic = new Map<string, number>();
   if (query !== null) {
-    index.validate(query, scope);
     semantic = index.semantic(query, scope, Math.max(10, limit), excluded);
     // Exact reranking is bounded to the strongest lexical candidates and excluded identities.
     const candidates = [...lexical].sort((a, b) => (keywords.get(b) ?? 0) + (tags.get(b) ?? 0) - (keywords.get(a) ?? 0) - (tags.get(a) ?? 0));
@@ -89,7 +88,8 @@ async function ranked(index: MemoryIndex, scope: Scope, options: MemorySearchOpt
 }
 
 /** Retrieval reads incremental changes, searches derived indexes, then hydrates only the page. */
-export async function searchMemoryDatabase(database: CharacterMemoryDatabase, settings: MemorySettings, options: MemorySearchOptions, config: MemorySearchConfig, debug = false): Promise<{ result: MemorySearchDebug; queryEmbedding: SourceEmbedding | null }> {
+export async function searchMemoryDatabase(database: CharacterMemoryDatabase, owner: SearchOwner, options: MemorySearchOptions, config: MemorySearchConfig, debug = false): Promise<{ result: MemorySearchDebug; queryEmbedding: SourceEmbedding | null }> {
+  const { settings } = owner.value;
   const limit = options.limit ?? 100, wildcard = options.query.trim() === "*";
   if (!Number.isInteger(limit) || limit < 1 || limit > 1000) throw new Error("Memory search limit must be between 1 and 1000");
   if (wildcard) {
@@ -112,19 +112,17 @@ export async function searchMemoryDatabase(database: CharacterMemoryDatabase, se
     if (config.keywordWeight + config.tagWeight + vectorWeight + config.edgeWeight === 0) throw new Error("Memory search has no enabled scoring weights");
   }
   const queryEmbedding = await prepareMemoryQuery(settings, options.query, config);
-  return withMemoryIndex(database, options.ownerKey, async index => {
-    for (let attempt = 0; attempt < 3; attempt++) {
-      const scope = index.scope(options), page = await ranked(index, scope, options, config, queryEmbedding, debug);
-      if (page.hits.length) {
-        const entries = await database.getMany<{ record: MemorySearchHit["memory"] }>("memories", page.hits.map(item => options.ownerKey + "/" + item.memory.id));
-        if (entries.some((entry, offset) => entry === null || entry.version !== index.sources.get("memories/" + page.hits[offset].memory.id)?.version)) {
-          if (!await index.refresh()) throw new Error("Memory index changed during retrieval; retry the query");
-          continue;
-        }
-        page.hits.forEach((item, offset) => { item.memory = entries[offset]!.value.record; });
-      }
-      return { queryEmbedding, result: { excludedBySnapshotCount: page.excluded, query: options.query, config, relevanceThreshold: options.relevanceThreshold, memoriesInScopeCount: scope.ids.size, candidates: page.hits } };
+  return withSearchIndex(database, owner, options, queryEmbedding, async (index, scope) => {
+    const page = await ranked(index, scope, options, config, queryEmbedding, debug);
+    if (page.hits.length) {
+      const keys = page.hits.map(item => options.ownerKey + "/" + item.memory.id);
+      const entries = await database.getMany<{ record: MemorySearchHit["memory"] }>("memories", keys);
+      if (entries.some((entry, offset) => entry === null || entry.version !== index.sources.get("memories/" + page.hits[offset].memory.id)?.version)) return null;
+      page.hits.forEach((item, offset) => { item.memory = entries[offset]!.value.record; });
     }
-    throw new Error("Memory records changed repeatedly during retrieval");
+    return { queryEmbedding, result: {
+      excludedBySnapshotCount: page.excluded, query: options.query, config, relevanceThreshold: options.relevanceThreshold,
+      memoriesInScopeCount: scope.ids.size, candidates: page.hits,
+    } };
   });
 }

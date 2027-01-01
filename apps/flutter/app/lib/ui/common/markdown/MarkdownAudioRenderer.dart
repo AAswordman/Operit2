@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 
 import '../../../core/logging/ClientLogger.dart';
 import '../interactions/MessagePressShield.dart';
+import 'MarkdownDialogScope.dart';
 import 'MarkdownImageRenderer.dart';
 import 'MarkdownLink.dart';
 import 'MarkdownFileScope.dart';
@@ -80,9 +81,9 @@ class _MarkdownAudioPlayer extends StatefulWidget {
 class _MarkdownAudioRendererState extends State<_MarkdownAudioPlayer> {
   late final AudioPlayer _player;
   WorkspaceMediaSource? _source;
-  StreamSubscription<Duration>? _durationSubscription;
-  StreamSubscription<Duration>? _positionSubscription;
-  StreamSubscription<PlayerState>? _stateSubscription;
+  late final StreamSubscription<Duration> _durationSubscription;
+  late final StreamSubscription<Duration> _positionSubscription;
+  late final StreamSubscription<PlayerState> _stateSubscription;
   Duration _duration = Duration.zero;
   Duration _position = Duration.zero;
   PlayerState _playerState = PlayerState.stopped;
@@ -90,88 +91,94 @@ class _MarkdownAudioRendererState extends State<_MarkdownAudioPlayer> {
 
   bool get _isPlaying => _playerState == PlayerState.playing;
 
+  /// Subscribes before preparation so native decode errors reach this message.
   @override
   void initState() {
     super.initState();
     _player = AudioPlayer();
-    unawaited(_setSource(extractMarkdownImageUrl(widget.audioMarkdown)));
     _durationSubscription = _player.onDurationChanged.listen((duration) {
       if (mounted) {
         setState(() => _duration = duration);
       }
-    });
+    }, onError: _onAudioError);
     _positionSubscription = _player.onPositionChanged.listen((position) {
       if (mounted) {
         setState(() => _position = position);
       }
-    });
+    }, onError: _onAudioError);
     _stateSubscription = _player.onPlayerStateChanged.listen((state) {
       if (mounted) {
         setState(() => _playerState = state);
       }
-    });
+    }, onError: _onAudioError);
+    unawaited(_setSource().catchError(_onAudioError));
   }
 
   /// Resolves and prepares the audio resource owned by this message.
-  Future<void> _setSource(String audioUrl) async {
+  Future<void> _setSource() async {
+    final audioUrl = extractMarkdownImageUrl(widget.audioMarkdown);
+    final source = await openMarkdownMedia(audioUrl, widget.scope);
+    if (!mounted || _failed) {
+      await source.close();
+      return;
+    }
+    _source = source;
+    await _player.setSourceUrl(source.uri.toString());
+  }
+
+  /// A decode error can reach both the duration stream and a pending command.
+  void _onAudioError(Object error, StackTrace stackTrace) {
+    if (!mounted || _failed) return;
+    setState(() => _failed = true);
+    unawaited(_releasePlayer());
+    ClientLogger.w(
+      'Cannot play markdown audio',
+      tag: 'MarkdownAudio',
+      error: error,
+      stackTrace: stackTrace,
+    );
+  }
+
+  /// Stops position updates and releases the message's media URL.
+  Future<void> _releasePlayer() async {
+    final source = _source;
+    _source = null;
     try {
-      final source = await openMarkdownMedia(audioUrl, widget.scope);
-      if (!mounted) {
-        await source.close();
-        return;
-      }
-      _source = source;
-      await _player.setSourceUrl(source.uri.toString());
+      await Future.wait<void>([
+        _durationSubscription.cancel(),
+        _positionSubscription.cancel(),
+        _stateSubscription.cancel(),
+        _player.dispose(),
+        if (source != null) source.close(),
+      ]);
     } catch (error, stackTrace) {
-      await _source?.close();
-      _source = null;
       ClientLogger.w(
-        'Cannot load markdown audio: $audioUrl',
+        'Cannot release markdown audio',
         tag: 'MarkdownAudio',
         error: error,
         stackTrace: stackTrace,
       );
-      if (mounted) {
-        setState(() {
-          _failed = true;
-        });
-      }
     }
   }
 
+  /// Releases a player that has not already failed.
   @override
   void dispose() {
-    unawaited(_source?.close());
-    unawaited(_durationSubscription?.cancel());
-    unawaited(_positionSubscription?.cancel());
-    unawaited(_stateSubscription?.cancel());
-    unawaited(_player.dispose());
+    if (!_failed) unawaited(_releasePlayer());
     super.dispose();
   }
 
-  Future<void> _togglePlayback() async {
-    if (_failed) {
-      return;
-    }
-    try {
-      if (_isPlaying) {
-        await _player.pause();
-      } else {
-        await _player.resume();
-      }
-    } catch (error, stackTrace) {
-      ClientLogger.w(
-        'Cannot play markdown audio',
-        tag: 'MarkdownAudio',
-        error: error,
-        stackTrace: stackTrace,
-      );
-      if (mounted) {
-        setState(() {
-          _failed = true;
-        });
-      }
-    }
+  /// Routes playback failures to this message's audio controls.
+  void _togglePlayback() {
+    if (_failed) return;
+    final action = _isPlaying ? _player.pause() : _player.resume();
+    unawaited(action.catchError(_onAudioError));
+  }
+
+  /// Handles the seek future even when the event stream also reports failure.
+  void _seek(double value) {
+    final position = Duration(milliseconds: value.toInt());
+    unawaited(_player.seek(position).catchError(_onAudioError));
   }
 
   @override
@@ -182,6 +189,9 @@ class _MarkdownAudioRendererState extends State<_MarkdownAudioPlayer> {
     final maxSeconds = _duration.inMilliseconds <= 0
         ? 1.0
         : _duration.inMilliseconds.toDouble();
+    final openLink = MarkdownDialogScope.enabledOf(context)
+        ? () => activateMarkdownLink(audioUrl, null)
+        : null;
     final currentSeconds = _position.inMilliseconds
         .clamp(0, maxSeconds.toInt())
         .toDouble();
@@ -205,9 +215,7 @@ class _MarkdownAudioRendererState extends State<_MarkdownAudioPlayer> {
                 children: <Widget>[
                   MessagePressShieldRegion(
                     child: IconButton(
-                      onPressed: _failed
-                          ? () => activateMarkdownLink(audioUrl, null)
-                          : _togglePlayback,
+                      onPressed: _failed ? openLink : _togglePlayback,
                       icon: Icon(
                         _failed
                             ? Icons.music_off
@@ -224,15 +232,7 @@ class _MarkdownAudioRendererState extends State<_MarkdownAudioPlayer> {
                         value: currentSeconds,
                         min: 0,
                         max: maxSeconds,
-                        onChanged: _failed
-                            ? null
-                            : (value) {
-                                unawaited(
-                                  _player.seek(
-                                    Duration(milliseconds: value.toInt()),
-                                  ),
-                                );
-                              },
+                        onChanged: _failed ? null : _seek,
                       ),
                     ),
                   ),

@@ -56,7 +56,7 @@ struct UsageMeasurementCoverage {
 }
 
 /// Runs token usage commands.
-pub fn run_usage_command(
+pub async fn run_usage_command(
     application: &mut OperitApplication,
     args: &[String],
     output: &mut CoreCommandOutput,
@@ -66,11 +66,11 @@ pub fn run_usage_command(
         application.hostManager.runtimeSqliteHost.clone().ok_or("Usage requires runtime SQLite")?,
     );
     match args.first().map(String::as_str) {
-        Some("summary") => print_summary(&store, parse_chat_filter(&args[1..])?, output),
-        Some("records") => print_records(&store, parse_chat_filter(&args[1..])?, output),
-        Some("requests") => print_requests(&store, &args[1..], output),
-        Some("models") if args.len() == 1 => print_models(&store, application, output),
-        Some("clear") if args.len() == 1 => clear_records(&store, output),
+        Some("summary") => print_summary(&store, parse_chat_filter(&args[1..])?, output).await,
+        Some("records") => print_records(&store, parse_chat_filter(&args[1..])?, output).await,
+        Some("requests") => print_requests(&store, &args[1..], output).await,
+        Some("models") if args.len() == 1 => print_models(&store, application, output).await,
+        Some("clear") if args.len() == 1 => clear_records(&store, output).await,
         Some("models" | "clear") => Err("usage models/clear accepts no arguments".to_string()),
         _ => {
             print_usage_usage(output);
@@ -80,7 +80,11 @@ pub fn run_usage_command(
 }
 
 /// Prints captured request details, optionally scoped to a chat and limited to the newest rows.
-fn print_requests(store: &UsageStatisticsStore, args: &[String], output: &mut CoreCommandOutput) -> Result<(), String> {
+async fn print_requests(
+    store: &UsageStatisticsStore,
+    args: &[String],
+    output: &mut CoreCommandOutput,
+) -> Result<(), String> {
     let mut chat_id = None;
     let mut limit = None;
     let mut index = 0;
@@ -98,8 +102,8 @@ fn print_requests(store: &UsageStatisticsStore, args: &[String], output: &mut Co
         index += 2;
     }
     let mut records = match chat_id {
-        Some(id) => store.getRequestRecordsByChat(id)?,
-        None => store.getAllRequestRecords()?,
+        Some(id) => store.getRequestRecordsByChat(id).await?,
+        None => store.getAllRequestRecords().await?,
     };
     if let Some(limit) = limit {
         let remove = records.len().saturating_sub(limit);
@@ -127,18 +131,22 @@ fn parse_chat_filter(args: &[String]) -> Result<Option<&str>, String> {
 }
 
 /// Prints aggregate token usage.
-fn print_summary(store: &UsageStatisticsStore, chat_id: Option<&str>, output: &mut CoreCommandOutput) -> Result<(), String> {
+async fn print_summary(
+    store: &UsageStatisticsStore,
+    chat_id: Option<&str>,
+    output: &mut CoreCommandOutput,
+) -> Result<(), String> {
     let (summary, costs) = match chat_id {
         Some(chat_id) => {
-            let requests = store.getRequestRecordsByChat(chat_id)?;
+            let requests = store.getRequestRecordsByChat(chat_id).await?;
             (
                 summarize_requests(chat_id, &requests),
                 summarize_request_costs(&requests),
             )
         }
         None => (
-            summarize_token_records(&store.getAllTokenUsageRecords()?),
-            summarize_request_costs(&store.getAllRequestRecords()?),
+            summarize_token_records(&store.getAllTokenUsageRecords().await?),
+            summarize_request_costs(&store.getAllRequestRecords().await?),
         ),
     };
     if let Some(chat_id) = &summary.chat_id {
@@ -256,9 +264,13 @@ fn summarize_requests(chat_id: &str, records: &[UsageRequestRecord]) -> UsageSum
 }
 
 /// Prints token usage records.
-fn print_records(store: &UsageStatisticsStore, chat_id: Option<&str>, output: &mut CoreCommandOutput) -> Result<(), String> {
+async fn print_records(
+    store: &UsageStatisticsStore,
+    chat_id: Option<&str>,
+    output: &mut CoreCommandOutput,
+) -> Result<(), String> {
     if let Some(chat_id) = chat_id {
-        let records = store.getRequestRecordsByChat(chat_id)?;
+        let records = store.getRequestRecordsByChat(chat_id).await?;
         output.push_stdout_line(format!("Chat: {chat_id}"));
         output.push_stdout_line(format!("Usage request records: {}", records.len()));
         for record in &records {
@@ -277,6 +289,7 @@ fn print_records(store: &UsageStatisticsStore, chat_id: Option<&str>, output: &m
     }
     let records = store
         .getAllTokenUsageRecords()
+        .await
         .map_err(|e| e.to_string())?;
     let values = records
         .iter()
@@ -292,7 +305,7 @@ fn print_records(store: &UsageStatisticsStore, chat_id: Option<&str>, output: &m
 }
 
 /// Prints current resolved model pricing and separately identified imported ledger pricing.
-fn print_models(
+async fn print_models(
     store: &UsageStatisticsStore,
     application: &OperitApplication,
     output: &mut CoreCommandOutput,
@@ -304,12 +317,13 @@ fn print_models(
             .clone()
             .expect("usage models requires runtime storage"),
     )
-        .getAllModelSummaries()
-        .map_err(|error| error.to_string())?
-        .iter()
-        .map(configured_pricing_model)
-        .collect::<Vec<_>>();
-    for model in store.getAllTokenStatsModels()? {
+    .getAllModelSummaries()
+    .await
+    .map_err(|error| error.to_string())?
+    .iter()
+    .map(configured_pricing_model)
+    .collect::<Vec<_>>();
+    for model in store.getAllTokenStatsModels().await? {
         let pricing_configured = imported_pricing_configured(&model);
         models.push(UsagePricingModel {
             model,
@@ -384,8 +398,13 @@ fn print_pricing_models(
 }
 
 /// Clears this device's token ledger and captured requests through the shared reset owner.
-fn clear_records(store: &UsageStatisticsStore, output: &mut CoreCommandOutput) -> Result<(), String> {
-    store.clearUsageStatistics(UsageResetScope::LOCAL_ONLY)?;
+async fn clear_records(
+    store: &UsageStatisticsStore,
+    output: &mut CoreCommandOutput,
+) -> Result<(), String> {
+    store
+        .clearUsageStatistics(UsageResetScope::LOCAL_ONLY)
+        .await?;
     output.push_stdout_line("Local token usage records and captured request records cleared.");
     output.setJsonStdout(serde_json::json!({
         "clearedTokenUsageRecords": true,

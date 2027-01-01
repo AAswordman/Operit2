@@ -305,7 +305,7 @@ impl WorkState {
         work.progress = None;
         work.phase = match input {
             InputProcessingState::Processing { .. } => "processing",
-            InputProcessingState::Connecting { .. } => "connecting",
+            InputProcessingState::Connecting { .. } | InputProcessingState::Retrying { .. } => "connecting",
             InputProcessingState::Receiving { .. } => "receiving",
             InputProcessingState::ExecutingTool { toolName }
             | InputProcessingState::ProcessingToolResult { toolName } => {

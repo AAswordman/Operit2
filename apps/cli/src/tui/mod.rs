@@ -127,7 +127,7 @@ pub(crate) async fn run_tui_command(args: &[String]) -> Result<(), String> {
     println!("core: attached to gateway (pid {gateway_pid})");
     let (toast_sender, toast_receiver) = mpsc::channel::<String>();
     let (network_event_sender, network_event_receiver) = mpsc::channel::<NetworkUiEvent>();
-    let frontend_host = crate::bootstrap::create_cli_host_manager()
+    let frontend_host = crate::bootstrap::create_cli_host_manager()?
         .withToastHost(tui_toast_host(toast_sender));
     operit_host_api::HostManager::setDefaultHttpHost(
         frontend_host.httpHost.clone().ok_or("TUI HTTP host is not configured")?,

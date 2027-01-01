@@ -59,11 +59,19 @@ file(WRITE "${tokenizerHeader}" "${tokenizerHeaderContent}")
 endif()
 set(llmSource "transformers/llm/engine/src/llm.cpp")
 file(READ "${llmSource}" llmSourceContent)
-string(REPLACE "nlohmann::json" "ujson::json"
-    llmSourceContent "${llmSourceContent}")
-if(NOT llmSourceContent MATCHES "Llm::chat_template_config\\(\\)")
-string(REPLACE "std::string Llm::dump_config() {"
-    "// Returns the loaded tokenizer's effective native chat template.\nstd::string Llm::chat_template_config() const {\n    return ujson::json{{\"chat_template\", mTokenizer->chat_template()}, {\"bos\", mTokenizer->chat_template_bos()}, {\"eos\", mTokenizer->chat_template_eos()}}.dump();\n}\n\nstd::string Llm::dump_config() {"
-    llmSourceContent "${llmSourceContent}")
-endif()
+# MNN 3.6.1's ujson initializer lists store each [key, value] pair as the value.
+# Replace the generated accessor in cached sources as well as fresh downloads.
+string(REGEX REPLACE
+    "// Returns the loaded tokenizer's effective native chat template\\.\nstd::string Llm::chat_template_config\\(\\) const \\{\n(    [^\n]*\n)+\\}\n\n"
+    "" llmSourceContent "${llmSourceContent}")
+string(REPLACE "std::string Llm::dump_config() {" [=[// Returns the loaded tokenizer's effective native chat template.
+std::string Llm::chat_template_config() const {
+    auto config = ujson::json::object();
+    config["chat_template"] = mTokenizer->chat_template();
+    config["bos"] = mTokenizer->chat_template_bos();
+    config["eos"] = mTokenizer->chat_template_eos();
+    return config.dump();
+}
+
+std::string Llm::dump_config() {]=] llmSourceContent "${llmSourceContent}")
 file(WRITE "${llmSource}" "${llmSourceContent}")

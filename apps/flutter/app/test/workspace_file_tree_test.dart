@@ -8,6 +8,10 @@ import 'package:operit2/ui/features/chat/components/workspace/file_preview/Works
 import 'package:flutter/services.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:operit2/core/bridge/OperitRuntimeBridge.dart';
+import 'package:operit2/core/link/CoreLinkCodec.dart';
+import 'package:operit2/core/link/CoreLinkProtocol.dart';
+import 'package:operit2/core/proxy/generated/CoreProxyClients.g.dart';
 import 'package:operit2/l10n/generated/app_localizations.dart';
 import 'package:operit2/data/preferences/UserPreferencesManager.dart';
 import 'package:operit2/ui/common/components/M3LoadingIndicator.dart';
@@ -16,6 +20,31 @@ import 'package:operit2/ui/features/chat/components/workspace/WorkspaceFileBrows
 import 'package:operit2/ui/features/chat/components/workspace/WorkspaceFileIcon.dart';
 import 'package:operit2/ui/features/chat/components/workspace/WorkspacePathBar.dart';
 import 'package:operit2/ui/features/chat/viewmodel/WorkspaceFileModels.dart';
+
+class _SyncBridge extends Fake implements OperitRuntimeBridge {
+  /// Returns usage only for the synced folder, never the selected mount.
+  @override
+  Future<Uint8List> callBytes(CoreCallRequest request) async {
+    expectSync(request.methodName, 'workspaceSyncUsage');
+    expectSync(
+      (request.args as Map)['path'],
+      '/operitapp/workspaces/shared-folder',
+    );
+    return encodeCoreLink({
+      'Ok': {
+        'usedBytes': 1048576,
+        'blockedFiles': 0,
+        'policy': {
+          'version': 1,
+          'maxFileBytes': 16777216,
+          'maxTotalBytes': 268435456,
+          'exclude': <String>[],
+          'ignoreFiles': <String>[],
+        },
+      },
+    });
+  }
+}
 
 WorkspaceFileEntry _entry(String path, {bool folder = false}) =>
     WorkspaceFileEntry(
@@ -70,11 +99,14 @@ void main() {
     WorkspaceFileMutation? mutate,
     WorkspaceFileClipboard? clipboard,
     bool protectWorkspaceRoots = false,
+    String expandedPath = '',
     ValueListenable<int>? fileChanges,
   }) async {
     await tester.pumpWidget(
       _app(
         WorkspaceFileBrowserContent(
+          clients: GeneratedCoreProxyClients(_SyncBridge()),
+          initiallyExpandedPath: expandedPath,
           rootLabel: '/workspace/demo',
           rootRelativePath: '',
           onListWorkspaceFiles: list ?? (path) async => fixtures[path] ?? [],
@@ -91,32 +123,59 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  testWidgets('invalid workspace sync warning clears on repair', (
+  testWidgets('workspace sync usage follows the shared root from every mount', (
     tester,
   ) async {
     final changes = ValueNotifier(0);
     addTearDown(changes.dispose);
+
+    /// Lists one shared root alongside local and external mounts.
+    Future<List<WorkspaceFileEntry>> list(String path) async => path.isNotEmpty
+        ? []
+        : [
+            _entry('external', folder: true),
+            _entry('local', folder: true),
+            WorkspaceFileEntry(
+              name: 'shared-folder',
+              path: '/operitapp/workspaces/shared-folder',
+              relativePath: 'shared-folder',
+              isDirectory: true,
+              size: 0,
+              lastModified: '',
+              syncPolicyValid: changes.value > 0,
+            ),
+          ];
     await mount(
       tester,
       protectWorkspaceRoots: true,
       fileChanges: changes,
-      list: (_) async => [
-        WorkspaceFileEntry(
-          name: 'shared-folder',
-          path: '/operitapp/workspaces/shared-folder',
-          relativePath: 'shared-folder',
-          isDirectory: true,
-          size: 0,
-          lastModified: '',
-          syncPolicyValid: changes.value > 0,
-        ),
-      ],
+      list: list,
     );
     expect(find.textContaining('.operit/sync.json'), findsOneWidget);
     expect(find.text('shared-folder'), findsOneWidget);
     changes.value++;
     await tester.pumpAndSettle();
     expect(find.textContaining('.operit/sync.json'), findsNothing);
+    expect(find.text('1 MiB / 256 MiB'), findsOneWidget);
+    for (final path in ['external', 'local', 'shared-folder']) {
+      await mount(
+        tester,
+        protectWorkspaceRoots: true,
+        list: list,
+        expandedPath: path,
+      );
+      expect(find.text('1 MiB / 256 MiB'), findsOneWidget);
+      expect(find.byTooltip('同步设置'), findsOneWidget);
+    }
+    final browser = tester.getRect(find.byType(WorkspaceFileBrowserContent));
+    final toolbar = tester.getRect(find.byType(WorkspacePathBar));
+    final footer = tester.getRect(find.byTooltip('同步设置'));
+    expect(toolbar.top, browser.top);
+    expect(footer.bottom, browser.bottom);
+    expect(footer.height, lessThanOrEqualTo(40));
+    await tester.tap(find.text('1 MiB / 256 MiB'));
+    await tester.pumpAndSettle();
+    expect(find.text('同步设置'), findsOneWidget);
   });
   testWidgets('an unavailable preview displays the file operation error', (
     tester,
@@ -531,6 +590,7 @@ void main() {
       list: (_) async => [_entry('project', folder: true)],
       mutate: (_, _, _) async {},
     );
+    expect(find.byTooltip('同步设置'), findsNothing);
     await tester.longPress(find.text('project'));
     await tester.pumpAndSettle();
     for (final label in ['重命名', '剪切', '删除', '粘贴']) {
