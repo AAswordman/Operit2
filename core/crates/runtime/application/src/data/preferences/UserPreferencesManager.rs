@@ -25,6 +25,7 @@ pub struct PreferencesManager {
 }
 
 const SUMMARY_PROMPT_KEY: &str = "conversation_summary_prompt";
+const SUMMARY_PROMPT_CARDS_KEY: &str = "conversation_summary_prompt_cards";
 
 /// Distinguishes the saved draft from the current built-in template for reset.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -33,15 +34,24 @@ pub struct SummaryPromptSettings {
     pub current: SummaryPromptConfig,
 }
 
+/// Reports one character card's custom summary prompt binding and effective draft.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CardSummaryPromptSettings {
+    pub defaults: SummaryPromptConfig,
+    pub current: SummaryPromptConfig,
+    /// True when this card stores its own prompt instead of following the global default.
+    pub custom: bool,
+}
+
 /// Only persist differences so untouched fields follow future template updates.
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SummaryOverrides {
     globalRules: String,
     sections: BTreeMap<String, SectionOverride>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SectionOverride {
     enabled: bool,
@@ -55,14 +65,55 @@ struct SectionOverride {
 fn validateSummary(config: &SummaryPromptConfig) -> Result<(), PreferencesDataStoreError> {
     let defaults = SummaryPromptConfig::current_defaults();
     if config.sections.iter().map(|s| &s.id).ne(defaults.sections.iter().map(|s| &s.id))
-        || !config.sections.iter().any(|s| s.enabled)
         || config.sections.iter().any(|s| {
-            s.title.trim().is_empty() || s.title.contains(['\n', '\r']) || s.instruction.trim().is_empty()
+            s.title.contains(['\n', '\r'])
+                || (s.enabled && (s.title.trim().is_empty() || s.instruction.trim().is_empty()))
         })
     {
         return Err(PreferencesDataStoreError::Message("Invalid conversation summary sections".into()));
     }
     Ok(())
+}
+
+/// Applies sparse overrides onto the active built-in template.
+fn applySummaryOverrides(
+    defaults: &SummaryPromptConfig,
+    overrides: &SummaryOverrides,
+) -> SummaryPromptConfig {
+    let mut config = defaults.clone();
+    config.globalRules = overrides.globalRules.clone();
+    for section in &mut config.sections {
+        if let Some(changes) = overrides.sections.get(&section.id) {
+            section.enabled = changes.enabled;
+            if let Some(title) = &changes.title {
+                section.title = title.clone();
+            }
+            if let Some(instruction) = &changes.instruction {
+                section.instruction = instruction.clone();
+            }
+        }
+    }
+    config
+}
+
+/// Persists only differences from the active built-in template.
+fn buildSummaryOverrides(config: &SummaryPromptConfig) -> SummaryOverrides {
+    let mut changes = SummaryOverrides {
+        globalRules: config.globalRules.trim().into(),
+        sections: BTreeMap::new(),
+    };
+    for (section, default) in config.sections.iter().zip(SummaryPromptConfig::current_defaults().sections) {
+        let title = section.title.trim();
+        let instruction = section.instruction.trim();
+        if !section.enabled || title != default.title || instruction != default.instruction {
+            changes.sections.insert(section.id.clone(), SectionOverride {
+                enabled: section.enabled,
+                title: (title != default.title).then(|| title.to_owned()),
+                instruction: (instruction != default.instruction).then(|| instruction.to_owned()),
+            });
+        }
+    }
+    changes
 }
 
 impl UserPreferencesManager {
@@ -89,6 +140,100 @@ impl UserPreferencesManager {
         Ok(config)
     }
 
+    /// Reads this card's sparse overrides without creating a custom binding.
+    async fn readCardSummaryOverrides(
+        &self,
+    ) -> Result<BTreeMap<String, SummaryOverrides>, PreferencesDataStoreError> {
+        Ok(self
+            .userStore
+            .data()
+            .await?
+            .getTyped::<BTreeMap<String, SummaryOverrides>>(&stringPreferencesKey(
+                SUMMARY_PROMPT_CARDS_KEY,
+            ))?
+            .unwrap_or_default())
+    }
+
+    /// Writes the complete per-card override map or removes the key when empty.
+    async fn writeCardSummaryOverrides(
+        &self,
+        overrides: BTreeMap<String, SummaryOverrides>,
+    ) -> Result<(), PreferencesDataStoreError> {
+        let key = stringPreferencesKey(SUMMARY_PROMPT_CARDS_KEY);
+        if overrides.is_empty() {
+            self.userStore.edit(|preferences| { preferences.remove(&key); }).await
+        } else {
+            let value = serde_json::to_value(overrides)?;
+            self.userStore.edit(|preferences| { preferences.set(&key, value) }).await
+        }
+    }
+
+    /// Resolves the effective summary prompt for one optional character card.
+    /// A malformed card override falls back to the global prompt instead of failing summary.
+    pub(crate) async fn summaryPromptForCard(
+        &self,
+        cardId: Option<&str>,
+    ) -> Result<SummaryPromptConfig, PreferencesDataStoreError> {
+        if let Some(cardId) = cardId.map(str::trim).filter(|id| !id.is_empty()) {
+            if let Ok(overrides) = self.readCardSummaryOverrides().await {
+                if let Some(saved) = overrides.get(cardId) {
+                    let defaults = SummaryPromptConfig::current_defaults();
+                    let config = applySummaryOverrides(&defaults, saved);
+                    if validateSummary(&config).is_ok() {
+                        return Ok(config);
+                    }
+                }
+            }
+        }
+        self.summaryPrompt().await
+    }
+
+    /// Opens the summary editor for one character card with its effective prompt.
+    pub async fn getSummaryPromptSettingsForCard(
+        &self,
+        cardId: String,
+    ) -> Result<CardSummaryPromptSettings, PreferencesDataStoreError> {
+        let defaults = SummaryPromptConfig::current_defaults();
+        let overrides = self.readCardSummaryOverrides().await?;
+        let id = cardId.trim();
+        let custom = overrides.contains_key(id);
+        let current = if let Some(saved) = overrides.get(id) {
+            let config = applySummaryOverrides(&defaults, saved);
+            validateSummary(&config)?;
+            config
+        } else {
+            self.summaryPrompt().await?
+        };
+        Ok(CardSummaryPromptSettings { defaults, current, custom })
+    }
+
+    /// Commits one character card's custom summary prompt together with its binding.
+    pub async fn saveSummaryPromptForCard(
+        &self,
+        cardId: String,
+        config: SummaryPromptConfig,
+    ) -> Result<(), PreferencesDataStoreError> {
+        let id = cardId.trim();
+        if id.is_empty() {
+            return Err(PreferencesDataStoreError::Message(
+                "Conversation summary prompt card id is empty".into(),
+            ));
+        }
+        validateSummary(&config)?;
+        let mut overrides = self.readCardSummaryOverrides().await?;
+        overrides.insert(id.to_string(), buildSummaryOverrides(&config));
+        self.writeCardSummaryOverrides(overrides).await
+    }
+
+    /// Returns one character card to the global summary prompt.
+    pub async fn clearSummaryPromptForCard(&self, cardId: String) -> Result<(), PreferencesDataStoreError> {
+        let mut overrides = self.readCardSummaryOverrides().await?;
+        if overrides.remove(cardId.trim()).is_some() {
+            self.writeCardSummaryOverrides(overrides).await?;
+        }
+        Ok(())
+    }
+
     /// Opens the summary editor with the exact template used by this runtime.
     pub async fn getSummaryPromptSettings(&self) -> Result<SummaryPromptSettings, PreferencesDataStoreError> {
         Ok(SummaryPromptSettings {
@@ -106,21 +251,7 @@ impl UserPreferencesManager {
     /// Commits all edits together or removes the preference on reset.
     pub async fn saveSummaryPrompt(&self, config: SummaryPromptConfig) -> Result<(), PreferencesDataStoreError> {
         validateSummary(&config)?;
-        let mut changes = SummaryOverrides {
-            globalRules: config.globalRules.trim().into(),
-            sections: BTreeMap::new(),
-        };
-        for (section, default) in config.sections.into_iter().zip(SummaryPromptConfig::current_defaults().sections) {
-            let title = section.title.trim();
-            let instruction = section.instruction.trim();
-            if !section.enabled || title != default.title || instruction != default.instruction {
-                changes.sections.insert(section.id, SectionOverride {
-                    enabled: section.enabled,
-                    title: (title != default.title).then(|| title.to_owned()),
-                    instruction: (instruction != default.instruction).then(|| instruction.to_owned()),
-                });
-            }
-        }
+        let changes = buildSummaryOverrides(&config);
         let key = stringPreferencesKey(SUMMARY_PROMPT_KEY);
         if changes.sections.is_empty() && changes.globalRules.is_empty() {
             self.userStore.edit(|preferences| { preferences.remove(&key); }).await

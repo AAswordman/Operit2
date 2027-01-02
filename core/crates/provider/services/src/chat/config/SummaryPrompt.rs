@@ -18,6 +18,23 @@ pub struct SummaryPromptSection {
 
 const LIST_ID: &str = "key_info";
 
+/// Instruction header marking additional rules as directives instead of summarizable content.
+/// Ported from Operit's `SUMMARY_GLOBAL_RULES_HEADER_*` (LGPL-3.0-only, AAswordman/Operit).
+const GLOBAL_RULES_HEADER_CN: &str = "**额外规则（必须严格遵守，优先级高于上述通用要求）：**";
+const GLOBAL_RULES_HEADER_EN: &str =
+    "**Additional rules (must be followed strictly and take precedence over the generic requirements above):**";
+
+/// Free-form instruction used when every fixed section is disabled.
+/// Ported from Operit's `SUMMARY_ALL_SECTIONS_DISABLED_*` (LGPL-3.0-only, AAswordman/Operit).
+const ALL_SECTIONS_DISABLED_CN: &str = r#"**所有固定分段均已被关闭，改用自由格式输出：**
+1. 保留开头的 `==========对话摘要==========` 标记以便系统识别；不要输出其他等号分隔线或【】分段标题，也不要输出“格式要求”“内容要求”之类的清单。
+2. 直接输出若干连贯段落，完整概括上一次的摘要与最近的对话内容，涵盖核心任务与进度、关键信息与上下文、互动与设定、结论与下一步等你认为必要的内容。
+3. 保持专业、清晰、客观；摘要必须自包含，重要的证据、路径、命令与原话可直接引用，篇幅自行决定。"#;
+const ALL_SECTIONS_DISABLED_EN: &str = r#"**All fixed sections are disabled. Use free-form output instead:**
+1. Keep the required opening marker `==========Conversation Summary==========` so the system can recognize the summary. Do not output other separator lines, bracketed section headers, or lists of formatting/content requirements.
+2. Write coherent paragraphs covering the core task and progress, key information and context, interactions and setup, conclusions and next steps, as you see fit.
+3. Stay professional, clear and objective; keep the summary self-contained, quote evidence, paths, commands or original wording when needed, and decide the length yourself."#;
+
 impl SummaryPromptConfig {
     /// Supplies the active production template to both the editor and chat.
     pub fn current_defaults() -> Self {
@@ -51,33 +68,47 @@ impl SummaryPromptConfig {
 
     /// Keeps section instructions separate from the exact output layout shown last.
     pub fn template(&self, english: bool) -> String {
-        let mut prompt = String::from(if english { EN_CONTENT } else { ZH_CONTENT });
-        let mut layout = String::from(if english { EN_FORMAT } else { ZH_FORMAT });
-        for section in self.sections.iter().filter(|section| section.enabled) {
-            let title = section.title.trim();
-            prompt.push_str(&format!("\n\n{title}\n{}", section.instruction.trim()));
-            let body = match (english, section.id == LIST_ID) {
-                (false, false) => "{正文段落}",
-                (false, true) => "- {每条关键信息单独一行}",
-                (true, false) => "{Paragraphs}",
-                (true, true) => "- {One key fact per line}",
-            };
-            if english {
-                layout.push_str(&format!("\n\n[{title}]\n{body}"));
-            } else {
-                layout.push_str(&format!("\n\n【{title}】\n{body}"));
+        let any_enabled = self.sections.iter().any(|section| section.enabled);
+        let mut prompt = if any_enabled {
+            String::from(if english { EN_CONTENT } else { ZH_CONTENT })
+        } else {
+            String::from(if english { ALL_SECTIONS_DISABLED_EN } else { ALL_SECTIONS_DISABLED_CN })
+        };
+        if any_enabled {
+            let mut layout = String::from(if english { EN_FORMAT } else { ZH_FORMAT });
+            for section in self.sections.iter().filter(|section| section.enabled) {
+                let title = section.title.trim();
+                prompt.push_str(&format!("\n\n{title}\n{}", section.instruction.trim()));
+                let body = match (english, section.id == LIST_ID) {
+                    (false, false) => "{正文段落}",
+                    (false, true) => "- {每条关键信息单独一行}",
+                    (true, false) => "{Paragraphs}",
+                    (true, true) => "- {One key fact per line}",
+                };
+                if english {
+                    layout.push_str(&format!("\n\n[{title}]\n{body}"));
+                } else {
+                    layout.push_str(&format!("\n\n【{title}】\n{body}"));
+                }
             }
-        }
-        if !self.globalRules.trim().is_empty() {
+            if !self.globalRules.trim().is_empty() {
+                prompt.push_str("\n\n");
+                prompt.push_str(if english { GLOBAL_RULES_HEADER_EN } else { GLOBAL_RULES_HEADER_CN });
+                prompt.push('\n');
+                prompt.push_str(self.globalRules.trim());
+            }
+            prompt.push_str(&layout);
+            prompt.push_str(if english {
+                "\n\n======================================="
+            } else {
+                "\n\n============================"
+            });
+        } else if !self.globalRules.trim().is_empty() {
             prompt.push_str("\n\n");
+            prompt.push_str(if english { GLOBAL_RULES_HEADER_EN } else { GLOBAL_RULES_HEADER_CN });
+            prompt.push('\n');
             prompt.push_str(self.globalRules.trim());
         }
-        prompt.push_str(&layout);
-        prompt.push_str(if english {
-            "\n\n======================================="
-        } else {
-            "\n\n============================"
-        });
         prompt
     }
 }
@@ -198,12 +229,67 @@ mod tests {
                 assert!(!prompt.contains(&originals[index].title));
                 assert!(!prompt.contains(&originals[index].instruction));
             }
-            let (instructions, layout) = prompt.split_once("\n\nStay concise.\n\n").unwrap();
+            let rules_block = if english {
+                format!("\n\n{GLOBAL_RULES_HEADER_EN}\nStay concise.\n\n")
+            } else {
+                format!("\n\n{GLOBAL_RULES_HEADER_CN}\nStay concise.\n\n")
+            };
+            let (instructions, layout) = prompt.split_once(&rules_block).unwrap();
             assert!(instructions.contains("Scene\nPreserve character names."));
             assert!(instructions.contains(&originals[2].instruction));
             let heading = if english { "[Scene]" } else { "【Scene】" };
             assert_eq!(layout.lines().filter(|line| *line == heading).count(), 1);
             assert!(!layout.lines().any(|line| line.starts_with("- ")));
+        }
+    }
+
+    /// Global rules are framed as directives instead of summarizable content.
+    #[test]
+    fn global_rules_are_preceded_by_an_instruction_header() {
+        for (english, header) in [
+            (false, GLOBAL_RULES_HEADER_CN),
+            (true, GLOBAL_RULES_HEADER_EN),
+        ] {
+            let mut config = SummaryPromptConfig::defaults(english);
+            config.globalRules = "Quote constraints verbatim.".into();
+            let prompt = config.instruction(english);
+            assert!(prompt.contains(&format!("{header}\nQuote constraints verbatim.")));
+        }
+    }
+
+    /// Disabling every section switches to the executable free-form directive without a layout list.
+    #[test]
+    fn all_disabled_sections_use_free_form_output() {
+        for (english, marker, directive, header) in [
+            (
+                false,
+                "==========对话摘要==========",
+                ALL_SECTIONS_DISABLED_CN,
+                GLOBAL_RULES_HEADER_CN,
+            ),
+            (
+                true,
+                "==========Conversation Summary==========",
+                ALL_SECTIONS_DISABLED_EN,
+                GLOBAL_RULES_HEADER_EN,
+            ),
+        ] {
+            let mut config = SummaryPromptConfig::defaults(english);
+            for section in &mut config.sections {
+                section.enabled = false;
+            }
+            config.globalRules = "Stay concise.".into();
+            let prompt = config.instruction(english);
+            assert!(prompt.contains(marker));
+            assert!(prompt.contains(directive));
+            assert!(prompt.contains(&format!("{header}\nStay concise.")));
+            for section in SummaryPromptConfig::defaults(english).sections {
+                assert!(!prompt.contains(&format!("【{}】", section.title)));
+                assert!(!prompt.contains(&format!("[{}]", section.title)));
+                assert!(!prompt.contains(&section.instruction));
+            }
+            assert!(!prompt.contains("【核心任务状态】"));
+            assert!(!prompt.contains("[Core Task Status]"));
         }
     }
 }

@@ -2118,10 +2118,12 @@ impl ChatHistoryDelegate {
     }
 
     /// Resolves the same workspace and summary preferences for every trigger.
+    /// A single-card chat may override the summary prompt; groups and model-only chats use the global prompt.
     pub(crate) async fn summaryOptionsForChat(
         &self,
         chat: &ChatHistory,
         promptFunctionType: PromptFunctionType,
+        summaryCardId: Option<&str>,
     ) -> Result<operit_providers::chat::EnhancedAIService::SummaryConversationOptions, String> {
         use crate::data::preferences::UserPreferencesManager::UserPreferencesManager;
         let preferences = UserPreferencesManager::withStorage(self.chatHistoryManager.storageHost());
@@ -2129,7 +2131,10 @@ impl ChatHistoryDelegate {
             workspacePath: self.primaryWorkspacePathForChat(chat).await,
             workspaceFolders: self.workspaceFolderPathsForChat(chat).await,
             promptFunctionType,
-            summaryPrompt: preferences.summaryPrompt().await.map_err(|error| error.to_string())?,
+            summaryPrompt: preferences
+                .summaryPromptForCard(summaryCardId)
+                .await
+                .map_err(|error| error.to_string())?,
         })
     }
 

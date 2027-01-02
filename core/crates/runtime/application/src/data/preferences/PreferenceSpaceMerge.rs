@@ -329,12 +329,68 @@ mod tests {
         for section in &mut draft.sections {
             section.enabled = false;
         }
-        assert!(open().previewSummaryPrompt(draft.clone()).is_err());
-        assert!(open().saveSummaryPrompt(draft).await.is_err());
-        assert_eq!(open().summaryPrompt().await.unwrap(), saved);
+        let free_form = open().previewSummaryPrompt(draft.clone()).unwrap();
+        assert!(free_form.contains("自由格式"));
+        open().saveSummaryPrompt(draft.clone()).await.unwrap();
+        assert_eq!(open().summaryPrompt().await.unwrap(), draft);
         open().saveSummaryPrompt(settings.defaults.clone()).await.unwrap();
         assert!(store.data().await.unwrap().get(&key).is_none());
         assert_eq!(open().summaryPrompt().await.unwrap(), settings.defaults);
+    }
+
+    /// Checks per-card sparse overrides, fallback to the global prompt and clearing a custom binding.
+    #[tokio::test]
+    async fn card_summary_prompt_overrides_fall_back_and_clear() {
+        use super::super::UserPreferencesManager::UserPreferencesManager;
+        let fixture = Fixture::new();
+        let open = || UserPreferencesManager::withStorage(fixture.host.clone());
+        let defaults = open().getSummaryPromptSettings().await.unwrap().defaults;
+        let mut global = defaults.clone();
+        global.globalRules = "全局规则".into();
+        open().saveSummaryPrompt(global.clone()).await.unwrap();
+
+        let mut card = defaults.clone();
+        card.globalRules = "角色卡规则".into();
+        card.sections[2].enabled = false;
+        card.sections[3].instruction = "只记录角色相关事实".into();
+        open().saveSummaryPromptForCard("card-a".into(), card.clone()).await.unwrap();
+
+        assert_eq!(open().summaryPromptForCard(Some("card-a")).await.unwrap(), card);
+        assert_eq!(open().summaryPromptForCard(Some("card-b")).await.unwrap(), global);
+        assert_eq!(open().summaryPromptForCard(None).await.unwrap(), global);
+
+        let card_a = open().getSummaryPromptSettingsForCard("card-a".into()).await.unwrap();
+        assert!(card_a.custom);
+        assert_eq!(card_a.defaults, defaults);
+        assert_eq!(card_a.current, card);
+        let card_b = open().getSummaryPromptSettingsForCard("card-b".into()).await.unwrap();
+        assert!(!card_b.custom);
+        assert_eq!(card_b.current, global);
+
+        // Malformed card overrides fall back to the global prompt instead of failing summary.
+        let store = UserPreferencesManager::store(fixture.host.clone());
+        let cards_key = stringPreferencesKey("conversation_summary_prompt_cards");
+        store
+            .edit(|preferences| {
+                preferences.set(
+                    &cards_key,
+                    serde_json::json!({
+                        "card-a": {
+                            "globalRules": "",
+                            "sections": {"core_task": {"enabled": true, "title": "", "instruction": ""}}
+                        }
+                    }),
+                );
+            })
+            .await
+            .unwrap();
+        assert_eq!(open().summaryPromptForCard(Some("card-a")).await.unwrap(), global);
+
+        open().saveSummaryPromptForCard("card-a".into(), card.clone()).await.unwrap();
+        open().clearSummaryPromptForCard("card-a".into()).await.unwrap();
+        assert!(!open().getSummaryPromptSettingsForCard("card-a".into()).await.unwrap().custom);
+        assert_eq!(open().summaryPromptForCard(Some("card-a")).await.unwrap(), global);
+        assert!(open().saveSummaryPromptForCard("  ".into(), defaults.clone()).await.is_err());
     }
 
     /// Keeps language persistent per device while accepting historical shared language writes.

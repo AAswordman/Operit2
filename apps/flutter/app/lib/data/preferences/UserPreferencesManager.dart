@@ -9,7 +9,7 @@ import 'package:operit_ui/operit_ui.dart';
 import '../../core/bridge/ProxyCoreRuntimeBridge.dart';
 import '../../core/proxy/generated/CoreProxyClients.g.dart';
 import '../../core/proxy/generated/CoreProxyModels.g.dart'
-    show SummaryPromptConfig, SummaryPromptSettings;
+    show SummaryPromptConfig, SummaryPromptSettings, CardSummaryPromptSettings;
 import 'AppLanguage.dart';
 
 export 'package:operit_ui/operit_ui.dart' show ThemePreferenceSnapshot;
@@ -119,6 +119,28 @@ class UserPreferencesManager {
   Future<void> saveSummaryPrompt(SummaryPromptConfig config) => _clients
       .preferencesUserPreferencesManager
       .saveSummaryPrompt(config: config);
+
+  /// Reads one character card's custom summary prompt binding and effective draft.
+  Future<CardSummaryPromptSettings> loadSummaryPromptForCard(String cardId) =>
+      _clients.preferencesUserPreferencesManager.getSummaryPromptSettingsForCard(
+        cardId: cardId,
+      );
+
+  /// Commits one character card's custom summary prompt.
+  Future<void> saveSummaryPromptForCard(
+    String cardId,
+    SummaryPromptConfig config,
+  ) =>
+      _clients.preferencesUserPreferencesManager.saveSummaryPromptForCard(
+        cardId: cardId,
+        config: config,
+      );
+
+  /// Returns one character card to the global summary prompt.
+  Future<void> clearSummaryPromptForCard(String cardId) =>
+      _clients.preferencesUserPreferencesManager.clearSummaryPromptForCard(
+        cardId: cardId,
+      );
 
   /// Loads the language before mounting the configured application.
   Future<AppLanguage> loadAppLanguage() async {
