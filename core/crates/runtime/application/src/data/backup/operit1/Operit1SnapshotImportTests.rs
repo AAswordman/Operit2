@@ -157,10 +157,11 @@ INSERT INTO chats VALUES ('source-chat', 'Legacy conversation', 1720000000000, 1
     9223372036854775806, 12, 13, 'legacy-folder', 14,
     '/data/user/0/com.ai.assistance.operit/files/workspace/demo', 'parent-chat', 'legacy-card', 1);
 CREATE TABLE messages (
-    messageId TEXT PRIMARY KEY, chatId TEXT, sender TEXT, content TEXT, timestamp INTEGER,
+    messageId INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+    chatId TEXT, sender TEXT, content TEXT, timestamp INTEGER,
     orderIndex INTEGER, roleName TEXT, provider TEXT, modelName TEXT
 );
-INSERT INTO messages VALUES ('message-1', 'source-chat', 'user', 'Preserved user history',
+INSERT INTO messages VALUES (313, 'source-chat', 'user', 'Preserved user history',
     1720000000002, 0, 'Historical role text', 'provider', 'model');
 PRAGMA user_version = 10;
 "#;
@@ -687,7 +688,7 @@ fn verifySourceProjection(version: i32, expectedPinned: bool) {
     assert_eq!(records.len(), 2);
     assert_eq!(records[0].2["record"]["chatId"], "restored-chat");
     assert_eq!(records[0].2["record"]["triggerVariantIndex"], message.selectedVariantIndex);
-    assert_eq!(room.messageKeys[&chat.id], vec![("message-1".into(), message.timestamp)]);
+    assert_eq!(room.messageKeys[&chat.id], vec![(SqliteValue::Integer(313), message.timestamp)]);
     assert_eq!(chat.id, "source-chat");
     assert_eq!(chat.inputTokens, i64::MAX - 1);
     assert_eq!(chat.displayOrder, 14);
@@ -760,10 +761,10 @@ fn importChatsWithWorkspacePaths(
             )
             .unwrap();
         connection.execute(
-            "INSERT INTO messages (messageId, chatId, sender, content, timestamp, orderIndex, roleName, provider, modelName)
-             SELECT ?1, ?2, sender, content, timestamp, orderIndex, roleName, provider, modelName
+            "INSERT INTO messages (chatId, sender, content, timestamp, orderIndex, roleName, provider, modelName)
+             SELECT ?1, sender, content, timestamp, orderIndex, roleName, provider, modelName
              FROM messages WHERE chatId = 'source-chat'",
-            vec![SqliteValue::Text(format!("workspace-message-{index}")), SqliteValue::Text(chatId)],
+            vec![SqliteValue::Text(chatId)],
         ).unwrap();
     }
     connection.executeBatch("DELETE FROM messages WHERE chatId = 'source-chat'; DELETE FROM chats WHERE id = 'source-chat';");
@@ -1840,7 +1841,7 @@ async fn room_statistics_import_preserves_nullable_values_and_updates_across_pag
     assert_eq!(store.getAllTokenStatsModels().await.unwrap()[0].inputPricePerMillion, Some(1.5));
 }
 
-/// Cross a page boundary with duplicate Room timestamps and verify the persisted message sequence.
+/// Keeps integer keys exact across page boundaries, timestamp collisions and memory lookups.
 #[tokio::test]
 async fn room_import_streams_duplicate_timestamps_across_pages() {
     let root = std::env::temp_dir().join(format!("operit1-pages-{}", Uuid::new_v4()));
@@ -1850,16 +1851,44 @@ async fn room_import_streams_duplicate_timestamps_across_pages() {
         "DELETE FROM messages;
          WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i<130)
          INSERT INTO messages(messageId,chatId,sender,content,timestamp,orderIndex,roleName,provider,modelName)
-         SELECT 'm'||i,'source-chat','user','body-'||i,CASE WHEN i=64 THEN 63 ELSE i END,i,'','','' FROM n;"
+         SELECT 9007199254740992+i,'source-chat','user','body-'||i,
+                CASE WHEN i=64 THEN 63 ELSE i END,i,'','','' FROM n;
+         UPDATE messages SET selectedVariantIndex=1 WHERE orderIndex=65;
+         INSERT INTO message_variants VALUES ('source-chat',65,1,'selected revision','','','',0,0,0,0,0,0,0);"
     );
-    let snapshot = snapshotReplacingEntry(ENTRY_DATABASE, &std::fs::read(&fixture.databasePath).unwrap());
+    let source = std::fs::read(&fixture.databasePath).unwrap();
+    let snapshot = snapshotReplacingEntry(ENTRY_DATABASE, &source);
     let result = manager.importSnapshotSource(snapshot, vec!["characters".into(), "chats".into()]).await.unwrap();
-    assert_eq!(result.importedMessages, 131, "{:?}", result.issues);
+    assert_eq!((result.importedChats, result.importedMessages), (1, 131), "{:?}", result.issues);
     let history = ChatHistoryManager::getInstanceWithStorage(host.clone(), host, manager.paths.clone()).await.unwrap();
     let rows = history.loadChatMessagesRange("source-chat".into(), "asc".into(), 0, 130).await.unwrap();
     assert_eq!(rows.len(), 131);
-    assert_eq!(rows.iter().map(|row| row.timestamp).collect::<HashSet<_>>().len(), 131);
-    assert!(rows.iter().any(|row| row.timestamp == 64 && row.displayText() == "body-64"));
+    assert!(rows.iter().map(|row| row.timestamp).eq(0..131));
+    assert_eq!(rows[64].displayText(), "body-64");
+
+    let mut room = Operit1Room {
+        connection: Box::new(TestSqliteConnection::open(&fixture.databasePath)),
+        schema: Operit1RoomSchemaVersion::V21,
+        messageKeys: HashMap::new(),
+        chatTargets: HashMap::new(),
+    };
+    let revisions = room.memoryRevisions("source-chat", true).unwrap();
+    let keys = room.messageKeys.remove("source-chat").unwrap();
+    assert_eq!(keys[65].0, SqliteValue::Integer(9_007_199_254_740_992 + 65));
+    let mut cached = Vec::new();
+    streamOperit1Messages(room.connection.as_mut(), room.schema, "source-chat", Some(keys), |message| {
+        cached.push(message);
+        Ok(())
+    }).unwrap();
+    assert_eq!(cached.len(), rows.len());
+    for (i, message) in cached.iter().enumerate() {
+        assert_eq!(message.baseMessage.displayText(), format!("body-{i}"));
+        assert_eq!(message.baseMessage.timestamp, rows[i].timestamp);
+        assert_eq!(revisions[i].0, rows[i].timestamp);
+    }
+    assert_eq!(cached[65].baseMessage.selectedVariantIndex, 1);
+    assert_eq!(cached[65].variants[0].parts[0].content, "selected revision");
+    assert_eq!(std::fs::read(&fixture.databasePath).unwrap(), source);
 }
 
 /// A broken model protobuf must not prevent preview or importing only historical chats.
