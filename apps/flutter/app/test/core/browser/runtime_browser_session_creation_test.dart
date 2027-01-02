@@ -11,6 +11,63 @@ import 'package:webview_flutter_platform_interface/webview_flutter_platform_inte
 void main() {
   final registry = RuntimeBrowserSessionRegistry.instance;
 
+  testWidgets('automation awaits Core close and skips changed tabs', (
+    tester,
+  ) async {
+    for (final id in ['first', 'second', 'third']) {
+      _register(registry, id, 'https://$id');
+    }
+    addTearDown(() {
+      for (final session in registry.sessions.toList()) {
+        registry.unregister(session.sessionId);
+      }
+    });
+    final gate = Completer<void>();
+    final calls = <String>[];
+    final closing = registry.closeAllTabs((id) async {
+      calls.add(id);
+      await gate.future;
+      final result = await registry.handleRuntimeBrowserCommand(
+        RuntimeBrowserCommand(
+          action: 'close',
+          sessionId: id,
+          url: null,
+          script: null,
+          payloadJson: '',
+          userAgent: null,
+          headers: const {},
+        ),
+      );
+      expect(result.success, isTrue);
+    });
+    await tester.pump();
+    expect(calls, ['first']);
+    expect(registry.sessions, hasLength(3));
+    registry.unregister('second');
+    _register(registry, 'new', 'https://new');
+    gate.complete();
+    await closing;
+    expect(calls, ['first', 'third']);
+    expect(registry.sessions.single.sessionId, 'new');
+    await tester.pump();
+  });
+
+  testWidgets('active automation close propagates Core failure', (
+    tester,
+  ) async {
+    _register(registry, 'active', 'https://active');
+    addTearDown(() => registry.unregister('active'));
+    await expectLater(
+      registry.closeActiveTab((id) async {
+        expect(id, 'active');
+        throw StateError('close failed');
+      }),
+      throwsStateError,
+    );
+    expect(registry.activeSessionId, 'active');
+    await tester.pump();
+  });
+
   test(
     'explicit external links run on their own browser session and report failures',
     () async {
