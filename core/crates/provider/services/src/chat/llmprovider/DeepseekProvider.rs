@@ -256,6 +256,7 @@ impl DeepseekProvider {
         if provider.isCancelled() { parent.cancel_streaming(); }
         let terminalFailure = TerminalFailureState::new();
         let producerTerminalFailure = terminalFailure.clone();
+        let upstream_lifetime = result.producer_lifetime();
         let mut ownedResult = Some(result);
         let mut ownedParent = Some(parent);
         let mut ownedProvider = Some(provider);
@@ -312,7 +313,7 @@ impl DeepseekProvider {
                 provider.finishActiveParent(activeParentGeneration);
             })
         });
-        Box::new(operit_model::AiResponseStream::ColdAiResponseStream::new(cold_stream, terminalFailure))
+        Box::new(operit_model::AiResponseStream::ColdAiResponseStream::new(cold_stream, terminalFailure).with_upstream_lifetime(upstream_lifetime))
     }
 
     /// Updates the buffered transport counters independently of context measurements.

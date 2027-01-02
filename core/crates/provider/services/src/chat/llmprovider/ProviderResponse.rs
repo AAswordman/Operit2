@@ -176,6 +176,7 @@ pub fn scope_response(mut source: Box<dyn AiResponseStream>) -> Box<dyn AiRespon
     let prefix = uuid::Uuid::new_v4().simple().to_string();
     let failure = TerminalFailureState::new();
     let producer_failure = failure.clone();
+    let upstream_lifetime = source.producer_lifetime();
     let mut source = Some(source);
     let stream = FnStream::new(move |emit| {
         let mut source = source
@@ -216,7 +217,7 @@ pub fn scope_response(mut source: Box<dyn AiResponseStream>) -> Box<dyn AiRespon
             }
         })
     });
-    Box::new(ColdAiResponseStream::new(stream, failure))
+    Box::new(ColdAiResponseStream::new(stream, failure).with_upstream_lifetime(upstream_lifetime))
 }
 
 /// Creates a semantic tool call from validated native arguments without XML conversion.
@@ -349,6 +350,7 @@ pub fn normalize_text_protocol(
 ) -> Box<dyn AiResponseStream> {
     let failure = TerminalFailureState::new();
     let producer_failure = failure.clone();
+    let upstream_lifetime = source.producer_lifetime();
     let mut source = Some(source);
     let mut tools = Some(tools);
     let stream = FnStream::new(move |emit| {
@@ -400,7 +402,7 @@ pub fn normalize_text_protocol(
             }
         })
     });
-    Box::new(ColdAiResponseStream::new(stream, failure))
+    Box::new(ColdAiResponseStream::new(stream, failure).with_upstream_lifetime(upstream_lifetime))
 }
 
 /// Owns exactly one incremental parser for the selected text protocol segment.

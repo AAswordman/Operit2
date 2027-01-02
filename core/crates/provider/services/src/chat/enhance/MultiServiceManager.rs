@@ -40,6 +40,16 @@ use operit_model::ModelParameter::ModelParameter;
 /// Shared, asynchronously locked handle around a concrete model provider service.
 pub type SharedAIServiceHandle = Arc<AsyncMutex<Box<dyn AIService>>>;
 
+/// Waits for model admission without occupying the service lock needed by cancellation or usage.
+pub(crate) async fn acquire_service_request(service: &SharedAIServiceHandle) -> Option<crate::chat::llmprovider::RateLimitedAIService::RequestAdmission> {
+    let limits = { service.lock().await.request_limits() };
+    match limits {
+        Some(limits) => Some(limits.acquire().await),
+        None => None,
+    }
+}
+
+
 /// Owns model-provider service instances for function bindings and explicit model requests.
 #[derive(Clone)]
 pub struct MultiServiceManager {

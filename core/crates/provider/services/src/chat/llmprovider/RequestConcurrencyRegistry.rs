@@ -2,12 +2,12 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use arc_swap::ArcSwapOption;
-use tokio::sync::{Semaphore, SemaphorePermit};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, SemaphorePermit};
 
 #[derive(Debug)]
 pub struct RequestSemaphore {
     maxConcurrentRequests: i32,
-    permits: Semaphore,
+    permits: Arc<Semaphore>,
 }
 
 impl RequestSemaphore {
@@ -16,13 +16,18 @@ impl RequestSemaphore {
         assert!(maxConcurrentRequests > 0, "maxConcurrentRequests must be > 0");
         Self {
             maxConcurrentRequests,
-            permits: Semaphore::new(maxConcurrentRequests as usize),
+            permits: Arc::new(Semaphore::new(maxConcurrentRequests as usize)),
         }
     }
 
     /// Yields while occupied and returns a permit owned by the awaiting request.
     pub async fn acquire(&self) -> SemaphorePermit<'_> {
         self.permits.acquire().await.expect("Request semaphore is never closed")
+    }
+
+    /// Transfers admission from the sending future to the returned response.
+    pub async fn acquire_owned(&self) -> OwnedSemaphorePermit {
+        self.permits.clone().acquire_owned().await.expect("Request semaphore is never closed")
     }
 
     /// Returns the configured request budget.

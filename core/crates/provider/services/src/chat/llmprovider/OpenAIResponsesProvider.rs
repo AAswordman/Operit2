@@ -1063,6 +1063,7 @@ impl AIService for OpenAIResponsesProvider {
             if provider.isCancelled() {
                 parent.cancel_streaming();
             }
+            let upstream_lifetime = parent_stream.producer_lifetime();
             let mut ownedParentStream = Some(parent_stream);
             let mut ownedParent = Some(parent);
             let mut ownedProvider = Some(provider);
@@ -1091,7 +1092,7 @@ impl AIService for OpenAIResponsesProvider {
                     });
                 })
             });
-            return Ok(Box::new(operit_model::AiResponseStream::ColdAiResponseStream::new(cold_stream, terminalFailure)));
+            return Ok(Box::new(operit_model::AiResponseStream::ColdAiResponseStream::new(cold_stream, terminalFailure).with_upstream_lifetime(upstream_lifetime)));
         }
 
         let first_output = FirstOutputDeadline::new(self.http_options.firstOutputTimeoutSeconds);

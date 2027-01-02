@@ -25,7 +25,7 @@ use crate::chat::enhance::ConversationService::{
     ConversationService, HistoryHookContext, PrepareConversationHistoryRequest, PromptHistoryHookDispatcher,
     SystemPromptComposer,
 };
-use crate::chat::enhance::MultiServiceManager::{MultiServiceManager, SharedAIServiceHandle};
+use crate::chat::enhance::MultiServiceManager::{acquire_service_request, MultiServiceManager, SharedAIServiceHandle};
 use crate::chat::hooks::PromptHookRegistry::{PromptHookContext, PromptHookRegistry};
 use crate::chat::llmprovider::AIService::{
     ensure_response_completed, AiServiceError, InputEstimate, ProviderNotice, ProviderNoticeCallback,
@@ -2056,6 +2056,11 @@ impl EnhancedAIService {
             &format!("provider send_message begin chatId={} providerModel={}", logChatId, providerModel),
             operit_util::AppLogger::VERBOSE_LEVEL_3,
         );
+        let Some(admission) = execContext.awaitExecution(acquire_service_request(&runtime.aiService)).await else {
+            self.unregisterExecutionContext(&execContext);
+            return Ok(());
+        };
+        let accountingPermit = admission.as_ref().and_then(|admission| admission.accounting_permit());
         let (turnUsage, tokenRequest);
         let providerResult = {
             let mut service = operit_host_api::tracked_lock!("aiService", runtime.aiService);
@@ -2077,7 +2082,7 @@ impl EnhancedAIService {
                 String::new(),
                 mask_api_key_fingerprint(&runtime.modelConfig.apiKey),
             );
-            service.send_message(request).await
+            service.send_admitted_message(request, admission).await
         };
         let mut provider_stream = match providerResult {
             Ok(stream) => stream,
@@ -2146,6 +2151,7 @@ impl EnhancedAIService {
             tokenRequest.markStatus(UsageRequestStatus::FAILED);
         }
         let tokens = turnUsage.finishRequest(&tokenRequest, runtimeSupport.clone()).await;
+        drop(accountingPermit);
         if !self.isExecutionContextActive(&execContext) {
             self.unregisterExecutionContext(&execContext);
             return Ok(());
@@ -2494,6 +2500,10 @@ impl EnhancedAIService {
             ),
             operit_util::AppLogger::VERBOSE_LEVEL_2,
         );
+        let Some(admission) = context.awaitExecution(acquire_service_request(&runtime.aiService)).await else {
+            return Ok(false);
+        };
+        let accountingPermit = admission.as_ref().and_then(|admission| admission.accounting_permit());
         let (turnUsage, tokenRequest);
         let responseResult = {
             let mut service = operit_host_api::tracked_lock!("aiService", runtime.aiService);
@@ -2516,7 +2526,7 @@ impl EnhancedAIService {
                 String::new(),
                 mask_api_key_fingerprint(&runtime.modelConfig.apiKey),
             );
-            service.send_message(request).await
+            service.send_admitted_message(request, admission).await
         };
         let mut response = match responseResult {
             Ok(response) => response,
@@ -2572,6 +2582,7 @@ impl EnhancedAIService {
             tokenRequest.markStatus(UsageRequestStatus::FAILED);
         }
         let tokens = turnUsage.finishRequest(&tokenRequest, self.provider_runtime_context.shared_support()).await;
+        drop(accountingPermit);
         if !self.isExecutionContextActive(context) {
             return Ok(false);
         }

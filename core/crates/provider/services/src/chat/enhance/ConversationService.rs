@@ -4,7 +4,7 @@ use std::sync::Arc;
 use serde_json::{json, Value};
 
 use crate::chat::config::FunctionalPrompts::FunctionalPrompts;
-use crate::chat::enhance::MultiServiceManager::MultiServiceManager;
+use crate::chat::enhance::MultiServiceManager::{acquire_service_request, MultiServiceManager};
 use crate::chat::enhance::ConversationContext::ConversationContext;
 use crate::chat::hooks::SummaryHookRegistry::SummaryHookContext;
 use crate::chat::llmprovider::ThinkingDialect::{RequestThinking, ThinkingDialect};
@@ -313,11 +313,13 @@ impl ConversationService {
             .expect("SummaryHookContext.summary_prompt must be present after before_send_to_model");
         let startedAtMs = currentTimeMillis();
         let mut firstOutputAtMs = None::<i64>;
+        let admission = acquire_service_request(&summaryService).await;
+        let accountingPermit = admission.as_ref().and_then(|admission| admission.accounting_permit());
         let summaryStream = {
             let mut service = summaryService.lock().await;
             service.reset_token_counts();
             service
-                .send_message(SendMessageRequest {
+                .send_admitted_message(SendMessageRequest {
                     chat_history: preparedHistory.clone(),
                     model_parameters: modelParameters,
                     thinking,
@@ -327,7 +329,7 @@ impl ConversationService {
                     enable_retry: true,
                     on_non_fatal_error: Some(Arc::new(move |notice| onNonFatalError(notice.to_string()))),
                     on_tool_invocation: None,
-                })
+                }, admission)
                 .await?
         };
         let content = collect_response_text_observed(summaryStream, progress.as_ref(), || {
@@ -339,6 +341,7 @@ impl ConversationService {
         let completedAtMs = currentTimeMillis();
         let mut summaryContent = content.trim().to_string();
         let reportedUsage = summaryService.lock().await.reported_token_usage();
+        drop(accountingPermit);
         let usage = TokenCounts::from_reported(reportedUsage.as_ref());
         operit_util::AppLogger::AppLogger::i("ConversationService", &format!(
             "chat.summary.usage providerModel={providerModel} sameConversationModel={sameModel} reported={reportedUsage:?}",
@@ -464,10 +467,12 @@ impl ConversationService {
         };
         let startedAtMs = currentTimeMillis();
         let mut firstOutputAtMs = None::<i64>;
+        let admission = acquire_service_request(&title_service).await;
+        let accountingPermit = admission.as_ref().and_then(|admission| admission.accounting_permit());
         let title_stream = {
             let mut service = title_service.lock().await;
             service
-                .send_message(SendMessageRequest {
+                .send_admitted_message(SendMessageRequest {
                     chat_history: prepared_history,
                     model_parameters,
                     thinking: RequestThinking::default(),
@@ -477,7 +482,7 @@ impl ConversationService {
                     enable_retry: false,
                     on_non_fatal_error: Some(Arc::new(move |notice| onNonFatalError(notice.to_string()))),
                     on_tool_invocation: None,
-                })
+                }, admission)
                 .await?
         };
         let title_content = collect_response_text_observed(title_stream, None, || {
@@ -499,6 +504,7 @@ impl ConversationService {
                 service.reported_token_usage(),
             )
         };
+        drop(accountingPermit);
         if let Some(reported) = &reportedUsage {
             self.runtime_context.support().updateTokensForProviderModel(
                 &provider_model,
