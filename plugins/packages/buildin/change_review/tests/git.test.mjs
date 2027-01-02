@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import vm from 'node:vm';
-import { mkdtemp, writeFile, rename, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, readdir, stat, writeFile, rename, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { bundle } from './runtime.mjs';
+import { bundle, screen } from './runtime.mjs';
 
 const context = vm.createContext({ module: { exports: {} } });
 vm.runInContext(await bundle('../src/git.ts'), context);
@@ -153,4 +153,105 @@ test('command failure remains a visible error and does not try another executabl
     return { exitCode: 128, stdout: '', stderr: 'not a git repository' };
   }), /not a git repository/);
   assert.equal(calls, 1);
+});
+
+/** Runs actual nested Git repositories through the workspace command host contract. */
+async function nestedWorkspace(t) {
+  const root = await mkdtemp(path.join(tmpdir(), 'operit-review-nested-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const workspace = { workspaceId: 'w-nested', name: 'mono', path: root };
+  const runGit = async (cwd, ...args) => {
+    const result = await run({ path: cwd }, 'git', args);
+    assert.equal(result.exitCode, 0, result.stderr);
+  };
+  const healthy = path.join(root, 'healthy');
+  await mkdir(healthy);
+  await runGit(healthy, 'init', '-b', 'main');
+  await runGit(healthy, 'config', 'user.name', 'Review test');
+  await runGit(healthy, 'config', 'user.email', 'test@example.invalid');
+  await writeFile(path.join(healthy, 'changed.txt'), 'main\n');
+  await runGit(healthy, 'add', '.');
+  await runGit(healthy, 'commit', '-m', 'base');
+  await runGit(healthy, 'switch', '-c', 'feature');
+  await writeFile(path.join(healthy, 'changed.txt'), 'branch\n');
+  await runGit(healthy, 'commit', '-am', 'branch');
+  await writeFile(path.join(healthy, 'changed.txt'), 'working copy\n');
+  context.Tools = {
+    Files: {
+      list: async folder => ({ entries: (await readdir(folder, { withFileTypes: true }))
+        .map(entry => ({ name: entry.name, isDirectory: entry.isDirectory() })) }),
+      exists: async marker => {
+        try { await stat(marker); return { exists: true }; }
+        catch (error) { if (error.code === 'ENOENT') return { exists: false }; throw error; }
+      },
+    },
+    SoftwareSettings: { exec: async args => {
+      assert.deepEqual(Array.from(args.slice(0, 7)), ['--json', 'workspace', 'exec', workspace.workspaceId, '--folder', workspace.name, 'git']);
+      return JSON.stringify(await run({ path: root }, 'git', args.slice(7)));
+    } },
+  };
+  return { root, workspace, healthy, runGit };
+}
+
+test('a new sibling without a branch comparison base cannot hide another real repository', async t => {
+  const { root, workspace, healthy, runGit } = await nestedWorkspace(t);
+  const fresh = path.join(root, 'fresh');
+  await mkdir(fresh);
+  await runGit(fresh, 'init', '-b', 'initial');
+  await runGit(fresh, 'config', 'user.name', 'Review test');
+  await runGit(fresh, 'config', 'user.email', 'test@example.invalid');
+  await writeFile(path.join(fresh, 'fresh.txt'), 'initial\n');
+  await runGit(fresh, 'add', '.');
+  await runGit(fresh, 'commit', '-m', 'initial');
+  const result = await api.loadWorkspaceChanges(workspace.workspaceId, [workspace], 'branch', null);
+  assert.equal(result.files.length, 1);
+  assert.equal(result.files[0].root, healthy);
+  assert.equal(result.files[0].path, 'changed.txt');
+  assert.equal(result.files[0].base, 'refs/heads/main');
+  assert.equal(result.errors.length, 1);
+  assert.match(result.errors[0], /^mono\/fresh: .*no branch comparison base/);
+  const diff = await api.loadFileDiff(result.files[0], () => { throw new Error('Unexpected untracked file'); });
+  assert.match(diff.diffContent, /\+branch/);
+  assert.doesNotMatch(diff.diffContent, /working copy/);
+});
+
+test('an invalid nested Git marker and an inaccessible marker preserve a healthy sibling and each diagnostic', async t => {
+  const { root, workspace, healthy } = await nestedWorkspace(t);
+  const broken = path.join(root, 'broken'), inaccessible = path.join(root, 'inaccessible');
+  await mkdir(broken);
+  await mkdir(inaccessible);
+  await writeFile(path.join(broken, '.git'), 'gitdir: missing\n');
+  const exists = context.Tools.Files.exists;
+  context.Tools.Files.exists = async marker => {
+    if (marker === path.join(inaccessible, '.git')) throw new Error('cannot inspect marker');
+    return exists(marker);
+  };
+  const result = await api.loadWorkspaceChanges(workspace.workspaceId, [workspace], 'git', null);
+  assert.equal(result.files.length, 1);
+  assert.equal(result.files[0].root, healthy);
+  assert.equal(result.files[0].path, 'changed.txt');
+  assert.equal(result.errors.length, 2);
+  assert.ok(result.errors.some(error => /^mono\/broken: .*git rev-parse/.test(error)));
+  assert.ok(result.errors.some(error => /^mono\/inaccessible: .*cannot inspect marker/.test(error)));
+  const diff = await api.loadFileDiff(result.files[0], () => { throw new Error('Unexpected untracked file'); });
+  assert.match(diff.diffContent, /\+working copy/);
+});
+
+test('real nested Git status and diff remain visible through the Compose review after a sibling fails', { timeout: 5000 }, async t => {
+  const { root, workspace } = await nestedWorkspace(t);
+  const broken = path.join(root, 'broken');
+  await mkdir(broken);
+  await writeFile(path.join(broken, '.git'), 'gitdir: missing\n');
+  const page = await screen('../src/ui/workspace.ui.ts', {
+    workspaceId: workspace.workspaceId, workspacePath: root, workspaceFolders: [workspace], input: { files: [] },
+  }, { tools: context.Tools });
+  // Actual Git processes complete asynchronously, unlike the controlled-output UI fixture.
+  for (let attempt = 0; attempt < 40; attempt++) {
+    await page.settle();
+    if (page.nodes().some(node => node.type === 'CodeText' && node.props.text === 'working copy')) break;
+    await new Promise(resolve => setTimeout(resolve, 25));
+  }
+  assert.ok(page.nodes().some(node => node.type === 'CodeText' && node.props.text === 'working copy'));
+  assert.ok(page.nodes().some(node => node.type === 'Text' && node.props.text?.includes('mono/broken:') && node.props.text?.includes('git rev-parse')));
+  assert.deepEqual(page.errors, []);
 });
