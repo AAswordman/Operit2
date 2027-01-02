@@ -211,9 +211,14 @@ void main() {
         await tester.pumpAndSettle();
         await _tapVisible(tester, find.text(l10n.localModelsFilterAll));
         await tester.pumpAndSettle();
+        await _tapVisible(tester, find.text(l10n.localModelsAllTypes));
+        await tester.pumpAndSettle();
         await _tapVisible(
           tester,
-          find.text(l10n.localModelsCategorySpeechToText).first,
+          find.widgetWithText(
+            MenuItemButton,
+            l10n.localModelsCategorySpeechToText,
+          ),
         );
         await tester.pumpAndSettle();
         expect(find.text(l10n.localModelsResultCount(1, 5)), findsOneWidget);
@@ -234,6 +239,13 @@ void main() {
         await _tapVisible(tester, find.text(l10n.localModelsFilterDownloads));
         await tester.pumpAndSettle();
         expect(find.text(l10n.localModelsNoMatches), findsOneWidget);
+        if (width == 320) {
+          await _tapVisible(
+            tester,
+            find.byTooltip(l10n.settingsModelAddModelShort),
+          );
+          await tester.pumpAndSettle();
+        }
         await _tapVisible(tester, find.text(l10n.localModelsAddModel));
         await tester.pumpAndSettle();
         expect(find.text(l10n.localModelsExploreHub), findsOneWidget);
@@ -269,6 +281,11 @@ void main() {
         ],
       ]);
       final l10n = await _pumpCatalog(tester, bridge, 320, const Locale('zh'));
+      await _tapVisible(
+        tester,
+        find.byTooltip(l10n.settingsModelAddModelShort),
+      );
+      await tester.pumpAndSettle();
       await _tapVisible(tester, find.text(l10n.localModelsImportFromDevice));
       await tester.pumpAndSettle();
       expect(find.text('GGUF · llama.cpp'), findsOneWidget);
@@ -374,6 +391,11 @@ void main() {
     (tester) async {
       final bridge = _Bridge()..importEngines = const [];
       final l10n = await _pumpCatalog(tester, bridge, 390, const Locale('en'));
+      await _tapVisible(
+        tester,
+        find.byTooltip(l10n.settingsModelAddModelShort),
+      );
+      await tester.pumpAndSettle();
       expect(find.text(l10n.localModelsImportFromDevice), findsNothing);
       expect(find.text(l10n.localModelsAddModel), findsOneWidget);
       await tester.pumpWidget(const SizedBox.shrink());
