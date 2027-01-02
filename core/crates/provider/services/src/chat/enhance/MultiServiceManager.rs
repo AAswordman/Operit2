@@ -527,7 +527,7 @@ impl MultiServiceManager {
         };
         let requestLimitPerMinute = config.requestLimitPerMinute.max(0);
         let maxConcurrentRequests = config.maxConcurrentRequests.max(0);
-        let modelId = config.modelId.clone();
+        let budgetKey = Self::requestBudgetKey(&config.providerId, &config.modelId);
         let spec = AIServiceFactory::create_service(ProviderCreateRequest {
             config: config.clone(),
             provider_type: providerType.clone(),
@@ -543,7 +543,7 @@ impl MultiServiceManager {
 
         let limiter = if requestLimitPerMinute > 0 {
             Some(RateLimiterRegistry::getOrCreate(
-                &modelId,
+                &budgetKey,
                 requestLimitPerMinute,
             ))
         } else {
@@ -552,7 +552,7 @@ impl MultiServiceManager {
 
         let concurrencySemaphore = if maxConcurrentRequests > 0 {
             Some(RequestConcurrencyRegistry::getOrCreate(
-                &modelId,
+                &budgetKey,
                 maxConcurrentRequests,
             ))
         } else {
@@ -1041,6 +1041,12 @@ impl MultiServiceManager {
         Ok(config.parameters)
     }
 
+    /// Scopes budgets to a configured provider/model pair, not a vendor's reusable model id.
+    /// The provider length makes the boundary unambiguous even when ids contain ':'.
+    fn requestBudgetKey(providerId: &str, modelId: &str) -> String {
+        format!("{}:{providerId}{modelId}", providerId.len())
+    }
+
     /// Builds the cache key for a concrete provider/model service.
     fn modelServiceKey(providerId: &str, modelId: &str) -> String {
         format!("{providerId}:{modelId}")
@@ -1074,5 +1080,35 @@ impl MultiServiceManager {
     pub async fn hasVideoRecognitionConfigured(&mut self) -> Result<bool, AiServiceError> {
         let capabilities = self.modelCapabilitiesForFunction(FunctionType::VIDEO_RECOGNITION).await?;
         Ok(capabilities.is_some_and(|value| value.directVideo))
+    }
+}
+
+
+#[cfg(test)]
+mod request_budget_identity_tests {
+    use super::*;
+
+    /// Provider identities isolate concurrency slots while repeated handles keep sharing a budget.
+    #[tokio::test]
+    async fn concurrency_budget_uses_the_configured_provider_model_pair() {
+        let model = format!("budget-identity-{}", uuid::Uuid::new_v4());
+        let key = MultiServiceManager::requestBudgetKey("provider-a", &model);
+        let first = RequestConcurrencyRegistry::getOrCreate(&key, 1);
+        let same = RequestConcurrencyRegistry::getOrCreate(&key, 1);
+        let other = RequestConcurrencyRegistry::getOrCreate(
+            &MultiServiceManager::requestBudgetKey("provider-b", &model),
+            1,
+        );
+        let permit = first.acquire().await;
+        let mut waiting = Box::pin(same.acquire());
+        assert!(futures_util::poll!(&mut waiting).is_pending());
+        assert!(futures_util::poll!(Box::pin(other.acquire())).is_ready());
+        drop(permit);
+        assert!(futures_util::poll!(&mut waiting).is_ready());
+
+        assert_ne!(
+            MultiServiceManager::requestBudgetKey("provider:a", &model),
+            MultiServiceManager::requestBudgetKey("provider", &format!("a:{model}")),
+        );
     }
 }
