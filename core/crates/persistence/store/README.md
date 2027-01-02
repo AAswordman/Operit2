@@ -60,6 +60,15 @@ reserved sequence floor before allocating any new transaction IDs.
 extensions, MCP configuration, caches, logs, exports, and the SQLite database
 path. Workspace directories are rooted at `workspaces/` beside `runtime/`.
 
+## Sync Mutation Notifications
+
+Received journal pages still validate every immutable original and retain exact
+receipts. An unchanged non-control redelivery with no pending journal work does
+not publish another sync mutation notification. New or restored payloads, pending
+application work, and control-authority deliveries continue to publish. This
+avoids scheduling another pass solely because an acknowledged page was resent;
+it does not change receipt coverage or skip application retries.
+
 ## ObjectBox Synchronization
 
 `ObjectBoxStore.rs` owns both entity persistence and typed sync replay. Register

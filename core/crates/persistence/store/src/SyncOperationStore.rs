@@ -2443,7 +2443,7 @@ impl SyncOperationStore {
 
     /// Verify references before creating a key and prepare immutable bytes before writer admission.
     async fn prepareOriginals(&self, originals: Vec<SyncOperation>, pending: bool) -> Result<
-        impl FnOnce(&mut crate::Transaction::Journal) -> Result<Vec<SyncOperation>, SyncOperationStoreError> + Send + 'static,
+        impl FnOnce(&mut crate::Transaction::Journal) -> Result<(Vec<SyncOperation>, bool), SyncOperationStoreError> + Send + 'static,
         SyncOperationStoreError,
     > {
         use crate::Transaction::Journal;
@@ -2469,14 +2469,21 @@ impl SyncOperationStore {
         }).await??;
         let store = self.clone();
         Ok(move |journal: &mut Journal| {
-            journal.transaction(|tx| {
+            let changed = journal.transaction(|tx| {
                 let verify = |content: &str, fingerprint: &str| store.canonicalStoredFingerprint(content, fingerprint);
                 let prepared = originals.iter().zip(entries);
-                if pending { return Journal::put_received(tx, prepared.collect(), verify); }
+                if pending {
+                    // Count actual journal changes, including trigger writes and restored legacy payloads.
+                    // This stays inside the same serialized SQLite transaction as admission.
+                    let before = tx.query("SELECT total_changes()", vec![])?[0].valueAt(0)?.asI64()?;
+                    Journal::put_received(tx, prepared.collect(), verify)?;
+                    let after = tx.query("SELECT total_changes()", vec![])?[0].valueAt(0)?.asI64()?;
+                    return Ok(before != after);
+                }
                 for (op, entry) in prepared { Journal::put_prepared(tx, op, entry, false, verify)?; }
-                Ok(())
+                Ok(true)
             })?;
-            Ok(originals)
+            Ok((originals, changed))
         })
     }
 
@@ -2609,7 +2616,7 @@ impl SyncOperationStore {
         self.writeJournal(move |journal| {
             let _clock = cached;
             let mut clock = store.currentLocalClock()?;
-            let originals = publish(journal)?;
+            let (originals, _) = publish(journal)?;
             if let Some(control) = &control { control.update(|model| model.append_journal(&originals))?; }
             let mut changed = false;
             for op in originals {
@@ -2637,7 +2644,7 @@ impl SyncOperationStore {
         let control = beginControlWrite(&self.storageHost, &self.rootPath, operations.iter().any(|op| op.domain == NETWORK_CONTROL_SYNC_DOMAIN))?;
         let publish = self.prepareOriginals(operations.to_vec(), false).await?;
         self.writeJournal(move |journal| {
-            let originals = publish(journal)?;
+            let (originals, _) = publish(journal)?;
             if let Some(control) = &control { control.update(|model| model.append_journal(&originals))?; }
             publishSyncMutation();
             Ok(())
@@ -2670,13 +2677,16 @@ impl SyncOperationStore {
             let control = beginControlWrite(&self.storageHost, &self.rootPath, operations.iter().any(|op| op.domain == NETWORK_CONTROL_SYNC_DOMAIN))?;
             let publish = self.prepareOriginals(operations, true).await?;
             self.writeJournal(move |journal| {
-                let originals = publish(journal)?;
+                let (originals, changed) = publish(journal)?;
                 let ids = journal.pending_ids()?;
+                let controlReceived = control.is_some();
                 if let Some(control) = control {
                     let pending = ids.iter().collect::<BTreeSet<_>>();
                     control.update(|model| model.receive(originals.iter().filter(|op| pending.contains(&op.opId))))?;
                 }
-                publishSyncMutation();
+                // A fully acknowledged, unchanged business redelivery must not schedule
+                // another pass. Preserve notifications for pending work and authority updates.
+                if changed || !ids.is_empty() || controlReceived { publishSyncMutation(); }
                 Ok((ids, originals))
             }).await?
         } else { (self.pendingOperationIds().await?, Vec::new()) };
