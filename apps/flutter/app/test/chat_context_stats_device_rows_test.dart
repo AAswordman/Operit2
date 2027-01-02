@@ -732,6 +732,7 @@ void main() {
         ..currentWindowSize = 6151
         ..breakdown = const ContextWindowBreakdown(
           systemPromptTokens: 1400,
+          systemPromptPluginTokens: {'tools_helper': 120, 'coding_suite': 800},
           toolTokens: 3800,
           fileTokens: 53,
           toolResultTokens: 531,
@@ -748,6 +749,20 @@ void main() {
       expect(find.text('文件 53'), findsOneWidget);
       expect(find.text('工具结果 531'), findsOneWidget);
       expect(find.text('会话内容 367'), findsOneWidget);
+      expect(find.text('coding_suite'), findsNothing);
+      await tester.tap(find.text('系统提示词 1.4k'));
+      await tester.pumpAndSettle();
+      expect(find.text('800'), findsOneWidget);
+      expect(find.text('120'), findsOneWidget);
+      expect(find.text('基础提示词及其他'), findsOneWidget);
+      expect(find.text('480'), findsOneWidget);
+      expect(
+        tester.getTopLeft(find.text('coding_suite')).dy,
+        lessThan(tester.getTopLeft(find.text('tools_helper')).dy),
+      );
+      await tester.tap(find.text('系统提示词 1.4k'));
+      await tester.pumpAndSettle();
+      expect(find.text('coding_suite'), findsNothing);
 
       await tester.tap(find.text('仪表'));
       await tester.pumpAndSettle();
@@ -755,6 +770,11 @@ void main() {
       expect(find.text('系统提示词 1.4k'), findsOneWidget);
       expect(find.text('工具 3.8k'), findsOneWidget);
       expect(find.text('文件 53'), findsOneWidget);
+      await tester.tap(find.text('系统提示词 1.4k'));
+      await tester.pumpAndSettle();
+      expect(find.text('coding_suite'), findsOneWidget);
+      expect(find.text('480'), findsOneWidget);
+      expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox.shrink());
     },
   );

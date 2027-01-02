@@ -10,7 +10,7 @@ pub struct WorkspacePathMapping {
 use serde_json::{json, Value};
 
 use crate::chat::config::SystemToolPrompts::SystemToolPrompts;
-use crate::chat::hooks::PromptHookRegistry::{PromptHookContext, PromptHookRegistry};
+use crate::chat::hooks::PromptHookRegistry::{record_plugin_tokens, PromptHookContext, PromptHookRegistry};
 
 const TOOL_USAGE_GUIDELINES_EN: &str = r#"When calling a tool, the user will see your response, and then will automatically send the tool results back to you in a follow-up message.
 
@@ -120,6 +120,7 @@ AVAILABLE_TOOLS_SECTION"#;
 
 #[derive(Clone, Debug, Default)]
 pub struct PackageInfo {
+    pub plugin: Option<String>,
     pub name: String,
     pub description: String,
 }
@@ -236,11 +237,15 @@ impl SystemPromptConfig {
                 .chain(options.mcp_servers.iter())
                 .chain(options.skill_packages.iter())
             {
+                let start = packages_section.len();
                 if package.description.is_empty() {
                     packages_section.push_str(&format!("- {}\n", package.name));
                 } else {
                     packages_section
                         .push_str(&format!("- {} : {}\n", package.name, package.description));
+                }
+                if let Some(owner) = &package.plugin {
+                    record_plugin_tokens(owner, || operit_util::ChatUtils::ChatUtils::estimate_token_count(&packages_section[start..]));
                 }
             }
         } else if package_system_visible {
@@ -595,6 +600,7 @@ mod tests {
             use_tool_call_api: useToolCallApi,
             enabled_packages: vec![PackageInfo {
                 name: "browser".to_string(),
+                plugin: Some("browser".to_string()),
                 description: "Browser automation".to_string(),
             }],
             ..SystemPromptOptions::default()
@@ -650,9 +656,14 @@ mod tests {
             let mut base = packagePromptOptions(true);
             base.permission_mode = mode;
             base.hook_metadata.insert("toolsEnabled".into(), serde_json::json!(!enabled));
-            let prompt = SystemPromptConfig::getSystemPromptWithCustomPrompts(
-                hooks.clone(), super::SystemPromptWithCustomOptions { base, custom_intro_prompt: "character".into() },
-            ).await.unwrap();
+            use crate::chat::hooks::PromptHookRegistry::{measure_prompt, take_plugin_tokens};
+            let (prompt, plugins) = measure_prompt(async {
+                let prompt = SystemPromptConfig::getSystemPromptWithCustomPrompts(
+                    hooks.clone(), super::SystemPromptWithCustomOptions { base, custom_intro_prompt: "character".into() },
+                ).await.unwrap();
+                (prompt, take_plugin_tokens())
+            }).await;
+            assert_eq!(plugins.contains_key("browser"), enabled);
             assert!(prompt.starts_with("character"));
             assert_eq!(prompt.ends_with("terminal"), enabled);
         }

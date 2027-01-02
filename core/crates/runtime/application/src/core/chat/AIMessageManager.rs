@@ -584,39 +584,33 @@ impl AIMessageManager {
             }
         });
 
-        let messagesToSummarize = match lastSummaryIndex {
-            Some(index) => messages[index + 1..]
-                .iter()
-                .filter(|message| message.sender == "user" || message.sender == "ai")
-                .cloned()
-                .collect::<Vec<_>>(),
-            None => messages
-                .iter()
-                .filter(|message| message.sender == "user" || message.sender == "ai")
-                .cloned()
-                .collect::<Vec<_>>(),
-        };
-
-        if messagesToSummarize.is_empty() {
+        let start = lastSummaryIndex.map_or(0, |index| index + 1);
+        let mut messagesToSummarize = messages[start..].iter()
+            .filter(|message| message.sender == "user" || message.sender == "ai")
+            .peekable();
+        if messagesToSummarize.peek().is_none() {
             return Ok(None);
         }
 
-        // The model receives the ordinary structured history, including the previous checkpoint.
-        // Cleaning and condensing belong only to the display review appended after generation.
+        // The optional review is independent of the structured history sent to the model.
+        let mut review = String::new();
+        if options.summaryPrompt.conversationReviewEnabled {
+            let mut entries = Vec::new();
+            for message in messagesToSummarize {
+                let content = cleanSummarySourceMessage(message);
+                if content.trim().is_empty() {
+                    continue;
+                }
+                let text = if message.sender == "ai" { content } else { condenseUserForReview(&content) };
+                entries.push((summarySpeakerLabel(message), text));
+            }
+            appendConversationReview(&mut review, &entries, false);
+            review.truncate(review.trim_end().len());
+        }
+
         let mut checkpoint = ChatMessage::new("summary".into());
         ChatEnvironment::checkpoint(&messages, &mut checkpoint).map_err(AiServiceError::RequestFailed)?;
         let conversationToSummarize = Self::getMemoryFromMessages(messages, configuration)?;
-        let mut conversationReviewEntries = Vec::<(String, String)>::new();
-        for message in &messagesToSummarize {
-            let cleanedContent = cleanSummarySourceMessage(message);
-            if !cleanedContent.trim().is_empty() {
-                let displayContent = if message.sender == "ai" {
-                    condenseAssistantMessageForReview(message)
-                } else { condenseUserForReview(&cleanedContent) };
-                conversationReviewEntries.push((summarySpeakerLabel(message), displayContent));
-            }
-        }
-
         let startTime = ChatMessageTimestampAllocator::currentTimeMillis();
         let (summary, usage) = enhancedAiService
             .generateSummaryForConfiguration(conversationToSummarize, previousSummary, chatId, configuration, options, progress, trigger, onNonFatalError)
@@ -628,14 +622,14 @@ impl AIMessageManager {
 
         // Keep the generated body addressable without parsing localized review headings.
         let mut parts = vec![MessagePart::markdown("summary-body".into(), 0, summary.trim().to_owned())];
-        let mut review = String::new();
-        appendConversationReview(&mut review, &conversationReviewEntries, false);
-        review.truncate(review.trim_end().len());
-        if autoContinue {
-            review.push_str("\n\n如果任务尚未完成，请基于以上摘要继续。");
-        }
         if !review.is_empty() {
             parts.push(MessagePart::markdown("summary-review".into(), 1, review));
+        }
+        if autoContinue {
+            parts.push(MessagePart::markdown(
+                "summary-continuation".into(), parts.len() as i32,
+                "\n\n如果任务尚未完成，请基于以上摘要继续。".into(),
+            ));
         }
 
         Ok(Some(ChatMessage {

@@ -1,8 +1,9 @@
 use serde::{Deserialize, Serialize};
 
-/// Editable parts of the final summary turn, in output order.
+/// Editable summary prompt and the optional review appended after generation.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SummaryPromptConfig {
+    pub conversationReviewEnabled: bool,
     pub globalRules: String,
     pub sections: Vec<SummaryPromptSection>,
 }
@@ -32,6 +33,7 @@ impl SummaryPromptConfig {
             ZH_SECTIONS
         };
         Self {
+            conversationReviewEnabled: true,
             globalRules: String::new(),
             sections: sections.iter().map(|&(id, title, instruction)| SummaryPromptSection {
                 id: id.into(), enabled: true, title: title.into(), instruction: instruction.into(),

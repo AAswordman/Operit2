@@ -3257,8 +3257,8 @@ impl ChatServiceCore {
                                     // Navigation can restore counters within this revision.
                                     // Preserve any completed estimate or newer tool round or invalidation.
                                     flow.update(|state| {
-                                        if state.0 == initial.0 && state.1.and_then(|snapshot| snapshot.1).is_none() {
-                                            state.1 = Some((windowSize, computedBreakdown));
+                                        if state.0 == initial.0 && state.1.as_ref().is_none_or(|snapshot| snapshot.1.is_none()) {
+                                            state.1 = Some((windowSize, computedBreakdown.clone()));
                                         }
                                     });
                                 }
@@ -4346,13 +4346,14 @@ mod chat_input_menu_summary_tests {
         // cleared cleanly when clearContextBreakdown invalidates the chat's cache.
         let sampleBreakdown = ContextWindowBreakdown {
             systemPromptTokens: 1200,
+            systemPromptPluginTokens: [("example".into(), 800)].into(),
             toolTokens: 2500,
             fileTokens: 300,
             toolResultTokens: 700,
             conversationTokens: 300,
         };
         core.getMessageCoordinationDelegate().unwrap().tokenStatisticsDelegate.setTokenCountsWithBreakdown(
-            Some("summary-stale".into()), 111, 22, 5000, Some(sampleBreakdown),
+            Some("summary-stale".into()), 111, 22, 5000, Some(sampleBreakdown.clone()),
         );
         let summary = core.chatInputMenuSummary(Some("summary-stale".into())).await.unwrap();
         assert_eq!(summary.currentWindowSize, 5000);

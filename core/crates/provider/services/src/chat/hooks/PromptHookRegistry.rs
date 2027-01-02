@@ -1,11 +1,78 @@
-use std::collections::HashMap;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use arc_swap::ArcSwap;
 
 use serde_json::Value;
 
-use operit_model::PromptTurn::PromptTurn;
+use operit_model::PromptTurn::{PromptTurn, PromptTurnKind};
+use operit_model::MessagePartCodec::MessagePartCodec;
+use operit_util::ChatUtils::ChatUtils;
+
+// The host owns these counters. They never enter hook metadata or model input.
+tokio::task_local! {
+    static PLUGIN_TOKENS: RefCell<BTreeMap<String, i64>>;
+}
+
+/// Isolates plugin accounting for one send or estimate, including nested preparations.
+pub(crate) async fn measure_prompt<F: std::future::Future>(prepare: F) -> F::Output {
+    PLUGIN_TOKENS.scope(RefCell::default(), prepare).await
+}
+
+/// Moves the counters into the prepared window once, before any later tool rounds.
+pub(crate) fn take_plugin_tokens() -> BTreeMap<String, i64> {
+    PLUGIN_TOKENS.with(|tokens| tokens.take())
+}
+
+/// Excludes contributions to a prompt replaced by a saved device prefix.
+pub(crate) fn discard_plugin_tokens() {
+    let _ = PLUGIN_TOKENS.try_with(|tokens| tokens.borrow_mut().clear());
+}
+
+/// Attributes each visible package description or accepted hook change to its owner.
+pub fn record_plugin_tokens(owner: &str, measure: impl FnOnce() -> i64) {
+    let _ = PLUGIN_TOKENS.try_with(|tokens| {
+        let delta = measure();
+        if delta != 0 {
+            *tokens.borrow_mut().entry(owner.to_owned()).or_default() += delta;
+        }
+    });
+}
+
+/// Measures only system messages, using the same visible text as the window breakdown.
+fn system_tokens(history: &[PromptTurn]) -> i64 {
+    history.iter().filter(|turn| turn.kind == PromptTurnKind::SYSTEM).map(|turn| {
+        if turn.parts.is_empty() {
+            ChatUtils::estimate_token_count(&turn.content)
+        } else {
+            ChatUtils::estimate_token_count(&format!("{}{}", turn.content, MessagePartCodec::visibleText(&turn.parts)))
+        }
+    }).sum()
+}
+
+/// Counts the net change in the field consumed by this stage, excluding echoed history.
+pub fn record_plugin_mutation(owner: &str, current: &PromptHookContext, change: &PromptHookMutation) {
+    record_plugin_tokens(owner, || {
+        let text_delta = |old: &Option<String>, new: &Option<String>| match new {
+            Some(text) if new != old => ChatUtils::estimate_token_count(text)
+                - old.as_deref().map_or(0, ChatUtils::estimate_token_count),
+            _ => 0,
+        };
+        match current.stage.as_str() {
+            "before_compose_system_prompt" | "compose_system_prompt_sections" | "after_compose_system_prompt" =>
+                text_delta(&current.system_prompt, &change.system_prompt),
+            "build_tool_prompt" | "before_compose_tool_prompt" | "filter_tool_prompt_items" | "after_compose_tool_prompt" =>
+                text_delta(&current.tool_prompt, &change.tool_prompt),
+            "before_prepare_history" => change.chat_history.as_deref().map_or(0, |next|
+                system_tokens(next) - system_tokens(&current.chat_history)),
+            "after_prepare_history" | "before_finalize_prompt" | "before_send_to_model" =>
+                change.prepared_history.as_deref().map_or(0, |next|
+                    system_tokens(next) - system_tokens(&current.prepared_history)),
+            _ => 0,
+        }
+    });
+}
 
 #[derive(Clone)]
 /// Mutable prompt-building context passed through registered prompt hooks.

@@ -37,6 +37,8 @@ pub struct SummaryPromptSettings {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SummaryOverrides {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    conversationReviewEnabled: Option<bool>,
     globalRules: String,
     sections: BTreeMap<String, SectionOverride>,
 }
@@ -72,6 +74,9 @@ impl UserPreferencesManager {
         if let Some(mut saved) = self.userStore.data().await?.getTyped::<SummaryOverrides>(
             &stringPreferencesKey(SUMMARY_PROMPT_KEY),
         )? {
+            if let Some(enabled) = saved.conversationReviewEnabled {
+                config.conversationReviewEnabled = enabled;
+            }
             config.globalRules = saved.globalRules;
             for section in &mut config.sections {
                 if let Some(changes) = saved.sections.remove(&section.id) {
@@ -106,11 +111,14 @@ impl UserPreferencesManager {
     /// Commits all edits together or removes the preference on reset.
     pub async fn saveSummaryPrompt(&self, config: SummaryPromptConfig) -> Result<(), PreferencesDataStoreError> {
         validateSummary(&config)?;
+        let defaults = SummaryPromptConfig::current_defaults();
         let mut changes = SummaryOverrides {
+            conversationReviewEnabled: (config.conversationReviewEnabled != defaults.conversationReviewEnabled)
+                .then_some(config.conversationReviewEnabled),
             globalRules: config.globalRules.trim().into(),
             sections: BTreeMap::new(),
         };
-        for (section, default) in config.sections.into_iter().zip(SummaryPromptConfig::current_defaults().sections) {
+        for (section, default) in config.sections.into_iter().zip(defaults.sections) {
             let title = section.title.trim();
             let instruction = section.instruction.trim();
             if !section.enabled || title != default.title || instruction != default.instruction {
@@ -122,7 +130,7 @@ impl UserPreferencesManager {
             }
         }
         let key = stringPreferencesKey(SUMMARY_PROMPT_KEY);
-        if changes.sections.is_empty() && changes.globalRules.is_empty() {
+        if changes.conversationReviewEnabled.is_none() && changes.sections.is_empty() && changes.globalRules.is_empty() {
             self.userStore.edit(|preferences| { preferences.remove(&key); }).await
         } else {
             let value = serde_json::to_value(changes)?;

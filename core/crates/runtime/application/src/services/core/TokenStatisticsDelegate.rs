@@ -127,11 +127,12 @@ impl TokenStatisticsDelegate {
 
     #[allow(non_snake_case)]
     fn handleRequestWindowEstimate(&mut self, key: String, snapshot: WindowSnapshot) {
-        self.windowFlow(key.clone()).update(|state| *state = (state.0 + 1, Some(snapshot)));
+        let windowSize = snapshot.0;
+        self.windowFlow(key.clone()).update(|state| *state = (state.0 + 1, Some(snapshot.clone())));
         if self.isActiveKey(&key) {
-            self.currentWindowSize = snapshot.0;
-            self.currentWindowSizeFlow.set_value(snapshot.0);
-            self.lastCurrentWindowSize = snapshot.0;
+            self.currentWindowSize = windowSize;
+            self.currentWindowSizeFlow.set_value(windowSize);
+            self.lastCurrentWindowSize = windowSize;
         }
     }
 
@@ -337,6 +338,7 @@ mod window_cache_sharing_tests {
         let mut compressionWorker = owner.clone();
         let expected = ContextWindowBreakdown {
             systemPromptTokens: 200,
+            systemPromptPluginTokens: [("example".into(), 100)].into(),
             toolTokens: 300,
             fileTokens: 50,
             toolResultTokens: 150,
@@ -347,7 +349,7 @@ mod window_cache_sharing_tests {
             10,
             20,
             800,
-            Some(expected),
+            Some(expected.clone()),
         );
         assert_eq!(owner.getLastCurrentWindowSize(Some("chat-a".into())), 800);
         assert_eq!(

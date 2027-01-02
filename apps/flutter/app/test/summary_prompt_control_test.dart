@@ -10,6 +10,7 @@ import 'package:operit2/ui/features/settings/global_behavior/SummaryPromptContro
 
 class _Preferences extends UserPreferencesManager {
   static const defaults = SummaryPromptConfig(
+    conversationReviewEnabled: true,
     globalRules: '',
     sections: [
       SummaryPromptSection(
@@ -86,7 +87,11 @@ void main() {
       }
 
       final entry = find.byKey(const ValueKey('settings.summaryPrompt'));
-      final switches = find.byType(SatinMiniSwitch);
+      final review = find.byType(SatinSwitchTile);
+      final switches = find.descendant(
+        of: find.byType(SatinCollapsibleSectionCard),
+        matching: find.byType(SatinMiniSwitch),
+      );
       final fields = find.byType(TextFormField);
       final save = find.text('保存');
       final close = find.byIcon(Icons.close_rounded);
@@ -94,17 +99,21 @@ void main() {
       await tap(entry);
       expect(find.byType(SatinModalShell), findsOneWidget);
       expect(find.byType(SatinCollapsibleSectionCard), findsNWidgets(2));
+      expect(find.text('对话回顾'), findsOneWidget);
+      expect(tester.widget<SatinSwitchTile>(review).value, isTrue);
       await tap(switches.first);
       await tap(switches.last);
       await tap(save);
       expect(find.text('至少启用一个分区。'), findsOneWidget);
       await tap(switches.first);
+      await tap(review);
       await tester.enterText(fields.first, '全局规则');
       await tap(find.text('任务'));
       await tester.enterText(fields.at(1), '当前任务');
       await tester.enterText(fields.at(2), '写出进度');
       await tap(find.text('预览完整提示词'));
       expect(find.text('完整指令'), findsOneWidget);
+      expect(prefs.preview!.conversationReviewEnabled, isFalse);
       expect(prefs.preview!.sections.first.title, '当前任务');
       expect(prefs.preview!.sections.first.instruction, '写出进度');
       expect(prefs.preview!.sections.last.enabled, isFalse);
@@ -117,10 +126,13 @@ void main() {
       await tap(save);
       expect(prefs.current.globalRules, '全局规则');
       await tap(entry);
+      expect(tester.widget<SatinSwitchTile>(review).value, isFalse);
       expect(find.text('当前任务'), findsOneWidget);
       await tap(find.byTooltip('恢复默认'));
+      expect(tester.widget<SatinSwitchTile>(review).value, isTrue);
       expect(find.text('任务'), findsOneWidget);
       await tap(close);
+      expect(prefs.current.conversationReviewEnabled, isFalse);
       expect(prefs.current.globalRules, '全局规则');
       await tap(entry);
       await tap(find.byTooltip('恢复默认'));

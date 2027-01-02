@@ -45,6 +45,14 @@ pub(in crate::chat) struct PreparedRequestWindow {
 }
 
 impl PreparedRequestWindow {
+    /// Keeps the per-plugin estimates with this window through all tool rounds.
+    pub(in crate::chat) fn with_plugin_tokens(mut tokens: std::collections::BTreeMap<String, i64>) -> Self {
+        tokens.retain(|_, count| *count != 0);
+        let mut window = Self::default();
+        window.historyCounts.systemPromptPluginTokens = tokens;
+        window
+    }
+
     /// Counts a one-off preview without retaining the tool declarations.
     pub(in crate::chat) fn preview(
         mut self, history: &[PromptTurn], tools: &[ToolPrompt], size: i64,
@@ -58,7 +66,10 @@ impl PreparedRequestWindow {
     pub(in crate::chat) fn advance(&mut self, history: &[PromptTurn], tools: Vec<ToolPrompt>) {
         if self.availableTools.is_empty() != tools.is_empty() {
             self.historyLength = 0;
-            self.historyCounts = ContextWindowBreakdown::default();
+            self.historyCounts = ContextWindowBreakdown {
+                systemPromptPluginTokens: std::mem::take(&mut self.historyCounts.systemPromptPluginTokens),
+                ..Default::default()
+            };
         }
         if self.availableTools != tools {
             self.schemaTokens = schema_tokens(&tools);
@@ -79,7 +90,7 @@ impl PreparedRequestWindow {
 
     /// Includes the current tool declarations exactly once.
     pub(in crate::chat) fn breakdown(&self, size: i64) -> Option<ContextWindowBreakdown> {
-        let mut counts = self.historyCounts;
+        let mut counts = self.historyCounts.clone();
         counts.toolTokens += self.schemaTokens;
         counts.conversationTokens += self.input.thinking;
         (size > 0 && counts != ContextWindowBreakdown::default()).then_some(counts)
@@ -226,6 +237,41 @@ mod context_window_breakdown_tests {
     use super::{calculate_context_window_breakdown, ChatUtils, MessagePart, PreparedRequestWindow};
     use operit_model::PromptTurn::{PromptTurn, PromptTurnKind};
     use operit_model::ToolPrompt::ToolPrompt;
+
+    /// A package may contribute through composition and finalization in the same request.
+    #[tokio::test]
+    async fn system_prompt_plugin_tokens_follow_the_window_without_double_counting() {
+        use crate::chat::hooks::PromptHookRegistry::{
+            measure_prompt, record_plugin_mutation, take_plugin_tokens, PromptHookContext, PromptHookMutation,
+        };
+        let tokens = measure_prompt(async {
+            let mut context = PromptHookContext {
+                stage: "compose_system_prompt_sections".into(), system_prompt: Some("base".into()),
+                ..Default::default()
+            };
+            for (owner, text) in [("one", "1111base"), ("two", "1111base22222222")] {
+                let change = PromptHookMutation { system_prompt: Some(text.into()), ..Default::default() };
+                record_plugin_mutation(owner, &context, &change);
+                context.system_prompt = change.system_prompt;
+            }
+            context.stage = "before_send_to_model".into();
+            context.prepared_history.push(PromptTurn::new(PromptTurnKind::SYSTEM, context.system_prompt.take().unwrap()));
+            let mut history = context.prepared_history.clone();
+            history.push(PromptTurn::new(PromptTurnKind::USER, "unrelated user message"));
+            history.push(PromptTurn::new(PromptTurnKind::SYSTEM, "3333"));
+            record_plugin_mutation("one", &context, &PromptHookMutation {
+                prepared_history: Some(history.clone()), ..Default::default()
+            });
+            let mut window = PreparedRequestWindow::with_plugin_tokens(take_plugin_tokens());
+            let preview = window.clone().preview(&history, &[], 20).unwrap();
+            window.advance(&history, vec![ToolPrompt::new("read".into(), "Read".into())]);
+            let sent = window.breakdown(20).unwrap();
+            assert_eq!(sent.systemPromptTokens, 5);
+            assert_eq!(sent.systemPromptPluginTokens, preview.systemPromptPluginTokens);
+            sent.systemPromptPluginTokens
+        }).await;
+        assert_eq!(tokens, [("one".into(), 2), ("two".into(), 2)].into());
+    }
 
     /// The same history can be replayed with or without thinking text.
     #[test]

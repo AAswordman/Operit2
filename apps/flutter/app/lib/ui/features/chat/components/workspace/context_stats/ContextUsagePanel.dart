@@ -48,6 +48,100 @@ class ContextUsagePanel extends StatefulWidget {
 class _ContextUsagePanelState extends State<ContextUsagePanel> {
   String? _hoveredSegmentId;
   bool _hoveringCompact = false;
+  bool _showSystemPrompt = false;
+
+  /// Expands the current snapshot without rerunning plugin hooks.
+  void _toggleSystemPrompt() =>
+      setState(() => _showSystemPrompt = !_showSystemPrompt);
+
+  /// Gives both views the same disclosure control for the system category.
+  Widget _category(String id, Widget child) {
+    if (id != 'system') return child;
+    return Semantics(
+      expanded: _showSystemPrompt,
+      button: true,
+      child: InkWell(
+        onTap: _toggleSystemPrompt,
+        borderRadius: BorderRadius.circular(10),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            child,
+            Icon(
+              _showSystemPrompt ? Icons.expand_less : Icons.expand_more,
+              size: 15,
+              color: Theme.of(context).colorScheme.onSurfaceVariant,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// Lists net token changes separately from the rest of the system prompt.
+  Widget _systemPromptDetails(core_proxy.ContextWindowBreakdown breakdown) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final plugins = breakdown.systemPromptPluginTokens.entries.toList()
+      ..sort((a, b) {
+        final order = b.value.compareTo(a.value);
+        return order == 0 ? a.key.compareTo(b.key) : order;
+      });
+    final other =
+        breakdown.systemPromptTokens -
+        plugins.fold<int>(0, (sum, entry) => sum + entry.value);
+    final style = theme.textTheme.labelSmall?.copyWith(
+      fontSize: 11,
+      fontFeatures: const [FontFeature.tabularFigures()],
+    );
+
+    /// Keeps the exact number visible even for long package identifiers.
+    Widget row(String name, int tokens) => Padding(
+      padding: const EdgeInsets.symmetric(vertical: 2),
+      child: Row(
+        children: [
+          Expanded(
+            child: Tooltip(
+              message: name,
+              child: Text(
+                name,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: style,
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          Text(
+            '$tokens',
+            style: style?.copyWith(fontWeight: OperitFontWeight.bold),
+          ),
+        ],
+      ),
+    );
+
+    return Container(
+      margin: const EdgeInsets.only(top: 6),
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
+      decoration: BoxDecoration(
+        color: colors.onSurface.withValues(alpha: 0.045),
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            context.l10n.contextSystemPromptPlugins,
+            style: style?.copyWith(color: colors.onSurfaceVariant),
+          ),
+          const SizedBox(height: 3),
+          for (final plugin in plugins) row(plugin.key, plugin.value),
+          if (plugins.isNotEmpty) const Divider(height: 8),
+          row(context.l10n.contextSystemPromptOther, other),
+        ],
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -77,6 +171,9 @@ class _ContextUsagePanelState extends State<ContextUsagePanel> {
               _buildSegmentedView(theme, colors, widget.summary!)
             else
               _buildTelemetryView(theme, colors, widget.summary!),
+          if (widget.summary?.breakdown case final breakdown?
+              when _showSystemPrompt && breakdown.systemPromptTokens > 0)
+            _systemPromptDetails(breakdown),
         ],
         if (widget.compactError case final error?) ...<Widget>[
           const SizedBox(height: 6),
@@ -463,6 +560,7 @@ class _ContextUsagePanelState extends State<ContextUsagePanel> {
           highlightCompressionTarget: _hoveringCompact && widget.canCompact,
           trackColor: colors.onSurface.withValues(alpha: 0.09),
           onHoverChanged: (id) => setState(() => _hoveredSegmentId = id),
+          onSystemTap: _toggleSystemPrompt,
         ),
         const SizedBox(height: 6),
         Wrap(
@@ -473,44 +571,47 @@ class _ContextUsagePanelState extends State<ContextUsagePanel> {
               MouseRegion(
                 onEnter: (_) => setState(() => _hoveredSegmentId = item.id),
                 onExit: (_) => setState(() => _hoveredSegmentId = null),
-                child: AnimatedContainer(
-                  duration: const Duration(milliseconds: 160),
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 6,
-                    vertical: 2,
-                  ),
-                  decoration: BoxDecoration(
-                    color: colors.onSurface.withValues(alpha: 0.06),
-                    borderRadius: BorderRadius.circular(999),
-                    border: Border.all(
-                      color: _hoveredSegmentId == item.id
-                          ? colors.primary
-                          : Colors.transparent,
+                child: _category(
+                  item.id,
+                  AnimatedContainer(
+                    duration: const Duration(milliseconds: 160),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 2,
                     ),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: <Widget>[
-                      Container(
-                        width: 6,
-                        height: 6,
-                        decoration: BoxDecoration(
-                          color: item.color,
-                          borderRadius: BorderRadius.circular(2),
-                        ),
+                    decoration: BoxDecoration(
+                      color: colors.onSurface.withValues(alpha: 0.06),
+                      borderRadius: BorderRadius.circular(999),
+                      border: Border.all(
+                        color: _hoveredSegmentId == item.id
+                            ? colors.primary
+                            : Colors.transparent,
                       ),
-                      const SizedBox(width: 4),
-                      Text(
-                        '${item.label} ${item.value}',
-                        style: theme.textTheme.labelSmall?.copyWith(
-                          fontSize: 11,
-                          color: colors.onSurface,
-                          fontFeatures: const <FontFeature>[
-                            FontFeature.tabularFigures(),
-                          ],
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        Container(
+                          width: 6,
+                          height: 6,
+                          decoration: BoxDecoration(
+                            color: item.color,
+                            borderRadius: BorderRadius.circular(2),
+                          ),
                         ),
-                      ),
-                    ],
+                        const SizedBox(width: 4),
+                        Text(
+                          '${item.label} ${item.value}',
+                          style: theme.textTheme.labelSmall?.copyWith(
+                            fontSize: 11,
+                            color: colors.onSurface,
+                            fontFeatures: const <FontFeature>[
+                              FontFeature.tabularFigures(),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
               ),
@@ -646,29 +747,32 @@ class _ContextUsagePanelState extends State<ContextUsagePanel> {
               runSpacing: 3,
               children: <Widget>[
                 for (final item in breakdownItems)
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: <Widget>[
-                      Container(
-                        width: 5,
-                        height: 5,
-                        decoration: BoxDecoration(
-                          color: item.color,
-                          borderRadius: BorderRadius.circular(1.5),
+                  _category(
+                    item.id,
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        Container(
+                          width: 5,
+                          height: 5,
+                          decoration: BoxDecoration(
+                            color: item.color,
+                            borderRadius: BorderRadius.circular(1.5),
+                          ),
                         ),
-                      ),
-                      const SizedBox(width: 3.5),
-                      Text(
-                        '${item.label} ${formatCompactTokenCount(item.tokens)}',
-                        style: theme.textTheme.labelSmall?.copyWith(
-                          fontSize: 10.5,
-                          color: colors.onSurfaceVariant,
-                          fontFeatures: const <FontFeature>[
-                            FontFeature.tabularFigures(),
-                          ],
+                        const SizedBox(width: 3.5),
+                        Text(
+                          '${item.label} ${formatCompactTokenCount(item.tokens)}',
+                          style: theme.textTheme.labelSmall?.copyWith(
+                            fontSize: 10.5,
+                            color: colors.onSurfaceVariant,
+                            fontFeatures: const <FontFeature>[
+                              FontFeature.tabularFigures(),
+                            ],
+                          ),
                         ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
               ],
             ),
@@ -762,6 +866,7 @@ class _SegmentedCapacityBar extends StatelessWidget {
     required this.highlightCompressionTarget,
     required this.trackColor,
     required this.onHoverChanged,
+    required this.onSystemTap,
   });
 
   final List<ContextSegmentEntry> segments;
@@ -770,6 +875,7 @@ class _SegmentedCapacityBar extends StatelessWidget {
   final bool highlightCompressionTarget;
   final Color trackColor;
   final ValueChanged<String?> onHoverChanged;
+  final VoidCallback onSystemTap;
 
   @override
   Widget build(BuildContext context) {
@@ -836,28 +942,36 @@ class _SegmentedCapacityBar extends StatelessWidget {
                 MouseRegion(
                   onEnter: (_) => onHoverChanged(activeSegments[i].id),
                   onExit: (_) => onHoverChanged(null),
-                  child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 360),
-                    curve: Curves.easeOutCubic,
-                    width: widths[i],
-                    height: hoveredSegmentId == activeSegments[i].id ? 11 : 9,
-                    decoration: BoxDecoration(
-                      color: activeSegments[i].color.withValues(
-                        alpha:
-                            hoveredSegmentId != null &&
-                                hoveredSegmentId != activeSegments[i].id
-                            ? 0.4
-                            : 1.0,
+                  cursor: activeSegments[i].id == 'system'
+                      ? SystemMouseCursors.click
+                      : MouseCursor.defer,
+                  child: GestureDetector(
+                    onTap: activeSegments[i].id == 'system'
+                        ? onSystemTap
+                        : null,
+                    child: AnimatedContainer(
+                      duration: const Duration(milliseconds: 360),
+                      curve: Curves.easeOutCubic,
+                      width: widths[i],
+                      height: hoveredSegmentId == activeSegments[i].id ? 11 : 9,
+                      decoration: BoxDecoration(
+                        color: activeSegments[i].color.withValues(
+                          alpha:
+                              hoveredSegmentId != null &&
+                                  hoveredSegmentId != activeSegments[i].id
+                              ? 0.4
+                              : 1.0,
+                        ),
+                        borderRadius: BorderRadius.circular(4),
+                        border:
+                            highlightCompressionTarget &&
+                                isCompressibleSegment(activeSegments[i].id)
+                            ? Border.all(
+                                color: Theme.of(context).colorScheme.onPrimary,
+                                width: 1,
+                              )
+                            : null,
                       ),
-                      borderRadius: BorderRadius.circular(4),
-                      border:
-                          highlightCompressionTarget &&
-                              isCompressibleSegment(activeSegments[i].id)
-                          ? Border.all(
-                              color: Theme.of(context).colorScheme.onPrimary,
-                              width: 1,
-                            )
-                          : null,
                     ),
                   ),
                 ),

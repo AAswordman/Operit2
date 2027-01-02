@@ -46,6 +46,7 @@ class _SummaryEditorState extends State<_SummaryEditor> {
   SummaryPromptConfig? _defaults;
   late List<_SectionDraft> _sections;
   late String _rules;
+  late bool _conversationReviewEnabled;
   bool _busy = false;
   String? _error;
 
@@ -74,6 +75,7 @@ class _SummaryEditorState extends State<_SummaryEditor> {
   /// Replaces the draft and its form fields, leaving persisted values untouched.
   void _replaceDraft(SummaryPromptConfig config) {
     _rules = config.globalRules;
+    _conversationReviewEnabled = config.conversationReviewEnabled;
     _sections = config.sections.map(_SectionDraft.new).toList();
     _error = null;
   }
@@ -82,6 +84,7 @@ class _SummaryEditorState extends State<_SummaryEditor> {
   Future<void> _submit({required bool preview}) async {
     final l10n = context.l10n;
     final config = SummaryPromptConfig(
+      conversationReviewEnabled: _conversationReviewEnabled,
       globalRules: _rules.trim(),
       sections: [for (final section in _sections) section.snapshot()],
     );
@@ -172,6 +175,16 @@ class _SummaryEditorState extends State<_SummaryEditor> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               mainAxisSize: MainAxisSize.min,
               children: [
+                SatinSwitchTile(
+                  tileKey: const ValueKey('settings.summaryReview'),
+                  icon: Icons.history_rounded,
+                  title: l10n.settingsSummaryReview,
+                  subtitle: l10n.settingsSummaryReviewHint,
+                  value: _conversationReviewEnabled,
+                  onChanged: (value) =>
+                      setState(() => _conversationReviewEnabled = value),
+                ),
+                const SizedBox(height: 12),
                 _field(
                   label: l10n.settingsSummaryRules,
                   hint: l10n.settingsSummaryExample,

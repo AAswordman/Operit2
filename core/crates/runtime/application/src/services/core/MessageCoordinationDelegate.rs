@@ -380,7 +380,7 @@ impl MessageCoordinationDelegate {
                 return None;
             }
         };
-        service.publishRequestWindowEstimateWithBreakdown(windowSize, breakdown);
+        service.publishRequestWindowEstimateWithBreakdown(windowSize, breakdown.clone());
         self.tokenStatisticsDelegate.setTokenCountsWithBreakdown(
             Some(chatId.to_string()),
             chat.inputTokens,

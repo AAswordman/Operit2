@@ -93,7 +93,16 @@ fn generated_summary_follows_source_chat_and_rejects_edited_history() {
                 .compactChat(Some("blank".into()));
             assert_eq!(blank.await, Ok(false));
             let mut failures = Vec::new();
-            for scenario in ["limit", "empty-auto", "empty", "save", "navigation", "edit", "variant", "append"] {
+            for scenario in [
+                "limit", "empty-auto", "empty", "save", "navigation", "edit", "variant", "append",
+                "no-review", "auto-no-review",
+            ] {
+                let noReview = matches!(scenario, "no-review" | "auto-no-review");
+                if noReview {
+                    let mut draft = preferences.summaryPrompt().await.unwrap();
+                    draft.conversationReviewEnabled = false;
+                    preferences.saveSummaryPrompt(draft).await.unwrap();
+                }
                 let source = format!("source-{scenario}");
                 let other = format!("other-{scenario}");
                 for id in [&source, &other] {
@@ -114,7 +123,7 @@ fn generated_summary_follows_source_chat_and_rejects_edited_history() {
                     chatId: source.clone(), configuration: configuration.clone(),
                     participantId: Some("model:chat".into()), promptFunctionType: PromptFunctionType::CHAT,
                     chatProviderIdOverride: Some("fixture".into()), chatModelIdOverride: Some("fixture-model".into()),
-                    autoContinue: scenario == "empty-auto", trigger: None,
+                    autoContinue: matches!(scenario, "empty-auto" | "auto-no-review"), trigger: None,
                 };
                 if matches!(scenario, "empty" | "empty-auto" | "limit") {
                     // A new draft on each trigger catches stale runtime snapshots as well as missing overrides.
@@ -175,7 +184,7 @@ fn generated_summary_follows_source_chat_and_rejects_edited_history() {
                 assert!(preview.contentStream.is_some());
                 assert_eq!(manager.loadChatMessagesRange(source.clone(), "asc".into(), 0, 100).await.unwrap().len(), 2);
                 match scenario {
-                    "save" => {}
+                    "save" | "no-review" | "auto-no-review" => {}
                     "navigation" => selection.set_value(Some(other.clone())),
                     "edit" => { manager.updateMessage(source.clone(), ChatMessage::new_with_markdown_timestamp("ai".into(), "edited".into(), 20)).await.unwrap(); },
                     "variant" => { manager.selectMessageVariant(source.clone(), 20, 1).await.unwrap(); },
@@ -198,7 +207,17 @@ fn generated_summary_follows_source_chat_and_rejects_edited_history() {
                     assert_eq!(summary.parts[0].content, "The user asked a question and the assistant answered it.");
                     assert!(summary.displayText().starts_with(&format!("{}\n\n【对话回顾】\n", summary.parts[0].content)));
                 }
-                let expected = usize::from(matches!(scenario, "save" | "navigation" | "append"));
+                if noReview {
+                    let summary = history.iter().find(|message| message.sender == "summary").unwrap();
+                    let body = "The user asked a question and the assistant answered it.";
+                    assert_eq!(summary.parts[0].content, body);
+                    if scenario == "auto-no-review" {
+                        assert_eq!(summary.displayText(), format!("{body}\n\n如果任务尚未完成，请基于以上摘要继续。"));
+                    } else {
+                        assert_eq!(summary.displayText(), body);
+                    }
+                }
+                let expected = usize::from(noReview || matches!(scenario, "save" | "navigation" | "append"));
                 let displayed = display.value().iter().filter(|message| message.sender == "summary").count();
                 assert_eq!(displayed, expected, "{scenario}: committed summary must remain visible after preview removal");
                 if count != expected { failures.push(format!("{scenario}: saved={count}, expected={expected}")); }

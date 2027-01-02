@@ -308,6 +308,7 @@ mod tests {
         let open = || UserPreferencesManager::withStorage(fixture.host.clone());
         let settings = open().getSummaryPromptSettings().await.unwrap();
         assert_eq!(settings.defaults, settings.current);
+        assert!(settings.defaults.conversationReviewEnabled);
         let mut draft = settings.current;
         draft.globalRules = "保留用户原话".into();
         draft.sections[0].title = "任务进度".into();
@@ -322,6 +323,7 @@ mod tests {
         let store = UserPreferencesManager::store(fixture.host.clone());
         let key = stringPreferencesKey("conversation_summary_prompt");
         let data = store.data().await.unwrap();
+        assert!(data.get(&key).unwrap().get("conversationReviewEnabled").is_none());
         let sections = &data.get(&key).unwrap()["sections"];
         assert!(sections.get("progress").is_none());
         assert!(sections["core_task"].get("instruction").is_none());
@@ -332,6 +334,11 @@ mod tests {
         assert!(open().previewSummaryPrompt(draft.clone()).is_err());
         assert!(open().saveSummaryPrompt(draft).await.is_err());
         assert_eq!(open().summaryPrompt().await.unwrap(), saved);
+        let mut draft = settings.defaults.clone();
+        draft.conversationReviewEnabled = false;
+        assert_eq!(open().previewSummaryPrompt(draft.clone()).unwrap(), settings.defaults.instruction(false));
+        open().saveSummaryPrompt(draft.clone()).await.unwrap();
+        assert_eq!(open().summaryPrompt().await.unwrap(), draft);
         open().saveSummaryPrompt(settings.defaults.clone()).await.unwrap();
         assert!(store.data().await.unwrap().get(&key).is_none());
         assert_eq!(open().summaryPrompt().await.unwrap(), settings.defaults);

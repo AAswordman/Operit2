@@ -26,7 +26,9 @@ use crate::chat::enhance::ConversationService::{
     SystemPromptComposer,
 };
 use crate::chat::enhance::MultiServiceManager::{MultiServiceManager, SharedAIServiceHandle};
-use crate::chat::hooks::PromptHookRegistry::{PromptHookContext, PromptHookRegistry};
+use crate::chat::hooks::PromptHookRegistry::{
+    discard_plugin_tokens, measure_prompt, take_plugin_tokens, PromptHookContext, PromptHookRegistry,
+};
 use crate::chat::llmprovider::AIService::{
     ensure_response_completed, AiServiceError, InputEstimate, ProviderNotice, ProviderNoticeCallback,
     SendMessageRequest, SharedAiResponseStream, TokenCounts,
@@ -702,7 +704,13 @@ impl SystemPromptComposer for RuntimeSystemPromptComposer {
             let (enabled_packages, mcp_servers) = {
                 let package_manager_guard = package_manager.load_full();
                 let enabled_packages = package_manager_guard.enabledPackageDescriptions(use_english).await
-                    .into_iter().map(|(name, description)| PackageInfo { name, description })
+                    .into_iter().map(|(name, description)| {
+                        let owner = match package_manager_guard.resolveToolPkgSubpackageRuntimeInternal(&name) {
+                            Some(child) => child.containerPackageName,
+                            None => name.clone(),
+                        };
+                        PackageInfo { name, description, plugin: Some(owner) }
+                    })
                     .collect::<Vec<_>>();
                 let mcp_servers = package_manager_guard
                     .getAvailableServerPackages()
@@ -710,6 +718,7 @@ impl SystemPromptComposer for RuntimeSystemPromptComposer {
                     .map(|(name, server_config)| PackageInfo {
                         name,
                         description: server_config.description,
+                        plugin: None,
                     })
                     .collect::<Vec<_>>();
                 (enabled_packages, mcp_servers)
@@ -724,6 +733,7 @@ impl SystemPromptComposer for RuntimeSystemPromptComposer {
                 .map(|package| PackageInfo {
                     name: package.name,
                     description: package.description,
+                    plugin: None,
                 })
                 .collect::<Vec<_>>();
             let mut hookMetadata = btree_to_value_map(&request.prompt_metadata);
@@ -835,7 +845,7 @@ impl EnhancedAIService {
     ) {
         self.shared_state.update(|shared| {
             shared.request_window_estimate = Some(windowSize);
-            shared.request_window_breakdown = breakdown;
+            shared.request_window_breakdown = breakdown.clone();
         });
         self.request_window_estimate_flow.set_value(Some((windowSize, breakdown)));
     }
@@ -898,7 +908,7 @@ impl EnhancedAIService {
             available_tools: availableTools.to_vec(),
             ..Default::default()
         };
-        self.preview_window(serviceForFunction, request, publishEstimate).await
+        self.preview_window(serviceForFunction, request, publishEstimate, PreparedRequestWindow::default()).await
     }
 
     /// Previews the projected input without replacing the last successful measurement.
@@ -907,15 +917,15 @@ impl EnhancedAIService {
         service: SharedAIServiceHandle,
         mut request: SendMessageRequest,
         publishEstimate: bool,
+        mut window: PreparedRequestWindow,
     ) -> Result<(i64, Option<ContextWindowBreakdown>), AiServiceError> {
         let (windowSize, input) = self.estimate_input_window(&service, &mut request).await?;
-        let mut window = PreparedRequestWindow::default();
         window.input = input;
         let breakdown = operit_host_api::anr::run("context.calculateBreakdown", || {
             window.preview(&request.chat_history, &request.available_tools, windowSize)
         });
         if publishEstimate {
-            self.publishRequestWindowEstimateWithBreakdown(windowSize, breakdown);
+            self.publishRequestWindowEstimateWithBreakdown(windowSize, breakdown.clone());
         }
         Ok((windowSize, breakdown))
     }
@@ -993,6 +1003,9 @@ impl EnhancedAIService {
             if let Some(callbacks) = callbacks {
                 switch = callbacks.onSystemPrompt(&mut system.content, !toolsDisabled).await
                     .map_err(AiServiceError::RequestFailed)?;
+            }
+            if pinnedSystem.is_some() || switch.is_some() {
+                discard_plugin_tokens();
             }
             if let Some(prefix) = pinnedSystem {
                 system.content = prefix;
@@ -1422,69 +1435,72 @@ impl EnhancedAIService {
         publishEstimate: bool,
         runtime: SendMessageRuntime,
     ) -> Result<(i64, Option<ContextWindowBreakdown>), AiServiceError> {
-        let (preparedHistory, finalization) = operit_host_api::anr::observe("context.prepareHistory", self
-            .prepareConversationHistory(
-                chatHistory,
-                message.clone(),
-                chatId.clone(),
-                workspacePath.clone(),
-                workspaceFolders.clone(),
-                promptFunctionType.clone(),
-                participantId.clone(),
-                proxySenderName,
-                false,
-                PromptPreparationPurpose::Estimate,
-                &runtime,
+        measure_prompt(async {
+            let (preparedHistory, finalization) = operit_host_api::anr::observe("context.prepareHistory", self
+                .prepareConversationHistory(
+                    chatHistory,
+                    message.clone(),
+                    chatId.clone(),
+                    workspacePath.clone(),
+                    workspaceFolders.clone(),
+                    promptFunctionType.clone(),
+                    participantId.clone(),
+                    proxySenderName,
+                    false,
+                    PromptPreparationPurpose::Estimate,
+                    &runtime,
+                )).await?;
+            let availableTools = operit_host_api::anr::observe("context.composeTools", self.composeAvailableTools(
+                FunctionType::CHAT, chatId.clone(), promptFunctionType.clone(),
+                workspacePath.clone(), workspaceFolders, &runtime,
             )).await?;
-        let availableTools = operit_host_api::anr::observe("context.composeTools", self.composeAvailableTools(
-            FunctionType::CHAT, chatId.clone(), promptFunctionType.clone(),
-            workspacePath.clone(), workspaceFolders, &runtime,
-        )).await?;
-        let mut metadata = btree_to_value_map(&runtime.promptMetadata);
-        metadata.extend(self.buildPromptFinalizeMetadata(
-            chatId.clone(),
-            Some(runtime.chatConfiguration.profile.id.clone()),
-            workspacePath,
-            &runtime.permissionMode,
-            false,
-            false,
-            false,
-        )?);
-        let context = PromptHookContext {
-            tools_enabled: Some(runtime.permissionMode != AiPermissionMode::Disabled),
-            stage: "before_finalize_prompt".into(),
-            chat_id: chatId,
-            function_type: Some(function_type_name(&FunctionType::CHAT).into()),
-            prompt_function_type: Some(prompt_function_type_name(&promptFunctionType).into()),
-            raw_input: Some(message.clone()),
-            processed_input: Some(message.clone()),
-            prepared_history: preparedHistory,
-            model_parameters: serialize_model_parameters(&runtime.modelParameters),
-            available_tools: serialize_tools(&availableTools),
-            metadata,
-            ..PromptHookContext::default()
-        };
-        let finalized = {
-            let prompt_hooks = self.provider_runtime_context.prompt_hooks();
-            operit_host_api::anr::observe("context.finalizeHooks", finalize_estimate_prompt(context, &prompt_hooks))
-                .await.map_err(AiServiceError::RequestFailed)?
-        };
-        let processedInput = finalized.processed_input
-            .ok_or_else(|| AiServiceError::RequestFailed("Estimate hooks removed processed input".into()))?;
-        let preparedHistory = Self::finalizeHistory(
-            finalized.prepared_history, finalization, None, &message, &processedInput,
-        ).await?;
-        let request = SendMessageRequest {
-            chat_history: preparedHistory,
-            available_tools: availableTools,
-            model_parameters: deserialize_model_parameters(&finalized.model_parameters)
-                .map_err(AiServiceError::RequestFailed)?,
-            thinking: RequestThinking::for_model(
-                &runtime.modelConfig.thinking, runtime.modelConfig.thinkingLevel, true,
-            ),
-            ..Default::default()
-        };
-        self.preview_window(runtime.aiService, request, publishEstimate).await
+            let mut metadata = btree_to_value_map(&runtime.promptMetadata);
+            metadata.extend(self.buildPromptFinalizeMetadata(
+                chatId.clone(),
+                Some(runtime.chatConfiguration.profile.id.clone()),
+                workspacePath,
+                &runtime.permissionMode,
+                false,
+                false,
+                false,
+            )?);
+            let context = PromptHookContext {
+                tools_enabled: Some(runtime.permissionMode != AiPermissionMode::Disabled),
+                stage: "before_finalize_prompt".into(),
+                chat_id: chatId,
+                function_type: Some(function_type_name(&FunctionType::CHAT).into()),
+                prompt_function_type: Some(prompt_function_type_name(&promptFunctionType).into()),
+                raw_input: Some(message.clone()),
+                processed_input: Some(message.clone()),
+                prepared_history: preparedHistory,
+                model_parameters: serialize_model_parameters(&runtime.modelParameters),
+                available_tools: serialize_tools(&availableTools),
+                metadata,
+                ..PromptHookContext::default()
+            };
+            let finalized = {
+                let prompt_hooks = self.provider_runtime_context.prompt_hooks();
+                operit_host_api::anr::observe("context.finalizeHooks", finalize_estimate_prompt(context, &prompt_hooks))
+                    .await.map_err(AiServiceError::RequestFailed)?
+            };
+            let processedInput = finalized.processed_input
+                .ok_or_else(|| AiServiceError::RequestFailed("Estimate hooks removed processed input".into()))?;
+            let preparedHistory = Self::finalizeHistory(
+                finalized.prepared_history, finalization, None, &message, &processedInput,
+            ).await?;
+            let request = SendMessageRequest {
+                chat_history: preparedHistory,
+                available_tools: availableTools,
+                model_parameters: deserialize_model_parameters(&finalized.model_parameters)
+                    .map_err(AiServiceError::RequestFailed)?,
+                thinking: RequestThinking::for_model(
+                    &runtime.modelConfig.thinking, runtime.modelConfig.thinkingLevel, true,
+                ),
+                ..Default::default()
+            };
+            let window = PreparedRequestWindow::with_plugin_tokens(take_plugin_tokens());
+            self.preview_window(runtime.aiService, request, publishEstimate, window).await
+        }).await
     }
 
     pub fn registerExecutionContext(&mut self, context: MessageExecutionContext) {
@@ -1999,7 +2015,7 @@ impl EnhancedAIService {
         ).await?;
         let mut request = options.provider_request(runtime, &context.conversationHistory, &availableTools);
         let (requestWindowSize, input) = self.estimate_input_window(&runtime.aiService, &mut request).await?;
-        let mut window = PreparedRequestWindow::default();
+        let mut window = PreparedRequestWindow::with_plugin_tokens(take_plugin_tokens());
         window.input = input;
         window.advance(&request.chat_history, availableTools);
         self.publishRequestWindowEstimateWithBreakdown(
@@ -2040,7 +2056,8 @@ impl EnhancedAIService {
             self.unregisterExecutionContext(&execContext);
             return Ok(());
         }
-        let Some((window, request)) = self.prepareSendRequest(&options, &mut runtime, &mut execContext).await? else {
+        let prepared = measure_prompt(self.prepareSendRequest(&options, &mut runtime, &mut execContext)).await?;
+        let Some((window, request)) = prepared else {
             self.unregisterExecutionContext(&execContext);
             return Ok(());
         };
@@ -2268,6 +2285,7 @@ impl EnhancedAIService {
             self.unregisterExecutionContext(&execContext);
             return Ok(());
         }
+        let completedWindowSize = completedContextWindow.as_ref().map(|(size, _)| *size);
         if let Some((windowSize, breakdown)) = completedContextWindow {
             self.publishRequestWindowEstimateWithBreakdown(windowSize, breakdown);
         }
@@ -2286,7 +2304,7 @@ impl EnhancedAIService {
             "completed request window from prepared state chatId={} executionId={} elapsedMs={} success={}",
             logChatId, execContext.executionId,
             runtimeSupport.messageTimingNow().startedAtMs.saturating_sub(contextWindowStart.startedAtMs),
-            completedContextWindow.is_some(),
+            completedWindowSize.is_some(),
         ),
             operit_util::AppLogger::VERBOSE_LEVEL_2,
         );
@@ -2303,7 +2321,7 @@ impl EnhancedAIService {
 
         self.shared_state.update(|shared| {
             shared.last_reply_content = Some(execContext.roundManager.getDisplayContent());
-            shared.last_turn_context_window = completedContextWindow.map(|(windowSize, _)| windowSize);
+            shared.last_turn_context_window = completedWindowSize;
         });
         responseStream.close();
         AppLogger::v_with_level(
@@ -2896,7 +2914,7 @@ impl EnhancedAIService {
 
     #[allow(non_snake_case)]
     pub fn getRequestWindowBreakdown(&self) -> Option<ContextWindowBreakdown> {
-        self.shared_state().request_window_breakdown
+        self.shared_state().request_window_breakdown.clone()
     }
 
     #[allow(non_snake_case)]

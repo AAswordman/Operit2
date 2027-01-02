@@ -18,7 +18,7 @@ use operit_plugin_sdk::toolpkg::ToolPkgHooks::{
 };
 use operit_plugin_sdk::toolpkg::ToolPkgParser::ToolPkgContainerRuntime;
 use operit_providers::chat::hooks::PromptHookRegistry::{
-    PromptEstimateFinalizeHook, PromptEstimateHistoryHook, PromptFinalizeHook, PromptHistoryHook,
+    record_plugin_mutation, PromptEstimateFinalizeHook, PromptEstimateHistoryHook, PromptFinalizeHook, PromptHistoryHook,
     PromptHookContext, PromptHookMutation, PromptHookRegistry, PromptInputHook,
     SystemPromptComposeHook, ToolPromptComposeHook, ToolPromptHookFuture,
 };
@@ -350,6 +350,7 @@ impl ToolPromptComposeHook for BridgeToolCompose {
                         chat_hook_failure(&manager, &container.packageName, &hook.id, &current.stage, error)
                     })?;
                     if let Some(mutation) = result {
+                        record_plugin_mutation(&container.packageName, &current, &mutation);
                         apply_prompt_mutation(&mut current, mutation.clone());
                         merge_prompt_mutation(&mut combined, mutation);
                         changed = true;
@@ -448,6 +449,7 @@ async fn dispatch_prompt_hooks(
         )) else { continue };
         let result = decodeToolPkgHookResult(raw);
         if let Some(next_mutation) = parse_prompt_hook_result(event, result.as_ref(), &current) {
+            record_plugin_mutation(&hook.containerPackageName, &current, &next_mutation);
             apply_prompt_mutation(&mut current, next_mutation.clone());
             merge_prompt_mutation(&mut mutation, next_mutation);
             changed = true;
