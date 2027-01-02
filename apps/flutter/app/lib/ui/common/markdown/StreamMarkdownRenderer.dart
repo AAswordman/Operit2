@@ -378,12 +378,14 @@ class _StreamMarkdownRendererState extends State<StreamMarkdownRenderer> {
   void _handleMarkdownError(Object error, StackTrace stackTrace) {
     // Report failure before waiting for transport cancellation to finish.
     unawaited(_subscription?.cancel());
-    ClientLogger.e(
-      'Markdown parsing failed for $_rendererId',
-      tag: 'StreamMarkdownRenderer',
-      error: error,
-      stackTrace: stackTrace,
-    );
+    if (ClientLogger.isInitialized) {
+      ClientLogger.e(
+        'Markdown parsing failed for $_rendererId',
+        tag: 'StreamMarkdownRenderer',
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
     _renderTimer?.cancel();
     _renderTimer = null;
     _streamDone = true;
