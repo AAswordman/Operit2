@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
@@ -222,6 +223,61 @@ void main() {
     },
   );
 
+  for (final bubblesOnly in [false, true]) {
+    testWidgets(
+      'plugin menu snapshots a live reply without exporting its stream ($bubblesOnly)',
+      (tester) async {
+        var listens = 0;
+        final live = StreamController<MarkdownStreamEvent>.broadcast(
+          onListen: () => listens++,
+        );
+        addTearDown(live.close);
+        final bridge = _MessageMenuBridge(withPluginAction: true);
+        await _openMenu(
+          tester,
+          bridge: bridge,
+          selectedVariantIndex: 2,
+          variantCount: 3,
+          contentStream: live.stream,
+          showThinking: bubblesOnly ? true : null,
+          isChatBusy: true,
+        );
+        await tester.tap(find.text('Opaque plugin action'));
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        expect(bridge.invocations, hasLength(1));
+        final args = bridge.invocations.single;
+        final message = args['message'] as Map;
+        expect(message['contentStream'], isNull);
+        expect(
+          message['content'],
+          bubblesOnly ? 'Assistant reply' : 'partial answer',
+        );
+        expect(
+          (message['parts'] as List).single['content'],
+          message['content'],
+        );
+        expect(message['sender'], 'ai');
+        expect(message['timestamp'], 123);
+        expect(message['selectedVariantIndex'], 2);
+        expect(message['variantCount'], 3);
+        expect(message['provider'], 'test');
+        expect(message['completedAt'], 0);
+        expect((message['pluginExtensions'] as Map)['arbitrary.plugin'], {
+          'opaque': 'unchanged',
+        });
+        if (bubblesOnly) {
+          expect(
+            (message['pluginExtensions'] as Map)[responsePresentationExtension],
+            isNotNull,
+          );
+        }
+        expect(listens, 0);
+        expect(live.isClosed, isFalse);
+      },
+    );
+  }
+
   testWidgets(
     'does not offer variant deletion for a reply without alternates',
     (tester) async {
@@ -289,6 +345,7 @@ Future<void> _openMenu(
   MessageSelectionAction? onSelectMessageToEdit,
   MessageTimestampAction? onRegenerateMessage,
   bool isChatBusy = false,
+  Stream<MarkdownStreamEvent>? contentStream,
   Future<void> Function()? onRefresh,
 }) async {
   await tester.binding.setSurfaceSize(const Size(800, 1200));
@@ -308,6 +365,8 @@ Future<void> _openMenu(
     },
     sender: sender,
     parts: [
+      if (contentStream != null && showThinking == null)
+        _part(MessagePartKind.markdown, 'partial answer'),
       if (showThinking != null) ...[
         _part(MessagePartKind.thinking, 'private thinking'),
         _part(MessagePartKind.toolCall, '<tool name="lookup"/>'),
@@ -327,10 +386,10 @@ Future<void> _openMenu(
     sentAt: 0,
     outputDurationMs: 0,
     waitDurationMs: 0,
-    completedAt: 1,
+    completedAt: contentStream == null ? 1 : 0,
     displayMode: displayMode,
     isFavorite: isFavorite,
-    contentStream: null,
+    contentStream: contentStream,
   );
 
   /// Keeps the test locale inside the application theme's own MaterialApp.

@@ -525,10 +525,19 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
-  for (final sender in ['user', 'ai']) {
-    testWidgets('opens and closes translation from the $sender message menu', (
-      tester,
-    ) async {
+  for (final (sender, streaming) in [
+    ('user', false),
+    ('ai', false),
+    ('ai', true),
+  ]) {
+    final title =
+        'opens and closes translation from the $sender message menu'
+        '${streaming ? ' while streaming' : ''}';
+    testWidgets(title, (tester) async {
+      final live = streaming
+          ? StreamController<core_proxy.MarkdownStreamEvent>.broadcast()
+          : null;
+      if (live != null) addTearDown(live.close);
       tester.view.devicePixelRatio = 1;
       tester.view.physicalSize = sender == 'user'
           ? const Size(390, 844)
@@ -568,7 +577,7 @@ void main() {
           supportedLocales: AppLocalizations.supportedLocales,
           home: Scaffold(
             body: MessageContextMenu(
-              message: _translationMessage(sender),
+              message: _translationMessage(sender, contentStream: live?.stream),
               chatId: 'translation-chat',
               messageIndex: 3,
               clients: clients,
@@ -611,6 +620,12 @@ void main() {
       expect(invocation['messageIndex'], 3);
       expect((invocation['message'] as Map)['content'], 'Selected message');
       expect((invocation['message'] as Map)['sender'], sender);
+      expect((invocation['message'] as Map)['contentStream'], isNull);
+      final dialogState = runtimeOptions['state'] as Map;
+      expect((dialogState['message'] as Map)['content'], 'Selected message');
+      expect((dialogState['message'] as Map)['contentStream'], isNull);
+      expect(live?.hasListener ?? false, isFalse);
+      expect(live?.isClosed ?? false, isFalse);
       expect(find.byType(AlertDialog), findsOneWidget);
       expect(find.text('Selected message'), findsOneWidget);
       final bounds = tester.getRect(find.byType(AlertDialog));
@@ -3252,7 +3267,10 @@ core_proxy.ToolPkgContainerRuntime _moduleOnlyPluginRuntime() {
 }
 
 /// Creates a selected message whose tool and thinking parts must stay out of translation.
-core_proxy.ChatMessage _translationMessage(String sender) {
+core_proxy.ChatMessage _translationMessage(
+  String sender, {
+  Stream<core_proxy.MarkdownStreamEvent>? contentStream,
+}) {
   return core_proxy.ChatMessage(
     pluginExtensions: const {},
     sender: sender,
@@ -3284,10 +3302,10 @@ core_proxy.ChatMessage _translationMessage(String sender) {
     sentAt: 100,
     outputDurationMs: 0,
     waitDurationMs: 0,
-    completedAt: 101,
+    completedAt: contentStream == null ? 101 : 0,
     displayMode: core_proxy.ChatMessageDisplayMode.normal,
     isFavorite: false,
-    contentStream: null,
+    contentStream: contentStream,
   );
 }
 

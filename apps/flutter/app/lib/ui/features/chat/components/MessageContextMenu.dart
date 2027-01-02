@@ -492,13 +492,38 @@ class _MessageContextMenuState extends State<MessageContextMenu> {
 
   /// Builds the ToolPkg snapshot with text from the selected message parts.
   Map<String, Object?> _toolPkgMessageSnapshot() {
+    final message = widget.message;
+    // A ToolPkg action receives a value snapshot, not the Core's live stream.
+    final snapshot = message.contentStream == null
+        ? message
+        : core_proxy.ChatMessage(
+            sender: message.sender,
+            parts: message.parts,
+            timestamp: message.timestamp,
+            roleName: message.roleName,
+            pluginExtensions: message.pluginExtensions,
+            selectedVariantIndex: message.selectedVariantIndex,
+            variantCount: message.variantCount,
+            provider: message.provider,
+            modelName: message.modelName,
+            inputTokens: message.inputTokens,
+            outputTokens: message.outputTokens,
+            cachedInputTokens: message.cachedInputTokens,
+            sentAt: message.sentAt,
+            outputDurationMs: message.outputDurationMs,
+            waitDurationMs: message.waitDurationMs,
+            completedAt: message.completedAt,
+            displayMode: message.displayMode,
+            isFavorite: message.isFavorite,
+            contentStream: null,
+          );
     return <String, Object?>{
-      ...widget.message.toJson(),
-      if (showsOnlyResponseBubbles(widget.message))
+      ...snapshot.toJson(),
+      if (showsOnlyResponseBubbles(message))
         'parts': [
-          for (final part in responseDisplayParts(widget.message)) part.toJson(),
+          for (final part in responseDisplayParts(message)) part.toJson(),
         ],
-      'content': widget.message.displayText,
+      'content': message.displayText,
     };
   }
 
