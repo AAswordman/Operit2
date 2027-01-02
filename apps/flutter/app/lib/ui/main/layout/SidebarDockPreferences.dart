@@ -70,9 +70,10 @@ class SidebarDockLayout {
   }
 }
 
-/// Keeps pin and collapse changes in the same sidebar preference snapshot.
+/// Keeps directory order, pins and folds in the same preference snapshot.
 typedef SidebarDirectoryState = ({
   Set<SidebarDirectory> pinned,
+  Map<SidebarDirectory, int> ranks,
   Set<String> collapsed,
 });
 
@@ -129,21 +130,29 @@ class SidebarDockPreferences {
         .preferencesFlow(fileName: _fileName)
         .map((values) {
           final pinned = <SidebarDirectory>{};
+          final ranks = <SidebarDirectory, int>{};
           final collapsed = <String>{};
           for (final entry in values.entries) {
             if (entry.key.startsWith(_collapsedPrefix)) {
               if (entry.value == true) {
                 collapsed.add(entry.key.substring(_collapsedPrefix.length));
               }
+            } else if (entry.key.startsWith(SidebarDirectory._orderPrefix)) {
+              final directory = SidebarDirectory._decodeIdentity(
+                entry.key.substring(SidebarDirectory._orderPrefix.length),
+              );
+              ranks[directory] = entry.value as int;
             } else if (entry.key.startsWith(SidebarDirectory._keyPrefix)) {
               final directory = SidebarDirectory.fromPreferenceKey(entry.key);
               if (_decodeDirectoryPinned(entry.value)) pinned.add(directory);
             }
           }
-          return (pinned: pinned, collapsed: collapsed);
+          return (pinned: pinned, ranks: ranks, collapsed: collapsed);
         })
         .distinct(
-          (a, b) => setEquals(a.pinned, b.pinned) &&
+          (a, b) =>
+              setEquals(a.pinned, b.pinned) &&
+              mapEquals(a.ranks, b.ranks) &&
               setEquals(a.collapsed, b.collapsed),
         );
   }
@@ -157,12 +166,7 @@ class SidebarDockPreferences {
         : store.removePreference(fileName: _fileName, key: key);
   }
 
-  Future<bool> isDirectoryPinned(SidebarDirectory directory) async {
-    final value = await _clients.preferencesPreferenceStorageManager
-        .getPreference(fileName: _fileName, key: directory.preferenceKey);
-    return _decodeDirectoryPinned(value);
-  }
-
+  /// Changes only the pin flag, leaving the saved directory order intact.
   Future<void> setDirectoryPinned(SidebarDirectory directory, bool pinned) {
     if (pinned) {
       return _clients.preferencesPreferenceStorageManager.setPreference(
@@ -177,14 +181,50 @@ class SidebarDockPreferences {
     );
   }
 
-  Future<void> moveDirectoryPin({
+  /// Commits the new sibling positions and any pin transitions in one write.
+  Future<void> saveDirectoryOrder(
+    List<SidebarDirectory> order,
+    Map<SidebarDirectory, int> ranks,
+    Map<SidebarDirectory, bool> changedPins,
+  ) => _clients.preferencesPreferenceStorageManager.setPreferences(
+    fileName: _fileName,
+    values: {
+      for (final (index, directory) in order.indexed)
+        if (ranks[directory] != index) directory._orderKey: index,
+      for (final entry in changedPins.entries)
+        entry.key.preferenceKey: entry.value,
+    },
+  );
+
+  /// Preserves a group's position and pin when its name changes.
+  Future<void> renameDirectory({
     required SidebarDirectory from,
     required SidebarDirectory to,
   }) async {
-    if (!await isDirectoryPinned(from)) return;
-    await setDirectoryPinned(to, true);
-    await setDirectoryPinned(from, false);
+    final store = _clients.preferencesPreferenceStorageManager;
+    final values = await store.getPreferences(
+      fileName: _fileName,
+      keys: [from.preferenceKey, from._orderKey],
+    );
+    if (values.isEmpty) return;
+    await store.setPreferences(
+      fileName: _fileName,
+      values: {
+        if (values.containsKey(from.preferenceKey))
+          to.preferenceKey: values[from.preferenceKey],
+        if (values.containsKey(from._orderKey))
+          to._orderKey: values[from._orderKey],
+      },
+    );
+    await removeDirectory(from);
   }
+
+  /// Clears saved ordering and pin state when a heading is removed.
+  Future<void> removeDirectory(SidebarDirectory directory) =>
+      _clients.preferencesPreferenceStorageManager.removePreferences(
+        fileName: _fileName,
+        keys: [directory.preferenceKey, directory._orderKey],
+      );
 
   static bool _decodeDirectoryPinned(Object? value) {
     if (value == null) return false;
@@ -209,19 +249,31 @@ class SidebarDirectory {
   }) : kind = SidebarDirectoryKind.group;
 
   static const String _keyPrefix = 'directory_pinned:';
+  static const String _orderPrefix = 'directory_order:';
 
   final SidebarDirectoryKind kind;
   final String? workspaceId;
   final String? groupName;
 
-  String get preferenceKey =>
-      '$_keyPrefix${jsonEncode(<String, Object?>{'kind': kind.name, 'workspaceId': workspaceId, 'groupName': groupName})}';
+  String get _identity => jsonEncode(<String, Object?>{
+    'kind': kind.name,
+    'workspaceId': workspaceId,
+    'groupName': groupName,
+  });
+  String get preferenceKey => '$_keyPrefix$_identity';
+  String get _orderKey => '$_orderPrefix$_identity';
 
+  /// Reads a pin key without accepting unrelated preference entries.
   factory SidebarDirectory.fromPreferenceKey(String key) {
     if (!key.startsWith(_keyPrefix)) {
       throw const FormatException('invalid sidebar directory pin key');
     }
-    final decoded = jsonDecode(key.substring(_keyPrefix.length));
+    return SidebarDirectory._decodeIdentity(key.substring(_keyPrefix.length));
+  }
+
+  /// Decodes the shared identity of a pin or a manual order entry.
+  factory SidebarDirectory._decodeIdentity(String identity) {
+    final decoded = jsonDecode(identity);
     if (decoded is! Map ||
         decoded.length != 3 ||
         !decoded.containsKey('kind') ||

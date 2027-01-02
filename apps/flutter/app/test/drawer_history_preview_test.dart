@@ -1926,6 +1926,56 @@ void main() {
     expect((groupCall.args as Map)['groupName'], 'Research');
   });
 
+  testWidgets('dragging workspace and group headings persists their own order', (
+    tester,
+  ) async {
+    final bridge = _DrawerBridge();
+    const project = SidebarDirectory.workspace('A');
+    const research = SidebarDirectory.group(workspaceId: null, groupName: 'Research');
+    const design = SidebarDirectory.group(workspaceId: null, groupName: 'Design');
+    for (final directory in [project, research, design]) {
+      bridge.directoryPreferences[directory.preferenceKey] = true;
+    }
+    final histories = [
+      _history('A', 0), _history('B', 0), _history('C', 0),
+      _history('local', 0, groupName: 'Research', unbound: true),
+      _history('local', 1, groupName: 'Design', unbound: true),
+    ];
+    await _pumpDrawer(tester, bridge, histories);
+
+    /// Drags from the header grip and checks the exact operation shown before release.
+    Future<void> drag(SidebarDirectory source, Offset point, PointerDeviceKind kind,
+        ChatHistoryPlacement placement) async {
+      final grip = find.byKey(ValueKey(source));
+      final gesture = await tester.startGesture(tester.getCenter(grip), kind: kind);
+      await gesture.moveBy(const Offset(0, 25));
+      await tester.pump();
+      await gesture.moveTo(point);
+      await tester.pump();
+      final marker = tester.widget<ConversationDropMarker>(find.byType(ConversationDropMarker));
+      expect(marker.placement, placement);
+      await gesture.up();
+      await _pumpSidebar(tester);
+      expect(find.byType(ConversationDropMarker), findsNothing);
+    }
+
+    await drag(project,
+      tester.getCenter(find.byKey(const ValueKey('workspace-header:workspace:C'))),
+      PointerDeviceKind.mouse, ChatHistoryPlacement.swap);
+    expect(_workspaceIds(tester), ['C-0', 'local-0', 'local-1', 'B-0', 'A-0']);
+    expect(bridge.directoryPreferences[const SidebarDirectory.workspace('C').preferenceKey], isTrue);
+    await drag(research, tester.getBottomLeft(_unboundGroup('Design')) + const Offset(50, -2),
+      PointerDeviceKind.touch, ChatHistoryPlacement.after);
+    const expected = ['C-0', 'local-1', 'local-0', 'B-0', 'A-0'];
+    expect(_workspaceIds(tester), expected);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await _pumpDrawer(tester, bridge, histories, conversationsOnly: true,
+      viewportSize: const Size(360, 1200));
+    expect(_workspaceIds(tester), expected);
+    expect(bridge.calls.where((call) => call.methodName == 'updateChatOrder' ||
+        call.methodName == 'updateChatGroups' || call.methodName == 'swapChatPositions'), isEmpty);
+  });
+
   testWidgets('directory pinning reorders only directories', (tester) async {
     final bridge = _DrawerBridge();
     await _pumpDrawer(tester, bridge, [

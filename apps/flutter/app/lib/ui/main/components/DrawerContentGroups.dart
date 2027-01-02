@@ -47,10 +47,7 @@ extension _NativeWorkspaceGroups on _DrawerContentState {
           roots: entry.value,
         ),
     ];
-    return [
-      ...result.where((group) => _pinnedDirectories.contains(group.directory)),
-      ...result.where((group) => !_pinnedDirectories.contains(group.directory)),
-    ];
+    return _orderedDirectories(result, (group) => group.directory);
   }
 
   String? _normalizedGroupName(core_proxy.ChatHistoryListItem chat) {
@@ -215,7 +212,7 @@ extension _NativeWorkspaceGroups on _DrawerContentState {
         chatIds: members.map((chat) => chat.id).toList(growable: false),
         groupName: renamed,
       );
-      await _directoryPreferences.moveDirectoryPin(
+      await _directoryPreferences.renameDirectory(
         from: group.directory,
         to: SidebarDirectory.group(
           workspaceId: section.workspaceId,
@@ -235,7 +232,7 @@ extension _NativeWorkspaceGroups on _DrawerContentState {
         chatIds: members.map((chat) => chat.id).toList(growable: false),
         groupName: null,
       );
-      await _directoryPreferences.setDirectoryPinned(group.directory, false);
+      await _directoryPreferences.removeDirectory(group.directory);
     });
   }
 

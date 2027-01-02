@@ -103,6 +103,7 @@ class _DrawerContentState extends State<DrawerContent> {
   final _previewExtras = <String?, int>{};
   final Set<String> _expandedChatBranches = <String>{};
   Set<SidebarDirectory> _pinnedDirectories = const <SidebarDirectory>{};
+  Map<SidebarDirectory, int> _directoryRanks = const {};
   bool _searchExpanded = false;
   String? _errorMessage;
   bool _groupMutationPending = false;
@@ -154,6 +155,7 @@ class _DrawerContentState extends State<DrawerContent> {
         if (!mounted) return;
         setState(() {
           _pinnedDirectories = directories.pinned;
+          _directoryRanks = directories.ranks;
           _collapsedSections = directories.collapsed;
         });
       },
@@ -608,10 +610,7 @@ class _DrawerContentState extends State<DrawerContent> {
     if (!mounted || confirmed != true) return;
     await _runGroupMutation(() async {
       await _chatCoreProxy.deleteWorkspace(workspaceId: workspaceId);
-      await _directoryPreferences.setDirectoryPinned(
-        SidebarDirectory.workspace(workspaceId),
-        false,
-      );
+      await _directoryPreferences.removeDirectory(SidebarDirectory.workspace(workspaceId));
       for (final layout in ['mobile', 'desktop']) {
         await _directoryPreferences.setSectionCollapsed(
           '$layout:${section.key}',
@@ -774,8 +773,8 @@ class _DrawerContentState extends State<DrawerContent> {
       _workspaceLabel(history).toLowerCase().contains(query);
 
   /// Projects workspaces in display order, filtering branches only during search.
-  List<_WorkspaceSection> _workspaceSections() {
-    final query = _searchController.text.trim().toLowerCase();
+  List<_WorkspaceSection> _workspaceSections({bool filter = true}) {
+    final query = filter ? _searchController.text.trim().toLowerCase() : '';
     final historiesByWorkspace = _historyIndex.byWorkspace;
 
     /// Keeps each match's ancestors and preserves the original row order.
@@ -839,18 +838,7 @@ class _DrawerContentState extends State<DrawerContent> {
       );
       sections.add(section);
     }
-    return [
-      ...sections.where(
-        (section) => _pinnedDirectories.contains(
-          SidebarDirectory.workspace(section.workspaceId),
-        ),
-      ),
-      ...sections.where(
-        (section) => !_pinnedDirectories.contains(
-          SidebarDirectory.workspace(section.workspaceId),
-        ),
-      ),
-    ];
+    return _orderedDirectories(sections, (section) => section.directory);
   }
 
   void _showGroupError(Object error) =>
@@ -1551,6 +1539,7 @@ class _WorkspaceSection {
   final core_proxy.Workspace? workspace;
   final String? subtitle;
   final bool canCreate;
+  SidebarDirectory get directory => SidebarDirectory.workspace(workspaceId);
   final ChatHistoryTree? tree;
 }
 

@@ -149,6 +149,76 @@ extension _LazyWorkspaceContent on _DrawerContentState {
     );
   }
 
+  /// Orders each pin partition by saved rank, keeping the source order for new headings.
+  List<T> _orderedDirectories<T>(
+    List<T> rows,
+    SidebarDirectory Function(T) directoryOf,
+  ) {
+    final indexed = [
+      for (final (index, row) in rows.indexed)
+        (index: index, row: row, directory: directoryOf(row)),
+    ];
+    indexed.sort((a, b) {
+      final pinned = _pinnedDirectories.contains(a.directory);
+      if (pinned != _pinnedDirectories.contains(b.directory)) {
+        return pinned ? -1 : 1;
+      }
+      final left = _directoryRanks[a.directory];
+      final right = _directoryRanks[b.directory];
+      if (left == right) return a.index.compareTo(b.index);
+      if (left == null) return 1;
+      if (right == null) return -1;
+      return left.compareTo(right);
+    });
+    return [for (final entry in indexed) entry.row];
+  }
+
+  /// Moves only headings, including siblings hidden by the current search in the saved order.
+  Future<void> _reorderDirectory(
+    SidebarDirectory source,
+    SidebarDirectory target,
+    ChatHistoryPlacement placement,
+  ) async {
+    final order = switch (target.kind) {
+      SidebarDirectoryKind.workspace => [
+        for (final section in _workspaceSections(filter: false))
+          section.directory,
+      ],
+      SidebarDirectoryKind.group => [
+        for (final group in _nativeGroups(
+          _unboundSection(tree: _historyIndex.byWorkspace[null]),
+        ))
+          group.directory,
+      ],
+    };
+    final from = order.indexOf(source);
+    final to = order.indexOf(target);
+    if (from < 0 || to < 0 || from == to) return;
+    final pins = <SidebarDirectory, bool>{};
+    final pinned = _pinnedDirectories.contains(source);
+    final targetPinned = _pinnedDirectories.contains(target);
+    if (pinned != targetPinned) pins[source] = targetPinned;
+    if (placement == ChatHistoryPlacement.swap) {
+      order[from] = target;
+      order[to] = source;
+      if (pinned != targetPinned) pins[target] = pinned;
+    } else {
+      order.removeAt(from);
+      final index =
+          order.indexOf(target) +
+          (placement == ChatHistoryPlacement.after ? 1 : 0);
+      if (index == from && pins.isEmpty) return;
+      order.insert(index, source);
+    }
+    await _runGroupMutation(
+      () => _directoryPreferences.saveDirectoryOrder(
+        order,
+        _directoryRanks,
+        pins,
+      ),
+    );
+  }
+
   /// Exposes the same preview, hover expansion and root placement for all directory headers.
   Widget _directoryDropTarget(
     _WorkspaceSection section,
@@ -166,7 +236,7 @@ extension _LazyWorkspaceContent on _DrawerContentState {
             (section.workspaceId == null &&
                 _normalizedGroupName(chat) != group?.name));
 
-    return DragTarget<core_proxy.ChatHistoryListItem>(
+    final chatTarget = DragTarget<core_proxy.ChatHistoryListItem>(
       onWillAcceptWithDetails: (details) => accepts(details.data),
       onMove: (details) {
         if (!accepts(details.data) || !_isCollapsed(key)) return;
@@ -199,6 +269,13 @@ extension _LazyWorkspaceContent on _DrawerContentState {
         child: header,
       ),
     );
+    return _DirectoryReorderTarget(
+      directory: group == null ? section.directory : group.directory,
+      label: group == null ? section.label : group.label,
+      drag: _conversationDrag,
+      onMove: _reorderDirectory,
+      child: chatTarget,
+    );
   }
 
   /// Lists workspace chats directly and keeps groups under unbound conversations.
@@ -221,9 +298,7 @@ extension _LazyWorkspaceContent on _DrawerContentState {
             unbound: section.workspaceId == null,
             flat: widget.conversationsOnly,
             expanded: expanded,
-            pinned: _pinnedDirectories.contains(
-              SidebarDirectory.workspace(section.workspaceId),
-            ),
+            pinned: _pinnedDirectories.contains(section.directory),
             appearance: widget.appearance,
             canCreate: section.canCreate,
             onToggleExpanded: () => _toggleSection(section.key),
@@ -233,11 +308,8 @@ extension _LazyWorkspaceContent on _DrawerContentState {
             onCreateGroup: section.workspaceId == null
                 ? () => unawaited(_createWorkspaceGroup(section))
                 : null,
-            onTogglePinned: () => unawaited(
-              _toggleDirectoryPinned(
-                SidebarDirectory.workspace(section.workspaceId),
-              ),
-            ),
+            onTogglePinned: () =>
+                unawaited(_toggleDirectoryPinned(section.directory)),
             onSettings: section.workspace == null
                 ? null
                 : () => unawaited(
@@ -462,5 +534,150 @@ extension _LazyWorkspaceContent on _DrawerContentState {
         ),
       );
     }
+  }
+}
+
+/// Keeps heading drags separate from conversations dropped into a directory.
+class _DirectoryReorderTarget extends StatefulWidget {
+  /// Uses the existing leading gutter without shifting labels or menu buttons.
+  const _DirectoryReorderTarget({
+    required this.directory,
+    required this.label,
+    required this.drag,
+    required this.onMove,
+    required this.child,
+  });
+
+  final SidebarDirectory directory;
+  final String label;
+  final ConversationDragController drag;
+  final Future<void> Function(
+    SidebarDirectory,
+    SidebarDirectory,
+    ChatHistoryPlacement,
+  )
+  onMove;
+  final Widget child;
+
+  /// Keeps pointer feedback local to the active heading.
+  @override
+  State<_DirectoryReorderTarget> createState() =>
+      _DirectoryReorderTargetState();
+}
+
+class _DirectoryReorderTargetState extends State<_DirectoryReorderTarget>
+    with AutomaticKeepAliveClientMixin {
+  bool _dragging = false;
+  ChatHistoryPlacement? _placement;
+
+  /// Keeps the source alive while dragging beyond the original viewport.
+  @override
+  bool get wantKeepAlive => _dragging;
+
+  /// Groups stay within their own workspace and projects move only among projects.
+  bool _accepts(SidebarDirectory source) =>
+      source != widget.directory &&
+      source.kind == widget.directory.kind &&
+      (source.kind == SidebarDirectoryKind.workspace ||
+          source.workspaceId == widget.directory.workspaceId);
+
+  /// Resolves the same insertion edges as conversation rows without a nesting zone.
+  ChatHistoryPlacement? _resolve(Offset position) {
+    final box = context.findRenderObject()! as RenderBox;
+    final point = box.globalToLocal(position);
+    if (!box.size.contains(point)) return null;
+    final action = resolveChatHistoryDrop(point, box.size);
+    return action == ChatHistoryPlacement.child
+        ? ChatHistoryPlacement.swap
+        : action;
+  }
+
+  /// Redraws only when the pointer changes zones.
+  void _preview(ChatHistoryPlacement? placement) {
+    if (_placement != placement) setState(() => _placement = placement);
+  }
+
+  /// Leaves the title tappable for folding and reserves the grip for dragging.
+  @override
+  Widget build(BuildContext context) {
+    super.build(context);
+    final colors = Theme.of(context).colorScheme;
+    return DragTarget<SidebarDirectory>(
+      onWillAcceptWithDetails: (details) => _accepts(details.data),
+      onMove: (details) => _preview(_resolve(details.offset)),
+      onLeave: (_) => _preview(null),
+      onAcceptWithDetails: (details) {
+        final placement = _resolve(details.offset);
+        _preview(null);
+        if (placement == null || !_accepts(details.data)) return;
+        unawaited(widget.onMove(details.data, widget.directory, placement));
+      },
+      builder: (context, candidates, rejected) => Stack(
+        children: [
+          widget.child,
+          PositionedDirectional(
+            start: 0,
+            top: 0,
+            bottom: 0,
+            width: 22,
+            child: Draggable<SidebarDirectory>(
+              key: ValueKey(widget.directory),
+              data: widget.directory,
+              maxSimultaneousDrags: 1,
+              dragAnchorStrategy: pointerDragAnchorStrategy,
+              onDragStarted: () {
+                _dragging = true;
+                updateKeepAlive();
+                widget.drag.start(context);
+              },
+              onDragUpdate: widget.drag.update,
+              onDragEnd: (_) {
+                _dragging = false;
+                updateKeepAlive();
+                widget.drag.stop();
+              },
+              feedback: Transform.translate(
+                offset: const Offset(0, -46),
+                child: Material(
+                  color: colors.primaryContainer,
+                  borderRadius: BorderRadius.circular(8),
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 200),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 6,
+                      ),
+                      child: Text(
+                        widget.label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.labelMedium
+                            ?.copyWith(color: colors.onPrimaryContainer),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              child: MouseRegion(
+                cursor: SystemMouseCursors.grab,
+                child: Icon(
+                  Icons.drag_indicator,
+                  size: 16,
+                  color: colors.onSurfaceVariant.withValues(alpha: 0.64),
+                ),
+              ),
+            ),
+          ),
+          if (candidates.isNotEmpty && _placement != null)
+            Positioned.fill(
+              child: ConversationDropMarker(
+                placement: _placement!,
+                blocked: false,
+              ),
+            ),
+        ],
+      ),
+    );
   }
 }
