@@ -110,6 +110,23 @@ static LOCAL_MODEL_INSTALL_OPERATIONS: ServiceSnapshot<BTreeMap<String, LocalMod
 static LOCAL_ENGINE_INSTALL_LOCKS: ServiceSnapshot<BTreeMap<LocalEngineInstallLockKey, Arc<Mutex<()>>>> =
     ServiceSnapshot::empty();
 
+/// Owns an import's unique directory until its registry entry has been published.
+struct LocalModelImportCleanup<'a> {
+    storage: &'a dyn RuntimeStorageHost,
+    path: &'a str,
+    committed: bool,
+}
+
+impl Drop for LocalModelImportCleanup<'_> {
+    fn drop(&mut self) {
+        if !self.committed {
+            if let Err(error) = self.storage.delete(self.path, true) {
+                operit_host_api::logHostError("LocalModelImport", &error.to_string());
+            }
+        }
+    }
+}
+
 #[derive(Clone)]
 /// Manages the local model and engine asset repository.
 pub struct LocalModelService {
@@ -299,6 +316,9 @@ impl LocalModelService {
             &target,
         ))?;
         let store = self.registryStore()?;
+        let mut cleanup = LocalModelImportCleanup {
+            storage: self.runtimeStorageHost.as_ref(), path: &import.storagePath, committed: false,
+        };
         let result = async {
             let manifest = import
             .receive(self.runtimeStorageHost.as_ref(), writers.as_ref(), bytes)
@@ -332,11 +352,9 @@ impl LocalModelService {
                     .await
                     .map_err(errorString)
             }.await;
-        if result.is_err() {
-            if let Err(cleanup) = self.runtimeStorageHost.delete(&import.storagePath, true) {
-                operit_host_api::logHostError("LocalModelImport", &cleanup.to_string());
-            }
-        }
+        // Registry publication has no suspension after acquiring its writer, so a dropped
+        // future cannot publish the model between this completion check and disarming cleanup.
+        cleanup.committed = result.is_ok();
         result
     }
 
@@ -1135,6 +1153,127 @@ mod tests {
             format!("local model install operation is already active: {operationId}")
         );
         removeTestInstallOperation(&operationId);
+    }
+
+    struct ImportFixtureHost;
+
+    impl operit_host_api::HttpStreamHost for ImportFixtureHost {
+        fn openHttpByteStream(&self, _: String, _: operit_host_api::HttpRequestData,
+            _: operit_host_api::HttpStreamOpenedCallback, _: operit_host_api::HttpStreamChunkCallback,
+            _: operit_host_api::HttpStreamClosedCallback) -> operit_host_api::HostResult<()> {
+            Err(operit_host_api::HostError::new("unexpected HTTP stream"))
+        }
+        fn closeHttpByteStream(&self, _: &str) -> operit_host_api::HostResult<()> { Ok(()) }
+    }
+
+    #[operit_host_api::async_trait]
+    impl HttpHost for ImportFixtureHost {
+        fn imageDelivery(&self) -> operit_host_api::HttpImageDelivery { operit_host_api::HttpImageDelivery::Bytes }
+        fn downloadFiles(&self, _: operit_host_api::HttpDownloadRequest,
+            _: HttpDownloadControl, _: operit_host_api::HttpDownloadProgressCallback)
+            -> operit_host_api::HostResult<operit_host_api::HttpDownloadResult> {
+            Err(operit_host_api::HostError::new("unexpected HTTP download"))
+        }
+    }
+
+    #[operit_host_api::async_trait]
+    impl operit_host_api::LocalInferenceHost for ImportFixtureHost {
+        async fn transcribeLocalSpeech(&self, _: operit_host_api::LocalSttInferenceHostRequest)
+            -> operit_host_api::HostResult<operit_host_api::LocalSttInferenceHostResponse> {
+            Err(operit_host_api::HostError::new("unexpected inference"))
+        }
+        async fn synthesizeLocalSpeech(&self, _: operit_host_api::LocalTtsInferenceHostRequest)
+            -> operit_host_api::HostResult<operit_host_api::LocalTtsInferenceHostResponse> {
+            Err(operit_host_api::HostError::new("unexpected inference"))
+        }
+    }
+
+    /// A dropped import must not leave a completed first file from an unregistered bundle.
+    #[tokio::test]
+    async fn dropped_file_import_removes_unregistered_bundle() {
+        let root = std::env::temp_dir().join(format!("operit-file-import-abandon-{}", uuid::Uuid::new_v4()));
+        let storage = Arc::new(operit_host_native_storage::NativeRuntimeStorageHost::new(root.clone(), root.join("workspace")));
+        let host = Arc::new(ImportFixtureHost);
+        let context = HostManager::default().withRuntimeStorageHost(storage.clone())
+            .withRuntimeStorageWriteHost(storage.clone()).withHttpHost(host.clone()).withLocalInferenceHost(host);
+        let service = LocalModelService::getInstance(&context).unwrap();
+        let prefix = "runtime/models/local/chat/mnn";
+        let keep = format!("{prefix}/unrelated/1/config.json");
+        storage.writeBytes(&keep, b"unrelated").unwrap();
+        let (sender, bytes) = ReverseStream::channel();
+        sender.send(b"{}".to_vec()).await.unwrap();
+        let files = vec![LocalModelImportFile { name: "config.json".into(), byteLength: 2 },
+            LocalModelImportFile { name: "llm_config.json".into(), byteLength: 2 }];
+        let mut import = Box::pin(service.importModelFromFiles(LocalEngineKind::Mnn, "Fixture".into(), files, bytes));
+        assert!(futures_util::poll!(&mut import).is_pending());
+        let entries = storage.list(prefix).unwrap();
+        let model = entries.iter().find(|entry| entry.isDirectory && entry.path.contains("local-file-")).expect("new import directory");
+        let path = format!("{}/1/config.json", model.path);
+        assert_eq!(storage.readBytes(&path).unwrap(), b"{}");
+        assert!(service.registryStore().unwrap().read().unwrap().installedModels.is_empty());
+        drop(import);
+        drop(sender);
+        assert!(!storage.exists(&path).unwrap(), "abandoned import retained a committed file");
+        assert_eq!(storage.readBytes(&keep).unwrap(), b"unrelated");
+        assert!(service.registryStore().unwrap().read().unwrap().installedModels.is_empty());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Completion must disarm cleanup only after every validated file is registered.
+    #[tokio::test]
+    async fn completed_file_import_preserves_registered_bundle() {
+        let root = std::env::temp_dir().join(format!("operit-file-import-complete-{}", uuid::Uuid::new_v4()));
+        let storage = Arc::new(operit_host_native_storage::NativeRuntimeStorageHost::new(root.clone(), root.join("workspace")));
+        let host = Arc::new(ImportFixtureHost);
+        let context = HostManager::default().withRuntimeStorageHost(storage.clone())
+            .withRuntimeStorageWriteHost(storage.clone()).withHttpHost(host.clone()).withLocalInferenceHost(host);
+        let service = LocalModelService::getInstance(&context).unwrap();
+        let contents = [("config.json", b"{}".as_slice()), ("llm_config.json", b"{}".as_slice()),
+            ("llm.mnn", b"model".as_slice()), ("llm.mnn.weight", b"weights".as_slice()),
+            ("tokenizer.txt", b"tokens".as_slice()), ("embeddings_bf16.bin", b"embeddings".as_slice())];
+        let files = contents.iter().map(|(name, data)| LocalModelImportFile {
+            name: (*name).into(), byteLength: data.len() as u64,
+        }).collect();
+        let (mut sender, bytes) = ReverseStream::channel();
+        let (result, ()) = futures_util::future::join(
+            service.importModelFromFiles(LocalEngineKind::Mnn, "Fixture".into(), files, bytes),
+            async { for (_, data) in contents { sender.send(data.to_vec()).await.unwrap(); }
+                sender.send(Vec::new()).await.unwrap(); sender.close(); },
+        ).await;
+        result.unwrap();
+        let registry = service.registryStore().unwrap().read().unwrap();
+        assert_eq!(registry.installedModels.len(), 1);
+        let model = &registry.installedModels[0];
+        assert_eq!(model.manifest.files.len(), contents.len());
+        assert!(registry.getInstalledEngine("mnn", &LocalEngineCatalog::mnn().version, &LocalPlatformTarget::current().unwrap()).is_some());
+        for (name, data) in contents {
+            assert_eq!(storage.readBytes(&format!("{}/{name}", model.storagePath)).unwrap(), data);
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A normal transfer failure still reports the error and removes partial files.
+    #[tokio::test]
+    async fn incomplete_file_import_cleans_up_without_registration() {
+        let root = std::env::temp_dir().join(format!("operit-file-import-incomplete-{}", uuid::Uuid::new_v4()));
+        let storage = Arc::new(operit_host_native_storage::NativeRuntimeStorageHost::new(root.clone(), root.join("workspace")));
+        let host = Arc::new(ImportFixtureHost);
+        let context = HostManager::default().withRuntimeStorageHost(storage.clone())
+            .withRuntimeStorageWriteHost(storage.clone()).withHttpHost(host.clone()).withLocalInferenceHost(host);
+        let service = LocalModelService::getInstance(&context).unwrap();
+        let (mut sender, bytes) = ReverseStream::channel();
+        sender.send(b"{}".to_vec()).await.unwrap();
+        sender.close();
+        let err = service.importModelFromFiles(LocalEngineKind::Mnn, "Fixture".into(), vec![
+            LocalModelImportFile { name: "config.json".into(), byteLength: 2 },
+            LocalModelImportFile { name: "llm_config.json".into(), byteLength: 2 },
+        ], bytes).await.unwrap_err();
+        assert!(err.contains("Incomplete local model file"));
+        for entry in storage.list("runtime/models/local/chat/mnn").unwrap() {
+            assert!(!storage.exists(&format!("{}/1/config.json", entry.path)).unwrap());
+        }
+        assert!(service.registryStore().unwrap().read().unwrap().installedModels.is_empty());
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     /// Verifies cancellation tokens determine the terminal cancelled state.
