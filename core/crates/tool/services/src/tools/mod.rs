@@ -22,6 +22,12 @@ pub mod ToolPermissionSystem;
 #[path = "ToolRegistration.rs"]
 pub mod ToolRegistration;
 
+#[path = "HighRiskToolCatalog.rs"]
+pub mod HighRiskToolCatalog;
+
+#[path = "ToolReviewService.rs"]
+pub mod ToolReviewService;
+
 #[path = "ToolResultDataClasses.rs"]
 pub mod ToolResultDataClasses;
 

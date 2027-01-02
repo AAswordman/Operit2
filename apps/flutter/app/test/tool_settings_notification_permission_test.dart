@@ -229,6 +229,26 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  /// Verifies tool review switches persist through the permission preferences.
+  testWidgets('tool review switches persist and re-enable through the page', (
+    tester,
+  ) async {
+    final bridge = _SettingsBridge(requirementAction);
+    await pumpSettings(tester, bridge: bridge);
+    expect(find.text('AI 工具调用审查'), findsOneWidget);
+
+    await tester.ensureVisible(find.text('审查高危工具'));
+    await tester.tap(find.text('审查高危工具'));
+    await tester.pumpAndSettle();
+    expect(bridge.toolReview, <String, Object?>{
+      'insideWorkspace': false,
+      'outsideWorkspace': false,
+      'highRiskTools': true,
+    });
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('notifications use the shared system authorization UI', (
     tester,
   ) async {
@@ -366,12 +386,26 @@ class _SettingsBridge extends OperitRuntimeBridge {
 
   final String requirementAction;
   String permissionMode = 'ReadOnly';
+  Map<String, Object?> toolReview = <String, Object?>{
+    'insideWorkspace': false,
+    'outsideWorkspace': false,
+    'highRiskTools': false,
+  };
   Future<void> Function()? beforePermissionRead;
   Future<void> Function(String)? afterPermissionSave;
 
   /// Models committed writes separately from delayed transport acknowledgements.
   @override
   Future<Uint8List> callBytes(CoreCallRequest request) async {
+    if (request.methodName == 'saveToolReviewSettings') {
+      toolReview = Map<String, Object?>.from(
+        (request.args as Map)['settings'] as Map,
+      );
+      return encodeCoreLink({'Ok': null});
+    }
+    if (request.methodName == 'getToolReviewSettings') {
+      return encodeCoreLink({'Ok': toolReview});
+    }
     if (request.methodName == 'saveAiPermissionMode') {
       permissionMode = (request.args as Map)['mode'] as String;
       await afterPermissionSave?.call(permissionMode);

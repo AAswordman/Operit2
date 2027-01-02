@@ -67,6 +67,15 @@ pub enum PermissionRequestResult {
     ERROR(String),
 }
 
+/// The three AI tool-call review toggles (key names match the Operit originals, default off).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[allow(non_snake_case)]
+pub struct ToolReviewSettings {
+    pub insideWorkspace: bool,
+    pub outsideWorkspace: bool,
+    pub highRiskTools: bool,
+}
+
 type AsyncPermissionRequestFuture =
     Pin<Box<dyn Future<Output = PermissionRequestResult> + Send + 'static>>;
 type AsyncPermissionRequester = Arc<
@@ -178,6 +187,74 @@ impl ToolPermissionSystem {
     pub async fn getAiPermissionMode(&self) -> Result<AiPermissionMode, PreferencesDataStoreError> {
         let preferences = self.dataStore.data().await?;
         AiPermissionMode::fromString(preferences.getTyped::<String>(&Self::AI_PERMISSION_MODE())?.as_deref())
+    }
+
+    /// Returns the preference key for the inside-workspace review toggle.
+    fn TOOL_REVIEW_INSIDE_WORKSPACE() -> operit_store::PreferencesDataStore::PreferencesKey {
+        stringPreferencesKey("tool_review_inside_workspace")
+    }
+
+    /// Returns the preference key for the outside-workspace review toggle.
+    fn TOOL_REVIEW_OUTSIDE_WORKSPACE() -> operit_store::PreferencesDataStore::PreferencesKey {
+        stringPreferencesKey("tool_review_outside_workspace")
+    }
+
+    /// Returns the preference key for the high-risk tool review toggle.
+    fn TOOL_REVIEW_HIGH_RISK_TOOLS() -> operit_store::PreferencesDataStore::PreferencesKey {
+        stringPreferencesKey("tool_review_high_risk_tools")
+    }
+
+    /// Reads the three AI tool-call review toggles; absent keys default to off.
+    #[allow(non_snake_case)]
+    pub async fn getToolReviewSettings(&self) -> Result<ToolReviewSettings, PreferencesDataStoreError> {
+        let preferences = self.dataStore.data().await?;
+        Ok(ToolReviewSettings {
+            insideWorkspace: preferences
+                .getTyped::<bool>(&Self::TOOL_REVIEW_INSIDE_WORKSPACE())?
+                .unwrap_or(false),
+            outsideWorkspace: preferences
+                .getTyped::<bool>(&Self::TOOL_REVIEW_OUTSIDE_WORKSPACE())?
+                .unwrap_or(false),
+            highRiskTools: preferences
+                .getTyped::<bool>(&Self::TOOL_REVIEW_HIGH_RISK_TOOLS())?
+                .unwrap_or(false),
+        })
+    }
+
+    /// Persists all three AI tool-call review toggles together.
+    #[allow(non_snake_case)]
+    pub async fn saveToolReviewSettings(
+        &self,
+        settings: ToolReviewSettings,
+    ) -> Result<(), PreferencesDataStoreError> {
+        self.dataStore.edit(|preferences| {
+            preferences.set(&Self::TOOL_REVIEW_INSIDE_WORKSPACE(), settings.insideWorkspace);
+            preferences.set(&Self::TOOL_REVIEW_OUTSIDE_WORKSPACE(), settings.outsideWorkspace);
+            preferences.set(&Self::TOOL_REVIEW_HIGH_RISK_TOOLS(), settings.highRiskTools);
+        }).await
+    }
+
+    /// Requests user approval with an explicit review reason shown as the approval description.
+    /// Review-driven confirmation is always a one-shot decision and never caches a session approval.
+    #[allow(non_snake_case)]
+    pub async fn checkApprovalWithDescriptionAsync(
+        &self,
+        tool: &AITool,
+        chatId: Option<String>,
+        description: String,
+    ) -> Result<bool, PreferencesDataStoreError> {
+        let requester = self.asyncPermissionRequester.load_full();
+        let result = match requester {
+            Some(callback) => callback(tool.clone(), description, chatId).await,
+            None => PermissionRequestResult::ERROR("Tool approval requester is not installed.".into()),
+        };
+        match result {
+            PermissionRequestResult::ALLOW | PermissionRequestResult::ALLOW_SESSION => Ok(true),
+            PermissionRequestResult::DENY => Ok(false),
+            PermissionRequestResult::ERROR(error) => Err(PreferencesDataStoreError::Message(
+                format!("Tool approval failed: {error}"),
+            )),
+        }
     }
 
     /// Builds the description shown to the requester for a tool invocation.
@@ -294,5 +371,62 @@ mod permission_mode_tests {
         assert_eq!(serde_json::to_string(&AiPermissionMode::Disabled).unwrap(), "\"Disabled\"");
         assert!(!AiPermissionMode::Disabled.allowsEffect(ToolEffect::READ));
         assert!(!AiPermissionMode::Disabled.allowsEffect(ToolEffect::WRITE));
+    }
+}
+
+#[cfg(test)]
+mod tool_review_settings_tests {
+    use super::*;
+
+    /// Review toggles persist as three independent keys with an all-off default.
+    #[tokio::test]
+    async fn review_toggles_persist_and_default_to_off() {
+        let root = std::env::temp_dir().join(format!("operit-tool-review-{}", uuid::Uuid::new_v4()));
+        let storage: Arc<dyn operit_host_api::RuntimeStorageHost> = Arc::new(
+            operit_host_native_storage::NativeRuntimeStorageHost::new(root.join("runtime"), root.join("workspaces")),
+        );
+        let system = ToolPermissionSystem::withStorage(storage);
+        assert_eq!(
+            system.getToolReviewSettings().await.unwrap(),
+            ToolReviewSettings::default()
+        );
+        system.saveToolReviewSettings(ToolReviewSettings {
+            insideWorkspace: true,
+            outsideWorkspace: false,
+            highRiskTools: true,
+        }).await.unwrap();
+        assert_eq!(
+            system.getToolReviewSettings().await.unwrap(),
+            ToolReviewSettings {
+                insideWorkspace: true,
+                outsideWorkspace: false,
+                highRiskTools: true,
+            }
+        );
+        drop(system);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// Review-driven approval surfaces the supplied review reason without caching session approval.
+    #[tokio::test]
+    async fn review_approval_uses_the_supplied_description() {
+        let root = std::env::temp_dir().join(format!("operit-review-approval-{}", uuid::Uuid::new_v4()));
+        let storage: Arc<dyn operit_host_api::RuntimeStorageHost> = Arc::new(
+            operit_host_native_storage::NativeRuntimeStorageHost::new(root.join("runtime"), root.join("workspaces")),
+        );
+        let system = ToolPermissionSystem::withStorage(storage);
+        let tool = AITool { name: "write_file".into(), parameters: Vec::new() };
+        system.sessionApprovedTools.store(Arc::new(BTreeSet::from(["write_file".into()])));
+        system.setAsyncPermissionRequester(|tool, description, _chat_id| async move {
+            assert_eq!(description, "review reason");
+            PermissionRequestResult::ALLOW
+        });
+        let approved = system
+            .checkApprovalWithDescriptionAsync(&tool, None, "review reason".to_string())
+            .await
+            .unwrap();
+        assert!(approved);
+        drop(system);
+        let _ = std::fs::remove_dir_all(root);
     }
 }

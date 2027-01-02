@@ -3,6 +3,7 @@ use std::fmt::{self, Display};
 
 use operit_host_api::HostEnvironmentDescriptor;
 use operit_tools::PackageExecution::{PACKAGE_WAIT_MAX_MS, PACKAGE_WAIT_MS};
+use operit_tools::tools::HighRiskToolCatalog::HighRiskToolCatalog;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -160,11 +161,35 @@ impl SystemToolPrompts {
     ) -> Vec<SystemToolPromptCategory> {
         let mut file_system = file_system_tools_en();
         file_system = Self::applyHostEnvironmentToCategory(file_system, host_environment, true);
-        vec![
+        Self::withCallPurposeSchemas(vec![
             basic_tools_en(),
             file_system,
             http_tools_en(),
-        ]
+        ])
+    }
+
+    /// Injects the optional call_purpose declaration schema for reviewable tools.
+    fn withCallPurposeSchemas(
+        mut categories: Vec<SystemToolPromptCategory>,
+    ) -> Vec<SystemToolPromptCategory> {
+        let call_purpose = ToolParameterSchema {
+            name: HighRiskToolCatalog::CALL_PURPOSE_PARAM.to_string(),
+            value_type: "string".to_string(),
+            description: HighRiskToolCatalog::CALL_PURPOSE_DESCRIPTION.to_string(),
+            required: false,
+            default: None,
+        };
+        for category in &mut categories {
+            for tool in &mut category.tools {
+                if tool.parameters_structured.iter().any(|parameter| parameter.name == call_purpose.name)
+                    || !HighRiskToolCatalog::isReviewableTool(&tool.name)
+                {
+                    continue;
+                }
+                tool.parameters_structured.push(call_purpose.clone());
+            }
+        }
+        categories
     }
 
     #[allow(non_snake_case)]
@@ -251,11 +276,11 @@ impl SystemToolPrompts {
     ) -> Vec<SystemToolPromptCategory> {
         let mut file_system = file_system_tools_cn();
         file_system = Self::applyHostEnvironmentToCategory(file_system, host_environment, false);
-        vec![
+        Self::withCallPurposeSchemas(vec![
             basic_tools_cn(),
             file_system,
             http_tools_cn(),
-        ]
+        ])
     }
 
     #[allow(non_snake_case)]
@@ -912,4 +937,45 @@ fn http_tools_en() -> SystemToolPromptCategory {
 
 fn http_tools_cn() -> SystemToolPromptCategory {
     category("HTTP工具", vec![tool("visit_web", "访问网页并提取信息（可选包含图片链接）。有两种用法：1）提供 `url` 访问新页面。2）提供上一次 visit_web 返回的 `visit_key` + `link_number`，用来继续访问结果里的某个链接。返回文本通常会包含 `Results:` 段落，形如 `[1] ...`、`[2] ...` -- 中括号里的数字是从 1 开始的编号，请把该编号原样作为 `link_number`（范围：1..links.length），不要按 0 起始。若需要图片，请设置 `include_image_links=true`，工具会额外返回 `Images:` 段落以及从 1 开始的图片编号。重要：下载图片不要用 `link_number` 乱点页面链接；请使用 `download_file` 的 `visit_key` + `image_number` 按图片编号下载。重要：这个工具用于网页浏览/提取，不能替代原始 HTTP GET/POST 请求；如果你实际需要的是接口返回体或精确响应内容，用它时可能会得到空结果或不完整内容。注意：该工具仅支持浏览/读取操作，不执行登录、点击、填写、提交等交互自动化。", vec![param("url", "string", "可选, 网页URL", false, None), param("visit_key", "string", "可选, 字符串, 上一次 visit_web 返回的 visitKey", false, None), param("link_number", "integer", "可选, 整数, 要继续访问的链接编号（从1开始，对应 Results 里的 `[n]`；范围 1..links.length）", false, None), param("include_image_links", "boolean", "可选, boolean, 为 true 时在结果中额外包含提取到的图片链接列表（imageLinks）", false, None), param("headers", "string", "可选：HTTP请求头，JSON对象字符串，例如{\"Referer\":\"...\"}", false, None), param("user_agent_preset", "string", "可选：UA预设，快速选择：desktop/android", false, None), param("user_agent", "string", "可选：完整自定义UA（优先级高于预设）", false, None)])])
+}
+
+#[cfg(test)]
+mod call_purpose_tests {
+    use super::SystemToolPrompts;
+    use operit_host_api::HostEnvironmentDescriptor;
+
+    #[test]
+    fn call_purpose_schema_is_injected_only_for_reviewable_tools() {
+        let categories = SystemToolPrompts::getAIAllCategoriesEnForHost(
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            &[],
+            &HostEnvironmentDescriptor::android(),
+        );
+        let find = |name: &str| {
+            categories
+                .iter()
+                .flat_map(|category| &category.tools)
+                .find(|tool| tool.name == name)
+                .unwrap_or_else(|| panic!("missing tool {name}"))
+        };
+        for name in ["write_file", "list_files", "use_package"] {
+            let parameter = find(name)
+                .parameters_structured
+                .iter()
+                .find(|parameter| parameter.name == "call_purpose")
+                .unwrap_or_else(|| panic!("{name} must accept call_purpose"));
+            assert!(!parameter.required);
+            assert_eq!(parameter.value_type, "string");
+        }
+        let unrelated = find("package_wait");
+        assert!(unrelated
+            .parameters_structured
+            .iter()
+            .all(|parameter| parameter.name != "call_purpose"));
+    }
 }
