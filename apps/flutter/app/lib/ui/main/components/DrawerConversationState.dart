@@ -43,6 +43,25 @@ class DrawerChatActivity {
     _publish();
   }
 
+  /// Watches only reachable peers authorized to expose chat activity.
+  void updatePeerDevices(
+    Iterable<core_proxy.RuntimeDeviceSpaceDevice> devices,
+  ) {
+    updatePeers({
+      for (final device in devices)
+        if (_canWatchPeer(device)) device.deviceId,
+    });
+  }
+
+  // Match the target-side runtime.execute requirement of nodeChatActivityFlow.
+  bool _canWatchPeer(core_proxy.RuntimeDeviceSpaceDevice device) {
+    final capabilities = device.currentIdentity?.capabilities;
+    return device.online &&
+        capabilities != null &&
+        (capabilities.contains('*') ||
+            capabilities.contains('runtime.execute'));
+  }
+
   /// Watches each reachable peer once and drops its snapshot on disconnect.
   void updatePeers(Set<String> online) {
     var changed = false;

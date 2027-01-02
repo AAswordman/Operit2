@@ -17,6 +17,14 @@ fvm flutter run
 Configure the IDE Flutter SDK path to `.fvm/flutter_sdk`.
 The build scripts use this same SDK for every platform, including OpenHarmony.
 
+## Drawer activity
+
+The conversation drawer watches remote chat activity only on online Space
+members whose projected identity has `runtime.execute` (or the administrator
+wildcard). Relay-only members and members without an assigned identity are not
+polled. Role changes reconcile the subscriptions and remove stale activity
+markers. The Core still enforces its route permissions independently.
+
 ## Web debugging
 
 `web_dev_config.yaml` configures Flutter's native Web development server with

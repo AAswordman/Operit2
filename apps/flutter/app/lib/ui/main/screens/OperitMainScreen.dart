@@ -477,10 +477,7 @@ class _OperitMainScreenState extends State<OperitMainScreen> {
 
   /// Reconciles watches against the current device space membership.
   void _updateDrawerPeers() {
-    _drawerActivity.updatePeers({
-      for (final device in _drawerSpace.otherDevices)
-        if (device.online) device.deviceId,
-    });
+    _drawerActivity.updatePeerDevices(_drawerSpace.otherDevices);
   }
 
   /// Updates only the live markers, preserving history and selection.
