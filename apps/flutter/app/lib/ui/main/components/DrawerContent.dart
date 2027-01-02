@@ -303,11 +303,19 @@ class _DrawerContentState extends State<DrawerContent> {
         await showDialog<void>(
           context: context,
           builder: (_) => WorkspaceCreateDialog(
-            onCreateWorkspace: (name) async {
-              await _chatCoreProxy.createAndBindWorkspace(
-                chatId: chatId,
-                name: name,
-              );
+            onCreateWorkspace: (name, folderSource) async {
+              if (folderSource != null) {
+                await _chatCoreProxy.createAndBindWorkspaceFromFolder(
+                  chatId: chatId,
+                  name: name,
+                  source: folderSource,
+                );
+              } else {
+                await _chatCoreProxy.createAndBindWorkspace(
+                  chatId: chatId,
+                  name: name,
+                );
+              }
               if (mounted) await _loadWorkspaces();
             },
           ),
@@ -354,7 +362,7 @@ class _DrawerContentState extends State<DrawerContent> {
       context: context,
       barrierDismissible: false,
       builder: (_) => WorkspaceCreateDialog(
-        onCreateWorkspace: (name) async {
+        onCreateWorkspace: (name, folderSource) async {
           final id = await _chatCoreProxy.createNewChat(
             setAsCurrentChat: false,
             sourceChatId: null,
@@ -363,7 +371,15 @@ class _DrawerContentState extends State<DrawerContent> {
             input: null,
           );
           try {
-            await _chatCoreProxy.createAndBindWorkspace(chatId: id, name: name);
+            if (folderSource != null) {
+              await _chatCoreProxy.createAndBindWorkspaceFromFolder(
+                chatId: id,
+                name: name,
+                source: folderSource,
+              );
+            } else {
+              await _chatCoreProxy.createAndBindWorkspace(chatId: id, name: name);
+            }
           } catch (_) {
             await _chatCoreProxy.deleteChatHistory(chatId: id);
             rethrow;
@@ -567,6 +583,12 @@ class _DrawerContentState extends State<DrawerContent> {
       builder: (context) => WorkspacePickerDialog(
         workspaces: _workspaces,
         currentWorkspaceId: history.workspaceId,
+        onDeleteWorkspace: (workspace) => _deleteWorkspaceById(
+          workspace.id,
+          workspace.name,
+        ),
+        onRemoveWorkspaceTag: (workspace) =>
+            _removeWorkspaceTagById(workspace.id, workspace.name),
       ),
     );
     if (!mounted || workspaceId == null) return;
@@ -586,33 +608,111 @@ class _DrawerContentState extends State<DrawerContent> {
     );
   }
 
-  Future<void> _deleteWorkspace(_WorkspaceSection section) async {
-    final workspaceId = section.workspaceId;
-    if (workspaceId == null || _groupMutationPending) return;
+  /// Detaches every chat from a workspace while keeping its record and files.
+  Future<void> _unbindWorkspaceById(String workspaceId, String name) async {
+    if (workspaceId.trim().isEmpty || _groupMutationPending) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('解除绑定'),
+        content: Text(
+          '确定解除工作区“$name”下所有会话的绑定吗？\n\n工作区记录与文件都会保留，之后可以重新绑定。',
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: Text(context.l10n.cancel),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('解除绑定'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || confirmed != true) return;
+    await _runGroupMutation(() async {
+      await _chatCoreProxy.unbindWorkspace(workspaceId: workspaceId);
+      await _loadWorkspaces();
+    });
+  }
+
+  /// Clears workspace content while preserving the `.operit` created with it.
+  Future<void> _resetWorkspaceById(String workspaceId, String name) async {
+    if (workspaceId.trim().isEmpty || _groupMutationPending) return;
+    final confirmed = await WorkspaceDangerConfirmDialog.show(
+      context,
+      title: '重置工作区',
+      description: '确定重置工作区“$name”吗？\n\n其中的所有内容将被清空，仅保留创建工作区时生成的 .operit 配置。此操作不可撤销，请先备份重要文件。',
+      confirmLabel: '确认重置',
+    );
+    if (!mounted || confirmed != true) return;
+    await _runGroupMutation(() async {
+      await _chatCoreProxy.resetWorkspace(workspaceId: workspaceId);
+      await _loadWorkspaces();
+    });
+  }
+
+  /// Removes the Operit workspace tag without deleting folder contents.
+  Future<void> _removeWorkspaceTagById(String workspaceId, String name) async {
+    if (workspaceId.trim().isEmpty || _groupMutationPending) return;
+    final confirmed = await WorkspaceDangerConfirmDialog.show(
+      context,
+      title: '去除工作区标签',
+      description: '确定去除工作区“$name”的标签吗？\n\n会话绑定与工作区记录将被清除；若目录为应用创建且仍保留默认 .operit 配置，也会一并清除。文件夹中的其他文件会保留，之后将不再作为 Operit 工作区显示。',
+      confirmLabel: '去除标签',
+    );
+    if (!mounted || confirmed != true) return;
+    await _runGroupMutation(() async {
+      await _chatCoreProxy.removeWorkspaceTag(workspaceId: workspaceId);
+      await _clearWorkspaceDirectoryPreferences(workspaceId);
+      await _loadWorkspaces();
+    });
+  }
+
+  Future<void> _clearWorkspaceDirectoryPreferences(String workspaceId) async {
+    await _directoryPreferences.setDirectoryPinned(
+      SidebarDirectory.workspace(workspaceId),
+      false,
+    );
+    for (final layout in ['mobile', 'desktop']) {
+      await _directoryPreferences.setSectionCollapsed(
+        '$layout:workspace:$workspaceId',
+        false,
+      );
+    }
+  }
+
+  /// Unbinds chats and deletes the workspace with typed confirmation.
+  Future<void> _deleteWorkspaceById(
+    String workspaceId,
+    String name, {
+    bool recordMissing = false,
+  }) async {
+    if (workspaceId.trim().isEmpty || _groupMutationPending) return;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => DeleteWorkspaceDialog(
-        name: section.label,
-        recordMissing: !section.canCreate,
+        name: name,
+        recordMissing: recordMissing,
       ),
     );
     if (!mounted || confirmed != true) return;
     await _runGroupMutation(() async {
       await _chatCoreProxy.deleteWorkspace(workspaceId: workspaceId);
-      await _directoryPreferences.setDirectoryPinned(
-        SidebarDirectory.workspace(workspaceId),
-        false,
-      );
-      for (final layout in ['mobile', 'desktop']) {
-        await _directoryPreferences.setSectionCollapsed(
-          '$layout:${section.key}',
-          false,
-        );
-      }
-      if (!mounted) return;
-      setState(() => _previewExtras.remove(section.key));
+      await _clearWorkspaceDirectoryPreferences(workspaceId);
       await _loadWorkspaces();
     });
+  }
+
+  Future<void> _deleteWorkspace(_WorkspaceSection section) async {
+    final workspaceId = section.workspaceId;
+    if (workspaceId == null || _groupMutationPending) return;
+    await _deleteWorkspaceById(
+      workspaceId,
+      section.label,
+      recordMissing: !section.canCreate,
+    );
   }
 
   /// Lets a conversation detach an exact workspace binding even when its record is missing.
@@ -1415,6 +1515,9 @@ enum _WorkspaceQuickAction {
   createGroup,
   settings,
   togglePinned,
+  unbind,
+  reset,
+  removeTag,
   delete,
 }
 
@@ -1434,6 +1537,9 @@ class _WorkspaceHeader extends StatelessWidget {
     this.onCreateGroup,
     this.onSettings,
     required this.onTogglePinned,
+    this.onUnbind,
+    this.onReset,
+    this.onRemoveTag,
     this.onDelete,
   });
 
@@ -1450,6 +1556,9 @@ class _WorkspaceHeader extends StatelessWidget {
   final VoidCallback? onCreateGroup;
   final VoidCallback? onSettings;
   final VoidCallback onTogglePinned;
+  final VoidCallback? onUnbind;
+  final VoidCallback? onReset;
+  final VoidCallback? onRemoveTag;
   final VoidCallback? onDelete;
 
   void _select(_WorkspaceQuickAction action) {
@@ -1462,6 +1571,12 @@ class _WorkspaceHeader extends StatelessWidget {
         onSettings?.call();
       case _WorkspaceQuickAction.togglePinned:
         onTogglePinned();
+      case _WorkspaceQuickAction.unbind:
+        onUnbind?.call();
+      case _WorkspaceQuickAction.reset:
+        onReset?.call();
+      case _WorkspaceQuickAction.removeTag:
+        onRemoveTag?.call();
       case _WorkspaceQuickAction.delete:
         onDelete?.call();
     }
@@ -1517,6 +1632,9 @@ class _WorkspaceHeader extends StatelessWidget {
               canCreate: canCreate,
               canCreateGroup: onCreateGroup != null,
               canConfigure: onSettings != null,
+              canUnbind: onUnbind != null,
+              canReset: onReset != null,
+              canRemoveTag: onRemoveTag != null,
               onSelected: _select,
               canDelete: onDelete != null,
             ),
@@ -1643,6 +1761,9 @@ class _WorkspaceActionsMenu extends StatelessWidget {
     required this.canCreate,
     required this.canCreateGroup,
     required this.canConfigure,
+    this.canUnbind = false,
+    this.canReset = false,
+    this.canRemoveTag = false,
     required this.canDelete,
     required this.onSelected,
   });
@@ -1652,6 +1773,9 @@ class _WorkspaceActionsMenu extends StatelessWidget {
   final bool canCreate;
   final bool canCreateGroup;
   final bool canConfigure;
+  final bool canUnbind;
+  final bool canReset;
+  final bool canRemoveTag;
   final bool canDelete;
   final ValueChanged<_WorkspaceQuickAction> onSelected;
 
@@ -1687,12 +1811,32 @@ class _WorkspaceActionsMenu extends StatelessWidget {
             icon: pinned ? Icons.push_pin_outlined : Icons.push_pin_rounded,
             label: pinned ? context.l10n.unpin : context.l10n.pin,
           ),
+          if (canUnbind)
+            SidebarMenuAction(
+              value: _WorkspaceQuickAction.unbind,
+              icon: Icons.link_off,
+              label: '解除绑定',
+              dividerBefore: true,
+            ),
+          if (canReset)
+            SidebarMenuAction(
+              value: _WorkspaceQuickAction.reset,
+              icon: Icons.restart_alt_rounded,
+              label: '重置工作区',
+              danger: true,
+            ),
+          if (canRemoveTag)
+            SidebarMenuAction(
+              value: _WorkspaceQuickAction.removeTag,
+              icon: Icons.link_off_rounded,
+              label: '去除工作区标签',
+            ),
           if (canDelete)
             SidebarMenuAction(
               value: _WorkspaceQuickAction.delete,
               icon: Icons.delete_outline_rounded,
-              label: context.l10n.uiDrawerContentLabel2,
-              dividerBefore: true,
+              label: '解绑并删除工作区',
+              dividerBefore: !canUnbind && !canReset && !canRemoveTag,
               danger: true,
             ),
         ],
