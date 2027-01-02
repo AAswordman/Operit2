@@ -30,6 +30,10 @@ import 'package:operit2/ui/features/packages/components/StoreVisuals.dart';
 import 'package:operit2/ui/features/packages/market/MarketStatsSupport.dart';
 import 'package:operit2/ui/main/navigation/ToolPkgCatalogChangeBus.dart';
 import 'package:operit2/ui/common/components/AnimatedLazyIndexedStack.dart';
+import 'package:operit2/ui/common/markdown/StreamMarkdownRenderer.dart';
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
+
+import 'support/semantic_markdown_fixture.dart';
 
 /// Verifies market installation state, market search and the entry detail.
 void main() {
@@ -757,22 +761,103 @@ void main() {
       expect(find.byType(SnackBar), findsNothing);
     },
   );
+
+  testWidgets('detail screen renders markdown only for entry detail', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(900, 1400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
+    final bridge = _MarketBridge()
+      ..detailEntry = _entry(
+        description: '**plain summary**',
+        detail: semanticMarkdownBlocksSource,
+        changelog: '- plain changelog',
+      );
+    await tester.pumpWidget(_detail(bridge));
+    await tester.pumpAndSettle();
+
+    expect(tester.takeException(), isNull);
+    expect(find.byType(StreamMarkdownRenderer), findsOneWidget);
+    expect(find.byType(StoreExpandableText), findsNWidgets(2));
+    expect(bridge.splitInputs, <String>[semanticMarkdownBlocksSource]);
+    expect(find.text('**plain summary**'), findsOneWidget);
+    expect(find.text('- plain changelog'), findsOneWidget);
+
+    final spans = tester
+        .widgetList<RichText>(find.byType(RichText))
+        .expand((widget) => _spanLeaves(widget.text))
+        .toList();
+    expect(
+      spans.any(
+        (span) =>
+            span.text == '标题' &&
+            span.style?.fontWeight == OperitFontWeight.bold,
+      ),
+      isTrue,
+    );
+    expect(
+      spans.any(
+        (span) =>
+            span.text == '粗斜' &&
+            span.style?.fontWeight == OperitFontWeight.bold &&
+            span.style?.fontStyle == FontStyle.italic,
+      ),
+      isTrue,
+    );
+    expect(find.text('3)'), findsOneWidget);
+  });
+
+  testWidgets('detail screen falls back to plain text on markdown error', (
+    tester,
+  ) async {
+    final bridge = _MarketBridge()
+      ..detailEntry = _entry(detail: 'Fallback plain detail')
+      ..splitError = 'markdown parser unavailable';
+    await tester.pumpWidget(_detail(bridge));
+    await tester.pumpAndSettle();
+
+    expect(tester.takeException(), isNull);
+    expect(find.byType(StreamMarkdownRenderer), findsNothing);
+    expect(find.text('Fallback plain detail'), findsOneWidget);
+  });
 }
 
-MarketEntrySummary _entry({String type = 'skill', String? latest = 'v2'}) =>
-    MarketEntrySummary.fromJson({
-      'id': 'entry',
-      'type': type,
-      'title': 'Plugin',
-      'featured': false,
-      'description': 'A plugin',
-      'latestVersion': latest == null
-          ? null
-          : {'id': latest, 'version': '2.0.0', 'runtimePackageId': 'plugin'},
-      'artifact': type == 'package'
-          ? {'projectId': 'project', 'runtimePackageId': 'plugin'}
-          : null,
-    });
+MarketEntrySummary _entry({
+  String type = 'skill',
+  String? latest = 'v2',
+  String description = 'A plugin',
+  String detail = '',
+  String? changelog,
+}) => MarketEntrySummary.fromJson({
+  'id': 'entry',
+  'type': type,
+  'title': 'Plugin',
+  'featured': false,
+  'description': description,
+  'detail': detail,
+  'latestVersion': latest == null
+      ? null
+      : {
+          'id': latest,
+          'version': '2.0.0',
+          'runtimePackageId': 'plugin',
+          'changelog': ?changelog,
+        },
+  'artifact': type == 'package'
+      ? {'projectId': 'project', 'runtimePackageId': 'plugin'}
+      : null,
+});
+
+Iterable<TextSpan> _spanLeaves(InlineSpan span) sync* {
+  if (span is TextSpan) {
+    if (span.text != null) yield span;
+    for (final child in span.children ?? const <InlineSpan>[]) {
+      yield* _spanLeaves(child);
+    }
+  }
+}
 
 PublishablePackageSource _package(String? version) => PublishablePackageSource(
   packageName: 'plugin',
@@ -847,6 +932,9 @@ class _MarketBridge extends OperitRuntimeBridge {
   final List<Map<String, Object?>> submittedComments = [];
   final Map<int, Map<String, Object?>> _postedComments = {};
   Future<Map<String, Object?>> Function(int page)? listPageLoader;
+  MarketEntrySummary? detailEntry;
+  String? splitError;
+  final List<String> splitInputs = <String>[];
 
   @override
   Future<Uint8List> callBytes(CoreCallRequest request) async {
@@ -889,7 +977,14 @@ class _MarketBridge extends OperitRuntimeBridge {
           'states': <Object?>[],
         };
       case 'get_entry_by_id':
-        result = _entry().toJson();
+        result = (detailEntry ?? _entry()).toJson();
+      case 'splitMarkdownContent':
+        final content = (request.args as Map)['content'] as String;
+        splitInputs.add(content);
+        if (splitError != null) throw StateError(splitError!);
+        result = semanticMarkdownEvents(
+          content,
+        ).map((event) => event.toJson()).toList();
       case 'create_entry_comment':
       case 'reply_entry_comment':
         final args = Map<String, Object?>.from(request.args as Map);

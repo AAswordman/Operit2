@@ -9,6 +9,7 @@ import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 import '../../../../core/bridge/ProxyCoreRuntimeBridge.dart';
 import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
+import '../../../common/markdown/StreamMarkdownRenderer.dart';
 import '../../settings/components/SettingsControlStyles.dart';
 import '../components/MarketEntryAvatar.dart';
 import '../components/ExtensionMotion.dart';
@@ -76,6 +77,12 @@ class _MarketEntryDetailScreenState extends State<MarketEntryDetailScreen> {
 
   GeneratedApplicationMarketStatsApiServiceCoreProxy get _market =>
       widget.clients.application.marketStatsApiService();
+
+  Future<List<core_proxy.MarkdownStreamEvent>> _splitMarkdownContent(
+    String content,
+  ) => widget.clients.chatRuntimeHolderMain.splitMarkdownContent(
+    content: content,
+  );
 
   @override
   void initState() {
@@ -588,7 +595,11 @@ class _MarketEntryDetailScreenState extends State<MarketEntryDetailScreen> {
         if (entry.detail.trim().isNotEmpty)
           StoreDetailSection(
             title: context.l10n.uiMarketEntryDetailScreenTitle2,
-            child: StoreExpandableText(text: entry.detail, maxLines: 8),
+            child: _MarketDetailMarkdown(
+              text: entry.detail,
+              rendererId: 'market-${entry.id}-detail',
+              splitMarkdownContent: _splitMarkdownContent,
+            ),
           ),
         if (changelog.isNotEmpty)
           StoreDetailSection(
@@ -1263,6 +1274,57 @@ class _DetailSkeleton extends StatelessWidget {
           ),
         ),
       ),
+    );
+  }
+}
+
+/// Renders market entry details as Markdown and falls back to plain text on error.
+class _MarketDetailMarkdown extends StatefulWidget {
+  const _MarketDetailMarkdown({
+    required this.text,
+    required this.rendererId,
+    required this.splitMarkdownContent,
+  });
+
+  final String text;
+  final String rendererId;
+  final MarkdownContentSplitter splitMarkdownContent;
+
+  @override
+  State<_MarketDetailMarkdown> createState() => _MarketDetailMarkdownState();
+}
+
+class _MarketDetailMarkdownState extends State<_MarketDetailMarkdown> {
+  bool _failed = false;
+
+  @override
+  void didUpdateWidget(covariant _MarketDetailMarkdown oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (_failed &&
+        (oldWidget.text != widget.text ||
+            oldWidget.splitMarkdownContent != widget.splitMarkdownContent)) {
+      _failed = false;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_failed) {
+      return StoreExpandableText(text: widget.text, maxLines: 8);
+    }
+    final textColor = Theme.of(
+      context,
+    ).colorScheme.onSurface.withValues(alpha: 0.88);
+    return StreamMarkdownRenderer(
+      content: widget.text,
+      isStreaming: false,
+      rendererId: widget.rendererId,
+      textColor: textColor,
+      backgroundColor: Colors.transparent,
+      onStreamError: () {
+        if (mounted && !_failed) setState(() => _failed = true);
+      },
+      splitMarkdownContent: widget.splitMarkdownContent,
     );
   }
 }
