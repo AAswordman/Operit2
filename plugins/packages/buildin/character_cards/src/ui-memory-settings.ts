@@ -190,6 +190,9 @@ export function renderMemorySettings(ctx: ComposeDslContext, target: MemoryTarge
           { min: 0, max: Math.max(10, config[name]), decimals: 2, precise: true, enabled: !state.busy }));
       }
       children.push(ui.toggle("memory-embedding", text("cloudEmbedding"), settings.cloudEmbeddingEnabled, cloudEmbeddingEnabled => settingsChange({ cloudEmbeddingEnabled })));
+      if (settings.cloudEmbeddingEnabled && state.numbers.vectorWeight.trim() !== "" && Number(state.numbers.vectorWeight) === 0) {
+        children.push(ctx.UI.Text({ key: "memory-embedding-zero-weight", text: text("embeddingZeroWeightHint"), color: colors.onSurface, fontWeight: "600" }));
+      }
       if (settings.cloudEmbeddingEnabled) children.push(
         ui.text(text("embeddingServiceHint")),
         ui.field("memory-embedding-endpoint", text("fullEmbeddingRequestUrl"), settings.cloudEmbeddingEndpoint, cloudEmbeddingEndpoint => settingsChange({ cloudEmbeddingEndpoint })),
