@@ -72,11 +72,9 @@ export default function Screen(ctx: ComposeDslContext): ComposeNode {
     submittingState.set(true);
     const result = await startPlanImplementation(planContent, chatId);
     submittingState.set(false);
-    if (result.success) {
-      startedState.set(true);
-      return;
-    }
-    errorState.set(result.error ?? "");
+    // The durable watch is authoritative, including when a fast rejection releases the claim
+    // before this IPC reply arrives. Do not overwrite a newer watch event with a local latch.
+    if (!result.success) errorState.set(result.error ?? "");
   };
 
   const children: ComposeNode[] = [

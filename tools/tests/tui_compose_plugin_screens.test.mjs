@@ -18,16 +18,17 @@ function load(context, url) {
 }
 
 /** Creates a UI runtime with recorded IPC endpoints instead of a running chat service. */
-function runtime(screen) {
+function runtime(screen, options = {}) {
   const calls = [];
   const context = vm.createContext({ console: { ...console, verbose() {} }, module: { exports: {} }, Icons: { Assignment: 'assignment' },
     getLang: () => 'en',
     async toolCall(name) { assert.equal(name, 'toast'); return { success: true }; },
     ToolPkg: {
-      route: () => (method, metadata) => metadata.name === 'watchStarted' ? async function* () { yield false; } : method,
+      route: () => (method, metadata) => metadata.name === 'watchStarted' ? (options.watchStarted ?? async function* () { yield false; }) : method,
       ipc: { on() {}, async call(channel, payload) {
       calls.push({ channel, payload });
       if (channel === 'plan_mode.is_plan_started') return false;
+      if (channel === 'plan_mode.start_implementation' && options.start) return options.start();
       return { success: true };
     } } },
     Tools: { System: { async toast() {} } },
@@ -103,4 +104,33 @@ test('custom answers and selected options survive a refreshed XML render', async
   await click(context, nodes(result.tree).find(node => node.type === 'Button' && node.props.enabled === true));
   assert.equal(calls[0].payload.chatId, 'test-chat');
   assert.match(calls[0].payload.message, /Use hardware keys/);
+});
+
+test('a blocked kickoff released before the action returns leaves the plan card retryable', async () => {
+  let claimed, blocked;
+  const claimedPromise = new Promise(resolve => { claimed = resolve; });
+  const blockedPromise = new Promise(resolve => { blocked = resolve; });
+  const { context, calls } = runtime('plantodo', {
+    async *watchStarted() {
+      yield false;
+      await claimedPromise;
+      yield true;
+      await blockedPromise;
+      yield false;
+    },
+    async start() {
+      claimed();
+      await new Promise(resolve => setImmediate(resolve));
+      blocked();
+      await new Promise(resolve => setImmediate(resolve));
+      return { success: true };
+    },
+  });
+  const original = await context.__operit_render_compose_dsl({ state: { chatId: 'test-chat', xmlContent: '<plantodo>Build login</plantodo>' } });
+  const button = nodes(original.tree).find(node => node.type === 'Button');
+  assert.ok(button);
+  const result = await click(context, button);
+  assert.equal(calls.length, 1);
+  assert.ok(nodes(result.tree).some(node => node.type === 'Button' && node.props.enabled !== false),
+    'the action reply must not overwrite the newer durable watch state');
 });

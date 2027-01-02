@@ -1,4 +1,4 @@
-import { claimPlanStart, forgetPlanStart, isPlanStarted, watchPlanStarted } from "./plan_mode_handoff.js";
+import { claimPlanStart, claimPlanStartVersion, forgetPlanStart, releasePlanStartVersion, isPlanStarted, watchPlanStarted } from "./plan_mode_handoff.js";
 import {
   disablePlanMode,
   enablePlanModeForChat,
@@ -85,6 +85,18 @@ export class PlanModeShared {
   @ToolPkg.route({ binding: 1 })
   static async claimPlanStart(planContent: string, chatId: string): Promise<boolean> {
     return await claimPlanStart(chatId, planContent);
+  }
+
+  /** Claims the handoff and returns its version for a later conditional release. */
+  @ToolPkg.route({ binding: 1 })
+  static async claimPlanStartVersion(planContent: string, chatId: string): Promise<string | null> {
+    return claimPlanStartVersion(chatId, planContent);
+  }
+
+  /** Releases the caller's exact handoff if its original version still exists. */
+  @ToolPkg.route({ binding: 1 })
+  static async releasePlanStartVersion(planContent: string, chatId: string, version: string): Promise<void> {
+    await releasePlanStartVersion(chatId, planContent, version);
   }
 
   /** Clears the implementation-handoff record for a plan. */
