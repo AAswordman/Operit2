@@ -9,6 +9,7 @@ pub enum LocalModelKind {
     TextToSpeech,
     Chat,
     Embedding,
+    Redaction,
 }
 
 impl LocalModelKind {
@@ -19,6 +20,7 @@ impl LocalModelKind {
             Self::TextToSpeech => "tts",
             Self::Chat => "chat",
             Self::Embedding => "embedding",
+            Self::Redaction => "redaction",
         }
     }
 }
@@ -42,6 +44,7 @@ pub struct LocalEngineRequirement {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LocalModelDriver {
+    TinyBertRedaction { model: String, tokenizer: String },
     LlamaCpp { model: String },
     Mnn { config: String },
     SherpaOnnxStreamingTransducer {
@@ -103,7 +106,7 @@ impl LocalModelDriver {
     /// Returns whether this driver has an inference implementation on one platform.
     pub fn supportsPlatform(&self, platform: &LocalPlatform) -> bool {
         match self {
-            Self::LlamaCpp { .. } | Self::Mnn { .. } => {
+            Self::LlamaCpp { .. } | Self::Mnn { .. } | Self::TinyBertRedaction { .. } => {
                 *platform != LocalPlatform::Web
             }
             Self::SherpaOnnxStreamingTransducer { .. }

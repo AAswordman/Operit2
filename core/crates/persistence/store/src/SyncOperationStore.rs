@@ -636,27 +636,33 @@ struct LegacyImport {
     needs_encryption: bool,
 }
 
-/// Only consecutive live checkpoints can share a scheduling boundary.
+/// Only contiguous draft and accounting sequences can share a scheduling boundary.
 #[cfg(feature = "full")]
+#[derive(Clone, Default)]
 struct StreamCheckpoints {
-    origin: String,
-    before: i64,
-    last: i64,
-    updatedAt: i64,
+    turns: usize,
+    tails: BTreeMap<String, (i64, i64)>,
 }
 
 #[cfg(feature = "full")]
-impl StreamCheckpoints {
-    /// Release an interrupted stream on the next ordinary probe.
-    fn active(&self, now: i64) -> bool {
-        (0..5_000).contains(&now.saturating_sub(self.updatedAt))
+pub struct StreamTurn(Arc<SyncOperationStoreSharedState>);
+
+#[cfg(feature = "full")]
+impl Drop for StreamTurn {
+    /// Release unfinished checkpoints on completion, cancellation or task disposal.
+    fn drop(&mut self) {
+        let previous = self.0.checkpoints.rcu(|state| {
+            if state.turns == 1 { return StreamCheckpoints::default(); }
+            StreamCheckpoints { turns: state.turns - 1, tails: state.tails.clone() }
+        });
+        if previous.turns == 1 && !previous.tails.is_empty() { publishSyncMutation(); }
     }
 }
 
 #[derive(Default)]
 pub(crate) struct SyncOperationStoreSharedState {
     #[cfg(feature = "full")]
-    checkpoints: arc_swap::ArcSwapOption<StreamCheckpoints>,
+    checkpoints: arc_swap::ArcSwap<StreamCheckpoints>,
     #[cfg(feature = "full")]
     pub(crate) bindings: arc_swap::ArcSwapOption<BTreeMap<String, Arc<crate::CoreNodeBindingStore::CoreNodeBindingCommit>>>,
     #[cfg(feature = "full")]
@@ -1289,29 +1295,29 @@ impl SyncOperationStore {
         Ok(self.synchronizationProbe(sql).await?.0)
     }
 
-    /// Remember only committed checkpoints. A gap includes every intervening normal edit.
+    /// Bind draft coalescing to the response lifetime, including pauses for tools.
     #[cfg(feature = "full")]
-    pub(crate) fn recordStreamCheckpoint(&self, operation: SyncOperation) {
-        let SyncOperation { originDeviceId: origin, sequence: last, createdAt: updatedAt, .. } = operation;
-        let previous = self.sharedState.checkpoints.load();
-        let before = match previous.as_ref() {
-            Some(run) if run.origin == origin && run.last == last - 1 && run.active(updatedAt) => run.before,
-            _ => last - 1,
-        };
-        self.sharedState.checkpoints.store(Some(Arc::new(StreamCheckpoints { origin, before, last, updatedAt })));
+    pub(crate) fn beginStreamTurn(&self) -> StreamTurn {
+        self.sharedState.checkpoints.rcu(|state| StreamCheckpoints { turns: state.turns + 1, tails: state.tails.clone() });
+        StreamTurn(self.sharedState.clone())
     }
 
-    /// Coalesce the live SQL tail only in the scheduling digest. Receipts always use durable ranges.
+    /// A sequence gap exposes every intervening ordinary edit immediately.
     #[cfg(feature = "full")]
-    pub async fn synchronizationProbe(&self, mut sql: Result<SyncClock, String>) -> Result<(String, bool), SyncOperationStoreError> {
-        let mut streaming = false;
-        if let (Ok(sql), Some(run)) = (&mut sql, self.sharedState.checkpoints.load_full()) {
-            if sql.sequenceFor(&run.origin) == run.last && run.active(currentTimeMillis()?) {
-                streaming = true;
-                if run.before == 0 { sql.sequences.remove(&run.origin); }
-                else { sql.setSequence(&run.origin, run.before); }
-            }
-        }
+    pub(crate) fn recordStreamCheckpoint(&self, op: &SyncOperation) {
+        self.sharedState.checkpoints.rcu(|state| {
+            if state.turns == 0 { return state.clone(); }
+            let mut next = (**state).clone();
+            let tail = next.tails.entry(op.originDeviceId.clone()).or_default();
+            if tail.1 != op.sequence - 1 { tail.0 = op.sequence - 1; }
+            tail.1 = op.sequence;
+            Arc::new(next)
+        });
+    }
+
+    /// Coalesce only the scheduling digest. Receipts always use durable ranges.
+    #[cfg(feature = "full")]
+    pub async fn synchronizationProbe(&self, sql: Result<SyncClock, String>) -> Result<(String, bool), SyncOperationStoreError> {
         let mut clock = self.currentLocalClock()?;
         if let Ok(sql) = &sql {
             for (origin, sequence) in &sql.sequences {
@@ -1322,6 +1328,13 @@ impl SyncOperationStore {
         let nodeId = crate::CoreNodeIdentityStore::CoreNodeIdentityStore::new(self.storageHost.clone())
             .initialize().await.map_err(SyncOperationStoreError::Message)?.nodeId;
         clock.retainAuthoredBy(&deviceId, &nodeId);
+        let mut streaming = false;
+        for (origin, &(before, last)) in &self.sharedState.checkpoints.load().tails {
+            if clock.sequenceFor(origin) != last { continue; }
+            streaming = true;
+            if before == 0 { clock.sequences.remove(origin); }
+            else { clock.setSequence(origin, before); }
+        }
         let files = crate::WorkspaceFileSyncStore::WorkspaceFileSyncStore::new(self.storageHost.clone(), self.rootPath.clone());
         crate::Transaction::digest(&(clock, sql.err(),
             crate::NetworkControlStore::NetworkControlStore::new(self.storageHost.clone())
@@ -2628,6 +2641,8 @@ impl SyncOperationStore {
             if let Some(control) = &control { control.update(|model| model.append_journal([&op]))?; }
             clock.setSequence(&op.originDeviceId, op.sequence);
             store.writeLocalClockValue(&clock)?;
+            #[cfg(feature = "full")]
+            if crate::repository::UsageStatisticsStore::isUsageRequest(&op) { store.recordStreamCheckpoint(&op); }
             store.sharedState.clock.store(Some(Arc::new(clock)));
             drop(cached);
             Ok((op, value))
@@ -2662,6 +2677,12 @@ impl SyncOperationStore {
             for op in originals {
                 if op.sequence > clock.sequenceFor(&op.originDeviceId) {
                     clock.setSequence(&op.originDeviceId, op.sequence);
+                    #[cfg(feature = "full")]
+                    if op.domain == "preferences" && op.payload["storagePath"] == operit_util::RuntimeStorageLayout::API_PREFERENCES_PATH
+                        && (op.operation == "increment" || (op.operation == "transaction" && op.payload["entries"].as_array()
+                            .is_some_and(|entries| !entries.is_empty() && entries.iter().all(|entry| entry["operation"] == "increment")))) {
+                        store.recordStreamCheckpoint(&op);
+                    }
                     changed = true;
                 }
             }

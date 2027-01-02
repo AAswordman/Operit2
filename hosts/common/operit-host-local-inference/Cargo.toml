@@ -2,6 +2,7 @@
 name = "operit-host-local-inference"
 version = "0.1.0"
 edition = "2021"
+resolver = "3"
 publish = false
 
 [features]
@@ -16,3 +17,6 @@ operit-host-contract = { path = "../../../core/crates/foundation/host-contract" 
 operit-local-models = { path = "../../../core/crates/provider/local-model", default-features = false }
 operit-util = { path = "../../../core/crates/foundation/util" }
 serde_json = "1"
+sha2 = "0.10"
+tokenizers = { version = "0.22", default-features = false, features = ["fancy-regex"] }
+tract-onnx = { version = "0.22.7", default-features = false }

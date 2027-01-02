@@ -21,6 +21,9 @@ pub struct SpaceConnectionOffer {
 /// Same-Space connection negotiation uses ordinary routed Calls, independently of sync.
 pub const SPACE_CONNECTION_TARGET: &str = "node.space.connections";
 
+/// Peer storage streams share this routing target across Core and the session writer.
+pub(crate) const NODE_SYNC_TARGET: &str = "$node.sync";
+
 /// A reachable member and the cost of its current route, used to select useful new edges.
 pub struct SpaceConnectionCandidate {
     pub nodeId: String,

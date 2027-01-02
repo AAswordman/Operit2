@@ -117,7 +117,7 @@ impl SyncOperation {
 #[derive(Clone)]
 pub struct SqlChatSyncStore {
     store: SqliteStore,
-    syncOperationStore: SyncOperationStore,
+    pub(crate) syncOperationStore: SyncOperationStore,
     files: RuntimeFileSyncStore,
     blobTransport: blob::Transport,
 }
@@ -932,11 +932,6 @@ impl SqlChatSyncStore {
         let operation = self.localOperation("message", &format!("{chatId}:{timestamp}"), "upsert", SyncOperationSemantics::EntityState).map_err(|e| SqliteStoreError::Message(e.to_string()))?;
         let payload = extension_transactions::snapshotWithRevision(transaction, chatId, Some(timestamp), parts)?;
         Self::recordLocalPayload(transaction, operation, payload)
-    }
-
-    /// Publish checkpoint progress only after SQLite successfully committed the batch.
-    pub(crate) fn recordStreamCheckpoint(&self, operation: SyncOperation) {
-        self.syncOperationStore.recordStreamCheckpoint(operation);
     }
 
     /// Skips both persistence and sync recording when the caller's transaction-local guard rejects a write.

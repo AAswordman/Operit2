@@ -181,25 +181,26 @@ class _LocalModelFileImportDialogState
     final l10n = context.l10n;
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
+    final satin = SettingsSatinPalette.of(theme);
     final locked = _picking || _importing;
     final hasFiles = _files.isNotEmpty;
     return PopScope(
       canPop: !locked,
-      child: OperitDialogScaffold(
+      child: _LocalModelDialog(
         title: l10n.localModelsImportFromDevice,
-        icon: const Icon(Icons.file_upload_outlined),
-        expandContent: false,
-        maxWidth: 460,
+        icon: Icons.file_upload_outlined,
+        width: 460,
         actions: [
-          TextButton(
+          SatinModalActionButton(
             onPressed: locked ? null : () => Navigator.of(context).pop(),
-            child: Text(l10n.cancel),
+            label: l10n.cancel,
           ),
-          FilledButton(
+          SatinModalActionButton(
             onPressed: !locked && hasFiles && _name.text.trim().isNotEmpty
                 ? _importFiles
                 : null,
-            child: Text(l10n.localModelsHubImport),
+            label: l10n.localModelsHubImport,
+            primary: true,
           ),
         ],
         child: Column(
@@ -211,12 +212,11 @@ class _LocalModelFileImportDialogState
               runSpacing: 6,
               children: [
                 for (final engine in widget.engines)
-                  ChoiceChip(
-                    label: Text(
-                      engine == core_proxy.LocalEngineKind.llamaCpp
-                          ? 'GGUF · llama.cpp'
-                          : _localEngineTitle(engine),
-                    ),
+                  _localModelChoice(
+                    context,
+                    label: engine == core_proxy.LocalEngineKind.llamaCpp
+                        ? 'GGUF · llama.cpp'
+                        : _localEngineTitle(engine),
                     selected: engine == _engine,
                     onSelected: locked ? null : (_) => _selectEngine(engine),
                   ),
@@ -238,11 +238,10 @@ class _LocalModelFileImportDialogState
                 enabled: !locked,
                 onChanged: (_) => setState(() {}),
                 textInputAction: TextInputAction.done,
-                decoration: InputDecoration(
-                  labelText: l10n.localModelsImportName,
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(12),
-                  ),
+                decoration: satinFieldDecoration(
+                  context,
+                  label: l10n.localModelsImportName,
+                  satin: satin,
                 ),
               ),
             ],
@@ -290,6 +289,7 @@ class _LocalModelFileImportDialogState
     final l10n = context.l10n;
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
+    final satin = SettingsSatinPalette.of(theme);
     final hasFiles = _files.isNotEmpty;
     final label = switch (_files.length) {
       0 => l10n.selectFile,
@@ -297,10 +297,10 @@ class _LocalModelFileImportDialogState
       final count => l10n.localModelsImportFileCount(count),
     };
     return Material(
-      color: colors.surfaceContainerHigh,
+      color: satin.trackFill,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(14),
-        side: BorderSide(color: colors.outlineVariant),
+        side: BorderSide(color: satin.trackBorder),
       ),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
@@ -313,7 +313,7 @@ class _LocalModelFileImportDialogState
                 width: 36,
                 height: 36,
                 decoration: BoxDecoration(
-                  color: colors.primaryContainer,
+                  color: satin.primaryFill,
                   borderRadius: BorderRadius.circular(10),
                 ),
                 child: Icon(
@@ -321,7 +321,7 @@ class _LocalModelFileImportDialogState
                       ? Icons.description_outlined
                       : Icons.folder_open_outlined,
                   size: 19,
-                  color: colors.onPrimaryContainer,
+                  color: satin.primaryLabelColor,
                 ),
               ),
               const SizedBox(width: 12),

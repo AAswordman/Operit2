@@ -287,8 +287,18 @@ impl ChatConfigurationResult {
     }
 }
 
+/// Runs one request's texts through the local detector and returns UTF-8 byte ranges.
+pub type ProviderPrivacyDetector = Box<dyn FnOnce(Vec<String>) -> ProviderRuntimeSupportFuture<
+    'static, Result<Vec<Vec<(usize, usize, String)>>, String>
+> + Send>;
+
 /// Supplies runtime-owned data and plugin operations to provider code.
 pub trait ProviderRuntimeSupport: Send + Sync {
+    /// Captures the device's privacy preference at request time, including for cached providers.
+    fn privacyDetector(&self) -> Result<Option<ProviderPrivacyDetector>, String> {
+        Ok(None)
+    }
+
     /// Persists request accounting through the runtime that owns the request.
     fn recordProviderModelRequest(&self, _capture: operit_store::repository::UsageStatisticsStore::UsageRequestCapture) -> ProviderRuntimeSupportFuture<'_, Result<operit_store::repository::UsageStatisticsStore::UsageRequestRecord, String>> {
         Box::pin(async move {

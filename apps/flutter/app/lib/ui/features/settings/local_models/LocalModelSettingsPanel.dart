@@ -5,7 +5,6 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
-import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../../../../core/bridge/ProxyCoreRuntimeBridge.dart';
 import '../../../../core/host/SelectedFileInput.dart';
@@ -14,17 +13,22 @@ import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
 import 'package:operit2/l10n/AppLocalization.dart';
 import '../../../common/components/M3LoadingIndicator.dart';
 import '../../../common/components/PageActivityMixin.dart';
-import '../../../common/components/OperitDialog.dart';
-import '../../../theme/OperitGlassSurface.dart';
+import '../components/SettingsSatinControls.dart';
 
 part 'LocalModelFileImportDialog.dart';
+part 'LocalModelDialogs.dart';
 
 class LocalModelSettingsPanel extends StatefulWidget {
-  const LocalModelSettingsPanel({super.key, GeneratedCoreProxyClients? clients})
-    : clients =
-          clients ?? const GeneratedCoreProxyClients(ProxyCoreRuntimeBridge());
+  /// Opens the catalog with an optional category from the runtime wire format.
+  const LocalModelSettingsPanel({
+    super.key,
+    GeneratedCoreProxyClients? clients,
+    this.initialKind,
+  }) : clients =
+           clients ?? const GeneratedCoreProxyClients(ProxyCoreRuntimeBridge());
 
   final GeneratedCoreProxyClients clients;
+  final String? initialKind;
 
   /// Creates mutable local model settings state.
   @override
@@ -41,7 +45,7 @@ class _LocalModelSettingsPanelState extends State<LocalModelSettingsPanel>
   String _catalogQuery = '';
   final _searchController = TextEditingController();
   _CatalogScope _scope = _CatalogScope.all;
-  core_proxy.LocalModelKind? _kind;
+  late String? _kind = widget.initialKind;
   List<core_proxy.LocalModelInstallStatus>? _installStatuses;
   bool _statusRefreshRunning = false;
 
@@ -167,6 +171,7 @@ class _LocalModelSettingsPanelState extends State<LocalModelSettingsPanel>
       if (mounted) {
         setState(() {
           _activeOperations.remove(operationKey);
+          _pausedOperations.remove(operationKey);
         });
       }
     }
@@ -203,7 +208,7 @@ class _LocalModelSettingsPanelState extends State<LocalModelSettingsPanel>
       title: l10n.localModelsRemoveFromCatalog,
       message: l10n.localModelsDeleteModelMessage(manifest.displayName),
     );
-    if (!confirmed) {
+    if (!mounted || !confirmed) {
       return;
     }
     await _runOperation('remove:${manifest.id}@${manifest.version}', () async {
@@ -224,7 +229,9 @@ class _LocalModelSettingsPanelState extends State<LocalModelSettingsPanel>
       builder: (context) => _LocalModelHubDialog(
         clients: widget.clients,
         initialSource: defaultSource,
-        onImportSuccess: _reload,
+        onImportSuccess: () {
+          if (mounted) _reload();
+        },
       ),
     );
   }
@@ -244,7 +251,7 @@ class _LocalModelSettingsPanelState extends State<LocalModelSettingsPanel>
     setState(() {
       _catalogQuery = '';
       _scope = _CatalogScope.installed;
-      _kind = core_proxy.LocalModelKind.chat;
+      _kind = core_proxy.LocalModelKind.chat.value;
     });
     _reload();
     ScaffoldMessenger.of(context).showSnackBar(
@@ -253,28 +260,23 @@ class _LocalModelSettingsPanelState extends State<LocalModelSettingsPanel>
   }
 
   /// Pauses one active model download through the existing local model service.
-  Future<void> _pauseInstall(core_proxy.LocalModelManifest manifest) async {
-    final operationKey = 'install:${manifest.id}@${manifest.version}';
-    _pausedOperations.add(operationKey);
-    try {
-      await widget.clients.servicesLocalModelService.cancelInstall(
-        modelId: manifest.id,
-        version: manifest.version,
-      );
-      if (!mounted) {
-        return;
+  Future<void> _pauseInstall(core_proxy.LocalModelManifest manifest) {
+    final release = '${manifest.id}@${manifest.version}';
+    return _runOperation('pause:$release', () async {
+      final installKey = 'install:$release';
+      if (_activeOperations.contains(installKey)) {
+        _pausedOperations.add(installKey);
       }
-      _reload();
-    } catch (error) {
-      _pausedOperations.remove(operationKey);
-      if (!mounted) {
-        return;
+      try {
+        await widget.clients.servicesLocalModelService.cancelInstall(
+          modelId: manifest.id,
+          version: manifest.version,
+        );
+      } catch (_) {
+        _pausedOperations.remove(installKey);
+        rethrow;
       }
-      final l10n = context.l10n;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(l10n.localModelsOperationFailed('$error'))),
-      );
-    }
+    });
   }
 
   /// Verifies one installed model and its exact platform engine dependency.
@@ -294,24 +296,29 @@ class _LocalModelSettingsPanelState extends State<LocalModelSettingsPanel>
       title: l10n.localModelsDeleteModelTitle,
       message: l10n.localModelsDeleteModelMessage(manifest.displayName),
     );
-    if (!confirmed) {
+    if (!mounted || !confirmed) {
       return;
     }
-    final persistedStatus = _findInstallStatus(
-      manifest,
-      _installStatuses ?? const <core_proxy.LocalModelInstallStatus>[],
-    );
-    if (persistedStatus != null) {
-      if (_isInstallRunning(persistedStatus)) {
-        _pausedOperations.add('install:${manifest.id}@${manifest.version}');
-        await widget.clients.servicesLocalModelService.cancelInstall(
-          modelId: manifest.id,
-          version: manifest.version,
-        );
-        await _waitForInstallStop(manifest);
-      }
-    }
     await _runOperation('delete:${manifest.id}@${manifest.version}', () async {
+      final service = widget.clients.servicesLocalModelService;
+      final status = await service.getInstallStatus(
+        modelId: manifest.id,
+        version: manifest.version,
+      );
+      if (status != null && _isInstallRunning(status)) {
+        final key = 'install:${manifest.id}@${manifest.version}';
+        if (_activeOperations.contains(key)) _pausedOperations.add(key);
+        try {
+          await service.cancelInstall(
+            modelId: manifest.id,
+            version: manifest.version,
+          );
+          await _waitForInstallStop(manifest);
+        } catch (_) {
+          _pausedOperations.remove(key);
+          rethrow;
+        }
+      }
       await widget.clients.servicesLocalModelService.deleteModel(
         modelId: manifest.id,
         version: manifest.version,
@@ -343,7 +350,7 @@ class _LocalModelSettingsPanelState extends State<LocalModelSettingsPanel>
         engine.manifest.version,
       ),
     );
-    if (!confirmed) {
+    if (!mounted || !confirmed) {
       return;
     }
     await _runOperation(
@@ -365,18 +372,20 @@ class _LocalModelSettingsPanelState extends State<LocalModelSettingsPanel>
     final l10n = context.l10n;
     final result = await showDialog<bool>(
       context: context,
-      builder: (context) => AlertDialog(
-        title: Text(title),
-        content: Text(message),
+      builder: (context) => _LocalModelDialog(
+        title: title,
+        width: 420,
+        child: Text(message),
         actions: <Widget>[
-          TextButton(
+          SatinModalActionButton(
             onPressed: () => Navigator.of(context).pop(false),
-            child: Text(l10n.cancel),
+            label: l10n.cancel,
           ),
-          FilledButton.tonalIcon(
+          SatinModalActionButton(
             onPressed: () => Navigator.of(context).pop(true),
-            icon: const Icon(Icons.delete_outline),
-            label: Text(l10n.delete),
+            icon: Icons.delete_outline,
+            label: l10n.delete,
+            destructive: true,
           ),
         ],
       ),
@@ -384,6 +393,7 @@ class _LocalModelSettingsPanelState extends State<LocalModelSettingsPanel>
     return result == true;
   }
 
+  /// Opens the inference controls for an installed chat model.
   Future<void> _openChatInference(
     core_proxy.LocalModelCatalogStatus status,
   ) async {
@@ -411,10 +421,10 @@ class _LocalModelSettingsPanelState extends State<LocalModelSettingsPanel>
                   children: [
                     Text(l10n.localModelsLoadFailed('${snapshot.error}')),
                     const SizedBox(height: 12),
-                    OutlinedButton.icon(
+                    SatinModalActionButton(
                       onPressed: _reload,
-                      icon: const Icon(Icons.refresh),
-                      label: Text(l10n.retry),
+                      icon: Icons.refresh,
+                      label: l10n.retry,
                     ),
                   ],
                 ),
@@ -457,7 +467,7 @@ class _LocalModelSettingsPanelState extends State<LocalModelSettingsPanel>
             ...m.languages,
             ...m.tags,
           ].join(' ').toLowerCase();
-          return (_kind == null || m.kind == _kind) &&
+          return (_kind == null || m.kind.value == _kind) &&
               searchable.contains(query);
         }).toList();
         if (_scope == _CatalogScope.installed) {
@@ -467,281 +477,265 @@ class _LocalModelSettingsPanelState extends State<LocalModelSettingsPanel>
             ),
           );
         }
-        final colors = Theme.of(context).colorScheme;
-        return CustomScrollView(
-          slivers: [
-            SliverToBoxAdapter(
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(20, 8, 20, 0),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    _buildCatalogHeader(
+        return LayoutBuilder(
+          builder: (context, constraints) {
+            final horizontalPadding = constraints.maxWidth > 1056
+                ? (constraints.maxWidth - 1024) / 2
+                : 16.0;
+            return CustomScrollView(
+              slivers: [
+                SliverPadding(
+                  padding: EdgeInsets.fromLTRB(
+                    horizontalPadding,
+                    8,
+                    horizontalPadding,
+                    8,
+                  ),
+                  sliver: SliverToBoxAdapter(
+                    child: _buildCatalogHeader(
                       context,
+                      data,
                       source,
-                      data.fileImportEngines,
+                      visible.length,
                     ),
-                    const SizedBox(height: 12),
-                    TextField(
-                      controller: _searchController,
-                      onChanged: (value) =>
-                          setState(() => _catalogQuery = value),
-                      decoration: InputDecoration(
-                        isDense: true,
-                        prefixIcon: const Icon(Icons.search, size: 20),
-                        hintText: l10n.localModelsSearchCatalog,
-                        suffixIcon: _catalogQuery.isEmpty
-                            ? null
-                            : IconButton(
-                                tooltip: l10n.clear,
-                                icon: const Icon(Icons.close, size: 18),
-                                onPressed: () {
-                                  _searchController.clear();
-                                  setState(() => _catalogQuery = '');
-                                },
-                              ),
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    SingleChildScrollView(
-                      scrollDirection: Axis.horizontal,
-                      child: Row(
-                        children: [
-                          for (final scope in _CatalogScope.values)
-                            Padding(
-                              padding: const EdgeInsets.only(right: 8),
-                              child: ChoiceChip(
-                                label: Text(switch (scope) {
-                                  _CatalogScope.all =>
-                                    l10n.localModelsFilterAll,
-                                  _CatalogScope.installed =>
-                                    l10n.localModelsFilterInstalled,
-                                  _CatalogScope.downloads =>
-                                    l10n.localModelsFilterDownloads,
-                                }),
-                                selected: _scope == scope,
-                                showCheckmark: false,
-                                onSelected: (_) =>
-                                    setState(() => _scope = scope),
-                              ),
-                            ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 4),
-                    SingleChildScrollView(
-                      scrollDirection: Axis.horizontal,
-                      child: Row(
-                        children: [
-                          for (final kind in <core_proxy.LocalModelKind?>[
-                            null,
-                            core_proxy.LocalModelKind.chat,
-                            ...core_proxy.LocalModelKind.values.where(
-                              (kind) => kind != core_proxy.LocalModelKind.chat,
-                            ),
-                          ])
-                            Padding(
-                              padding: const EdgeInsets.only(right: 6),
-                              child: FilterChip(
-                                label: Text(
-                                  kind == null
-                                      ? l10n.localModelsAllTypes
-                                      : _localModelKindTitle(l10n, kind),
-                                ),
-                                selected: _kind == kind,
-                                showCheckmark: false,
-                                onSelected: (_) => setState(() => _kind = kind),
-                              ),
-                            ),
-                        ],
-                      ),
-                    ),
-                    Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 6),
-                      child: Text(
-                        l10n.localModelsResultCount(
-                          visible.length,
-                          data.catalog.length,
-                        ),
-                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                          color: colors.onSurfaceVariant,
-                        ),
-                      ),
-                    ),
-                  ],
+                  ),
                 ),
-              ),
-            ),
-            const SliverToBoxAdapter(child: Divider(height: 1)),
-            SliverPadding(
-              padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
-              sliver: SliverList(
-                key: ValueKey('$_scope:$_kind:$_catalogQuery'),
-                delegate: SliverChildBuilderDelegate((context, index) {
-                  if (index == (visible.isEmpty ? 1 : visible.length)) {
-                    return Padding(
-                      padding: const EdgeInsets.only(top: 16),
-                      child: ExpansionTile(
-                        tilePadding: EdgeInsets.zero,
-                        leading: const Icon(
-                          Icons.developer_board_outlined,
-                          size: 20,
-                        ),
-                        title: Text(
-                          l10n.localModelsInstalledEngines,
-                          style: Theme.of(context).textTheme.titleSmall,
-                        ),
-                        subtitle: Text(
-                          '${data.target.platform.value} · ${data.target.architecture.value} · ${data.registry.installedEngines.length}',
-                          style: Theme.of(context).textTheme.bodySmall,
-                        ),
-                        children: [
-                          if (data.registry.installedEngines.isEmpty)
-                            Padding(
-                              padding: const EdgeInsets.all(16),
-                              child: Text(l10n.localModelsNoInstalledEngines),
-                            )
-                          else
-                            for (final engine in data.registry.installedEngines)
-                              Padding(
-                                padding: const EdgeInsets.only(bottom: 8),
-                                child: _buildEngineItem(context, engine),
+                SliverPadding(
+                  padding: EdgeInsets.fromLTRB(
+                    horizontalPadding,
+                    0,
+                    horizontalPadding,
+                    24,
+                  ),
+                  sliver: SliverMainAxisGroup(
+                    slivers: [
+                      if (visible.isEmpty)
+                        SliverToBoxAdapter(child: _buildEmptyCatalog(context))
+                      else
+                        SliverList.builder(
+                          itemCount: visible.length,
+                          itemBuilder: (context, index) {
+                            final status = visible[index];
+                            return KeyedSubtree(
+                              key: ValueKey((
+                                status.manifest.id,
+                                status.manifest.version,
+                              )),
+                              child: _buildModelItem(
+                                context,
+                                status,
+                                statuses,
+                                data.registry,
                               ),
-                        ],
+                            );
+                          },
+                        ),
+                      SliverToBoxAdapter(
+                        child: _buildInstalledEngines(context, data),
                       ),
-                    );
-                  }
-                  if (visible.isEmpty) {
-                    return Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 36),
-                      child: Column(
-                        children: [
-                          Icon(
-                            Icons.search_off_outlined,
-                            size: 36,
-                            color: colors.onSurfaceVariant,
-                          ),
-                          const SizedBox(height: 12),
-                          Text(l10n.localModelsNoMatches),
-                          const SizedBox(height: 12),
-                          TextButton(
-                            onPressed: () {
-                              _searchController.clear();
-                              setState(() {
-                                _catalogQuery = '';
-                                _scope = _CatalogScope.all;
-                                _kind = null;
-                              });
-                            },
-                            child: Text(l10n.localModelsResetFilters),
-                          ),
-                        ],
-                      ),
-                    );
-                  }
-                  final status = visible[index];
-                  return Padding(
-                    key: ValueKey(
-                      '${status.manifest.id}@${status.manifest.version}',
-                    ),
-                    padding: const EdgeInsets.only(bottom: 8),
-                    child: _buildModelItem(
-                      context,
-                      status,
-                      statuses,
-                      data.registry,
-                    ),
-                  );
-                }, childCount: (visible.isEmpty ? 1 : visible.length) + 1),
-              ),
-            ),
-          ],
+                    ],
+                  ),
+                ),
+              ],
+            );
+          },
         );
       },
     );
   }
 
-  /// Keeps both add actions labeled while moving them below the title on phones.
+  /// Keeps search, availability, and model purpose in one compact toolbar.
   Widget _buildCatalogHeader(
     BuildContext context,
+    _LocalModelSettingsData data,
     core_proxy.LocalModelSourceKind source,
-    List<core_proxy.LocalEngineKind> fileImportEngines,
+    int visibleCount,
   ) {
     final l10n = context.l10n;
-    final actions = Wrap(
-      spacing: 8,
-      runSpacing: 4,
+    final satin = SettingsSatinPalette.of(Theme.of(context));
+    final kinds = [
+      null,
+      core_proxy.LocalModelKind.chat,
+      ...core_proxy.LocalModelKind.values.where(
+        (kind) => kind != core_proxy.LocalModelKind.chat,
+      ),
+    ];
+    final search = TextField(
+      controller: _searchController,
+      onChanged: (value) => setState(() => _catalogQuery = value),
+      decoration:
+          satinFieldDecoration(
+            context,
+            label: l10n.localModelsSearchCatalog,
+            satin: satin,
+          ).copyWith(
+            prefixIcon: const Icon(Icons.search, size: 18),
+            suffixIcon: _catalogQuery.isEmpty
+                ? null
+                : IconButton(
+                    tooltip: l10n.clear,
+                    icon: const Icon(Icons.close, size: 18),
+                    onPressed: () {
+                      _searchController.clear();
+                      setState(() => _catalogQuery = '');
+                    },
+                  ),
+          ),
+    );
+    final scopes = SatinSegmentedControl<_CatalogScope>(
+      value: _scope,
+      items: [
+        (
+          value: _CatalogScope.all,
+          icon: null,
+          label: l10n.localModelsFilterAll,
+        ),
+        (
+          value: _CatalogScope.installed,
+          icon: null,
+          label: l10n.localModelsFilterInstalled,
+        ),
+        (
+          value: _CatalogScope.downloads,
+          icon: null,
+          label: l10n.localModelsFilterDownloads,
+        ),
+      ],
+      onChanged: (scope) => setState(() => _scope = scope),
+    );
+    return SatinSectionCard(
+      title: l10n.localModelsCatalog,
+      icon: Icons.widgets_outlined,
+      margin: EdgeInsets.zero,
+      action: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          PopupMenuButton<core_proxy.LocalModelSourceKind>(
+            tooltip:
+                '${l10n.localModelsDownloadSource}: ${_sourceKindTitle(l10n, source)}',
+            icon: const Icon(Icons.cloud_download_outlined, size: 18),
+            initialValue: source,
+            onSelected: _setPreferredSource,
+            itemBuilder: (_) => [
+              for (final kind in _hubSources)
+                CheckedPopupMenuItem(
+                  value: kind,
+                  checked: source == kind,
+                  child: Text(_sourceKindTitle(l10n, kind)),
+                ),
+            ],
+          ),
+          SatinModalIconButton(
+            icon: Icons.refresh,
+            tooltip: l10n.refresh,
+            onPressed: _reload,
+          ),
+        ],
+      ),
       children: [
-        if (fileImportEngines.isNotEmpty)
-          FilledButton.icon(
-            onPressed: () => _openFileImport(fileImportEngines),
-            style: FilledButton.styleFrom(
-              padding: const EdgeInsets.symmetric(horizontal: 14),
+        LayoutBuilder(
+          builder: (context, constraints) => constraints.maxWidth >= 680
+              ? Row(
+                  children: [
+                    Expanded(child: search),
+                    const SizedBox(width: 10),
+                    SizedBox(width: 330, child: scopes),
+                  ],
+                )
+              : Column(children: [search, const SizedBox(height: 8), scopes]),
+        ),
+        const SizedBox(height: 6),
+        Wrap(
+          spacing: 6,
+          children: [
+            for (final kind in kinds)
+              _localModelChoice(
+                context,
+                label: kind == null
+                    ? l10n.localModelsAllTypes
+                    : _localModelKindTitle(l10n, kind),
+                selected: _kind == kind?.value,
+                onSelected: (_) => setState(() => _kind = kind?.value),
+              ),
+          ],
+        ),
+        const SizedBox(height: 4),
+        Wrap(
+          spacing: 8,
+          runSpacing: 6,
+          children: [
+            SatinModalActionButton(
+              icon: Icons.travel_explore_outlined,
+              label: l10n.localModelsAddModel,
+              onPressed: () => _openHubExploreDialog(context, source),
             ),
-            icon: const Icon(Icons.file_upload_outlined, size: 18),
-            label: Text(l10n.localModelsImportFromDevice),
-          ),
-        OutlinedButton.icon(
-          onPressed: () => _openHubExploreDialog(context, source),
-          style: OutlinedButton.styleFrom(
-            padding: const EdgeInsets.symmetric(horizontal: 14),
-          ),
-          icon: const Icon(Icons.travel_explore, size: 18),
-          label: Text(l10n.localModelsAddModel),
+            if (data.fileImportEngines.isNotEmpty)
+              SatinModalActionButton(
+                icon: Icons.file_upload_outlined,
+                label: l10n.localModelsImportFromDevice,
+                onPressed: () => _openFileImport(data.fileImportEngines),
+              ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        Text(
+          l10n.localModelsResultCount(visibleCount, data.catalog.length),
+          style: Theme.of(context).textTheme.bodySmall,
         ),
       ],
     );
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final inline =
-            constraints.maxWidth >= MediaQuery.textScalerOf(context).scale(640);
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    l10n.localModelsCatalog,
-                    style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                      fontWeight: OperitFontWeight.bold,
-                    ),
-                  ),
-                ),
-                if (inline) ...[actions, const SizedBox(width: 8)],
-                PopupMenuButton<core_proxy.LocalModelSourceKind>(
-                  tooltip:
-                      '${l10n.localModelsDownloadSource}: ${_sourceKindTitle(l10n, source)}',
-                  icon: const Icon(Icons.cloud_download_outlined, size: 20),
-                  initialValue: source,
-                  onSelected: _setPreferredSource,
-                  itemBuilder: (_) => [
-                    for (final kind in [
-                      core_proxy.LocalModelSourceKind.huggingFace,
-                      core_proxy.LocalModelSourceKind.modelScope,
-                      core_proxy.LocalModelSourceKind.hfMirror,
-                    ])
-                      CheckedPopupMenuItem(
-                        value: kind,
-                        checked: source == kind,
-                        child: Text(_sourceKindTitle(l10n, kind)),
-                      ),
-                  ],
-                ),
-                IconButton(
-                  onPressed: _reload,
-                  icon: const Icon(Icons.refresh, size: 20),
-                  tooltip: l10n.refresh,
-                ),
-              ],
-            ),
-            if (!inline) ...[const SizedBox(height: 4), actions],
-          ],
-        );
-      },
+  }
+
+  /// Keeps empty results actionable with a single filter reset.
+  Widget _buildEmptyCatalog(BuildContext context) {
+    final l10n = context.l10n;
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 28),
+      child: Column(
+        children: [
+          const Icon(Icons.search_off_outlined, size: 26),
+          const SizedBox(height: 8),
+          Text(l10n.localModelsNoMatches, textAlign: TextAlign.center),
+          const SizedBox(height: 10),
+          SatinModalActionButton(
+            label: l10n.localModelsResetFilters,
+            onPressed: () {
+              _searchController.clear();
+              setState(() {
+                _catalogQuery = '';
+                _scope = _CatalogScope.all;
+                _kind = null;
+              });
+            },
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// Groups installed engines in a collapsible settings section.
+  Widget _buildInstalledEngines(
+    BuildContext context,
+    _LocalModelSettingsData data,
+  ) {
+    final l10n = context.l10n;
+    return SatinCollapsibleSectionCard(
+      title: l10n.localModelsInstalledEngines,
+      icon: Icons.developer_board_outlined,
+      summaryChip: '${data.registry.installedEngines.length}',
+      initiallyExpanded: false,
+      margin: EdgeInsets.zero,
+      children: [
+        Text(
+          '${data.target.platform.value} · ${data.target.architecture.value}',
+          style: Theme.of(context).textTheme.bodySmall,
+        ),
+        if (data.registry.installedEngines.isEmpty)
+          Text(l10n.localModelsNoInstalledEngines)
+        else
+          for (final engine in data.registry.installedEngines)
+            _buildEngineItem(context, engine),
+      ],
     );
   }
 
@@ -753,10 +747,10 @@ class _LocalModelSettingsPanelState extends State<LocalModelSettingsPanel>
     final m = status.manifest;
     await showDialog<void>(
       context: context,
-      builder: (context) => OperitDialogScaffold(
+      builder: (context) => _LocalModelDialog(
         title: m.displayName,
-        showCloseButton: true,
-        expandContent: false,
+        icon: _modelKindIcon(m.kind),
+        showClose: true,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisSize: MainAxisSize.min,
@@ -823,309 +817,299 @@ class _LocalModelSettingsPanelState extends State<LocalModelSettingsPanel>
     final manifest = status.manifest;
     final installed = status.installedModel != null;
     final installStatus = _findInstallStatus(manifest, installStatuses);
-    final operationSuffix = '${manifest.id}@${manifest.version}';
-    final localOperationActive = _activeOperations.any(
-      (operation) => operation.endsWith(operationSuffix),
-    );
-    final isPaused =
-        installStatus?.phase == core_proxy.LocalModelInstallPhase.cancelled;
-    final isFailed =
-        installStatus?.phase == core_proxy.LocalModelInstallPhase.failed;
-    final isCancelling =
-        installStatus?.phase == core_proxy.LocalModelInstallPhase.cancelling;
-    final isBusy =
-        localOperationActive ||
-        (installStatus != null && _isInstallRunning(installStatus));
-    final hasDownloadTask = installStatus != null && !installed;
-    final isCustomModel = registry.customModels.any(
+    final release = '${manifest.id}@${manifest.version}';
+    final installing = _activeOperations.contains('install:$release');
+    final deleting = _activeOperations.contains('delete:$release');
+    final managing =
+        deleting ||
+        _activeOperations.contains('pause:$release') ||
+        _activeOperations.contains('verify:$release') ||
+        _activeOperations.contains('remove:$release');
+    final phase = installStatus?.phase;
+    final paused = phase == core_proxy.LocalModelInstallPhase.cancelled;
+    final failed = phase == core_proxy.LocalModelInstallPhase.failed;
+    final cancelling = phase == core_proxy.LocalModelInstallPhase.cancelling;
+    final running = installStatus != null && _isInstallRunning(installStatus);
+    final hasTask =
+        !installed &&
+        installStatus != null &&
+        phase != core_proxy.LocalModelInstallPhase.completed;
+    final busy = running || installing || managing;
+    final custom = registry.customModels.any(
       (m) => m.id == manifest.id && m.version == manifest.version,
     );
-    final isFileImport = manifest.sources.isEmpty;
+    final fileImport = manifest.sources.isEmpty;
     final colors = Theme.of(context).colorScheme;
-
     final stateLabel = !status.platformCompatible
         ? l10n.localModelsPlatformIncompatible
         : installed
         ? l10n.localModelsModelInstalled
-        : isBusy
+        : cancelling
+        ? l10n.localModelsCancelling
+        : running || installing
         ? l10n.localModelsInstalling
-        : isFailed
+        : failed
         ? l10n.localModelsDownloadFailed
-        : isPaused
+        : paused
         ? l10n.localModelsDownloadPausedLabel
         : l10n.localModelsModelNotInstalled;
-    final stateColor = !status.platformCompatible || isFailed
+    final stateColor = !status.platformCompatible || failed
         ? colors.error
-        : installed
+        : installed || running || installing
         ? colors.primary
         : colors.onSurfaceVariant;
-    final primaryAction = installed
-        ? manifest.kind == core_proxy.LocalModelKind.chat
-              ? OutlinedButton.icon(
-                  onPressed: !isBusy && status.platformCompatible
-                      ? () => _openChatInference(status)
-                      : null,
-                  icon: const Icon(Icons.play_arrow, size: 18),
-                  label: Text(l10n.localModelsRunChat),
-                )
-              : null
-        : FilledButton.tonalIcon(
-            onPressed:
-                status.platformCompatible &&
-                    !localOperationActive &&
-                    (!isBusy || isPaused)
-                ? () => _install(manifest)
+    final actions = Wrap(
+      spacing: 6,
+      runSpacing: 6,
+      children: [
+        if (running && !installed)
+          SatinModalActionButton(
+            label: l10n.localModelsPauseDownload,
+            icon: Icons.pause,
+            onPressed: cancelling || managing
+                ? null
+                : () => _pauseInstall(manifest),
+          )
+        else if (!installed && (status.platformCompatible || installing))
+          SatinModalActionButton(
+            label: installing
+                ? l10n.localModelsInstalling
+                : paused
+                ? l10n.localModelsResumeDownload
+                : failed
+                ? l10n.retry
+                : l10n.localModelsInstall,
+            icon: paused ? Icons.play_arrow : Icons.download_outlined,
+            tonal: true,
+            onPressed: busy ? null : () => _install(manifest),
+          ),
+        if (installed && manifest.kind == core_proxy.LocalModelKind.chat)
+          SatinModalActionButton(
+            label: l10n.localModelsRunChat,
+            icon: Icons.play_arrow,
+            tonal: true,
+            onPressed: !busy && status.platformCompatible
+                ? () => _openChatInference(status)
                 : null,
-            icon: Icon(
-              isPaused ? Icons.play_arrow : Icons.download_outlined,
-              size: 18,
-            ),
-            label: Text(
-              isPaused
-                  ? l10n.localModelsResumeDownload
-                  : isFailed
-                  ? l10n.retry
-                  : isBusy
-                  ? l10n.localModelsInstalling
-                  : l10n.localModelsInstall,
-            ),
-          );
-    final menu = PopupMenuButton<_ModelAction>(
-      tooltip: l10n.localModelsMoreActions,
-      onSelected: (action) {
-        switch (action) {
-          case _ModelAction.details:
-            unawaited(_showModelDetails(status));
-          case _ModelAction.verify:
-            unawaited(_verify(manifest));
-          case _ModelAction.delete:
-            unawaited(_deleteModel(manifest));
-          case _ModelAction.remove:
-            unawaited(_removeCustomModel(manifest));
-        }
-      },
-      itemBuilder: (_) => [
-        PopupMenuItem(
-          value: _ModelAction.details,
-          child: Text(l10n.localModelsDetails),
-        ),
-        if (installed)
-          PopupMenuItem(
-            value: _ModelAction.verify,
-            enabled: !isBusy,
-            child: Text(l10n.localModelsVerifyModelAndEngine),
           ),
-        if (installed || hasDownloadTask)
-          PopupMenuItem(
-            value: _ModelAction.delete,
-            enabled: !installed || !isBusy,
-            child: Text(
-              installed
-                  ? l10n.localModelsDeleteModel
-                  : l10n.localModelsDeleteDownload,
-              style: TextStyle(color: colors.error),
-            ),
-          ),
-        if (isCustomModel && !isFileImport)
-          PopupMenuItem(
-            value: _ModelAction.remove,
-            enabled: !isBusy,
-            child: Text(l10n.localModelsRemoveFromCatalog),
+        if (installed && manifest.kind == core_proxy.LocalModelKind.redaction)
+          SatinModalActionButton(
+            label: l10n.localModelsVerifyModel,
+            icon: Icons.verified_outlined,
+            tonal: true,
+            onPressed: busy ? null : () => _verify(manifest),
           ),
       ],
     );
-    return OperitGlassSurface(
-      color: colors.surfaceContainerLow.withValues(alpha: 0.72),
-      layer: OperitGlassSurfaceLayer.control,
-      borderRadius: BorderRadius.circular(12),
-      border: Border.all(color: colors.outlineVariant.withValues(alpha: 0.35)),
+    return SatinSectionCard(
+      title: manifest.displayName,
+      icon: _modelKindIcon(manifest.kind),
+      margin: const EdgeInsets.only(bottom: 8),
+      action: PopupMenuButton<_ModelAction>(
+        tooltip: l10n.localModelsMoreActions,
+        iconSize: 18,
+        onSelected: (action) {
+          switch (action) {
+            case _ModelAction.details:
+              unawaited(_showModelDetails(status));
+            case _ModelAction.verify:
+              unawaited(_verify(manifest));
+            case _ModelAction.delete:
+              unawaited(_deleteModel(manifest));
+            case _ModelAction.remove:
+              unawaited(_removeCustomModel(manifest));
+          }
+        },
+        itemBuilder: (_) => [
+          PopupMenuItem(
+            value: _ModelAction.details,
+            child: Text(l10n.localModelsDetails),
+          ),
+          if (installed && manifest.kind != core_proxy.LocalModelKind.redaction)
+            PopupMenuItem(
+              value: _ModelAction.verify,
+              enabled: !busy,
+              child: Text(l10n.localModelsVerifyModelAndEngine),
+            ),
+          if (installed || hasTask)
+            PopupMenuItem(
+              value: _ModelAction.delete,
+              enabled:
+                  !managing && (installed ? !busy : !installing || running),
+              child: Text(
+                installed
+                    ? l10n.localModelsDeleteModel
+                    : l10n.localModelsDeleteDownload,
+              ),
+            ),
+          if (custom && !fileImport)
+            PopupMenuItem(
+              value: _ModelAction.remove,
+              enabled: !busy,
+              child: Text(l10n.localModelsRemoveFromCatalog),
+            ),
+        ],
+      ),
+      children: [
+        if (!fileImport) ...[
+          Text(
+            _localModelDescription(l10n, manifest),
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: Theme.of(
+              context,
+            ).textTheme.bodySmall?.copyWith(color: colors.onSurfaceVariant),
+          ),
+          const SizedBox(height: 8),
+        ],
+        LayoutBuilder(
+          builder: (context, constraints) {
+            final metadata = Wrap(
+              spacing: 6,
+              runSpacing: 5,
+              children: [
+                _buildTagChip(
+                  context,
+                  icon: installed
+                      ? Icons.check_circle_outline
+                      : Icons.info_outline,
+                  label: stateLabel,
+                  color: stateColor,
+                ),
+                _buildTagChip(
+                  context,
+                  icon: _modelKindIcon(manifest.kind),
+                  label: _localModelKindTitle(l10n, manifest.kind),
+                ),
+                _buildTagChip(
+                  context,
+                  icon: Icons.developer_board_outlined,
+                  label: _localEngineTitle(manifest.engine),
+                ),
+                if (_modelByteSize(manifest) > 0)
+                  _buildTagChip(
+                    context,
+                    icon: Icons.storage_outlined,
+                    label: _formatBytes(_modelByteSize(manifest)),
+                  ),
+                if (fileImport)
+                  _buildTagChip(
+                    context,
+                    icon: Icons.description_outlined,
+                    label: l10n.localModelsImportedFile,
+                  )
+                else if (custom)
+                  _buildTagChip(
+                    context,
+                    icon: Icons.person_outline,
+                    label: l10n.localModelsCustomBadge,
+                  ),
+              ],
+            );
+            if (actions.children.isEmpty) return metadata;
+            if (constraints.maxWidth >= 590) {
+              return Row(
+                children: [
+                  Expanded(child: metadata),
+                  const SizedBox(width: 12),
+                  Flexible(child: actions),
+                ],
+              );
+            }
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [metadata, const SizedBox(height: 8), actions],
+            );
+          },
+        ),
+        if (managing && !hasTask) ...[
+          const SizedBox(height: 8),
+          LinearProgressIndicator(semanticsLabel: l10n.loading),
+        ],
+        if (hasTask) ...[
+          const SizedBox(height: 10),
+          _buildDownloadProgress(context, installStatus),
+        ],
+      ],
+    );
+  }
+
+  /// Displays the current phase and byte progress of one installation.
+  Widget _buildDownloadProgress(
+    BuildContext context,
+    core_proxy.LocalModelInstallStatus task,
+  ) {
+    final l10n = context.l10n;
+    final theme = Theme.of(context);
+    final satin = SettingsSatinPalette.of(theme);
+    final read = _formatBytes(task.downloadedBytes);
+    final total = _formatBytes(task.totalBytes);
+    final ratio = task.totalBytes > 0
+        ? (task.downloadedBytes / task.totalBytes).clamp(0.0, 1.0)
+        : null;
+    final label = switch (task.phase) {
+      core_proxy.LocalModelInstallPhase.preparing => l10n.localModelsInstalling,
+      core_proxy.LocalModelInstallPhase.cancelling =>
+        l10n.localModelsCancelling,
+      core_proxy.LocalModelInstallPhase.cancelled =>
+        l10n.localModelsDownloadPaused(read, total),
+      core_proxy.LocalModelInstallPhase.failed =>
+        l10n.localModelsDownloadFailed,
+      core_proxy.LocalModelInstallPhase.completed =>
+        l10n.localModelsModelInstalled,
+      core_proxy.LocalModelInstallPhase.engine ||
+      core_proxy.LocalModelInstallPhase.model =>
+        ratio == 1
+            ? l10n.localModelsDownloadInstalling
+            : l10n.localModelsDownloading(read, total),
+    };
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: satin.trackFill,
+        border: Border.all(color: satin.trackBorder),
+        borderRadius: BorderRadius.circular(9),
+      ),
       child: Padding(
-        padding: const EdgeInsets.all(14),
+        padding: const EdgeInsets.all(9),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            LayoutBuilder(
-              builder: (context, constraints) {
-                final compact = constraints.maxWidth < 520;
-                final actions = Wrap(
-                  alignment: WrapAlignment.end,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  spacing: 4,
-                  runSpacing: 4,
-                  children: [
-                    if (hasDownloadTask && _isInstallRunning(installStatus))
-                      IconButton(
-                        onPressed: isCancelling
-                            ? null
-                            : () => _pauseInstall(manifest),
-                        icon: const Icon(Icons.pause),
-                        tooltip: l10n.localModelsPauseDownload,
-                      ),
-                    ?primaryAction,
-                    menu,
-                  ],
-                );
-                final summary = Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      manifest.displayName,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                        fontWeight: OperitFontWeight.bold,
-                      ),
-                    ),
-                    if (!isFileImport) ...[
-                      const SizedBox(height: 4),
-                      Text(
-                        _localModelDescription(l10n, manifest),
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                          color: colors.onSurfaceVariant,
-                        ),
-                      ),
-                    ],
-                    const SizedBox(height: 8),
-                    Wrap(
-                      spacing: 10,
-                      runSpacing: 4,
-                      children: [
-                        Text(
-                          stateLabel,
-                          style: Theme.of(
-                            context,
-                          ).textTheme.labelSmall?.copyWith(color: stateColor),
-                        ),
-                        Text(
-                          '${_localModelKindTitle(l10n, manifest.kind)} · ${_localEngineTitle(manifest.engine)}',
-                          style: Theme.of(context).textTheme.labelSmall
-                              ?.copyWith(color: colors.onSurfaceVariant),
-                        ),
-                        if (_modelByteSize(manifest) > 0)
-                          Text(
-                            _formatBytes(_modelByteSize(manifest)),
-                            style: Theme.of(context).textTheme.labelSmall,
-                          ),
-                        if (isFileImport)
-                          Text(
-                            l10n.localModelsImportedFile,
-                            style: Theme.of(context).textTheme.labelSmall,
-                          )
-                        else if (isCustomModel)
-                          Text(
-                            l10n.localModelsCustomBadge,
-                            style: Theme.of(context).textTheme.labelSmall,
-                          ),
-                      ],
-                    ),
-                  ],
-                );
-                return Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Container(
-                          width: 36,
-                          height: 36,
-                          decoration: BoxDecoration(
-                            color: colors.primary.withValues(alpha: 0.08),
-                            borderRadius: BorderRadius.circular(10),
-                          ),
-                          child: Icon(
-                            _modelKindIcon(manifest.kind),
-                            color: colors.primary,
-                            size: 20,
-                          ),
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(child: summary),
-                        if (!compact) ...[const SizedBox(width: 12), actions],
-                      ],
-                    ),
-                    if (compact) ...[
-                      const SizedBox(height: 8),
-                      Align(alignment: Alignment.centerRight, child: actions),
-                    ],
-                  ],
-                );
-              },
-            ),
-            if (hasDownloadTask) const SizedBox(height: 12),
-            if (hasDownloadTask) ...<Widget>[
-              Container(
-                padding: const EdgeInsets.all(10),
-                decoration: BoxDecoration(
-                  color: colors.surfaceContainerHighest.withValues(alpha: 0.45),
-                  borderRadius: BorderRadius.circular(8),
-                  border: Border.all(
-                    color: colors.outlineVariant.withValues(alpha: 0.2),
+            Row(
+              children: [
+                Expanded(child: Text(label, style: theme.textTheme.bodySmall)),
+                if (ratio != null)
+                  Text(
+                    '${(ratio * 100).toStringAsFixed(0)}%',
+                    style: theme.textTheme.labelSmall,
                   ),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: <Widget>[
-                    if (isFailed && installStatus.error != null) ...[
-                      SelectableText(
-                        installStatus.error!,
-                        style: TextStyle(color: colors.error),
-                      ),
-                      const SizedBox(height: 8),
-                    ],
-                    ClipRRect(
-                      borderRadius: BorderRadius.circular(3),
-                      child: LinearProgressIndicator(
-                        minHeight: 5,
-                        value: installStatus.totalBytes == 0
-                            ? (isBusy ? null : 0)
-                            : (installStatus.downloadedBytes /
-                                      installStatus.totalBytes)
-                                  .clamp(0.0, 1.0),
-                      ),
-                    ),
-                    const SizedBox(height: 6),
-                    Row(
-                      children: <Widget>[
-                        Expanded(
-                          child: Text(
-                            isFailed
-                                ? l10n.localModelsDownloadFailed
-                                : isCancelling
-                                ? l10n.localModelsCancelling
-                                : isPaused
-                                ? l10n.localModelsDownloadPaused(
-                                    _formatBytes(installStatus.downloadedBytes),
-                                    _formatBytes(installStatus.totalBytes),
-                                  )
-                                : installStatus.downloadedBytes ==
-                                      installStatus.totalBytes
-                                ? l10n.localModelsDownloadInstalling
-                                : l10n.localModelsDownloading(
-                                    _formatBytes(installStatus.downloadedBytes),
-                                    _formatBytes(installStatus.totalBytes),
-                                  ),
-                            style: Theme.of(context).textTheme.bodySmall
-                                ?.copyWith(color: colors.onSurfaceVariant),
-                          ),
-                        ),
-                        if (installStatus.totalBytes > 0)
-                          Text(
-                            '${((installStatus.downloadedBytes / installStatus.totalBytes) * 100).clamp(0, 100).toStringAsFixed(1)}%',
-                            style: Theme.of(context).textTheme.labelSmall
-                                ?.copyWith(
-                                  fontWeight: OperitFontWeight.bold,
-                                  color: colors.primary,
-                                ),
-                          ),
-                      ],
-                    ),
-                  ],
+              ],
+            ),
+            const SizedBox(height: 6),
+            LinearProgressIndicator(
+              borderRadius: BorderRadius.circular(4),
+              minHeight: 4,
+              semanticsLabel: label,
+              value: _isInstallRunning(task) ? ratio : ratio ?? 0,
+            ),
+            if (task.currentFile case final file?) ...[
+              const SizedBox(height: 5),
+              Text(
+                file,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.bodySmall,
+              ),
+            ],
+            if (task.error case final error?
+                when task.phase ==
+                    core_proxy.LocalModelInstallPhase.failed) ...[
+              const SizedBox(height: 5),
+              SelectableText(
+                error,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: theme.colorScheme.error,
                 ),
               ),
-              const SizedBox(height: 10),
             ],
           ],
         ),
@@ -1133,116 +1117,88 @@ class _LocalModelSettingsPanelState extends State<LocalModelSettingsPanel>
     );
   }
 
-  /// Builds one installed engine row with target and deletion controls.
+  /// Builds one installed engine row with target, size, and deletion controls.
   Widget _buildEngineItem(
     BuildContext context,
     core_proxy.InstalledLocalEngine engine,
   ) {
     final l10n = context.l10n;
-    final colors = Theme.of(context).colorScheme;
-    return OperitGlassSurface(
-      color: colors.surfaceContainerLow.withValues(alpha: 0.72),
-      layer: OperitGlassSurfaceLayer.control,
-      borderRadius: BorderRadius.circular(8),
-      border: Border.all(color: colors.outlineVariant.withValues(alpha: 0.3)),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-        child: Row(
-          children: <Widget>[
-            Container(
-              width: 36,
-              height: 36,
-              decoration: BoxDecoration(
-                color: colors.primary.withValues(alpha: 0.1),
-                borderRadius: BorderRadius.circular(8),
-              ),
-              child: Icon(
-                Icons.developer_board_outlined,
-                color: colors.primary,
-                size: 20,
-              ),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  Text(
-                    '${engine.manifest.displayName} ${engine.manifest.version}',
-                    style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                      fontWeight: OperitFontWeight.bold,
-                    ),
-                  ),
-                  const SizedBox(height: 4),
-                  Wrap(
-                    spacing: 8,
-                    children: <Widget>[
-                      _buildTagChip(
-                        context,
-                        icon: Icons.laptop_outlined,
-                        label: engine.artifact.target.platform.value,
-                      ),
-                      _buildTagChip(
-                        context,
-                        icon: Icons.settings_input_component_outlined,
-                        label: engine.artifact.target.architecture.value,
-                      ),
-                      _buildTagChip(
-                        context,
-                        icon: Icons.storage_outlined,
-                        label: _formatBytes(engine.artifact.byteSize),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-            IconButton(
-              onPressed: _activeOperations.isEmpty
-                  ? () => _deleteEngine(engine)
-                  : null,
-              icon: Icon(Icons.delete_outline, color: colors.error),
-              tooltip: l10n.localModelsDeleteEngine,
-            ),
-          ],
+    return Padding(
+      padding: const EdgeInsets.only(top: 8),
+      child: SatinSectionCard(
+        margin: EdgeInsets.zero,
+        title: '${engine.manifest.displayName} ${engine.manifest.version}',
+        action: SatinModalIconButton(
+          onPressed: _activeOperations.isEmpty
+              ? () => _deleteEngine(engine)
+              : null,
+          icon: Icons.delete_outline,
+          tooltip: l10n.localModelsDeleteEngine,
         ),
+        children: [
+          Text(
+            '${engine.artifact.target.platform.value} · ${engine.artifact.target.architecture.value} · ${_formatBytes(engine.artifact.byteSize)}',
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+        ],
       ),
     );
   }
 }
 
-/// Builds a styled chip for tags, size, and metadata.
+/// Builds a compact Satin metadata label with a matching icon.
 Widget _buildTagChip(
   BuildContext context, {
   required IconData icon,
   required String label,
   Color? color,
 }) {
-  final colors = Theme.of(context).colorScheme;
-  final effectiveColor = color ?? colors.onSurfaceVariant;
-  return Container(
-    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+  final theme = Theme.of(context);
+  final satin = SettingsSatinPalette.of(theme);
+  final foreground = color ?? theme.colorScheme.onSurfaceVariant;
+  return DecoratedBox(
     decoration: BoxDecoration(
-      color: colors.surfaceContainerHigh.withValues(alpha: 0.55),
+      color: satin.trackFill,
       borderRadius: BorderRadius.circular(6),
-      border: Border.all(color: colors.outlineVariant.withValues(alpha: 0.2)),
     ),
-    child: Row(
-      mainAxisSize: MainAxisSize.min,
-      children: <Widget>[
-        Icon(icon, size: 12, color: effectiveColor),
-        const SizedBox(width: 4),
-        Flexible(
-          child: Text(
-            label,
-            style: Theme.of(context).textTheme.labelSmall?.copyWith(
-              color: effectiveColor,
-              fontSize: 11,
+    child: Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 12, color: foreground),
+          const SizedBox(width: 4),
+          Flexible(
+            child: Text(
+              label,
+              style: theme.textTheme.labelSmall?.copyWith(color: foreground),
             ),
           ),
-        ),
-      ],
+        ],
+      ),
     ),
+  );
+}
+
+/// Builds a keyboard-accessible filter pill with shared Satin colors.
+Widget _localModelChoice(
+  BuildContext context, {
+  required String label,
+  required bool selected,
+  required ValueChanged<bool>? onSelected,
+}) {
+  final satin = SettingsSatinPalette.of(Theme.of(context));
+  return ChoiceChip(
+    label: Text(label),
+    labelStyle: Theme.of(context).textTheme.labelSmall,
+    selected: selected,
+    showCheckmark: false,
+    onSelected: onSelected,
+    backgroundColor: satin.trackFill,
+    selectedColor: satin.primaryFill,
+    side: BorderSide(color: selected ? satin.primaryBorder : satin.trackBorder),
+    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
+    visualDensity: VisualDensity.compact,
   );
 }
 
@@ -1270,6 +1226,12 @@ String _modelSourcesLabel(
   }
   return labels.join(' / ');
 }
+
+const _hubSources = [
+  core_proxy.LocalModelSourceKind.huggingFace,
+  core_proxy.LocalModelSourceKind.modelScope,
+  core_proxy.LocalModelSourceKind.hfMirror,
+];
 
 /// Returns the localized title for one model download source kind.
 String _sourceKindTitle(
@@ -1299,6 +1261,7 @@ String _localModelKindTitle(
       l10n.localModelsCategoryTextToSpeech,
     core_proxy.LocalModelKind.chat => l10n.localModelsCategoryChat,
     core_proxy.LocalModelKind.embedding => l10n.localModelsCategoryEmbedding,
+    core_proxy.LocalModelKind.redaction => l10n.localModelsCategoryRedaction,
   };
 }
 
@@ -1308,6 +1271,7 @@ String _localModelDescription(
   core_proxy.LocalModelManifest manifest,
 ) {
   return switch (manifest.id) {
+    'operit-privacy-tinybert' => l10n.localModelDescriptionPrivacyTinyBert,
     'sherpa-onnx-streaming-zipformer-bilingual-zh-en-2023-02-20' =>
       l10n.localModelDescriptionSherpaOnnxStreamingStt,
     'vits-zh-aishell3-int8' => l10n.localModelDescriptionSherpaOnnxVitsAishell3,
@@ -1327,6 +1291,7 @@ String _localModelDescription(
   };
 }
 
+/// Returns the display name of a local inference engine.
 String _localEngineTitle(core_proxy.LocalEngineKind engine) => switch (engine) {
   core_proxy.LocalEngineKind.llamaCpp => 'llama.cpp',
   core_proxy.LocalEngineKind.mnn => 'MNN',
@@ -1376,6 +1341,7 @@ IconData _modelKindIcon(core_proxy.LocalModelKind kind) {
     core_proxy.LocalModelKind.textToSpeech => Icons.record_voice_over_outlined,
     core_proxy.LocalModelKind.chat => Icons.chat_bubble_outline,
     core_proxy.LocalModelKind.embedding => Icons.data_array_outlined,
+    core_proxy.LocalModelKind.redaction => Icons.shield_outlined,
   };
 }
 
@@ -1403,781 +1369,4 @@ String _formatBytes(int bytes) {
     return '${(bytes / kib).toStringAsFixed(1)} KiB';
   }
   return '$bytes B';
-}
-
-/// Dialog for searching Hugging Face / ModelScope repositories or importing by owner/repo.
-class _LocalModelHubDialog extends StatefulWidget {
-  const _LocalModelHubDialog({
-    required this.clients,
-    required this.initialSource,
-    required this.onImportSuccess,
-  });
-
-  final GeneratedCoreProxyClients clients;
-  final core_proxy.LocalModelSourceKind initialSource;
-  final VoidCallback onImportSuccess;
-
-  @override
-  State<_LocalModelHubDialog> createState() => _LocalModelHubDialogState();
-}
-
-class _LocalModelHubDialogState extends State<_LocalModelHubDialog> {
-  late core_proxy.LocalModelSourceKind _selectedSource;
-  int _activeTab = 0;
-  final TextEditingController _searchController = TextEditingController();
-  final TextEditingController _directRepoController = TextEditingController();
-  final TextEditingController _directRevController = TextEditingController();
-  List<core_proxy.LocalModelHubRepoSummary>? _searchResults;
-  bool _isSearching = false;
-  int _searchEpoch = 0;
-  String? _searchError;
-  bool _isImporting = false;
-  String? _importingRepo;
-
-  @override
-  void initState() {
-    super.initState();
-    _selectedSource = widget.initialSource;
-  }
-
-  @override
-  void dispose() {
-    _searchController.dispose();
-    _directRepoController.dispose();
-    _directRevController.dispose();
-    super.dispose();
-  }
-
-  Future<void> _doSearch() async {
-    final query = _searchController.text.trim();
-    if (query.isEmpty || _isSearching || _isImporting) {
-      return;
-    }
-    final epoch = ++_searchEpoch;
-    setState(() {
-      _isSearching = true;
-      _searchError = null;
-    });
-    try {
-      final results = await widget.clients.servicesLocalModelService
-          .searchHubModels(query: query, sourceKind: _selectedSource);
-      if (!mounted || epoch != _searchEpoch) {
-        return;
-      }
-      setState(() {
-        _searchResults = results;
-      });
-    } catch (error) {
-      if (!mounted || epoch != _searchEpoch) {
-        return;
-      }
-      setState(() {
-        _searchError = error.toString();
-      });
-    } finally {
-      if (mounted && epoch == _searchEpoch) {
-        setState(() {
-          _isSearching = false;
-        });
-      }
-    }
-  }
-
-  Future<void> _doImport(String repository, [String? revision]) async {
-    final cleanRepo = repository.trim();
-    if (cleanRepo.isEmpty) {
-      return;
-    }
-    setState(() {
-      _isImporting = true;
-      _importingRepo = cleanRepo;
-    });
-    try {
-      await widget.clients.servicesLocalModelService.importModelFromHub(
-        repository: cleanRepo,
-        revision: revision?.trim().isNotEmpty == true ? revision!.trim() : null,
-        sourceKind: _selectedSource,
-      );
-      if (!mounted) {
-        return;
-      }
-      widget.onImportSuccess();
-      final l10n = context.l10n;
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text(l10n.localModelsHubImportSuccess)));
-      Navigator.of(context).pop();
-    } catch (error) {
-      if (!mounted) {
-        return;
-      }
-      final l10n = context.l10n;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(l10n.localModelsOperationFailed('$error'))),
-      );
-    } finally {
-      if (mounted) {
-        setState(() {
-          _isImporting = false;
-          _importingRepo = null;
-        });
-      }
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final l10n = context.l10n;
-    final colors = Theme.of(context).colorScheme;
-    return OperitDialogScaffold(
-      maxWidth: 680,
-      maxHeight: 560,
-      title: l10n.localModelsExploreHub,
-      icon: const Icon(Icons.travel_explore_outlined),
-      showCloseButton: true,
-      actions: <Widget>[
-        TextButton(
-          onPressed: () => Navigator.of(context).pop(),
-          child: Text(l10n.cancel),
-        ),
-      ],
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          SizedBox(
-            width: double.infinity,
-            child: SegmentedButton<int>(
-              showSelectedIcon: false,
-              style: const ButtonStyle(
-                visualDensity: VisualDensity.compact,
-                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-              ),
-              segments: <ButtonSegment<int>>[
-                ButtonSegment<int>(
-                  value: 0,
-                  icon: const Icon(Icons.search, size: 16),
-                  label: Text(l10n.search),
-                ),
-                ButtonSegment<int>(
-                  value: 1,
-                  icon: const Icon(Icons.link, size: 16),
-                  label: Text(l10n.localModelsHubRepositoryTab),
-                ),
-              ],
-              selected: <int>{_activeTab},
-              onSelectionChanged: (selected) {
-                if (selected.isNotEmpty) {
-                  setState(() {
-                    _activeTab = selected.first;
-                  });
-                }
-              },
-            ),
-          ),
-          const SizedBox(height: 12),
-          DropdownButtonFormField<core_proxy.LocalModelSourceKind>(
-            initialValue: _selectedSource,
-            isExpanded: true,
-            decoration: InputDecoration(
-              labelText: l10n.localModelsDownloadSource,
-              isDense: true,
-              border: const OutlineInputBorder(),
-            ),
-            items: [
-              for (final kind in [
-                core_proxy.LocalModelSourceKind.huggingFace,
-                core_proxy.LocalModelSourceKind.modelScope,
-                core_proxy.LocalModelSourceKind.hfMirror,
-              ])
-                DropdownMenuItem(
-                  value: kind,
-                  child: Text(_sourceKindTitle(l10n, kind)),
-                ),
-            ],
-            onChanged: _isImporting
-                ? null
-                : (source) {
-                    if (source == null) return;
-                    setState(() {
-                      _selectedSource = source;
-                      _searchEpoch++;
-                      _isSearching = false;
-                      _searchResults = null;
-                      _searchError = null;
-                    });
-                  },
-          ),
-          const SizedBox(height: 12),
-          if (_activeTab == 0) ...<Widget>[
-            Row(
-              children: <Widget>[
-                Expanded(
-                  child: TextField(
-                    controller: _searchController,
-                    decoration: InputDecoration(
-                      hintText: l10n.localModelsHubSearchHint,
-                      isDense: true,
-                      prefixIcon: const Icon(Icons.search, size: 20),
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                    ),
-                    onSubmitted: (_) => _doSearch(),
-                  ),
-                ),
-                const SizedBox(width: 10),
-                FilledButton.icon(
-                  onPressed: _isSearching ? null : _doSearch,
-                  icon: const Icon(Icons.search, size: 18),
-                  label: Text(l10n.search),
-                ),
-              ],
-            ),
-            const SizedBox(height: 12),
-            Expanded(child: _buildResultsList(context)),
-          ] else ...<Widget>[
-            Expanded(
-              child: SingleChildScrollView(
-                child: OperitGlassSurface(
-                  color: colors.surfaceContainerLow.withValues(alpha: 0.65),
-                  layer: OperitGlassSurfaceLayer.control,
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(
-                    color: colors.outlineVariant.withValues(alpha: 0.3),
-                  ),
-                  child: Padding(
-                    padding: const EdgeInsets.all(16),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: <Widget>[
-                        Text(
-                          l10n.localModelsHubDirectImportPrompt,
-                          style: Theme.of(context).textTheme.bodySmall
-                              ?.copyWith(color: colors.onSurfaceVariant),
-                        ),
-                        const SizedBox(height: 12),
-                        TextField(
-                          controller: _directRepoController,
-                          decoration: InputDecoration(
-                            hintText:
-                                'owner/repo / https://modelscope.cn/models/...',
-                            isDense: true,
-                            prefixIcon: const Icon(
-                              Icons.folder_outlined,
-                              size: 18,
-                            ),
-                            border: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(8),
-                            ),
-                          ),
-                        ),
-                        const SizedBox(height: 12),
-                        TextField(
-                          controller: _directRevController,
-                          decoration: InputDecoration(
-                            hintText: 'main / master',
-                            isDense: true,
-                            prefixIcon: const Icon(
-                              Icons.commit_outlined,
-                              size: 18,
-                            ),
-                            border: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(8),
-                            ),
-                          ),
-                        ),
-                        const SizedBox(height: 16),
-                        Align(
-                          alignment: Alignment.centerRight,
-                          child: FilledButton.icon(
-                            onPressed: _isImporting
-                                ? null
-                                : () => _doImport(
-                                    _directRepoController.text,
-                                    _directRevController.text,
-                                  ),
-                            icon: _isImporting
-                                ? const SizedBox(
-                                    width: 16,
-                                    height: 16,
-                                    child: CircularProgressIndicator(
-                                      strokeWidth: 2,
-                                    ),
-                                  )
-                                : const Icon(
-                                    Icons.download_for_offline_outlined,
-                                    size: 18,
-                                  ),
-                            label: Text(
-                              _isImporting
-                                  ? l10n.localModelsHubImporting
-                                  : l10n.localModelsHubImport,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-            ),
-            const Spacer(),
-          ],
-        ],
-      ),
-    );
-  }
-
-  Widget _buildResultsList(BuildContext context) {
-    final l10n = context.l10n;
-    final colors = Theme.of(context).colorScheme;
-    if (_isSearching) {
-      return const Center(child: M3LoadingIndicator());
-    }
-    if (_searchError != null) {
-      return Center(
-        child: Text(
-          _searchError!,
-          style: TextStyle(color: colors.error),
-          textAlign: TextAlign.center,
-        ),
-      );
-    }
-    final results = _searchResults;
-    if (results == null) {
-      return Center(
-        child: Text(
-          l10n.localModelsHubDirectImportPrompt,
-          style: Theme.of(
-            context,
-          ).textTheme.bodyMedium?.copyWith(color: colors.onSurfaceVariant),
-          textAlign: TextAlign.center,
-        ),
-      );
-    }
-    if (results.isEmpty) {
-      return Center(
-        child: Text(
-          l10n.localModelsHubNoResults,
-          style: Theme.of(
-            context,
-          ).textTheme.bodyMedium?.copyWith(color: colors.onSurfaceVariant),
-        ),
-      );
-    }
-    return ListView.separated(
-      itemCount: results.length,
-      separatorBuilder: (_, _) => const SizedBox(height: 8),
-      itemBuilder: (context, index) {
-        final item = results[index];
-        final isThisImporting =
-            _isImporting && _importingRepo == item.repository;
-        return OperitGlassSurface(
-          color: colors.surfaceContainerLow.withValues(alpha: 0.65),
-          layer: OperitGlassSurfaceLayer.control,
-          borderRadius: BorderRadius.circular(8),
-          border: Border.all(
-            color: colors.outlineVariant.withValues(alpha: 0.25),
-          ),
-          child: Padding(
-            padding: const EdgeInsets.all(12),
-            child: Row(
-              children: <Widget>[
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: <Widget>[
-                      Text(
-                        item.displayName.isNotEmpty
-                            ? item.displayName
-                            : item.repository,
-                        style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                          fontWeight: OperitFontWeight.bold,
-                        ),
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        item.repository,
-                        style: TextStyle(color: colors.primary, fontSize: 12),
-                      ),
-                      const SizedBox(height: 3),
-                      Text(
-                        item.description,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                          color: colors.onSurfaceVariant,
-                        ),
-                      ),
-                      const SizedBox(height: 6),
-                      Wrap(
-                        spacing: 8,
-                        children: <Widget>[
-                          _buildTagChip(
-                            context,
-                            icon: Icons.download_outlined,
-                            label: '${item.downloads}',
-                          ),
-                          _buildTagChip(
-                            context,
-                            icon: Icons.favorite_border,
-                            label: '${item.likes}',
-                          ),
-                        ],
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(width: 12),
-                FilledButton.tonal(
-                  onPressed: _isImporting
-                      ? null
-                      : () => _doImport(item.repository, item.revision),
-                  child: isThisImporting
-                      ? const SizedBox(
-                          width: 16,
-                          height: 16,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      : Text(l10n.localModelsHubImport),
-                ),
-              ],
-            ),
-          ),
-        );
-      },
-    );
-  }
-}
-
-class _LocalChatInferenceDialog extends StatefulWidget {
-  const _LocalChatInferenceDialog({
-    required this.clients,
-    required this.status,
-  });
-  final GeneratedCoreProxyClients clients;
-  final core_proxy.LocalModelCatalogStatus status;
-  @override
-  State<_LocalChatInferenceDialog> createState() =>
-      _LocalChatInferenceDialogState();
-}
-
-enum _ChatOperation { loading, saving, generating, stopping, unloading }
-
-class _LocalChatInferenceDialogState extends State<_LocalChatInferenceDialog> {
-  final _prompt = TextEditingController();
-  final _threads = TextEditingController(text: '4');
-  final _context = TextEditingController(text: '2048');
-  final _batch = TextEditingController(text: '512');
-  _ChatOperation? _operation = _ChatOperation.loading;
-  Object? _activeRun;
-  String? _error;
-  String? _output;
-  core_proxy.LocalModelRuntimeSettings? _saved;
-
-  @override
-  void initState() {
-    super.initState();
-    _load();
-  }
-
-  /// Loads the saved profile before enabling the model controls.
-  Future<void> _load() async {
-    try {
-      // Without a local-models provider nothing is saved yet: the fields keep
-      // their initial values until the user first uses the model for chat.
-      final providerId = await _localProviderId();
-      if (providerId == null) return;
-      final model = await widget.clients.preferencesModelConfigManager
-          .getModelProfile(providerId: providerId, modelId: _binding);
-      if (!mounted) return;
-      _saved = model.localRuntime;
-      _threads.text =
-          '${_isMnn ? _saved!.mnnThreadCount : _saved!.llamaThreadCount}';
-      _context.text = '${_saved!.llamaContextSize}';
-      _batch.text = '${_saved!.llamaBatchSize}';
-    } catch (error) {
-      if (mounted) _error = '$error';
-    } finally {
-      if (mounted) setState(() => _operation = null);
-    }
-  }
-
-  String get _binding =>
-      '${widget.status.manifest.id}@${widget.status.manifest.version}';
-
-  /// Returns the provider that lists installed local models, `null` when the
-  /// user has not added one.
-  Future<String?> _localProviderId() async {
-    final providers = await widget.clients.preferencesModelConfigManager
-        .getProviderProfiles();
-    for (final provider in providers) {
-      if (provider.providerTypeId == 'LOCAL_MODEL') {
-        return provider.id;
-      }
-    }
-    return null;
-  }
-
-  bool get _isMnn =>
-      widget.status.manifest.engine == core_proxy.LocalEngineKind.mnn;
-
-  core_proxy.LocalModelRuntimeSettings _settings() {
-    final threads = int.tryParse(_threads.text);
-    final contextSize = int.tryParse(_context.text);
-    final batch = int.tryParse(_batch.text);
-    if (threads == null ||
-        threads < 1 ||
-        threads > 256 ||
-        contextSize == null ||
-        contextSize < 128 ||
-        contextSize > 1048576 ||
-        batch == null ||
-        batch < 1 ||
-        batch > 65536) {
-      throw FormatException(context.l10n.localModelsInvalidSettings);
-    }
-    return core_proxy.LocalModelRuntimeSettings.fromJson(<String, Object?>{
-      ...?_saved?.toJson(),
-      'inferenceBindingKey': widget.status.inferenceBindingKey ?? '',
-      'mnnForwardType': 0,
-      'mnnThreadCount': threads,
-      'llamaThreadCount': threads,
-      'llamaContextSize': contextSize,
-      'llamaBatchSize': batch,
-      'llamaUBatchSize': batch,
-      'llamaGpuLayers': 0,
-      'llamaUseMmap': true,
-      'llamaFlashAttention': false,
-      'llamaKvUnified': true,
-      'llamaOffloadKqv': false,
-    });
-  }
-
-  /// Keeps late results from a stopped request out of the next run.
-  Future<void> _run() async {
-    if (_prompt.text.trim().isEmpty) return;
-    final run = Object();
-    setState(() {
-      _activeRun = run;
-      _operation = _ChatOperation.generating;
-      _error = null;
-      _output = null;
-    });
-    try {
-      final result = await widget.clients.servicesLocalModelService
-          .runChatInference(
-            modelId: widget.status.manifest.id,
-            version: widget.status.manifest.version,
-            prompt: _prompt.text,
-            settings: _settings(),
-          );
-      if (_activeRun == run && _operation == _ChatOperation.generating) {
-        _output = result.text;
-      }
-    } catch (error) {
-      if (_activeRun == run && _operation == _ChatOperation.generating) {
-        _error = '$error';
-      }
-    } finally {
-      if (mounted && _activeRun == run) {
-        setState(() {
-          _activeRun = null;
-          _operation = _operation == _ChatOperation.stopping
-              ? _ChatOperation.unloading
-              : null;
-        });
-      }
-    }
-  }
-
-  /// Saves the model profile and selects it for chat.
-  Future<void> _useForChat() async {
-    setState(() {
-      _operation = _ChatOperation.saving;
-      _error = null;
-    });
-    try {
-      final settings = _settings();
-      final manager = widget.clients.preferencesModelConfigManager;
-      final providerName = context.l10n.settingsModelProviderTypeLocalModel;
-      // Using a local model for chat is the user asking for the provider that
-      // lists them, so one is added when there is none yet.
-      final providerId =
-          await _localProviderId() ??
-          await manager.createProvider(
-            name: providerName,
-            providerTypeId: 'LOCAL_MODEL',
-            endpoint: '',
-          );
-      final profile = await manager.getModelProfile(
-        providerId: providerId,
-        modelId: _binding,
-      );
-      await manager.updateModelProfile(
-        providerId: providerId,
-        model: core_proxy.ModelProfile.fromJson(<String, Object?>{
-          ...profile.toJson(),
-          'localRuntime': settings.toJson(),
-          'contextOverride': <String, Object?>{
-            'maxContextTokens': settings.llamaContextSize,
-          },
-        }),
-      );
-      await widget.clients.preferencesFunctionalConfigManager
-          .setModelForFunction(
-            functionType: core_proxy.FunctionType.chat,
-            providerId: providerId,
-            modelId: _binding,
-          );
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(context.l10n.localModelsChatActivated)),
-      );
-    } catch (error) {
-      if (mounted) setState(() => _error = '$error');
-    } finally {
-      if (mounted) setState(() => _operation = null);
-    }
-  }
-
-  /// Allows release during generation and waits for the engine to free its cache.
-  Future<void> _unload() async {
-    setState(() {
-      _operation = _activeRun == null
-          ? _ChatOperation.unloading
-          : _ChatOperation.stopping;
-      _error = null;
-    });
-    try {
-      await widget.clients.servicesLocalModelService.unloadChatModel();
-      _activeRun = null;
-    } catch (error) {
-      _error = '$error';
-    } finally {
-      if (mounted) {
-        setState(() {
-          _operation = _activeRun == null ? null : _ChatOperation.generating;
-        });
-      }
-    }
-  }
-
-  @override
-  void dispose() {
-    _prompt.dispose();
-    _threads.dispose();
-    _context.dispose();
-    _batch.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final l10n = context.l10n;
-    final progress = switch (_operation) {
-      _ChatOperation.loading => l10n.loading,
-      _ChatOperation.saving => l10n.localModelsSavingChat,
-      _ChatOperation.generating => l10n.localModelsGenerating,
-      _ChatOperation.stopping => l10n.localModelsStopping,
-      _ChatOperation.unloading => l10n.localModelsUnloading,
-      null => null,
-    };
-    return AlertDialog(
-      title: Text(widget.status.manifest.displayName),
-      content: SizedBox(
-        width: 640,
-        child: SingleChildScrollView(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: <Widget>[
-              Text(l10n.localModelsCpuBackend),
-              const SizedBox(height: 16),
-              TextField(
-                controller: _threads,
-                enabled: progress == null,
-                keyboardType: TextInputType.number,
-                decoration: InputDecoration(
-                  labelText: l10n.localModelsThreads,
-                  border: const OutlineInputBorder(),
-                ),
-              ),
-              if (!_isMnn) ...<Widget>[
-                const SizedBox(height: 12),
-                TextField(
-                  controller: _context,
-                  enabled: progress == null,
-                  keyboardType: TextInputType.number,
-                  decoration: InputDecoration(
-                    labelText: l10n.localModelsContextSize,
-                    border: const OutlineInputBorder(),
-                  ),
-                ),
-                const SizedBox(height: 12),
-                TextField(
-                  controller: _batch,
-                  enabled: progress == null,
-                  keyboardType: TextInputType.number,
-                  decoration: InputDecoration(
-                    labelText: l10n.localModelsBatchSize,
-                    border: const OutlineInputBorder(),
-                  ),
-                ),
-              ],
-              const SizedBox(height: 16),
-              TextField(
-                controller: _prompt,
-                enabled: progress == null,
-                minLines: 3,
-                maxLines: 6,
-                decoration: InputDecoration(
-                  labelText: l10n.localModelsPrompt,
-                  border: const OutlineInputBorder(),
-                ),
-              ),
-              if (progress != null) ...<Widget>[
-                const SizedBox(height: 16),
-                const LinearProgressIndicator(),
-                const SizedBox(height: 8),
-                Text(progress),
-              ],
-              if (_error != null) ...<Widget>[
-                const SizedBox(height: 16),
-                SelectableText(
-                  _error!,
-                  style: TextStyle(color: Theme.of(context).colorScheme.error),
-                ),
-              ],
-              if (_output != null) ...<Widget>[
-                const SizedBox(height: 16),
-                SelectableText(_output!),
-              ],
-            ],
-          ),
-        ),
-      ),
-      actions: <Widget>[
-        TextButton(
-          onPressed: progress == null || _operation == _ChatOperation.generating
-              ? _unload
-              : null,
-          child: Text(l10n.localModelsUnload),
-        ),
-        TextButton(
-          onPressed: progress == null ? _useForChat : null,
-          child: Text(l10n.localModelsUseForChat),
-        ),
-        FilledButton.icon(
-          onPressed: progress == null ? _run : null,
-          icon: const Icon(Icons.play_arrow),
-          label: Text(l10n.localModelsGenerate),
-        ),
-        TextButton(
-          onPressed: () => Navigator.of(context).pop(),
-          child: Text(l10n.close),
-        ),
-      ],
-    );
-  }
 }

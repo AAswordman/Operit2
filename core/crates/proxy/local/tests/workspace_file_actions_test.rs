@@ -437,7 +437,8 @@ fn workspace_file_actions(root: std::path::PathBuf) -> std::pin::Pin<Box<dyn std
         assert_eq!(resolve_link!(&address, "core-chat", None::<String>), address);
         assert_eq!(resolve_link!(&link, None::<String>, &chat_id),
             operit_vfs::VfsPath::nodePath("core-chat", &format!("{mount_path}/release.apk")));
-        let sample = vec![0x5au8; 2 * 524288 + 17];
+        let batch = 4 * 524288;
+        let sample: Vec<u8> = (0..2 * batch + 17).map(|i| (i / 524288) as u8).collect();
         std::fs::write(remote_project.join("release.apk"), &sample).unwrap();
         use operit_runtime::services::WorkspaceService::WorkspaceDownloadProgress;
         let info: WorkspaceFileInfo = fromCoreValue(file_action!("inspectWorkspaceFile", &apk).unwrap()).unwrap();
@@ -451,12 +452,12 @@ fn workspace_file_actions(root: std::path::PathBuf) -> std::pin::Pin<Box<dyn std
             }};
         }
         let first = step!(0);
-        assert_eq!(first.downloadedBytes, 524288);
+        assert_eq!(first.downloadedBytes, batch as i64);
         assert!(first.localPath.is_none());
         let paused: WorkspaceFileInfo = fromCoreValue(file_action!("inspectWorkspaceFile", &apk).unwrap()).unwrap();
         assert_eq!(paused.downloadedBytes, first.downloadedBytes);
         let part = runtime_root.join(format!("temp/clean_on_exit/workspace_downloads/{key}.part"));
-        assert_eq!(std::fs::metadata(&part).unwrap().len(), 524288);
+        assert_eq!(std::fs::metadata(&part).unwrap().len(), batch as u64);
         Box::pin(CoreLinkSharedClient::call(&proxy, CoreCallRequest::new("discard", service,
             "discardWorkspaceDownload", toCoreValue(json!({"downloadKey": &key})).unwrap()))).await.result.unwrap();
         assert!(!part.exists());
@@ -501,7 +502,7 @@ fn workspace_file_actions(root: std::path::PathBuf) -> std::pin::Pin<Box<dyn std
         assert_eq!(report!("setFileCacheLimit", json!({"limitMiB": 512}))["limitMiB"], 512);
         {
             let calls = requests.lock().unwrap();
-            assert_eq!(calls[before..].len(), 3);
+            assert_eq!(calls[before..].len(), 9);
             assert!(calls[before..].iter().all(|request| request.tool_name == "__fs_read_chunk"));
         }
         let suggestions: Vec<WorkspaceFileEntry> = fromCoreValue(CoreLinkSharedClient::call(&proxy,
@@ -509,6 +510,12 @@ fn workspace_file_actions(root: std::path::PathBuf) -> std::pin::Pin<Box<dyn std
                 toCoreValue(json!({"chatId": chat_id, "searchQuery": "remote.txt"})).unwrap()))
             .await.result.unwrap()).unwrap();
         assert!(suggestions.iter().any(|entry| entry.path == format!("{remote_address}/src/remote.txt")));
+        std::fs::write(project.join("upload.bin"), &sample).unwrap();
+        let before = requests.lock().unwrap().len();
+        mutate!("copy", "project/upload.bin", remote_path("upload.bin")).unwrap();
+        assert_eq!(std::fs::read(remote_project.join("upload.bin")).unwrap(), sample);
+        assert_eq!(requests.lock().unwrap()[before..].iter()
+            .filter(|request| request.tool_name == "__fs_transfer_chunk").count(), 3);
         mutate!("copy", "project/report.txt", remote_path("from-local.txt")).unwrap();
         assert_eq!(std::fs::read_to_string(remote_project.join("from-local.txt")).unwrap(), "original");
         mutate!("move", remote_path("new.txt"), "project/from-remote.txt").unwrap();

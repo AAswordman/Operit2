@@ -2064,6 +2064,7 @@ impl MessageProcessingDelegate {
             request.chatHistoryDelegate, &chatId, &request.chatHistory, &configuration,
             request.enhancedAiService.tool_handler.getHostEnvironmentDescriptor().displayName,
         )).transpose().map_err(operit_providers::chat::llmprovider::AIService::AiServiceError::RequestFailed)?.map(Arc::new);
+        let streamTurn = request.turnOptions.persistTurn.then(|| request.chatHistoryDelegate.chatHistoryManager.beginStreamTurn());
         let mut userMessageAdded = false;
         let mut userMessage = ChatMessage {
             sender: "user".to_string(),
@@ -2400,6 +2401,7 @@ impl MessageProcessingDelegate {
                 "message-response-collection",
                 Box::new(move || {
                     Box::pin(async move {
+                        let _streamTurn = streamTurn;
                         let workspaceToolHookCleanupGuard = workspaceToolHookCleanupGuard;
                         let (events, mut pendingEvents) = mpsc::unbounded_channel();
                         let read = async move {

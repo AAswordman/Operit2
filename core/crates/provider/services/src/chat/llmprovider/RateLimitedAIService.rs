@@ -1,4 +1,6 @@
 use super::AIService::InputEstimate;
+use super::PrivacyRedaction;
+use crate::runtime_support::{ProviderPrivacyDetector, ProviderRuntimeSupport};
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -10,12 +12,25 @@ use operit_model::OpenAIModels::ModelOption;
 use operit_model::AiResponseStream::AiResponseStream;
 
 pub struct RateLimitedAIService {
+    runtime: Option<Arc<dyn ProviderRuntimeSupport>>,
     delegate: Box<dyn AIService>,
     rateLimiter: Option<Arc<SlidingWindowRateLimiter>>,
     concurrencySemaphore: Option<Arc<RequestSemaphore>>,
 }
 
 impl RateLimitedAIService {
+    /// Binds the owning Core so changes apply immediately to existing service handles.
+    pub(crate) fn withRuntime(mut self, runtime: Arc<dyn ProviderRuntimeSupport>) -> Self {
+        self.runtime = Some(runtime);
+        self
+    }
+
+    /// Acquires a request-local detector before the provider sees any history.
+    fn privacyDetector(&self) -> Result<Option<ProviderPrivacyDetector>, AiServiceError> {
+        self.runtime.as_ref().map(|runtime| runtime.privacyDetector()).transpose()
+            .map(Option::flatten).map_err(AiServiceError::RequestFailed)
+    }
+
     /// Wraps a provider with shared request limits.
     pub fn new(
         delegate: Box<dyn AIService>,
@@ -23,6 +38,7 @@ impl RateLimitedAIService {
         concurrencySemaphore: Option<Arc<RequestSemaphore>>,
     ) -> Self {
         Self {
+            runtime: None,
             delegate,
             rateLimiter,
             concurrencySemaphore,
@@ -58,6 +74,11 @@ impl AIService for RateLimitedAIService {
         self.delegate.reasoning_token_count()
     }
 
+    /// Preserves the provider's actual tool protocol when limits are disabled.
+    fn uses_text_tool_protocol(&self) -> bool {
+        self.delegate.uses_text_tool_protocol()
+    }
+
     fn provider_model(&self) -> String {
         self.delegate.provider_model()
     }
@@ -86,7 +107,10 @@ impl AIService for RateLimitedAIService {
             Some(semaphore) => Some(semaphore.acquire().await),
             None => None,
         };
-        self.delegate.send_message(request).await
+        match self.privacyDetector()? {
+            Some(detector) => PrivacyRedaction::send(self.delegate.as_mut(), request, detector).await,
+            None => self.delegate.send_message(request).await,
+        }
     }
 
     async fn test_connection(&self) -> Result<String, AiServiceError> {
@@ -95,6 +119,11 @@ impl AIService for RateLimitedAIService {
 
     /// Estimates exactly the input selected by this request's serializer.
     async fn estimate_input(&self, request: &SendMessageRequest) -> Result<InputEstimate, AiServiceError> {
+        if let Some(detector) = self.privacyDetector()? {
+            let mut masked = request.clone();
+            PrivacyRedaction::mask(&mut masked, detector).await?;
+            return self.delegate.estimate_input(&masked).await;
+        }
         self.delegate.estimate_input(request).await
     }
 

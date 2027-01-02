@@ -10,12 +10,58 @@ import 'package:operit2/core/proxy/generated/CoreProxyClients.g.dart';
 import 'package:operit2/core/proxy/generated/CoreProxyModels.g.dart' as core;
 import 'package:operit2/data/preferences/UserPreferencesManager.dart';
 import 'package:operit2/l10n/generated/app_localizations.dart';
+import 'package:operit2/ui/features/settings/components/SettingsSatinControls.dart';
 import 'package:operit2/ui/features/settings/local_models/LocalModelSettingsPanel.dart';
+import 'package:operit2/ui/features/settings/redaction/RedactionSettingsPanel.dart';
 import 'package:operit2/ui/theme/OperitTheme.dart';
 import 'package:operit_folder_access/operit_folder_access.dart';
 
+/// Exercises the local model settings page and its dialogs.
 void main() {
   setUp(ClientLogger.initialize);
+  testWidgets('privacy switch follows installation and reloads on return', (
+    tester,
+  ) async {
+    final bridge = _Bridge();
+    await tester.pumpWidget(
+      OperitTheme(
+        initialThemePreferenceSnapshot:
+            UserPreferencesManager.defaultThemePreferenceSnapshot,
+        initialThemeIsReady: false,
+        unconfiguredChildEnabled: true,
+        hostInteractionHostsEnabled: false,
+        child: Scaffold(body: RedactionSettingsPanel(bridge: bridge)),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final l10n = AppLocalizations.of(
+      tester.element(find.byType(RedactionSettingsPanel)),
+    )!;
+    final toggle = find.byType(SatinSwitchTile);
+    expect(tester.widget<SatinSwitchTile>(toggle).value, isFalse);
+    expect(tester.widget<SatinSwitchTile>(toggle).onChanged, isNull);
+    await _tapVisible(tester, find.text(l10n.settingsRedactionManageModel));
+    await tester.pumpAndSettle();
+    expect(
+      tester
+          .widget<LocalModelSettingsPanel>(find.byType(LocalModelSettingsPanel))
+          .initialKind,
+      'Redaction',
+    );
+    bridge.privacyInstalled = true;
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    await _tapVisible(tester, find.text(l10n.settingsRedactionEnable));
+    await tester.pumpAndSettle();
+    expect(bridge.privacyEnabled, isTrue);
+    expect(tester.widget<SatinSwitchTile>(toggle).value, isTrue);
+    await _tapVisible(tester, find.text(l10n.settingsRedactionEnable));
+    await tester.pumpAndSettle();
+    expect(bridge.privacyEnabled, isFalse);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   for (final size in [const Size(1000, 1200), const Size(390, 1000)]) {
     testWidgets(
       'local LLM inference and chat selection preserve its route at ${size.width}',
@@ -95,22 +141,29 @@ void main() {
     await _tapVisible(tester, find.text(l10n.localModelsGenerate));
     await tester.pump();
     expect(find.text(l10n.localModelsGenerating), findsOneWidget);
-    final release = find.widgetWithText(TextButton, l10n.localModelsUnload);
+    final release = find.widgetWithText(
+      SatinModalActionButton,
+      l10n.localModelsUnload,
+    );
+    await tester.ensureVisible(release);
+    await tester.pump();
     await tester.tap(release);
     await tester.pump();
     expect(find.text(l10n.localModelsStopping), findsOneWidget);
     expect(find.text(l10n.localModelsGenerating), findsNothing);
-    expect(tester.widget<TextButton>(release).onPressed, isNull);
+    expect(tester.widget<SatinModalActionButton>(release).onPressed, isNull);
     bridge.runPending!.completeError(StateError('Cancelled by unload'));
     await tester.pump();
     expect(find.textContaining('Cancelled by unload'), findsNothing);
     expect(find.text(l10n.localModelsUnloading), findsOneWidget);
-    expect(tester.widget<TextButton>(release).onPressed, isNull);
+    expect(tester.widget<SatinModalActionButton>(release).onPressed, isNull);
     bridge.unloadPending!.complete();
     await tester.pumpAndSettle();
     expect(find.text(l10n.localModelsUnloading), findsNothing);
-    expect(tester.widget<TextButton>(release).onPressed, isNotNull);
+    expect(tester.widget<SatinModalActionButton>(release).onPressed, isNotNull);
     bridge.unloadPending = Completer<void>();
+    await tester.ensureVisible(release);
+    await tester.pump();
     await tester.tap(release);
     await tester.pump();
     expect(find.text(l10n.localModelsUnloading), findsOneWidget);
@@ -221,10 +274,13 @@ void main() {
       expect(find.text('GGUF · llama.cpp'), findsOneWidget);
       expect(find.text('MNN'), findsOneWidget);
       final importButton = find.widgetWithText(
-        FilledButton,
+        SatinModalActionButton,
         l10n.localModelsHubImport,
       );
-      expect(tester.widget<FilledButton>(importButton).onPressed, isNull);
+      expect(
+        tester.widget<SatinModalActionButton>(importButton).onPressed,
+        isNull,
+      );
 
       await tester.tap(find.text(l10n.selectFile));
       await tester.pumpAndSettle();
@@ -238,7 +294,7 @@ void main() {
       expect(find.text('Qwen3-0.6B-Q4_K_M.gguf'), findsOneWidget);
       expect(find.text('Qwen3-0.6B-Q4_K_M'), findsOneWidget);
       expect(tester.takeException(), isNull, reason: 'compact import layout');
-      await tester.tap(importButton);
+      await _tapVisible(tester, importButton);
       await tester.pumpAndSettle();
       expect(find.text(l10n.localModelsImportFinishing), findsOneWidget);
       expect(bridge.fileImport, {
@@ -291,8 +347,9 @@ void main() {
       );
       await tester.enterText(nameField, 'My MNN model');
       await tester.pumpAndSettle();
-      await tester.tap(
-        find.widgetWithText(FilledButton, l10n.localModelsHubImport),
+      await _tapVisible(
+        tester,
+        find.widgetWithText(SatinModalActionButton, l10n.localModelsHubImport),
       );
       await tester.pumpAndSettle();
       expect(bridge.fileImport?['engine'], 'Mnn');
@@ -376,6 +433,7 @@ void main() {
         160,
         scrollable: catalogScroll,
       );
+      await tester.pumpAndSettle();
       expect(find.text('Catalog Model 49').hitTestable(), findsOneWidget);
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox.shrink());
@@ -410,6 +468,105 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('redaction route exposes download and management without chat', (
+    tester,
+  ) async {
+    final manifest = core.LocalModelManifest.fromJson({
+      ..._Bridge.manifest.toJson(),
+      'id': 'operit-privacy-tinybert',
+      'version': 'round8',
+      'displayName': 'Operit Privacy · TinyBERT',
+      'kind': 'Redaction',
+      'engine': 'OnnxRuntime',
+      'engineRequirement': {'engineId': 'tract-onnx', 'version': '1'},
+      'driver': {
+        'TinyBertRedaction': {
+          'model': 'model.int8_weights.onnx',
+          'tokenizer': 'tokenizer.json',
+        },
+      },
+      'sources': [
+        const core.LocalModelSource(
+          id: 'operit',
+          kind: core.LocalModelSourceKind.directHttp,
+          repository: 'operit-privacy-tinybert',
+          revision: 'round8',
+          baseUrl: 'https://models.operit.app/operit-privacy-tinybert/round8',
+        ).toJson(),
+      ],
+    });
+    final model = core.LocalModelCatalogStatus(
+      manifest: manifest,
+      installedModel: null,
+      installedEngine: null,
+      engineManifest: null,
+      platformCompatible: true,
+      inferenceBindingKey: null,
+    );
+    final bridge = _Bridge()
+      ..catalog = [_catalog().first, model]
+      ..redactionInstall = Completer<void>();
+    final l10n = await _pumpCatalog(
+      tester,
+      bridge,
+      320,
+      const Locale('zh'),
+      initialKind: 'Redaction',
+    );
+    expect(
+      tester
+          .widget<ChoiceChip>(find.widgetWithText(ChoiceChip, '隐私脱敏'))
+          .selected,
+      isTrue,
+    );
+    expect(find.text('Tiny Chat GGUF'), findsNothing);
+    expect(find.text(manifest.displayName), findsOneWidget);
+    final more = find.byTooltip(l10n.localModelsMoreActions);
+    await _tapVisible(tester, more);
+    await tester.pumpAndSettle();
+    await _tapVisible(tester, find.text(l10n.localModelsDetails));
+    await tester.pumpAndSettle();
+    expect(find.text(l10n.localModelsSourceDirectHttp), findsOneWidget);
+    Navigator.of(tester.element(find.byType(Dialog))).pop();
+    await tester.pumpAndSettle();
+
+    await _tapVisible(tester, find.text(l10n.localModelsInstall));
+    await tester.pump();
+    bridge.installStatuses = [
+      core.LocalModelInstallStatus(
+        operationId: 'redaction-download',
+        modelId: manifest.id,
+        version: manifest.version,
+        phase: core.LocalModelInstallPhase.model,
+        currentFile: 'model.int8_weights.onnx',
+        downloadedBytes: 25,
+        totalBytes: 100,
+        error: null,
+      ),
+    ];
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(find.text('25%'), findsOneWidget);
+    bridge.redactionInstall!.complete();
+    await tester.pumpAndSettle();
+    expect(find.text(l10n.localModelsModelInstalled), findsOneWidget);
+    expect(find.text(l10n.localModelsRunChat), findsNothing);
+    await _tapVisible(tester, find.text(l10n.localModelsVerifyModel));
+    await tester.pumpAndSettle();
+    await _tapVisible(tester, more);
+    await tester.pumpAndSettle();
+    await _tapVisible(tester, find.text(l10n.localModelsDeleteModel));
+    await tester.pumpAndSettle();
+    await _tapVisible(tester, find.text(l10n.delete));
+    await tester.pumpAndSettle();
+    expect(find.text(l10n.localModelsInstall), findsOneWidget);
+    expect(bridge.modelOperations, [
+      for (final method in ['installModel', 'verifyModel', 'deleteModel'])
+        {'method': method, 'modelId': manifest.id, 'version': manifest.version},
+    ]);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets(
     'downloads show paused and failed tasks and refresh on completion',
     (tester) async {
@@ -433,19 +590,19 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text(l10n.localModelsResultCount(1, 5)), findsOneWidget);
       expect(find.text(l10n.localModelsResumeDownload), findsOneWidget);
-      expect(find.byTooltip(l10n.localModelsPauseDownload), findsNothing);
+      expect(find.text(l10n.localModelsPauseDownload), findsNothing);
 
       bridge.installStatuses = [task(core.LocalModelInstallPhase.failed)];
       await tester.pump(const Duration(milliseconds: 500));
       await tester.pumpAndSettle();
       expect(find.text('Connection interrupted'), findsOneWidget);
       expect(find.text(l10n.retry), findsOneWidget);
-      expect(find.byTooltip(l10n.localModelsPauseDownload), findsNothing);
+      expect(find.text(l10n.localModelsPauseDownload), findsNothing);
 
       bridge.installStatuses = [task(core.LocalModelInstallPhase.model)];
       await tester.pump(const Duration(milliseconds: 500));
       await tester.pumpAndSettle();
-      expect(find.byTooltip(l10n.localModelsPauseDownload), findsOneWidget);
+      expect(find.text(l10n.localModelsPauseDownload), findsOneWidget);
       final pending = bridge.catalog![1];
       bridge.catalog![1] = core.LocalModelCatalogStatus.fromJson({
         ...pending.toJson(),
@@ -477,12 +634,14 @@ Future<void> _tapVisible(WidgetTester tester, Finder finder) async {
   await tester.tap(finder);
 }
 
+/// Mounts the settings page against the selected fake runtime.
 Future<AppLocalizations> _pumpCatalog(
   WidgetTester tester,
   _Bridge bridge,
   double width,
   Locale locale, {
   double height = 900,
+  String? initialKind,
 }) async {
   tester.view.physicalSize = Size(width, height);
   tester.view.devicePixelRatio = 1;
@@ -499,6 +658,7 @@ Future<AppLocalizations> _pumpCatalog(
       hostInteractionHostsEnabled: false,
       child: Scaffold(
         body: LocalModelSettingsPanel(
+          initialKind: initialKind,
           clients: GeneratedCoreProxyClients(bridge),
         ),
       ),
@@ -510,6 +670,7 @@ Future<AppLocalizations> _pumpCatalog(
   )!;
 }
 
+/// Supplies models spanning the existing catalog filters.
 List<core.LocalModelCatalogStatus> _catalog() => [
   for (final (index, name, kind) in [
     (0, 'Tiny Chat GGUF', core.LocalModelKind.chat),
@@ -535,6 +696,8 @@ List<core.LocalModelCatalogStatus> _catalog() => [
 ];
 
 class _Bridge extends OperitRuntimeBridge {
+  bool privacyInstalled = false;
+  bool privacyEnabled = false;
   List<core.LocalModelCatalogStatus>? catalog;
   List<core.LocalModelInstallStatus> installStatuses = [];
   List<core.LocalEngineKind> importEngines = const [
@@ -544,6 +707,8 @@ class _Bridge extends OperitRuntimeBridge {
   Map<String, Object?>? fileImport;
   final importChunks = <Uint8List>[];
   Completer<void>? importCommit;
+  Completer<void>? redactionInstall;
+  final modelOperations = <Map<String, Object?>>[];
   Completer<void>? runPending, unloadPending;
   Map<String, Object?>? inference, saved, chat;
   static final manifest = core.LocalModelManifest(
@@ -585,6 +750,8 @@ class _Bridge extends OperitRuntimeBridge {
     llamaKvUnified: true,
     llamaOffloadKqv: false,
   );
+
+  /// Supplies the saved chat profile.
   Map<String, Object?> get profile => {
     'id': 'tiny@v1',
     'pricingOverride': null,
@@ -600,16 +767,60 @@ class _Bridge extends OperitRuntimeBridge {
     ).toJson(),
     'localRuntime': settings.toJson(),
   };
+
+  /// Supplies an installed chat model for inference tests.
   core.InstalledLocalModel get installed => core.InstalledLocalModel(
     manifest: manifest,
     storagePath: 'runtime/models/local/chat/tiny',
     installedAtMs: 1,
     verifiedAtMs: 1,
   );
+
+  /// Provides the embedded engine record used by the install response.
+  static core.InstalledLocalEngine _redactionEngine() {
+    const artifact = core.LocalEngineArtifact(
+      target: core.LocalPlatformTarget(
+        platform: core.LocalPlatform.windows,
+        architecture: core.LocalArchitecture.x8664,
+      ),
+      delivery: core.LocalEngineDelivery.embedded,
+      url: '',
+      sha256: '',
+      byteSize: 0,
+      archiveFormat: core.LocalEngineArchiveFormat.tarBz2,
+      archiveRoot: '',
+      sttExecutable: null,
+      ttsExecutable: null,
+      androidLibraryDir: null,
+    );
+    return const core.InstalledLocalEngine(
+      manifest: core.LocalEngineManifest(
+        id: 'tract-onnx',
+        version: '1',
+        displayName: 'Tract ONNX',
+        description: '',
+        license: '',
+        homepage: '',
+        artifacts: [artifact],
+      ),
+      artifact: artifact,
+      storagePath: '',
+      installedAtMs: 1,
+      verifiedAtMs: 1,
+    );
+  }
+
+  /// Replies through the same Core Link contract as the generated client.
   @override
   Future<Uint8List> callBytes(CoreCallRequest request) async {
     Object? result;
     switch (request.methodName) {
+      case 'getRedactionSettings':
+      case 'setRedactionEnabled':
+        if (request.methodName == 'setRedactionEnabled') {
+          privacyEnabled = (request.args as Map)['enabled'] as bool;
+        }
+        result = {'enabled': privacyEnabled, 'installed': privacyInstalled};
       case 'getCatalogStatus':
         result =
             catalog?.map((status) => status.toJson()).toList() ??
@@ -637,6 +848,49 @@ class _Bridge extends OperitRuntimeBridge {
         ).toJson();
       case 'getInstallStatuses':
         result = installStatuses.map((status) => status.toJson()).toList();
+      case 'getInstallStatus':
+        result = null;
+      case 'installModel':
+      case 'verifyModel':
+      case 'deleteModel':
+        final args = Map<String, Object?>.from(request.args as Map);
+        modelOperations.add({'method': request.methodName, ...args});
+        final index = catalog!.indexWhere(
+          (status) => status.manifest.id == args['modelId'],
+        );
+        final entry = catalog![index];
+        switch (request.methodName) {
+          case 'installModel':
+            await redactionInstall!.future;
+            final installed = core.InstalledLocalModel(
+              manifest: entry.manifest,
+              storagePath: 'runtime/models/local/redaction',
+              installedAtMs: 2,
+              verifiedAtMs: 2,
+            );
+            final engine = _redactionEngine();
+            catalog![index] = core.LocalModelCatalogStatus.fromJson({
+              ...entry.toJson(),
+              'installedModel': installed.toJson(),
+              'installedEngine': engine.toJson(),
+            });
+            installStatuses = [];
+            result = core.LocalModelBundleInstallResult(
+              installedModel: installed,
+              installedEngine: engine,
+              modelDownloadedBytes: 100,
+              engineDownloadedBytes: 0,
+            ).toJson();
+          case 'verifyModel':
+            result = entry.toJson();
+          case 'deleteModel':
+            catalog![index] = core.LocalModelCatalogStatus.fromJson({
+              ...entry.toJson(),
+              'installedModel': null,
+              'installedEngine': null,
+            });
+            result = null;
+        }
       case 'getFileImportEngines':
         result = importEngines.map((engine) => engine.toJson()).toList();
       case 'getProviderProfiles':
@@ -719,9 +973,12 @@ class _Bridge extends OperitRuntimeBridge {
     });
   }
 
+  /// Rejects snapshot subscriptions outside the test contract.
   @override
   Future<CoreEvent> watchSnapshot(CoreWatchRequest request) =>
       throw UnsupportedError('unused');
+
+  /// Supplies an empty event stream for the fake runtime.
   @override
   Stream<CoreEvent> watchStream(CoreWatchRequest request) =>
       const Stream.empty();

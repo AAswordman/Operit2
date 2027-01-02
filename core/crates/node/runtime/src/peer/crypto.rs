@@ -6,7 +6,7 @@ use rand_core::{CryptoRng, RngCore};
 use ring::{aead, agreement, digest, hkdf, hmac, rand::{SecureRandom, SystemRandom}};
 use serde::{Deserialize, Serialize};
 use spake2::{Ed25519Group, Identity, Password, Spake2};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::{atomic::Ordering, Arc};
 use arc_swap::{ArcSwap, ArcSwapOption};
 use tokio::sync::{mpsc, Mutex};
@@ -26,16 +26,18 @@ const SESSION_CHUNK_HEADER_BYTES: usize = 16;
 const DEFLATE_FLAG: u64 = 1 << 63;
 const MIN_DEFLATE_BYTES: usize = 1024;
 
-/// Appends one independent fragment, keeping its original encoding unless DEFLATE saves bytes.
-fn appendPayload(frame: &mut Vec<u8>, chunk: &[u8]) -> Result<(), CoreLinkError> {
-    if chunk.len() >= MIN_DEFLATE_BYTES {
-        let mut encoder = Compress::new(Compression::fast(), false);
+/// Reuse the encoder for independent fragments of one message. Once a fragment does not
+/// shrink, copy the rest of that message directly (common for media and archives).
+fn appendPayload(frame: &mut Vec<u8>, chunk: &[u8], compressor: &mut Option<Compress>) -> Result<(), CoreLinkError> {
+    if let Some(encoder) = compressor.as_mut().filter(|_| chunk.len() >= MIN_DEFLATE_BYTES) {
         let status = encoder.compress_vec(chunk, frame, FlushCompress::Finish)
             .map_err(|_| error("Session fragment compression failed"))?;
         if status == Status::StreamEnd && encoder.total_out() < chunk.len() as u64 {
             frame[8] |= DEFLATE_FLAG.to_be_bytes()[0];
+            encoder.reset();
             return Ok(());
         }
+        *compressor = None;
         frame.truncate(SESSION_CHUNK_HEADER_BYTES);
     }
     frame.extend_from_slice(chunk);
@@ -383,13 +385,15 @@ impl Channel {
         if writer.incomplete { return Err(error("Previous session message write was interrupted")); }
         if bytes.is_empty() { return Err(error("Empty session message")); }
         writer.incomplete = true;
+        let mut compressor = (bytes.len().min(self.chunkBytes) >= MIN_DEFLATE_BYTES)
+            .then(|| Compress::new(Compression::fast(), false));
         for (index, chunk) in bytes.chunks(self.chunkBytes).enumerate() {
             let mut frame = Vec::new();
             frame.try_reserve_exact(SESSION_CHUNK_HEADER_BYTES + chunk.len() + aead::CHACHA20_POLY1305.tag_len())
                 .map_err(|_| error("Insufficient memory for encrypted peer fragment"))?;
             frame.extend_from_slice(&(bytes.len() as u64).to_be_bytes());
             frame.extend_from_slice(&((index * self.chunkBytes) as u64).to_be_bytes());
-            appendPayload(&mut frame, chunk)?;
+            appendPayload(&mut frame, chunk, &mut compressor)?;
             let sequence = writer.cipher.next;
             writer.cipher.seal(&mut frame)?;
             self.raw.send(sessionFrame(sequence, frame)).await
@@ -486,12 +490,23 @@ impl Channel {
 
 
 type ReplySender = mpsc::UnboundedSender<Result<EncodedMessage<CoreLinkResponse>, CoreLinkError>>;
+/// A single response reserved before its ordered write begins.
+pub(super) struct PendingReply(mpsc::UnboundedReceiver<Result<EncodedMessage<CoreLinkResponse>, CoreLinkError>>);
+
+impl PendingReply {
+    /// Decode only when the sender needs the acknowledgement or the final result.
+    pub(super) async fn receive(&mut self) -> Result<CoreLinkResponse, CoreLinkError> {
+        self.0.recv().await.ok_or_else(|| error("Multiplexed response sender closed"))??
+            .decodeWith(decodeLinkResponse)
+    }
+}
+
 type WatchSender = mpsc::UnboundedSender<EncodedMessage<CoreEvent>>;
 
 /// Publish terminal failure and detach all logical routes in one transition.
 #[derive(Clone, Default)]
 struct ChannelRoutes {
-    pending: BTreeMap<String, ReplySender>,
+    pending: BTreeMap<String, VecDeque<ReplySender>>,
     watches: BTreeMap<String, WatchSender>,
     failure: Option<CoreLinkError>,
 }
@@ -615,27 +630,30 @@ impl MultiplexedChannel {
         self.fail(CoreLinkError::new("PEER_CONNECTION_CLOSED", "Authenticated Link channel closed locally")).await;
     }
 
-    /// Reserve a correlation only once, even when the channel closes concurrently.
-    fn registerReply(&self, key: &str, sender: ReplySender) -> Result<(), CoreLinkError> {
+    /// Only ordered Push items share a correlation. Calls and Watch operations remain exclusive.
+    fn registerReply(&self, key: &str, sender: ReplySender, limit: usize) -> Result<(), CoreLinkError> {
+        let full = |routes: &ChannelRoutes| routes.pending.get(key).is_some_and(|queue| queue.len() >= limit);
         let previous = self.routes.rcu(|routes| {
-            if routes.failure.is_some() || routes.pending.contains_key(key) { return routes.clone(); }
+            if routes.failure.is_some() || full(routes) { return routes.clone(); }
             let mut next = (**routes).clone();
-            next.pending.insert(key.to_owned(), sender.clone());
+            next.pending.entry(key.to_owned()).or_default().push_back(sender.clone());
             Arc::new(next)
         });
         if let Some(failure) = &previous.failure { return Err(failure.clone()); }
-        if previous.pending.contains_key(key) { return Err(error("Link request correlation is already in flight")); }
+        if full(&previous) { return Err(error("Link request correlation is already in flight")); }
         Ok(())
     }
 
-    /// Only the successful removal owns delivery of this response.
+    /// The peer dispatches stream requests serially, including errors without a sequence number.
     fn takeReply(&self, key: &str) -> Option<ReplySender> {
         self.routes.rcu(|routes| {
             if !routes.pending.contains_key(key) { return routes.clone(); }
             let mut next = (**routes).clone();
-            next.pending.remove(key);
+            let queue = next.pending.get_mut(key).unwrap();
+            queue.pop_front();
+            if queue.is_empty() { next.pending.remove(key); }
             Arc::new(next)
-        }).pending.get(key).cloned()
+        }).pending.get(key)?.front().cloned()
     }
 
     /// Keep an existing watch intact if a duplicate open races it.
@@ -666,19 +684,23 @@ impl MultiplexedChannel {
         &self,
         request: CoreLinkRequest,
     ) -> Result<CoreLinkResponse, CoreLinkError> {
+        self.beginExchange(request, 1).await?.receive().await
+    }
+
+    /// Writes one complete request in order while allowing a bounded number of replies in flight.
+    pub(super) async fn beginExchange(
+        &self, request: CoreLinkRequest, limit: usize,
+    ) -> Result<PendingReply, CoreLinkError> {
         let now = self.scheduler.monotonicTimeMillis().map_err(|failure| error(failure.to_string()))?;
         if !matches!(&request, CoreLinkRequest::Call(call) if call.target == crate::PeerRouter::SPACE_CONNECTION_TARGET) {
             self.lastBusinessAt.store(now, Ordering::Relaxed);
         }
         let key = requestKey(&request)?;
-        let (sender, mut receiver) = mpsc::unbounded_channel();
-        self.registerReply(&key, sender)?;
-        if let Err(error) = self.send(PeerMessage::Request(request)).await {
-            self.takeReply(&key);
-            return Err(error);
-        }
-        receiver.recv().await.ok_or_else(|| error("Multiplexed response sender closed"))??
-            .decodeWith(decodeLinkResponse)
+        let (sender, receiver) = mpsc::unbounded_channel();
+        self.registerReply(&key, sender, limit)?;
+        // A write failure terminates this carrier and releases every pending reply.
+        self.send(PeerMessage::Request(request)).await?;
+        Ok(PendingReply(receiver))
     }
 
     /// Opens one Watch and routes its future events through the shared reader.
@@ -768,7 +790,7 @@ impl MultiplexedChannel {
         operit_util::AppLogger::AppLogger::w("RuntimePeerService", &format!(
             "peer_channel.closed peer={} generation={} transport={:?} code={} error={}",
             self.peerNodeId, self.generation(), self.transport(), error.code, error.message));
-        for sender in drained.pending.values() {
+        for sender in drained.pending.values().flatten() {
             let _ = sender.send(Err(error.clone()));
         }
         drop(drained);

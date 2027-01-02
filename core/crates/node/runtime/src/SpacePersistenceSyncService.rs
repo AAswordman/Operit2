@@ -574,8 +574,7 @@ impl SpacePersistenceSyncService {
             (*self.state.localRuntime).clone(), self.state.nodeRouter.clone());
         if let Err(error) = crate::fault_isolation::operation("deliver Space departures",
             crate::NodeSpaceService::space_departure::synchronize(&service)).await { errors.push(error); }
-        let localStateSummary = self.localStateSummary().await?;
-        let mut cycleDecisions = BTreeMap::<String, bool>::new();
+        let mut skip = BTreeSet::new();
         let membershipBeforeExchange = self.state.spaceStore.space()?.members.into_iter().collect::<BTreeSet<_>>();
         // An authenticated carrier is duplex. The listener must reconcile its
         // inbound peers too before using the old member projection for routing.
@@ -588,7 +587,7 @@ impl SpacePersistenceSyncService {
             }
             let (projection, networkFailure, _) = classifySync(crate::fault_isolation::operation(&format!("Peer {peerNodeId} Space projection"),
                 async {
-                    if !self.pairedPeerPassRequired(&peerNodeId, &localStateSummary, &mut cycleDecisions).await? {
+                    if !self.projectionRequired(&peerNodeId).await? {
                         return Ok(None);
                     }
                     self.exchangePairedDeviceSpaceProjection(&peerNodeId).await.map(Some)
@@ -598,7 +597,7 @@ impl SpacePersistenceSyncService {
                 Ok(None) => continue,
                 Err(error) => {
                     self.recordPeerFailure(&peerNodeId, networkFailure, &error);
-                    cycleDecisions.insert(peerNodeId.clone(), false);
+                    skip.insert(peerNodeId.clone());
                     errors.push(format!("CoreNode {peerNodeId} Space projection exchange: {error}"));
                     continue;
                 }
@@ -607,15 +606,13 @@ impl SpacePersistenceSyncService {
             // replication pass; the projection exchange was its whole pass.
             if !sameSpace || !membershipBeforeExchange.contains(&peerNodeId) {
                 self.recordPeerPassCompleted(&peerNodeId, false).await?;
-                cycleDecisions.insert(peerNodeId.clone(), false);
+                skip.insert(peerNodeId.clone());
             }
         }
         let space = self.state.spaceStore.space()?;
         self.state.progress.retain(&space.spaceId, &space.members);
         for targetNodeId in space.members {
-            if targetNodeId == localNodeId {
-                continue;
-            }
+            if targetNodeId == localNodeId || skip.contains(&targetNodeId) { continue; }
             let reachable = match self.state.nodeRouter.nodeIsReachable(&targetNodeId) {
                 Ok(reachable) => reachable,
                 Err(error) => { errors.push(format!("Peer {targetNodeId} reachability: {error}")); continue; }
@@ -626,11 +623,6 @@ impl SpacePersistenceSyncService {
                 }
                 self.state.progress.disconnected(&targetNodeId);
                 continue;
-            }
-            match self.peerPassRequired(&targetNodeId, &localStateSummary, &mut cycleDecisions).await {
-                Ok(true) => {}
-                Ok(false) => continue,
-                Err(error) => { errors.push(format!("Peer {targetNodeId} sync probe: {error}")); continue; }
             }
             if let Err(error) = self
                 .synchronizeReachablePeerForReason(targetNodeId.clone(), MAX_SYNC_PAGE_OPERATIONS, "change_gate", false)
@@ -743,8 +735,7 @@ impl SpacePersistenceSyncService {
         let _guard = execution.lock().await;
         if force {
             self.connectionGate(&targetNodeId)?;
-        } else if !self.peerPassRequired(
-            &targetNodeId, &self.localStateSummary().await?, &mut BTreeMap::new()).await? {
+        } else if !self.peerPassRequired(&targetNodeId).await? {
             return Ok(());
         }
         let startedAt = currentTimeMillis();
@@ -954,16 +945,10 @@ impl SpacePersistenceSyncService {
         Ok(format!("digest:{digest}"))
     }
 
-    /// Checks pairing-authorized authority metadata before any Space-scoped clock probe.
-    async fn pairedPeerPassRequired(
-        &self,
-        peer: &str,
-        localStateSummary: &str,
-        cycleDecisions: &mut BTreeMap<String, bool>,
-    ) -> Result<bool, String> {
-        if self.state.peerGates.load()
-            .get(peer).is_some_and(|gate| !gate.backoffElapsed(currentTimeMillis())) {
-            cycleDecisions.insert(peer.to_owned(), false);
+    /// Reconcile differing authority before scoped calls. Matching peers exchange their
+    /// projection once inside the coordinated pass, even when both endpoints wake up.
+    async fn projectionRequired(&self, peer: &str) -> Result<bool, String> {
+        if self.state.peerGates.load().get(peer).is_some_and(|gate| !gate.backoffElapsed(currentTimeMillis())) {
             return Ok(false);
         }
         let header: crate::NodeSpaceService::space_projection::SnapshotHeader = callRemoteService(
@@ -972,13 +957,7 @@ impl SpacePersistenceSyncService {
         let local = self.state.spaceStore.space()?;
         let manifest = NetworkControlStore::new(self.state.localRuntime.runtimeStorageHost())?
             .spaceControlManifest(&local.spaceId).await?;
-        if header.space != local || !header.departures.is_empty() || header.controlRevision != manifest.revision {
-            // A changed authority boundary must be reconciled through the pairing.
-            // A scoped clock RPC here would reject the very exit that repairs it.
-            cycleDecisions.insert(peer.to_owned(), true);
-            return Ok(true);
-        }
-        self.peerPassRequired(peer, localStateSummary, cycleDecisions).await
+        Ok(header.space != local || !header.departures.is_empty() || header.controlRevision != manifest.revision)
     }
 
     /// Bind both explicit passes and background probes to the current authenticated route.
@@ -1000,17 +979,8 @@ impl SpacePersistenceSyncService {
         Ok(gate)
     }
 
-    /// Decides once per cycle whether this cycle must run a full synchronization
-    /// pass with one peer, probing its clock when no cheaper signal decides.
-    async fn peerPassRequired(
-        &self,
-        targetNodeId: &str,
-        localStateSummary: &str,
-        cycleDecisions: &mut BTreeMap<String, bool>,
-    ) -> Result<bool, String> {
-        if let Some(decision) = cycleDecisions.get(targetNodeId) {
-            return Ok(*decision);
-        }
+    /// Probe only after acquiring the peer turn so queued requests see the latest boundary.
+    async fn peerPassRequired(&self, targetNodeId: &str) -> Result<bool, String> {
         let gate = self.connectionGate(targetNodeId)?;
         let mut reasons = Vec::new();
         let decision = if !gate.backoffElapsed(currentTimeMillis()) {
@@ -1028,10 +998,11 @@ impl SpacePersistenceSyncService {
             reasons.push("authority_only");
             true
         } else {
+            let localStateSummary = self.localStateSummary().await?;
             let (probe, networkFailure, _) = classifySync(self.probeRemoteClockSummary(targetNodeId)).await;
             match probe {
                 Ok(summary) => {
-                    let inputs = (localStateSummary.to_owned(), summary);
+                    let inputs = (localStateSummary, summary);
                     if let Some(wait) = &gate.streamWait {
                         if wait != &inputs { reasons.push("stream_inputs_changed"); }
                     } else if gate.correctionError.is_some() {
@@ -1042,7 +1013,7 @@ impl SpacePersistenceSyncService {
                         if gate.lastRemoteClockSummary.is_none() { reasons.push("no_remote_baseline"); }
                         else if gate.lastRemoteClockSummary.as_ref() != Some(&inputs.1) { reasons.push("remote_clock_changed"); }
                         if gate.lastLocalStateSummary.is_none() { reasons.push("no_local_baseline"); }
-                        else if gate.lastLocalStateSummary.as_deref() != Some(localStateSummary) { reasons.push("local_state_changed"); }
+                        else if gate.lastLocalStateSummary.as_ref() != Some(&inputs.0) { reasons.push("local_state_changed"); }
                     }
                     // A pass can fail before the first receipt, including on the requesting peer.
                     if !reasons.is_empty() || (gate.correctionError.is_some() && gate.attemptedState.is_none()) {
@@ -1068,7 +1039,6 @@ impl SpacePersistenceSyncService {
                 "sync_gate.required target={targetNodeId} reasons={} failures={} pending={}",
                 reasons.join(","), gate.consecutiveFailures, gate.pendingWork));
         }
-        cycleDecisions.insert(targetNodeId.to_string(), decision);
         Ok(decision)
     }
 

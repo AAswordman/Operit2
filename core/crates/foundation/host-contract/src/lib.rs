@@ -3663,6 +3663,16 @@ pub struct LocalTtsInferenceHostResponse {
 
 #[async_trait]
 pub trait LocalInferenceHost: Send + Sync {
+    /// Returns UTF-8 byte ranges and labels for each input, on the local inference worker.
+    fn detectLocalPrivacy(
+        &self,
+        _model: &dyn FileSource,
+        _tokenizer: &dyn FileSource,
+        _texts: &[String],
+    ) -> HostResult<Vec<Vec<(usize, usize, String)>>> {
+        Err(HostError::new("Privacy inference is unavailable on this host"))
+    }
+
     /// Generates chat text and observes cancellation even before the first output token.
     fn generateLocalChat(
         &self,

@@ -411,17 +411,17 @@ class SatinMiniSwitch extends StatelessWidget {
   });
 
   final bool value;
-  final ValueChanged<bool> onChanged;
+  final ValueChanged<bool>? onChanged;
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final isDark = Theme.of(context).brightness == Brightness.dark;
     return MouseRegion(
-      cursor: SystemMouseCursors.click,
+      cursor: onChanged == null ? MouseCursor.defer : SystemMouseCursors.click,
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
-        onTap: () => onChanged(!value),
+        onTap: onChanged == null ? null : () => onChanged!(!value),
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 200),
           curve: Curves.easeOutCubic,
@@ -492,7 +492,7 @@ class SatinSwitchTile extends StatelessWidget {
   final String title;
   final String? subtitle;
   final bool value;
-  final ValueChanged<bool> onChanged;
+  final ValueChanged<bool>? onChanged;
   final double? minHeight;
 
   /// Uses the same row layout and interaction states as navigation actions.
@@ -506,7 +506,7 @@ class SatinSwitchTile extends StatelessWidget {
     minHeight: minHeight,
     selected: value,
     trailing: SatinMiniSwitch(value: value, onChanged: onChanged),
-    onTap: () => onChanged(!value),
+    onTap: onChanged == null ? null : () => onChanged!(!value),
   );
 }
 
@@ -534,7 +534,7 @@ class SatinActionTile extends StatefulWidget {
   final double? minHeight;
   final bool selected;
   final Widget trailing;
-  final VoidCallback onTap;
+  final VoidCallback? onTap;
 
   /// Tracks pointer hover without changing the persisted selection.
   @override
@@ -550,6 +550,7 @@ class _SatinActionTileState extends State<SatinActionTile> {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final satin = SettingsSatinPalette.of(theme);
+    final hovered = _hovered && widget.onTap != null;
 
     Widget content = Padding(
       padding: EdgeInsets.symmetric(
@@ -622,14 +623,14 @@ class _SatinActionTileState extends State<SatinActionTile> {
         decoration: BoxDecoration(
           color: widget.selected
               ? satin.primaryFill.withValues(alpha: 0.68)
-              : (_hovered
+              : (hovered
                     ? satin.secondaryFill.withValues(alpha: 0.88)
                     : satin.trackFill),
           borderRadius: BorderRadius.circular(10.5),
           border: Border.all(
             color: widget.selected
                 ? satin.primaryBorder
-                : (_hovered
+                : (hovered
                       ? scheme.primary.withValues(alpha: 0.30)
                       : satin.trackBorder),
             width: 0.85,

@@ -2,6 +2,8 @@
 pub mod AIService;
 #[path = "ProviderResponse.rs"]
 pub mod ProviderResponse;
+#[path = "PrivacyRedaction.rs"]
+mod PrivacyRedaction;
 #[path = "ProviderUsageNormalizer.rs"]
 pub mod ProviderUsageNormalizer;
 #[path = "AIServiceFactory.rs"]

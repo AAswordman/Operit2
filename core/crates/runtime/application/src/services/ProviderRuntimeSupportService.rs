@@ -553,6 +553,42 @@ impl RuntimeProviderSupport {
 }
 
 impl ProviderRuntimeSupport for RuntimeProviderSupport {
+    /// Resolves the pinned local model without routing any original text to another device.
+    fn privacyDetector(&self) -> Result<Option<operit_providers::runtime_support::ProviderPrivacyDetector>, String> {
+        use operit_local_models::LocalInference::LocalModelSelection;
+        use operit_local_models::LocalModelCatalog::LocalModelCatalog;
+        use operit_local_models::LocalModelManifest::LocalModelKind;
+        use operit_local_models::LocalModelProvider::LocalModelProvider;
+        use operit_local_models::LocalModelRegistryStore::LocalModelRegistryStore;
+        use operit_vfs::VfsPath;
+
+        let storage = self.chatStorageHost();
+        let registry = LocalModelRegistryStore::forRuntimeStorage(storage.clone()).read().map_err(|e| e.to_string())?;
+        if !registry.redactionEnabled {
+            return Ok(None);
+        }
+        let manifest = LocalModelCatalog::redaction();
+        let selection = LocalModelSelection { modelId: manifest.id, version: manifest.version };
+        let runtime = LocalModelProvider::forRuntimeStorage(storage).map_err(|e| e.to_string())?
+            .resolve(&selection, LocalModelKind::Redaction).map_err(|e| e.to_string())?;
+        let context = self.tool_handler.getContext();
+        let vfs = context.vfs()?;
+        let model = vfs.file(&VfsPath::joinVfsPath(&runtime.modelDirectory, &manifest.files[0].relativePath)?)?;
+        let tokenizer = vfs.file(&VfsPath::joinVfsPath(&runtime.modelDirectory, &manifest.files[1].relativePath)?)?;
+        let host = context.localInferenceHost.clone().ok_or("The local privacy engine is unavailable")?;
+        let scheduler = context.hostRuntimeTaskSchedulerHost.clone().ok_or("Local inference requires a task scheduler")?;
+        Ok(Some(Box::new(move |texts| Box::pin(async move {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            scheduler.scheduleHostRuntimeTask("local-privacy", Box::new(move || {
+                if !tx.is_closed() {
+                    let result = host.detectLocalPrivacy(&model, &tokenizer, &texts).map_err(|e| e.to_string());
+                    let _ = tx.send(result);
+                }
+            })).map_err(|e| e.to_string())?;
+            rx.await.map_err(|e| e.to_string())?
+        }))))
+    }
+
     /// Records request usage in this provider runtime's own ledger.
     fn recordProviderModelRequest(&self, capture: operit_store::repository::UsageStatisticsStore::UsageRequestCapture) -> ProviderRuntimeSupportFuture<'_, Result<operit_store::repository::UsageStatisticsStore::UsageRequestRecord, String>> {
         Box::pin(async move {

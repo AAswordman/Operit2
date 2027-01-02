@@ -9,6 +9,7 @@ enum SettingsCategory {
   profile,
   model,
   localModels,
+  redaction,
   usage,
   tts,
   tools,
@@ -57,6 +58,12 @@ class SettingsCategorySpec {
         subtitle: l10n.settingsCategoryLocalModelsSubtitle,
         description: l10n.settingsCategoryLocalModelsDescription,
         icon: Icons.memory_outlined,
+      ),
+      SettingsCategory.redaction => SettingsCategorySpec(
+        title: l10n.settingsCategoryRedactionTitle,
+        subtitle: l10n.settingsCategoryRedactionSubtitle,
+        description: l10n.settingsCategoryRedactionDescription,
+        icon: Icons.shield_outlined,
       ),
       SettingsCategory.usage => SettingsCategorySpec(
         title: l10n.settingsUsageReportTitle,

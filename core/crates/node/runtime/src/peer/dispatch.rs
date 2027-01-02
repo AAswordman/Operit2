@@ -340,31 +340,49 @@ pub(super) async fn watch(service: &HostRuntimePeerService, node: &str, request:
     let channel = service.acquireChannel(node).await?;
     channel.openWatch(routedWatch(request)?).await
 }
+// Each synchronization item carries at most 1 MiB. Other Push users need immediate acceptance.
+const SYNC_PUSH_WINDOW: usize = 4;
+
 struct Push {
     channel: Option<Arc<MultiplexedChannel>>,
     scheduler: Arc<dyn operit_host_api::HostRuntimeTaskSchedulerHost>,
     id: String,
     next: u64,
+    window: usize,
+    pending: std::collections::VecDeque<(u64, crypto::PendingReply)>,
 }
 
-#[async_trait]
-impl CoreLinkPushSession for Push {
-    /// Sends one ordered Push item through the shared multiplexed channel.
-    async fn send(&mut self, args: CoreValue) -> Result<(), CoreLinkError> {
-        let sequence = self.next;
-        self.next = sequence.checked_add(1).ok_or_else(|| error("Push sequence exhausted"))?;
-        match self.channel.as_ref().ok_or_else(|| error("Push session is closed"))?.exchange(CoreLinkRequest::Push(CoreLinkPushRequestMessage::Item(CorePushItem {
-            pushId: self.id.clone(), sequence, args,
-        }))).await? {
+impl Push {
+    /// Keep the oldest reply in the queue across cancellation until it is actually received.
+    async fn acceptNext(&mut self) -> Result<(), CoreLinkError> {
+        let (sequence, reply) = self.pending.front_mut().unwrap();
+        match reply.receive().await? {
             CoreLinkResponse::Push { pushId, result: Ok(CoreLinkPushResponse::ItemAccepted { sequence: accepted }) }
-                if pushId == self.id && accepted == sequence => Ok(()),
+                if pushId == self.id && accepted == *sequence => { self.pending.pop_front(); Ok(()) },
             CoreLinkResponse::Push { result: Err(error), .. } => Err(error),
             _ => Err(error("Push sequence response mismatch")),
         }
     }
+}
 
-    /// Closes one logical Push session while retaining the shared channel.
+#[async_trait]
+impl CoreLinkPushSession for Push {
+    /// Keep writes ordered and let blob data use the link while earlier acknowledgements travel back.
+    async fn send(&mut self, args: CoreValue) -> Result<(), CoreLinkError> {
+        let sequence = self.next;
+        let next = sequence.checked_add(1).ok_or_else(|| error("Push sequence exhausted"))?;
+        let channel = self.channel.as_ref().ok_or_else(|| error("Push session is closed"))?;
+        let item = CorePushItem { pushId: self.id.clone(), sequence, args };
+        let reply = channel.beginExchange(CoreLinkRequest::Push(CoreLinkPushRequestMessage::Item(item)), self.window).await?;
+        self.pending.push_back((sequence, reply));
+        self.next = next;
+        if self.pending.len() >= self.window { self.acceptNext().await?; }
+        Ok(())
+    }
+
+    /// Drain all item acknowledgements before asking the receiver to commit the stream.
     async fn close(mut self: Box<Self>) -> Result<(), CoreLinkError> {
+        while !self.pending.is_empty() { self.acceptNext().await?; }
         let channel = self.channel.take().ok_or_else(|| error("Push session is closed"))?;
         channel.outgoingPushes.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
         let result = channel.exchange(CoreLinkRequest::Push(CoreLinkPushRequestMessage::Close {
@@ -385,8 +403,11 @@ impl Drop for Push {
             let pushId = self.id.clone();
             let scheduler = self.scheduler.clone();
             let _ = self.scheduler.scheduleHostRuntimeAsyncTask("peer-push-close", Box::new(move || Box::pin(async move {
-                let _ = crate::host_time::withScheduler(scheduler.as_ref(), std::time::Duration::from_secs(10), channel.exchange(
-                    CoreLinkRequest::Push(CoreLinkPushRequestMessage::Close { pushId }))).await;
+                // Reserve the close after any abandoned item replies on this same ordered stream.
+                let _ = crate::host_time::withScheduler(scheduler.as_ref(), std::time::Duration::from_secs(10), async {
+                    let close = CoreLinkRequest::Push(CoreLinkPushRequestMessage::Close { pushId });
+                    channel.beginExchange(close, SYNC_PUSH_WINDOW + 1).await?.receive().await
+                }).await;
             })));
         }
     }
@@ -394,11 +415,20 @@ impl Drop for Push {
 pub(super) async fn openPush(service: &HostRuntimePeerService, node: &str, request: RoutedCoreRequest<CorePushRequest>) -> Result<Box<dyn CoreLinkPushSession>, CoreLinkError> {
     let scheduler = service.state.host.hostRuntimeTaskSchedulerHost.clone().ok_or_else(|| error("Host scheduler missing"))?;
     let channel = service.acquireChannel(node).await?;
+    openChannelPush(channel, scheduler, request).await
+}
+
+/// Open an ordered stream on the carrier selected for this route.
+pub(super) async fn openChannelPush(
+    channel: Arc<MultiplexedChannel>, scheduler: Arc<dyn operit_host_api::HostRuntimeTaskSchedulerHost>,
+    request: RoutedCoreRequest<CorePushRequest>,
+) -> Result<Box<dyn CoreLinkPushSession>, CoreLinkError> {
     let id = request.payload.requestId.0.clone();
+    let window = if request.payload.target == crate::PeerRouter::NODE_SYNC_TARGET { SYNC_PUSH_WINDOW } else { 1 };
     match channel.exchange(CoreLinkRequest::Push(CoreLinkPushRequestMessage::Open(routedPush(request)?))).await? {
         CoreLinkResponse::Push { pushId, result: Ok(CoreLinkPushResponse::Opened) } if pushId == id => {
             channel.outgoingPushes.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            Ok(Box::new(Push { channel: Some(channel), scheduler, id, next: 0 }))
+            Ok(Box::new(Push { channel: Some(channel), scheduler, id, next: 0, window, pending: Default::default() }))
         },
         CoreLinkResponse::Push { result: Err(error), .. } => Err(error),
         _ => Err(error("Push open response mismatch")),

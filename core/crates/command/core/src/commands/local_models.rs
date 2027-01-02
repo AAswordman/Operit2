@@ -598,6 +598,7 @@ fn local_model_kind_name(kind: &LocalModelKind) -> &'static str {
         LocalModelKind::TextToSpeech => "TextToSpeech",
         LocalModelKind::Chat => "Chat",
         LocalModelKind::Embedding => "Embedding",
+        LocalModelKind::Redaction => "Redaction",
     }
 }
 

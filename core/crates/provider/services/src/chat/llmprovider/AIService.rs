@@ -59,7 +59,7 @@ pub enum ProviderNotice {
 pub type ProviderNoticeCallback = Arc<dyn Fn(ProviderNotice) + Send + Sync>;
 
 /// Complete request payload passed to an AI provider service.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct SendMessageRequest {
     pub chat_history: Vec<PromptTurn>,
     pub model_parameters: Vec<ModelParameter<Value>>,

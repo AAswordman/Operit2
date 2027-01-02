@@ -276,10 +276,7 @@ async fn idle_cycles_probe_clocks_without_repeating_full_exchanges() {
         markersAfterFirstPass > 0,
         "the first pass must run the full exchanges"
     );
-    assert!(
-        probesAfterFirstPass > 0,
-        "the settled gate must probe with the compact digest"
-    );
+    assert_eq!(probesAfterFirstPass, 1, "only probe under the peer turn");
 
     // Idle cycles only probe: no full-exchange RPC is repeated.
     observer.synchronizeOnce().await.unwrap();

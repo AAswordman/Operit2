@@ -3,6 +3,7 @@ use operit_host_contract::*;
 use operit_local_models::LocalModelProvider::ResolvedLocalModelRuntime;
 use std::sync::Arc;
 mod chat;
+mod privacy;
 mod speech;
 
 /// Owns native inference and optionally delegates speech to an owner platform.
@@ -75,6 +76,15 @@ fn speechLibraryDirectory(options: &str, directory: &str) -> HostResult<String> 
 }
 #[operit_host_contract::async_trait]
 impl LocalInferenceHost for NativeLocalInferenceHost {
+    /// Detects privacy entities as UTF-8 byte ranges on the caller's CPU worker.
+    fn detectLocalPrivacy(
+        &self,
+        model: &dyn FileSource,
+        tokenizer: &dyn FileSource,
+        texts: &[String],
+    ) -> HostResult<Vec<Vec<(usize, usize, String)>>> {
+        privacy::detect(model, tokenizer, texts)
+    }
     /// Executes speech through the configured platform backend.
     async fn transcribeLocalSpeech(
         &self,

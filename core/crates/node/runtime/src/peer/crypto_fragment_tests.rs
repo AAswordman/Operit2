@@ -89,7 +89,7 @@ async fn compressible_request_shrinks_on_the_wire() {
 fn compressed_fragment_must_fit_and_finish() {
     let mut frame = Vec::with_capacity(4096 + SESSION_CHUNK_HEADER_BYTES);
     frame.resize(SESSION_CHUNK_HEADER_BYTES, 0);
-    appendPayload(&mut frame, &[42; 4096]).unwrap();
+    appendPayload(&mut frame, &[42; 4096], &mut Some(Compress::new(Compression::fast(), false))).unwrap();
     let payload = &frame[SESSION_CHUNK_HEADER_BYTES..];
     assert_eq!(inflatePayload(payload, 4096).unwrap(), vec![42; 4096]);
     assert!(inflatePayload(payload, 4095).is_err());

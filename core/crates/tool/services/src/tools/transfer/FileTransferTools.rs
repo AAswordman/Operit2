@@ -29,8 +29,11 @@ use crate::tools::ToolResultDataClasses::{JsonResultData, StringResultData, Tool
 use crate::files::RemoteFileGateway::toolRuntimeFileGateway;
 use crate::tools::defaultTool::standard::StandardFileSystemTools::StandardFileSystemTools;
 
-/// Chunk payload cap; base64 encoding stays far below the peer message limit.
+/// Maximum size of a single range request, including media reads.
 pub const TRANSFER_CHUNK_BYTES: usize = 512 * 1024;
+// Four independent reads per download step. One ordered upload of the same size
+// stays below 4 MiB after base64 encoding and requires only one remote write acknowledgement.
+const TRANSFER_BATCH_BYTES: usize = 4 * TRANSFER_CHUNK_BYTES;
 const SESSION_TIMEOUT_MS: i64 = 10 * 60 * 1000;
 
 pub const FS_TRANSFER_BEGIN_TOOL: &str = "__fs_transfer_begin";
@@ -453,6 +456,27 @@ impl StandardFileSystemTools {
         Ok((total, bytes))
     }
 
+    /// Fetch adjacent ranges concurrently and preserve offset order even when replies arrive out of order.
+    pub(crate) async fn readRemoteBatch(&self, node: &str, path: &str, offset: i64, size: i64)
+        -> Result<Vec<u8>, String> {
+        let end = size.min(offset.saturating_add(TRANSFER_BATCH_BYTES as i64));
+        let ranges = ((end - offset) as usize).div_ceil(TRANSFER_CHUNK_BYTES).max(1);
+        let chunks = futures_util::future::try_join_all((0..ranges).map(|index| async move {
+            let start = offset + (index * TRANSFER_CHUNK_BYTES) as i64;
+            let length = (end - start).min(TRANSFER_CHUNK_BYTES as i64);
+            let mut bytes = Vec::new();
+            loop {
+                let read = bytes.len() as i64;
+                let (total, part) = self.readRemoteChunk(node, path, start + read, (length - read).max(1)).await?;
+                if total != size { return Err("Source file size changed during transfer".to_string()); }
+                if read == 0 && part.len() as i64 == length { return Ok(part); }
+                bytes.extend_from_slice(&part);
+                if bytes.len() as i64 == length { return Ok(bytes); }
+            }
+        })).await?;
+        Ok(chunks.concat())
+    }
+
     /// Push orchestrator, runs on the SOURCE device: streams the local source
     /// file to the target device chunk by chunk, then commits with SHA-256.
     #[allow(non_snake_case)]
@@ -566,7 +590,7 @@ impl StandardFileSystemTools {
     ) -> Result<(), String> {
         let mut offset: u64 = 0;
         loop {
-            let buffer = filesystem.readFileBytesRange(path, offset, TRANSFER_CHUNK_BYTES)?;
+            let buffer = filesystem.readFileBytesRange(path, offset, TRANSFER_BATCH_BYTES)?;
             if buffer.is_empty() {
                 break;
             }
@@ -633,13 +657,7 @@ impl StandardFileSystemTools {
                     .map_err(|error| format!("Cannot write transfer temp file: {error}"))?;
                 offset += bytes.len() as i64;
                 if offset < totalSize {
-                    let (size, next) = self.readRemoteChunk(
-                        sourceNodeId, sourceInnerPath, offset, TRANSFER_CHUNK_BYTES as i64,
-                    ).await?;
-                    if size != totalSize {
-                        return Err("Source file size changed during transfer".to_string());
-                    }
-                    bytes = next;
+                    bytes = self.readRemoteBatch(sourceNodeId, sourceInnerPath, offset, totalSize).await?;
                 }
             }
             Ok(())

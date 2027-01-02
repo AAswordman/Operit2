@@ -50,6 +50,8 @@ impl InstalledLocalModel {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[allow(non_snake_case)]
 pub struct LocalModelRegistrySnapshot {
+    #[serde(default)]
+    pub redactionEnabled: bool,
     pub installedModels: Vec<InstalledLocalModel>,
     #[serde(default)]
     pub installedEngines: Vec<InstalledLocalEngine>,
@@ -150,6 +152,7 @@ impl LocalModelRegistrySnapshot {
     /// Creates an empty local model registry snapshot.
     pub fn empty() -> Self {
         Self {
+            redactionEnabled: false,
             installedModels: Vec::new(),
             installedEngines: Vec::new(),
             preferredSourceKind: None,

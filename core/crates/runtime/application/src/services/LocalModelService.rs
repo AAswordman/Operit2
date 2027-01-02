@@ -39,6 +39,13 @@ use serde::{Deserialize, Serialize};
 mod file_import;
 use file_import::LocalModelFileImport;
 
+/// Device-local status independent of the currently selected chat model.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocalRedactionSettings {
+    pub enabled: bool,
+    pub installed: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[allow(non_snake_case)]
 pub struct LocalModelCatalogStatus {
@@ -203,6 +210,46 @@ impl LocalModelService {
     /// Returns the shared local model and engine registry snapshot.
     pub fn getRegistry(&self) -> Result<LocalModelRegistrySnapshot, String> {
         self.registryStore()?.read().map_err(errorString)
+    }
+
+    /// Reads the switch and the pinned model installation on this Core.
+    pub fn getRedactionSettings(&self) -> Result<LocalRedactionSettings, String> {
+        self.redactionSettings(&self.getRegistry()?)
+    }
+
+    /// Changes only the device registry, without downloading or enabling any chat model.
+    pub async fn setRedactionEnabled(&self, enabled: bool) -> Result<LocalRedactionSettings, String> {
+        self.registryStore()?.update(|registry| {
+            let mut settings = self.redactionSettings(registry)?;
+            if enabled && !settings.installed {
+                return Err("Install the local privacy model before enabling redaction".to_string());
+            }
+            registry.redactionEnabled = enabled;
+            settings.enabled = enabled;
+            Ok(settings)
+        }).await.map_err(errorString)?
+    }
+
+    /// Checks all required files so a removed asset is visible before the next send.
+    fn redactionSettings(&self, registry: &LocalModelRegistrySnapshot) -> Result<LocalRedactionSettings, String> {
+        let manifest = LocalModelCatalog::redaction();
+        let mut settings = LocalRedactionSettings { enabled: registry.redactionEnabled, installed: false };
+        let Some(model) = registry.getInstalledModel(&manifest.id, &manifest.version) else {
+            return Ok(settings);
+        };
+        let target = LocalPlatformTarget::current()?;
+        let engine = manifest.engineRequirement.as_ref().ok_or("Privacy engine is missing")?;
+        if registry.getInstalledEngine(&engine.engineId, &engine.version, &target).is_none() {
+            return Ok(settings);
+        }
+        for file in &manifest.files {
+            let path = format!("{}/{}", model.storagePath, file.relativePath);
+            if !self.runtimeStorageHost.exists(&path).map_err(errorString)? {
+                return Ok(settings);
+            }
+        }
+        settings.installed = true;
+        Ok(settings)
     }
 
     /// Returns the preferred model download source kind.

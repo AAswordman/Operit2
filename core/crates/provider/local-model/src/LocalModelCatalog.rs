@@ -74,6 +74,7 @@ LocalModelFile { relativePath: "tokenizer.txt".to_string(), sha256: "77009625db0
         let mut manifests = vec![Self::qwen3LlamaCpp(), Self::qwen3Mnn()];
         manifests.extend(crate::LocalChatCatalog::chatManifests());
         manifests.extend([
+            Self::redaction(),
             Self::sherpaOnnxStreamingStt(),
             Self::sherpaOnnxVitsTts(),
             Self::sherpaOnnxVitsZhLlTts(),
@@ -83,6 +84,35 @@ LocalModelFile { relativePath: "tokenizer.txt".to_string(), sha256: "77009625db0
             Self::sherpaOnnxWebVitsTts(),
         ]);
         manifests
+    }
+
+    /// Pins the round 8 privacy classifier and its matching WordPiece tokenizer.
+    pub fn redaction() -> LocalModelManifest {
+        let source = "operit-r2";
+        let version = "round8";
+        let model = "model.int8_weights.onnx";
+        let tokenizer = "tokenizer.json";
+        LocalModelManifest {
+            id: "operit-privacy-tinybert".into(), version: version.into(),
+            displayName: "Operit Privacy · TinyBERT".into(),
+            description: "On-device privacy detection for chat text (13 entity types).".into(),
+            kind: LocalModelKind::Redaction, engine: LocalEngineKind::OnnxRuntime,
+            license: "Research use only".into(),
+            homepage: "https://huggingface.co/huawei-noah/TinyBERT_4L_zh".into(),
+            languages: vec!["zh".into(), "en".into()], tags: vec!["privacy".into(), "offline".into()],
+            engineRequirement: Some(LocalEngineRequirement { engineId: "tract-onnx".into(), version: "1".into() }),
+            driver: Some(LocalModelDriver::TinyBertRedaction { model: model.into(), tokenizer: tokenizer.into() }),
+            sources: vec![LocalModelSource {
+                id: source.into(), kind: LocalModelSourceKind::DirectHttp,
+                repository: "operit-privacy-tinybert".into(), revision: version.into(),
+                baseUrl: format!("https://models.operit.app/operit-privacy-tinybert/{version}"),
+            }],
+            installSource: LocalModelInstallSource::Files,
+            files: vec![
+                modelFile(source, model, "559cd92621183a6301161a1adf326b3dc4593fb397d098d8c141deaa0ca5149c", 11_593_622),
+                modelFile(source, tokenizer, "48634f1099fb4cd0f43595281debfb1ce7027a73d3b104cae3afc8e4e6260381", 439_285),
+            ],
+        }
     }
 
     /// Returns the cross-platform bilingual Sherpa ONNX streaming STT manifest.
@@ -836,7 +866,7 @@ mod tests {
                 .iter()
                 .filter(|m| m.kind != LocalModelKind::Chat)
                 .count(),
-            7
+            8
         );
         assert!(manifests.iter().all(|manifest| manifest.driver.is_some()));
         assert!(manifests

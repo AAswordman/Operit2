@@ -537,10 +537,6 @@ impl MultiServiceManager {
         let mut rawService = Self::instantiateServiceLocked(&inner.runtime_context, spec)?;
         rawService.set_http_options(config.httpOptions);
 
-        if requestLimitPerMinute == 0 && maxConcurrentRequests == 0 {
-            return Ok(rawService);
-        }
-
         let limiter = if requestLimitPerMinute > 0 {
             Some(RateLimiterRegistry::getOrCreate(
                 &modelId,
@@ -563,7 +559,7 @@ impl MultiServiceManager {
             rawService,
             limiter,
             concurrencySemaphore,
-        )))
+        ).withRuntime(inner.runtime_context.shared_support())))
     }
 
     /// Instantiates the concrete provider implementation described by a factory spec.

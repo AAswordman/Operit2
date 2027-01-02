@@ -118,7 +118,7 @@ fn failedWatchCloseSchedulingIsReportedWithoutFallback() {
     let scheduler = Arc::new(RecordingScheduler::default());
     let channel = channel(scheduler.clone());
     let (pending, mut response) = mpsc::unbounded_channel();
-    channel.registerReply("call:pending", pending).unwrap();
+    channel.registerReply("call:pending", pending, 1).unwrap();
     let (watch, mut events) = mpsc::unbounded_channel();
     channel.registerWatch("watch-pending", watch).unwrap();
     scheduler.reject.store(true, Ordering::Relaxed);
@@ -138,7 +138,7 @@ fn failedWatchCloseSchedulingIsReportedWithoutFallback() {
 async fn duplicate_correlation_does_not_cancel_the_original_request() {
     let channel = channel(Arc::new(RecordingScheduler::default()));
     let (sender, mut receiver) = mpsc::unbounded_channel();
-    channel.registerReply("call:same-id", sender).unwrap();
+    channel.registerReply("call:same-id", sender, 1).unwrap();
     let duplicate = channel.exchange(CoreLinkRequest::Call(CoreCallRequest::new(
         "same-id", "test", "read", CoreValue::Null,
     ))).await.unwrap_err();
@@ -147,6 +147,51 @@ async fn duplicate_correlation_does_not_cancel_the_original_request() {
         CoreRequestId("same-id".into()), CoreValue::Null,
     ))).await.unwrap();
     assert!(matches!(receiver.recv().await.unwrap().unwrap().decodeWith(decodeLink).unwrap(), CoreLinkResponse::Call(CoreCallResponse { result: Ok(CoreValue::Null), .. })));
+}
+
+/// Delay acknowledgements independently of the writer to check the blob window and close barrier.
+#[tokio::test]
+async fn sync_push_pipelines_items_and_checks_every_reply_before_close() {
+    use super::super::{dispatch, single_channel_tests};
+    use futures_util::FutureExt;
+    let service = single_channel_tests::service();
+    let scheduler = Arc::new(RecordingScheduler::default());
+    let raw = Arc::new(PausedPeer {
+        endpoint: PeerEndpoint { nodeId: "peer".into(), address: "memory".into() },
+        sent: StdMutex::default(), entered: tokio::sync::Notify::new(), release: tokio::sync::Semaphore::new(1),
+    });
+    let writer = Channel::new(raw.clone(), &[7; 32], b"push", true, operit_peer_link::DEFAULT_MAX_PEER_MESSAGE_BYTES).unwrap();
+    let side = dispatch::InboundSide::new(service.clone(), "peer".into(), "test".into(), dispatch::Authorization::Inbound);
+    let channel = MultiplexedChannel::start(writer, scheduler.clone(), side, || {}).unwrap();
+    let reply = |result| channel.dispatchResponse(CoreLinkResponse::Push { pushId: "sync".into(), result });
+    let route = RoutedCoreRequest {
+        spaceId: "space".into(), originNodeId: "self".into(), targetNodeId: "peer".into(),
+        ttl: 4, routeKind: RoutedCoreRequestKind::Target,
+        payload: CorePushRequest::new("sync", crate::PeerRouter::NODE_SYNC_TARGET, "syncReceiveBlobs"),
+    };
+    let mut open = Box::pin(dispatch::openChannelPush(channel.clone(), scheduler, route));
+    assert!(futures_util::poll!(&mut open).is_pending());
+    reply(Ok(CoreLinkPushResponse::Opened)).await.unwrap();
+    let mut push = open.now_or_never().unwrap().unwrap();
+    for n in 0..3 {
+        push.send(CoreValue::Bytes(vec![n].into())).now_or_never().unwrap().unwrap();
+    }
+    let mut fourth = push.send(CoreValue::Bytes(vec![3].into()));
+    assert!(futures_util::poll!(&mut fourth).is_pending());
+    assert_eq!(raw.sent.lock().unwrap().len(), 5);
+    reply(Ok(CoreLinkPushResponse::ItemAccepted { sequence: 0 })).await.unwrap();
+    fourth.now_or_never().unwrap().unwrap();
+    let mut close = push.close();
+    for sequence in 1..4 {
+        assert!(futures_util::poll!(&mut close).is_pending());
+        assert_eq!(raw.sent.lock().unwrap().len(), 5);
+        reply(Ok(CoreLinkPushResponse::ItemAccepted { sequence })).await.unwrap();
+    }
+    assert!(futures_util::poll!(&mut close).is_pending());
+    assert_eq!(raw.sent.lock().unwrap().len(), 6);
+    reply(Ok(CoreLinkPushResponse::Closed)).await.unwrap();
+    close.now_or_never().unwrap().unwrap();
+    assert!(channel.routes.load().pending.is_empty());
 }
 
 /// Records ciphertext while the first write deliberately holds the authenticated writer.
@@ -297,7 +342,7 @@ async fn carrier_shutdown_is_not_an_authentication_failure() {
         let scheduler = Arc::new(RecordingScheduler::default());
         let channel = MultiplexedChannel::start(encrypted, scheduler.clone(), side, || {}).unwrap();
         let (pending, mut response) = mpsc::unbounded_channel();
-        channel.registerReply("call:waiting", pending).unwrap();
+        channel.registerReply("call:waiting", pending, 1).unwrap();
         let (watch, mut events) = mpsc::unbounded_channel();
         channel.registerWatch("watch:waiting", watch).unwrap();
         channel.clone().readLoop(100).await;
@@ -362,7 +407,7 @@ async fn compact_calls_stay_encoded_through_correlation_and_dispatch_queues() {
     let bytes = encodeLink(&response).unwrap();
     let pointer = bytes.as_ptr();
     let (sent, mut received) = mpsc::unbounded_channel();
-    channel.registerReply("call:deferred", sent).unwrap();
+    channel.registerReply("call:deferred", sent, 1).unwrap();
     let message = EncodedMessage::fromBytes(bytes);
     let header = message.callHeader().unwrap();
     channel.routeIncoming(message, header).await.unwrap();

@@ -728,17 +728,15 @@ impl StandardFileSystemTools {
         Ok(())
     }
 
-    /// Commits one peer range and publishes a path only after the final move.
+    /// Commits one ordered batch of peer ranges and publishes a path only after the final move.
     pub async fn pullWorkspaceChunk(&self, tool: &AITool, key: &str, offset: i64, size: i64)
         -> Result<(i64, Option<String>), String> {
-        use crate::tools::transfer::FileTransferTools::TRANSFER_CHUNK_BYTES;
         let (node, source) = self.workspaceFileTarget(tool)?;
         let node = node.ok_or("Workspace download requires a remote file")?;
         let part = Self::workspacePart(key)?;
         let files = self.vfs();
         if offset < 0 || offset > size { return Err("Invalid workspace download offset".into()); }
-        let (total, bytes) = self.readRemoteChunk(&node, &source, offset, TRANSFER_CHUNK_BYTES as i64).await?;
-        if total != size { return Err("Source file size changed during transfer".into()); }
+        let bytes = self.readRemoteBatch(&node, &source, offset, size).await?;
         let _guard = WORKSPACE_PART_WRITES.lock().await;
         let _staging = files.stageCacheFile(&part)?;
         if self.workspacePartSize(key)? != offset {

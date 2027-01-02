@@ -1490,23 +1490,48 @@ async fn streaming_checkpoints_coalesce_only_the_scheduling_digest() {
     let (initial, active) = probe().await;
     assert!(!active);
     let previous = store.receipt().await.unwrap();
+    let first = log.beginStreamTurn();
+    let second = log.beginStreamTurn();
     for text in ["one", "two"] {
         let operation = store.store.transaction(|tx| {
             let parts = vec![messagePart("chat", 100, text)];
             MessagePartDao::replacePartsInTransaction(tx, "chat", 100, 0, &parts)?;
             store.recordMessageWrite(tx, "chat", 100, parts)
         }).await.unwrap();
-        store.recordStreamCheckpoint(operation);
+        log.recordStreamCheckpoint(&operation);
         assert_eq!(probe().await, (initial.clone(), true));
         let sequence = store.localClock().await.unwrap().sequenceFor(&log.sqlOrigin());
         assert!(store.receipt().await.unwrap().containsSequence(&log.sqlOrigin(), sequence));
         let page = store.operationsSince(&previous, &[], 10).await.unwrap();
         assert_eq!(exportedPayload(&page[0]).partRows[0].content, text);
     }
+    drop(first);
+    use crate::PreferencesDataStore::{PreferencesDataStore, stringPreferencesKey};
+    use crate::repository::UsageStatisticsStore::{USAGE_SYNC_DOMAIN, USAGE_SYNC_ENTITY_TYPE};
+    let prefs = PreferencesDataStore::newWithStorage(log.storageHost.clone(), operit_util::RuntimeStorageLayout::API_PREFERENCES_PATH);
+    let node = crate::CoreNodeIdentityStore::CoreNodeIdentityStore::new(log.storageHost.clone()).identity().unwrap().nodeId;
+    for id in ["a", "b"] {
+        prefs.try_edit_result(|values| {
+            values.incrementInteger(&stringPreferencesKey("token_input_test"), 7)?;
+            values.incrementInteger(&stringPreferencesKey("token_output_test"), 2)
+        }).await.unwrap();
+        log.appendLocalOperation(&node, crate::SyncOperationStore::NewSyncOperation {
+            domain: USAGE_SYNC_DOMAIN.into(), entityType: USAGE_SYNC_ENTITY_TYPE.into(), entityId: id.into(),
+            operation: "upsert".into(), semantics: SyncOperationSemantics::EntityState, payload: serde_json::json!({}),
+        }).await.unwrap();
+        assert_eq!(probe().await, (initial.clone(), true));
+    }
+    prefs.try_edit_result(|values| { values.set(&stringPreferencesKey("normal"), true); Ok::<_, crate::PreferencesDataStore::PreferencesDataStoreError>(()) }).await.unwrap();
+    assert_ne!(probe().await.0, initial);
+    let during = probe().await.0;
+    drop(second);
+    let (released, active) = probe().await;
+    assert!(!active);
+    assert_ne!(released, during);
     store.recordMessageSnapshot("chat", 100).await.unwrap();
     let (finalDigest, active) = probe().await;
     assert!(!active);
-    assert_ne!(finalDigest, initial);
+    assert_ne!(finalDigest, released);
 }
 
 #[tokio::test]

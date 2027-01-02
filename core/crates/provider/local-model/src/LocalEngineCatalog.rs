@@ -15,7 +15,7 @@ pub struct LocalEngineCatalog;
 impl LocalEngineCatalog {
     /// Returns the llama.cpp engine bundled with this application build.
     pub fn llamaCpp() -> LocalEngineManifest {
-        embeddedLlmEngine(LLAMA_CPP_ENGINE_ID, LLAMA_CPP_ENGINE_VERSION, "llama.cpp", "MIT")
+        embeddedEngine(LLAMA_CPP_ENGINE_ID, LLAMA_CPP_ENGINE_VERSION, "llama.cpp", "MIT", "https://github.com/ggml-org/llama.cpp")
     }
 
     /// Returns the engine requirement for GGUF models using the bundled runtime.
@@ -27,12 +27,13 @@ impl LocalEngineCatalog {
     }
 
     pub fn mnn() -> LocalEngineManifest {
-        embeddedLlmEngine("mnn", "3.6.1", "MNN", "Apache-2.0")
+        embeddedEngine("mnn", "3.6.1", "MNN", "Apache-2.0", "https://github.com/alibaba/MNN")
     }
 
     /// Returns every built-in local inference engine package.
     pub fn manifests() -> Vec<LocalEngineManifest> {
-        vec![Self::sherpaOnnx(), Self::llamaCpp(), Self::mnn()]
+        vec![Self::sherpaOnnx(), Self::llamaCpp(), Self::mnn(),
+            embeddedEngine("tract-onnx", "1", "Tract ONNX", "Apache-2.0 OR MIT", "https://github.com/sonos/tract")]
     }
 
     /// Returns the Sherpa ONNX engine package for desktop, Android, and OHOS targets.
@@ -310,7 +311,7 @@ mod tests {
 }
 
 /// Native LLM engines are linked into the application; only weights are downloaded.
-fn embeddedLlmEngine(id: &str, version: &str, name: &str, license: &str) -> LocalEngineManifest {
+fn embeddedEngine(id: &str, version: &str, name: &str, license: &str, homepage: &str) -> LocalEngineManifest {
     let artifacts = {
         [LocalPlatform::Windows, LocalPlatform::Linux, LocalPlatform::Macos,
          LocalPlatform::Android, LocalPlatform::Ohos, LocalPlatform::Ios].into_iter()
@@ -328,8 +329,8 @@ fn embeddedLlmEngine(id: &str, version: &str, name: &str, license: &str) -> Loca
     };
     LocalEngineManifest {
         id: id.to_string(), version: version.to_string(), displayName: name.to_string(),
-        description: format!("Embedded {name} local chat inference"), license: license.to_string(),
-        homepage: if id == "mnn" { "https://github.com/alibaba/MNN" } else { "https://github.com/ggml-org/llama.cpp" }.to_string(),
+        description: format!("Embedded {name} local inference"), license: license.to_string(),
+        homepage: homepage.to_string(),
         artifacts,
     }
 }

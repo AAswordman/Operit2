@@ -1571,6 +1571,11 @@ impl ChatHistoryManager {
         }
     }
 
+    /// Keep request accounting and recovery drafts together until the response task exits.
+    pub fn beginStreamTurn(&self) -> crate::SyncOperationStore::StreamTurn {
+        self.syncStore.syncOperationStore.beginStreamTurn()
+    }
+
     /// Enqueue without waiting for a previous batch's file context lookup or SQLite write.
     pub async fn saveStreamingCheckpoint(&self, chatId: &str, message: ChatMessage) -> ChatHistoryManagerResult<()> {
         let (reply, result) = oneshot::channel();
@@ -1607,7 +1612,7 @@ impl ChatHistoryManager {
             Ok(outcomes) => for (reply, outcome) in replies.into_iter().zip(outcomes) {
                 if let Some(outcome) = outcome {
                     let _ = reply.send(outcome.map(|(change, operation)| {
-                        self.syncStore.recordStreamCheckpoint(operation);
+                        self.syncStore.syncOperationStore.recordStreamCheckpoint(&operation);
                         change
                     }).map_err(Into::into));
                 }

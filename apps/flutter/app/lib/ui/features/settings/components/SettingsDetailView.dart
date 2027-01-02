@@ -14,6 +14,7 @@ import '../local_models/LocalModelSettingsPanel.dart';
 import '../models/SettingsModels.dart';
 import '../performance/PerformancePanel.dart';
 import '../profile/UserProfileSettingsPanel.dart';
+import '../redaction/RedactionSettingsPanel.dart';
 import '../tools/ToolSettingsPanel.dart';
 import '../workspace/WorkspaceSettingsPanel.dart';
 
@@ -41,6 +42,7 @@ class SettingsDetailView extends StatelessWidget {
         ),
         SettingsCategory.model => const ModelSettingsPanel(),
         SettingsCategory.localModels => const LocalModelSettingsPanel(),
+        SettingsCategory.redaction => const RedactionSettingsPanel(),
         SettingsCategory.usage => const UsageStatisticsDetailScreen(),
         SettingsCategory.tts => const ModelSettingsPanel(),
         SettingsCategory.tools => const ToolSettingsPanel(),

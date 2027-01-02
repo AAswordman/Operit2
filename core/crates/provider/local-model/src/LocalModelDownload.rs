@@ -30,6 +30,8 @@ use crate::LocalModelStorage::{
 
 #[derive(Clone, Debug, PartialEq, Eq, Error)]
 pub enum LocalModelDownloadError {
+    #[error("Turn off redaction before removing the privacy model")]
+    RedactionEnabled,
     #[error("storage error: {0}")]
     Storage(String),
     #[error("http error: {0}")]
@@ -437,6 +439,9 @@ impl LocalModelInstaller {
                 modelId: modelId.to_string(),
                 version: version.to_string(),
             })?;
+        if registry.redactionEnabled && installedModel.manifest.kind == crate::LocalModelManifest::LocalModelKind::Redaction {
+            return Err(LocalModelDownloadError::RedactionEnabled);
+        }
         let installDir = self.runtimeStoragePath(&installedModel.storagePath)?;
         self.removePath(&installDir)?;
         transaction
@@ -1249,6 +1254,29 @@ mod tests {
         assert_eq!(result.verifiedBytes, FIXTURE_BYTES.len() as u64);
         assert_eq!(result.installedModel.verifiedAtMs, Some(200));
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Keeps previous installations opted out and protects the active privacy asset.
+    #[tokio::test]
+    async fn privacy_redaction_defaults_off_and_guards_removal() {
+        let previous: LocalModelRegistrySnapshot = serde_json::from_str(r#"{"installedModels":[]}"#).unwrap();
+        assert!(!previous.redactionEnabled);
+        let root = uniqueTempDir("privacy");
+        let installer = installerForRoot(&root);
+        let mut registry = installer.readRegistry().unwrap();
+        assert!(!registry.redactionEnabled);
+        let manifest = crate::LocalModelCatalog::LocalModelCatalog::redaction();
+        assert_eq!(manifest.declaredByteSize(), 12_032_907);
+        let path = buildLocalModelStoragePath(&manifest.kind, &manifest.engine, &manifest.id, &manifest.version).unwrap();
+        registry.installedModels.push(InstalledLocalModel {
+            manifest: manifest.clone(), storagePath: path, installedAtMs: 100, verifiedAtMs: Some(100),
+        });
+        registry.redactionEnabled = true;
+        installer.writeRegistry(&registry).await.unwrap();
+        assert!(matches!(installer.deleteInstalledModel(&manifest.id, &manifest.version).await,
+            Err(super::LocalModelDownloadError::RedactionEnabled)));
+        assert_eq!(installer.readRegistry().unwrap(), registry);
+        fs::remove_dir_all(root).unwrap();
     }
 
     /// Verifies deleting an installed model removes files and registry state.

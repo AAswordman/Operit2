@@ -2,7 +2,7 @@
 use operit_link::{CoreCallRequest, CoreLinkError, CoreValue};
 use serde::{Deserialize, Serialize};
 
-pub(crate) const NODE_SYNC_TARGET: &str = "$node.sync";
+pub(crate) use crate::PeerRouter::NODE_SYNC_TARGET;
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
