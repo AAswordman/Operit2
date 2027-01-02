@@ -897,42 +897,74 @@ class _DrawerContentState extends State<DrawerContent> {
     final index = widget.histories.indexWhere((item) => item.id == history.id);
     final reordered = List<core_proxy.ChatHistoryListItem>.of(widget.histories);
     reordered.insert(index + delta, reordered.removeAt(index));
-    await _saveOrder(reordered, history);
+    await _runGroupMutation(() => _saveOrder(reordered, history));
   }
 
-  /// Reorders within a workspace or changes the binding across workspaces.
-  Future<void> _moveConversationTo(
-    core_proxy.ChatHistoryListItem moved,
-    core_proxy.ChatHistoryListItem target,
-  ) async {
-    if (moved.id == target.id) return;
-    if (_workspaceKey(moved) != _workspaceKey(target)) {
-      return _moveConversationToWorkspace(moved, target.workspaceId!.trim());
+  /// Keeps a branch cycle check in sync with the rendered parent paths.
+  bool _isChatBranchMember(String candidateId, String branchId) {
+    final parents = _historyIndex.parents;
+    String? current = candidateId;
+    final visited = <String>{};
+    while (current != null && visited.add(current)) {
+      if (current == branchId) return true;
+      current = parents[current];
     }
-    final from = widget.histories.indexWhere((item) => item.id == moved.id);
-    final to = widget.histories.indexWhere((item) => item.id == target.id);
-    if (from < 0 || to < 0) {
-      throw StateError('The reordered conversation is no longer present.');
-    }
-    final reordered = List<core_proxy.ChatHistoryListItem>.of(widget.histories);
-    reordered.insert(to, reordered.removeAt(from));
-    await _runGroupMutation(() => _saveOrder(reordered, moved));
+    return false;
   }
 
-  /// Persists native ordering through the generic canonical conversation operation.
+  /// Keep the original row in the order so Core can distinguish a placement
+  /// change from a plain reorder without replacing unrelated metadata.
+  Future<void> _moveConversationBranch(
+    core_proxy.ChatHistoryListItem moved, {
+    required String? workspaceId,
+    required String? group,
+    core_proxy.ChatHistoryListItem? target,
+    ChatHistoryPlacement? placement,
+  }) {
+    return _runGroupMutation(() async {
+      final reordered = List.of(widget.histories);
+      final from = reordered.indexWhere((chat) => chat.id == moved.id);
+      if (from < 0) return;
+      final original = reordered.removeAt(from);
+      var index = from;
+      String? parentId;
+      if (target != null) {
+        index = reordered.indexWhere((chat) => chat.id == target.id);
+        if (index < 0) return;
+        if (placement == ChatHistoryPlacement.child) {
+          parentId = target.id;
+          final first = reordered.indexWhere((chat) =>
+              chat.parentChatId == target.id && chat.workspaceId == workspaceId);
+          index = first < 0 ? index + 1 : first;
+        } else {
+          if (placement == ChatHistoryPlacement.after) index++;
+          if (reordered.any((chat) =>
+              chat.id == target.parentChatId && chat.workspaceId == workspaceId)) {
+            parentId = target.parentChatId;
+          }
+        }
+      }
+      reordered.insert(index, original);
+      final updated = core_proxy.ChatHistoryListItem.fromJson({
+        ...original.toJson(),
+        'parentChatId': parentId,
+        'workspaceId': workspaceId,
+        'group': group,
+      });
+      await _saveOrder(reordered, updated);
+      if (mounted && placement == ChatHistoryPlacement.child && target != null) {
+        setState(() => _expandedChatBranches.add(target.id));
+      }
+    });
+  }
+
   Future<void> _saveOrder(
     List<core_proxy.ChatHistoryListItem> reordered,
     core_proxy.ChatHistoryListItem moved,
-  ) async {
-    try {
-      await _chatCoreProxy.updateChatOrder(
-        reorderedHistories: reordered,
-        movedItem: moved,
-      );
-    } catch (error) {
-      if (mounted) setState(() => _errorMessage = error.toString());
-    }
-  }
+  ) => _chatCoreProxy.updateChatOrder(
+    reorderedHistories: reordered,
+    movedItem: moved,
+  );
 
   bool get _isChatRouteSelected =>
       widget.selectedRouteId ==
@@ -1006,13 +1038,20 @@ class _DrawerContentState extends State<DrawerContent> {
         if (mounted) setState(() => _errorMessage = error.toString());
       }),
     ),
-    onMoveTo: (moved) {
+    onMoveTo: (moved, placement) {
       if (recent) return;
-      unawaited(_moveConversationTo(moved, history));
+      unawaited(_moveConversationBranch(
+        moved,
+        workspaceId: history.workspaceId,
+        group: history.group,
+        target: history,
+        placement: placement,
+      ));
     },
     canAcceptDrop: (moved) =>
         !recent &&
         !_groupMutationPending &&
+        !_isChatBranchMember(history.id, moved.id) &&
         (_workspaceKey(moved) == _workspaceKey(history) ||
             _workspaces.any(
               (workspace) => workspace.id.trim() == history.workspaceId?.trim(),

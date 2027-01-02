@@ -79,17 +79,16 @@ void main() {
       await gesture.up();
       await _pumpSidebar(tester);
       final call = bridge.calls.singleWhere(
-        (call) =>
-            call.methodName == 'moveChatToWorkspace' ||
-            call.methodName == 'updateChatOrder',
+        (call) => call.methodName == 'updateChatOrder',
       );
-      if (target == 'workspace-chat:A-1') {
-        expect(call.methodName, 'updateChatOrder');
-      } else {
-        expect(call.methodName, 'moveChatToWorkspace');
-        expect((call.args as Map)['chatId'], 'A-0');
-        expect((call.args as Map)['workspaceId'], 'B');
-      }
+      final moved = (call.args as Map)['movedItem'] as Map;
+      expect(moved['id'], 'A-0');
+      expect(moved['workspaceId'], target == 'workspace-chat:A-1' ? 'A' : 'B');
+      expect(moved['parentChatId'], switch (target) {
+        'workspace-chat:A-1' => 'A-1',
+        'workspace-chat:B-0' => 'B-0',
+        _ => null,
+      });
     });
   }
 
@@ -414,7 +413,7 @@ void main() {
       expect(recentRow.history.workspaceId, 'B');
       expect(recentRow.history.group, 'Design');
       expect(recentRow.canAcceptDrop(histories[4]), isFalse);
-      recentRow.onMoveTo(histories[4]);
+      recentRow.onMoveTo(histories[4], ChatHistoryPlacement.after);
       await _pumpSidebar(tester);
       expect(
         bridge.calls.where((call) => call.methodName == 'updateChatOrder'),

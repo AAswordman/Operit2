@@ -791,6 +791,36 @@ async fn empty_chat_cleanup_respects_workspace_protection_and_all_message_sender
     assert!(manager.emptyChatDraftIds(None).await.unwrap().is_empty());
 }
 
+/// A nested row can change levels without losing descendants or creating cycles.
+#[tokio::test]
+async fn sidebar_branch_drop() {
+    let _guard = DATABASE_MUTEX.lock().await;
+    let (manager, database) = chatOrderFixture("sidebar-branch-drop").await;
+    let parent = async |id: &str| database.chatDao().getChatById(id).await.unwrap().unwrap().parentChatId;
+    let place = async |id: &str, parent: Option<&str>, ids: [&str; 3]| {
+        let history = manager.loadChatHistoriesByIds(&[id.to_string()]).await.unwrap().remove(0);
+        let mut item = ChatHistoryListItem::fromChatHistory(&history);
+        item.parentChatId = parent.map(str::to_string);
+        manager.updateChatOrderWithMove(ids.map(str::to_string).to_vec(), Some(&item)).await
+    };
+    let order = ["pinned", "recent", "older"];
+    place("recent", Some("pinned"), order).await.unwrap();
+    place("older", Some("recent"), order).await.unwrap();
+    assert!(place("pinned", Some("older"), order).await.is_err());
+    assert_eq!(parent("older").await.as_deref(), Some("recent"));
+    let before = ["pinned", "older", "recent"];
+    place("older", Some("pinned"), before).await.unwrap();
+    assert_eq!(parent("older").await.as_deref(), Some("pinned"));
+    assert_eq!(sidebarChatIds(&manager).await, before);
+    manager.updateChatOrder(order.map(str::to_string).to_vec()).await.unwrap();
+    assert_eq!(sidebarChatIds(&manager).await, order);
+    assert_eq!(parent("older").await.as_deref(), Some("pinned"));
+    place("older", Some("recent"), order).await.unwrap();
+    place("recent", None, order).await.unwrap();
+    assert_eq!(parent("recent").await, None);
+    assert_eq!(parent("older").await.as_deref(), Some("recent"));
+}
+
 /// Detaches one branch while retaining its messages, descendants, and all other metadata.
 #[tokio::test]
 async fn promote_chat_to_root_preserves_contents_and_publishes_metadata() {

@@ -24,6 +24,7 @@ import 'package:operit2/ui/common/contributions/ChatSidebarTabCatalog.dart';
 import 'package:operit2/ui/common/contributions/ChatSidebarTabHost.dart';
 import 'package:operit2/ui/features/packages/screens/ToolPkgUiLauncherScreen.dart';
 import 'package:operit2/ui/features/chat/components/NewChatIntro.dart';
+import 'package:operit2/ui/main/components/ChatHistoryTree.dart';
 import 'package:operit2/ui/main/components/CollapsedDrawerContent.dart';
 import 'package:operit2/ui/main/components/DrawerContent.dart';
 import 'package:operit2/ui/main/components/DrawerConversationState.dart';
@@ -2358,7 +2359,7 @@ void main() {
             find.byType(ConversationDrawerItem),
           )
           .singleWhere((row) => row.history.id == second.id);
-      target.onMoveTo(first);
+      target.onMoveTo(first, ChatHistoryPlacement.after);
       await tester.pumpAndSettle();
       final request = bridge.calls.singleWhere(
         (call) => call.methodName == 'updateChatOrder',

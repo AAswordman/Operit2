@@ -19,6 +19,7 @@ import '../layout/SidebarDockController.dart';
 import '../screens/ScreenRouteRegistry.dart';
 import '../../common/components/SwipeActions.dart';
 import 'DrawerConversationState.dart';
+import 'ChatHistoryTree.dart';
 import 'NavigationDrawerAppearance.dart';
 import 'SidebarMoreMenu.dart';
 import 'SidebarChatCreation.dart';
@@ -460,7 +461,10 @@ class ConversationDrawerItem extends StatefulWidget {
   /// Requests confirmation for a conversation deletion initiated by a swipe.
   final VoidCallback onSwipeDelete;
   final VoidCallback onLongPress;
-  final ValueChanged<core_proxy.ChatHistoryListItem> onMoveTo;
+  final void Function(
+    core_proxy.ChatHistoryListItem moved,
+    ChatHistoryPlacement placement,
+  ) onMoveTo;
   final bool Function(core_proxy.ChatHistoryListItem) canAcceptDrop;
   final bool canDetach;
   final VoidCallback onDetach;
@@ -526,7 +530,16 @@ class _ConversationDrawerItemState extends State<ConversationDrawerItem>
     return DragTarget<core_proxy.ChatHistoryListItem>(
       onWillAcceptWithDetails: (details) =>
           details.data.id != history.id && widget.canAcceptDrop(details.data),
-      onAcceptWithDetails: (details) => widget.onMoveTo(details.data),
+      onAcceptWithDetails: (details) {
+        final box = context.findRenderObject()! as RenderBox;
+        widget.onMoveTo(
+          details.data,
+          resolveChatHistoryDrop(
+            box.globalToLocal(details.offset),
+            box.size,
+          ),
+        );
+      },
       builder: (context, candidateData, rejectedData) {
         return MouseRegion(
           onEnter: (_) => setState(() => _hovered = true),

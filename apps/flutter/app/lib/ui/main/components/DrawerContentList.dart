@@ -17,6 +17,7 @@ class _DrawerHistoryIndex {
   _DrawerHistoryIndex(this.histories);
 
   final List<core_proxy.ChatHistoryListItem> histories;
+  late final parents = {for (final chat in histories) chat.id: chat.parentChatId};
   late final byWorkspace = _groupByWorkspace();
   late final recent = _sortByActivity();
 
@@ -152,9 +153,12 @@ extension _LazyWorkspaceContent on _DrawerContentState {
     if (id == null || !section.canCreate) return header;
     return DragTarget<core_proxy.ChatHistoryListItem>(
       onWillAcceptWithDetails: (details) =>
-          !_groupMutationPending && _workspaceKey(details.data) != section.key,
-      onAcceptWithDetails: (details) =>
-          unawaited(_moveConversationToWorkspace(details.data, id)),
+          !_groupMutationPending &&
+          (_workspaceKey(details.data) != section.key ||
+              details.data.parentChatId != null),
+      onAcceptWithDetails: (details) => unawaited(
+        _moveConversationBranch(details.data, workspaceId: id, group: null),
+      ),
       builder: (context, candidates, rejected) => DecoratedBox(
         decoration: BoxDecoration(
           borderRadius: BorderRadius.circular(8),
@@ -285,7 +289,11 @@ extension _LazyWorkspaceContent on _DrawerContentState {
                 unawaited(_dissolveWorkspaceGroup(section, group)),
             canAcceptDrop: (chat) => _workspaceKey(chat) == section.key,
             onMoveToGroup: (chat) => unawaited(
-              _runGroupMutation(() => _moveWorkspaceGroup(chat, group.name)),
+              _moveConversationBranch(
+                chat,
+                workspaceId: section.workspaceId,
+                group: group.name,
+              ),
             ),
           ),
         ),
