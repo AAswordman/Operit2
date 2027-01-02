@@ -2,9 +2,15 @@
 
 import 'package:flutter/material.dart';
 
-/// Serializes the Material palette and the transparent hosted-page background.
+import 'package:operit_ui/operit_ui.dart' show ThemePreferenceSnapshot;
+
+/// Serializes the Material palette, the transparent hosted-page background,
+/// and the plugin-owned UI style contract.
 /// Hosted pages reveal the shared application background through this role.
-Map<String, Object?> pluginThemeSnapshot(ColorScheme scheme) {
+Map<String, Object?> pluginThemeSnapshot(
+  ColorScheme scheme, {
+  ThemePreferenceSnapshot? preference,
+}) {
   final colors = <String, Color>{
     'background': Colors.transparent,
     'primary': scheme.primary,
@@ -57,6 +63,24 @@ Map<String, Object?> pluginThemeSnapshot(ColorScheme scheme) {
   return {
     'brightness': scheme.brightness.name,
     'colors': colors.map((name, color) => MapEntry(name, _cssColor(color))),
+    'style': <String, Object?>{
+      'cornerRadius': preference?.pluginUiCornerRadius ?? 8,
+      'outlineWidth': preference?.pluginUiOutlineWidth ?? 0,
+      'outlineColor': preference?.pluginUiOutlineColor == null
+          ? null
+          : _cssColor(Color(preference!.pluginUiOutlineColor!)),
+      'hardShadow': preference?.pluginUiHardShadow ?? false,
+      'hardShadowOffset': preference?.pluginUiHardShadowOffset ?? 4,
+      'displayFont': preference?.pluginUiDisplayFont,
+      'bodyFont': preference?.pluginUiBodyFont,
+      'monoFont': preference?.pluginUiMonoFont,
+      'screentone': preference?.pluginUiScreentone ?? false,
+      'screentoneOpacity': preference?.pluginUiScreentoneOpacity ?? 0.16,
+      'speedLines': preference?.pluginUiSpeedLines ?? false,
+      'surfaceStyle': preference?.pluginUiSurfaceStyle ?? 'auto',
+      'buttonHeight': preference?.pluginUiButtonHeight ?? 44,
+      'spacingScale': preference?.pluginUiSpacingScale ?? 1,
+    },
   };
 }
 

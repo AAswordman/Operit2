@@ -124,6 +124,20 @@ class ThemePreferenceSnapshot {
     required this.showMessageTimingStats,
     required this.showMessageTimestamp,
     required this.showInputProcessingStatus,
+    this.pluginUiCornerRadius = 8,
+    this.pluginUiOutlineWidth = 0,
+    this.pluginUiOutlineColor,
+    this.pluginUiHardShadow = false,
+    this.pluginUiHardShadowOffset = 4,
+    this.pluginUiDisplayFont,
+    this.pluginUiBodyFont,
+    this.pluginUiMonoFont,
+    this.pluginUiScreentone = false,
+    this.pluginUiScreentoneOpacity = 0.16,
+    this.pluginUiSpeedLines = false,
+    this.pluginUiSurfaceStyle = 'auto',
+    this.pluginUiButtonHeight = 44,
+    this.pluginUiSpacingScale = 1,
   });
 
   final ThemeMode themeMode;
@@ -268,6 +282,35 @@ class ThemePreferenceSnapshot {
   final bool showMessageTimestamp;
   final bool showInputProcessingStatus;
 
+  /// Plugin-owned UI style surface: corner radius in logical pixels.
+  final double pluginUiCornerRadius;
+  /// Plugin-owned UI style surface: ink outline width in logical pixels.
+  final double pluginUiOutlineWidth;
+  /// Plugin-owned UI style surface: optional ink outline color (ARGB int).
+  final int? pluginUiOutlineColor;
+  /// Plugin-owned UI style surface: paints offset hard shadows instead of blur.
+  final bool pluginUiHardShadow;
+  /// Plugin-owned UI style surface: hard shadow offset in logical pixels.
+  final double pluginUiHardShadowOffset;
+  /// Plugin-owned UI style surface: optional display font family or asset path.
+  final String? pluginUiDisplayFont;
+  /// Plugin-owned UI style surface: optional body font family or asset path.
+  final String? pluginUiBodyFont;
+  /// Plugin-owned UI style surface: optional monospace font family or asset path.
+  final String? pluginUiMonoFont;
+  /// Plugin-owned UI style surface: halftone screentone overlay.
+  final bool pluginUiScreentone;
+  /// Plugin-owned UI style surface: halftone opacity.
+  final double pluginUiScreentoneOpacity;
+  /// Plugin-owned UI style surface: diagonal speed-line overlay.
+  final bool pluginUiSpeedLines;
+  /// Plugin-owned UI style surface: auto, rounded or inked.
+  final String pluginUiSurfaceStyle;
+  /// Plugin-owned UI style surface: preferred button height in logical pixels.
+  final double pluginUiButtonHeight;
+  /// Plugin-owned UI style surface: spacing multiplier.
+  final double pluginUiSpacingScale;
+
   /// Encodes the complete effective theme state for another Flutter engine.
   Map<String, Object?> toJson() {
     return <String, Object?>{
@@ -390,6 +433,20 @@ class ThemePreferenceSnapshot {
       'showMessageTimingStats': showMessageTimingStats,
       'showMessageTimestamp': showMessageTimestamp,
       'showInputProcessingStatus': showInputProcessingStatus,
+      'pluginUiCornerRadius': pluginUiCornerRadius,
+      'pluginUiOutlineWidth': pluginUiOutlineWidth,
+      'pluginUiOutlineColor': pluginUiOutlineColor,
+      'pluginUiHardShadow': pluginUiHardShadow,
+      'pluginUiHardShadowOffset': pluginUiHardShadowOffset,
+      'pluginUiDisplayFont': pluginUiDisplayFont,
+      'pluginUiBodyFont': pluginUiBodyFont,
+      'pluginUiMonoFont': pluginUiMonoFont,
+      'pluginUiScreentone': pluginUiScreentone,
+      'pluginUiScreentoneOpacity': pluginUiScreentoneOpacity,
+      'pluginUiSpeedLines': pluginUiSpeedLines,
+      'pluginUiSurfaceStyle': pluginUiSurfaceStyle,
+      'pluginUiButtonHeight': pluginUiButtonHeight,
+      'pluginUiSpacingScale': pluginUiSpacingScale,
     };
   }
 
@@ -571,6 +628,26 @@ class ThemePreferenceSnapshot {
       showMessageTimingStats: requiredBool('showMessageTimingStats'),
       showMessageTimestamp: requiredBool('showMessageTimestamp'),
       showInputProcessingStatus: requiredBool('showInputProcessingStatus'),
+      pluginUiCornerRadius:
+          (json['pluginUiCornerRadius'] as num?)?.toDouble() ?? 8,
+      pluginUiOutlineWidth:
+          (json['pluginUiOutlineWidth'] as num?)?.toDouble() ?? 0,
+      pluginUiOutlineColor: optionalInt('pluginUiOutlineColor'),
+      pluginUiHardShadow: (json['pluginUiHardShadow'] as bool?) ?? false,
+      pluginUiHardShadowOffset:
+          (json['pluginUiHardShadowOffset'] as num?)?.toDouble() ?? 4,
+      pluginUiDisplayFont: optionalString('pluginUiDisplayFont'),
+      pluginUiBodyFont: optionalString('pluginUiBodyFont'),
+      pluginUiMonoFont: optionalString('pluginUiMonoFont'),
+      pluginUiScreentone: (json['pluginUiScreentone'] as bool?) ?? false,
+      pluginUiScreentoneOpacity:
+          (json['pluginUiScreentoneOpacity'] as num?)?.toDouble() ?? 0.16,
+      pluginUiSpeedLines: (json['pluginUiSpeedLines'] as bool?) ?? false,
+      pluginUiSurfaceStyle: (json['pluginUiSurfaceStyle'] as String?) ?? 'auto',
+      pluginUiButtonHeight:
+          (json['pluginUiButtonHeight'] as num?)?.toDouble() ?? 44,
+      pluginUiSpacingScale:
+          (json['pluginUiSpacingScale'] as num?)?.toDouble() ?? 1,
     );
   }
 }

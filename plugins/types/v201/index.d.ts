@@ -342,3 +342,6 @@ declare global {
     const Kotlin: JavaBridgeApiType;
 
 }
+
+// Plugin-owned UI style methods (getPluginUiStyle / setPluginUiStyle / resetPluginUiStyle).
+import './plugin_ui_style';

@@ -1903,3 +1903,75 @@ async fn startup_appearance_migration_synchronizes_without_rewriting_old_history
         assert_eq!(target.bytes(), before);
     }
 }
+
+/// Plugin-owned UI style fields are opt-in, validated and resettable without
+/// changing the host application's own appearance.
+#[tokio::test]
+async fn plugin_ui_style_api_patches_and_resets_without_altering_host_appearance() {
+    let fixture = StoreFixture::new();
+    let manager = fixture.manager();
+    let defaults = manager.pluginUiStyle().await.unwrap();
+    let initial_defaults = defaults.clone();
+    assert_eq!(defaults["pluginUiCornerRadius"], 8);
+    assert_eq!(defaults["pluginUiOutlineWidth"], 0);
+    assert_eq!(defaults["pluginUiHardShadow"], false);
+    assert_eq!(defaults["pluginUiSurfaceStyle"], "auto");
+
+    manager
+        .patchPluginUiStyle(
+            BTreeMap::from([
+                ("pluginUiCornerRadius".to_string(), json!(0)),
+                ("pluginUiOutlineWidth".to_string(), json!(3)),
+                ("pluginUiHardShadow".to_string(), json!(true)),
+                ("pluginUiSurfaceStyle".to_string(), json!("inked")),
+            ]),
+            Vec::new(),
+        )
+        .await
+        .unwrap();
+    let updated = manager.pluginUiStyle().await.unwrap();
+    assert_eq!(updated["pluginUiCornerRadius"], 0);
+    assert_eq!(updated["pluginUiOutlineWidth"], 3);
+    assert_eq!(updated["pluginUiHardShadow"], true);
+    assert_eq!(updated["pluginUiSurfaceStyle"], "inked");
+    let theme_mode = fixture
+        .preferences()
+        .data()
+        .await
+        .unwrap()
+        .get(&stringPreferencesKey("theme_mode"))
+        .cloned();
+    assert!(theme_mode.is_none() || theme_mode == Some(json!("system")));
+
+    assert!(manager
+        .patchPluginUiStyle(
+            BTreeMap::from([("pluginUiCornerRadius".to_string(), json!(99))]),
+            Vec::new(),
+        )
+        .await
+        .is_err());
+    assert!(manager
+        .patchPluginUiStyle(
+            BTreeMap::from([("themeMode".to_string(), json!("dark"))]),
+            Vec::new(),
+        )
+        .await
+        .is_err());
+
+    manager
+        .patchPluginUiStyle(
+            BTreeMap::new(),
+            vec!["pluginUiCornerRadius".to_string()],
+        )
+        .await
+        .unwrap();
+    let partial = manager.pluginUiStyle().await.unwrap();
+    assert_eq!(partial["pluginUiCornerRadius"], 8);
+    assert_eq!(partial["pluginUiOutlineWidth"], 3);
+
+    manager
+        .patchPluginUiStyle(BTreeMap::new(), defaults.into_keys().collect())
+        .await
+        .unwrap();
+    assert_eq!(manager.pluginUiStyle().await.unwrap(), initial_defaults);
+}

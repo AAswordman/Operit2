@@ -572,7 +572,105 @@ pub(crate) const EXTENDED_SNAPSHOT_FIELDS: &[SnapshotField] = &[
     SnapshotField { json_key: "chatStyle", preference_key: "chat_style", kind: FieldKind::Enum(&["cursor", "bubble"]) },
     SnapshotField { json_key: "userChatStyle", preference_key: "user_chat_style", kind: FieldKind::Enum(&["cursor", "bubble"]) },
     SnapshotField { json_key: "aiChatStyle", preference_key: "ai_chat_style", kind: FieldKind::Enum(&["cursor", "bubble"]) },
+    // Plugin-owned UI styling contract. These fields are opt-in and default to
+    // neutral values, so plugin panels can adopt inked manga geometry without
+    // changing the host application's own appearance.
+    SnapshotField { json_key: "pluginUiCornerRadius", preference_key: "plugin_ui_corner_radius", kind: FieldKind::Number { min: 0.0, max: 32.0 } },
+    SnapshotField { json_key: "pluginUiOutlineWidth", preference_key: "plugin_ui_outline_width", kind: FieldKind::Number { min: 0.0, max: 8.0 } },
+    SnapshotField { json_key: "pluginUiOutlineColor", preference_key: "plugin_ui_outline_color", kind: FieldKind::OptionalColor },
+    SnapshotField { json_key: "pluginUiHardShadow", preference_key: "plugin_ui_hard_shadow", kind: FieldKind::Boolean },
+    SnapshotField { json_key: "pluginUiHardShadowOffset", preference_key: "plugin_ui_hard_shadow_offset", kind: FieldKind::Number { min: 0.0, max: 16.0 } },
+    SnapshotField { json_key: "pluginUiDisplayFont", preference_key: "plugin_ui_display_font", kind: FieldKind::OptionalString },
+    SnapshotField { json_key: "pluginUiBodyFont", preference_key: "plugin_ui_body_font", kind: FieldKind::OptionalString },
+    SnapshotField { json_key: "pluginUiMonoFont", preference_key: "plugin_ui_mono_font", kind: FieldKind::OptionalString },
+    SnapshotField { json_key: "pluginUiScreentone", preference_key: "plugin_ui_screentone", kind: FieldKind::Boolean },
+    SnapshotField { json_key: "pluginUiScreentoneOpacity", preference_key: "plugin_ui_screentone_opacity", kind: FieldKind::Number { min: 0.0, max: 1.0 } },
+    SnapshotField { json_key: "pluginUiSpeedLines", preference_key: "plugin_ui_speed_lines", kind: FieldKind::Boolean },
+    SnapshotField { json_key: "pluginUiSurfaceStyle", preference_key: "plugin_ui_surface_style", kind: FieldKind::Enum(&["auto", "rounded", "inked"]) },
+    SnapshotField { json_key: "pluginUiButtonHeight", preference_key: "plugin_ui_button_height", kind: FieldKind::Number { min: 28.0, max: 96.0 } },
+    SnapshotField { json_key: "pluginUiSpacingScale", preference_key: "plugin_ui_spacing_scale", kind: FieldKind::Number { min: 0.5, max: 2.0 } },
 ];
+
+/// Fields writable through the plugin-facing UI style API.
+pub(crate) const PLUGIN_UI_STYLE_FIELDS: &[SnapshotField] = &[
+    SnapshotField { json_key: "pluginUiCornerRadius", preference_key: "plugin_ui_corner_radius", kind: FieldKind::Number { min: 0.0, max: 32.0 } },
+    SnapshotField { json_key: "pluginUiOutlineWidth", preference_key: "plugin_ui_outline_width", kind: FieldKind::Number { min: 0.0, max: 8.0 } },
+    SnapshotField { json_key: "pluginUiOutlineColor", preference_key: "plugin_ui_outline_color", kind: FieldKind::OptionalColor },
+    SnapshotField { json_key: "pluginUiHardShadow", preference_key: "plugin_ui_hard_shadow", kind: FieldKind::Boolean },
+    SnapshotField { json_key: "pluginUiHardShadowOffset", preference_key: "plugin_ui_hard_shadow_offset", kind: FieldKind::Number { min: 0.0, max: 16.0 } },
+    SnapshotField { json_key: "pluginUiDisplayFont", preference_key: "plugin_ui_display_font", kind: FieldKind::OptionalString },
+    SnapshotField { json_key: "pluginUiBodyFont", preference_key: "plugin_ui_body_font", kind: FieldKind::OptionalString },
+    SnapshotField { json_key: "pluginUiMonoFont", preference_key: "plugin_ui_mono_font", kind: FieldKind::OptionalString },
+    SnapshotField { json_key: "pluginUiScreentone", preference_key: "plugin_ui_screentone", kind: FieldKind::Boolean },
+    SnapshotField { json_key: "pluginUiScreentoneOpacity", preference_key: "plugin_ui_screentone_opacity", kind: FieldKind::Number { min: 0.0, max: 1.0 } },
+    SnapshotField { json_key: "pluginUiSpeedLines", preference_key: "plugin_ui_speed_lines", kind: FieldKind::Boolean },
+    SnapshotField { json_key: "pluginUiSurfaceStyle", preference_key: "plugin_ui_surface_style", kind: FieldKind::Enum(&["auto", "rounded", "inked"]) },
+    SnapshotField { json_key: "pluginUiButtonHeight", preference_key: "plugin_ui_button_height", kind: FieldKind::Number { min: 28.0, max: 96.0 } },
+    SnapshotField { json_key: "pluginUiSpacingScale", preference_key: "plugin_ui_spacing_scale", kind: FieldKind::Number { min: 0.5, max: 2.0 } },
+];
+
+/// Neutral defaults for the plugin-owned UI style surface.
+pub(crate) fn pluginUiStyleDefaults() -> BTreeMap<String, Value> {
+    BTreeMap::from([
+        ("pluginUiCornerRadius".to_string(), serde_json::json!(8)),
+        ("pluginUiOutlineWidth".to_string(), serde_json::json!(0)),
+        ("pluginUiOutlineColor".to_string(), Value::Null),
+        ("pluginUiHardShadow".to_string(), Value::Bool(false)),
+        ("pluginUiHardShadowOffset".to_string(), serde_json::json!(4)),
+        ("pluginUiDisplayFont".to_string(), Value::Null),
+        ("pluginUiBodyFont".to_string(), Value::Null),
+        ("pluginUiMonoFont".to_string(), Value::Null),
+        ("pluginUiScreentone".to_string(), Value::Bool(false)),
+        ("pluginUiScreentoneOpacity".to_string(), serde_json::json!(0.16)),
+        ("pluginUiSpeedLines".to_string(), Value::Bool(false)),
+        ("pluginUiSurfaceStyle".to_string(), Value::String("auto".to_string())),
+        ("pluginUiButtonHeight".to_string(), serde_json::json!(44)),
+        ("pluginUiSpacingScale".to_string(), serde_json::json!(1)),
+    ])
+}
+
+/// Projects the plugin-owned style from a complete appearance snapshot.
+pub(crate) fn pluginUiStyleFromSnapshot(
+    snapshot: &BTreeMap<String, Value>,
+) -> BTreeMap<String, Value> {
+    let mut result = pluginUiStyleDefaults();
+    for field in PLUGIN_UI_STYLE_FIELDS {
+        if let Some(value) = snapshot.get(field.json_key) {
+            result.insert(field.json_key.to_string(), value.clone());
+        }
+    }
+    result
+}
+
+/// Maps a plugin style JSON patch to validated ordinary appearance preference keys.
+pub(crate) fn pluginUiPreferenceEdits(
+    values: &BTreeMap<String, Value>,
+    remove_keys: &[String],
+) -> Result<(BTreeMap<String, Value>, Vec<String>), PreferencesDataStoreError> {
+    let mut pref_values = BTreeMap::new();
+    let mut pref_remove = Vec::new();
+    for (key, value) in values {
+        let field = PLUGIN_UI_STYLE_FIELDS
+            .iter()
+            .find(|field| field.json_key == key)
+            .ok_or_else(|| invalidSnapshot(key, "unknown plugin UI style field"))?;
+        validateField(field, value)?;
+        pref_values.insert(field.preference_key.to_string(), value.clone());
+    }
+    for key in remove_keys {
+        let field = PLUGIN_UI_STYLE_FIELDS
+            .iter()
+            .find(|field| field.json_key == key)
+            .ok_or_else(|| invalidSnapshot(key, "unknown plugin UI style field"))?;
+        pref_remove.push(field.preference_key.to_string());
+    }
+    if pref_remove.iter().any(|key| pref_values.contains_key(key)) {
+        return Err(PreferencesDataStoreError::Message(
+            "A plugin UI style field cannot be set and removed in the same edit".to_string(),
+        ));
+    }
+    Ok((pref_values, pref_remove))
+}
 
 /// Enumerates the declared ordinary appearance fields without inferring key names.
 pub(crate) fn snapshotFields() -> impl Iterator<Item = &'static SnapshotField> {

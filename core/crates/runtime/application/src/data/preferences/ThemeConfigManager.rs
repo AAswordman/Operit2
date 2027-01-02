@@ -15,7 +15,8 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use super::ThemePreferenceSnapshot::{
-    assertThemePreferenceSnapshot, readThemePreferenceSnapshot, validateThemePreferenceKeys,
+    assertThemePreferenceSnapshot, migrationThemeDefaults, pluginUiPreferenceEdits,
+    pluginUiStyleFromSnapshot, readThemePreferenceSnapshot, validateThemePreferenceKeys,
     validateThemePreferenceSnapshot, writeThemePreferenceSnapshot,
 };
 
@@ -350,6 +351,26 @@ impl ThemeConfigManager {
             state.activeThemeConfigId = None;
             writeState(preferences, &state)
         }).await
+    }
+
+    /// Reads the plugin-owned UI style with neutral defaults applied.
+    pub async fn pluginUiStyle(
+        &self,
+    ) -> Result<BTreeMap<String, Value>, PreferencesDataStoreError> {
+        let preferences = self.dataStore.data().await?;
+        let snapshot = readThemePreferenceSnapshot(&preferences, &migrationThemeDefaults()?)?;
+        Ok(pluginUiStyleFromSnapshot(&snapshot))
+    }
+
+    /// Patches or resets plugin-owned UI style fields without altering host appearance.
+    pub async fn patchPluginUiStyle(
+        &self,
+        values: BTreeMap<String, Value>,
+        remove_keys: Vec<String>,
+    ) -> Result<Option<ThemeConfig>, PreferencesDataStoreError> {
+        let (pref_values, pref_remove) = pluginUiPreferenceEdits(&values, &remove_keys)?;
+        self.patchAppearance(migrationThemeDefaults()?, pref_values, pref_remove)
+            .await
     }
 }
 
