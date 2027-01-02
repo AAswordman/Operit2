@@ -720,7 +720,8 @@ function renderNativeEntity(ctx: ComposeDslContext, input: NativeEntityInput, li
   } else if (state.tagDraft !== null) {
     const draft = state.tagDraft;
     const children = state.tagDeleting ? [paragraph(format("deleteTag", draft.name))] : ([ ["name", text("tagName"), 1], ["description", text("description"), 1], ["promptContent", text("promptContent"), 6] ] as const).map(([key, label, lines]) => field("tag-" + key, label, draft[key], value => { assertOwner(); if (live.current.tagDraft !== null) update({ tagDraft: { ...live.current.tagDraft, [key]: value } }); }, lines));
-    panel = shell(state.tagDeleting ? (text("deleteTag2")) : draft.id === "" ? (text("createTag")) : (text("editTag")), body("entity-tag-body", children, { paddingStart: 0, paddingTop: 0, paddingEnd: 0, paddingBottom: 0 }), [
+    // The first outline field's floating label paints above its border; keep it inside the lazy viewport.
+    panel = shell(state.tagDeleting ? (text("deleteTag2")) : draft.id === "" ? (text("createTag")) : (text("editTag")), body("entity-tag-body", children, { paddingStart: 0, paddingTop: state.tagDeleting ? 0 : 16, paddingEnd: 0, paddingBottom: 0 }), [
       ...(draft.id === "" || state.tagDeleting ? [] : [standardButton("entity-tag-delete", text("delete"), () => { assertOwner(); update({ tagDeleting: true }); })]), cancel, standardButton("entity-primary", state.tagDeleting ? (text("delete")) : (text("save")), stageTag, true),
     ], 620, state.tagDeleting ? 240 : 520);
   } else if (state.tagManaging) {
