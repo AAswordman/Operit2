@@ -684,6 +684,32 @@ class _StreamingStructuredMessageRendererState
     return (waits: waits, hidden: hidden);
   }
 
+  /// Whether the model started another tool call instead of waiting for this execution.
+  bool _movesOnAfterLastReceipt(
+    List<core_proxy.MessagePart> ordered,
+    String lastReceiptPartId,
+    String? executionId,
+  ) {
+    final receiptIndex = ordered.indexWhere(
+      (part) => part.partId == lastReceiptPartId,
+    );
+    if (receiptIndex < 0) return true;
+    for (var i = receiptIndex + 1; i < ordered.length; i++) {
+      final next = ordered[i];
+      if (next.kind != core_proxy.MessagePartKind.toolCall) continue;
+      if (next.toolName == 'package_wait') {
+        final target = next.arguments?.values['execution_id'];
+        final targetId = target?.tag == 'string' ? target!.text : null;
+        // An omitted id selects any unfinished execution for this chat.
+        if (targetId == null || targetId.isEmpty || targetId == executionId) {
+          continue;
+        }
+      }
+      return true;
+    }
+    return false;
+  }
+
   /// Renders every part by kind, matching tool results exclusively by call identity.
   @override
   Widget build(BuildContext context) {
@@ -735,7 +761,22 @@ class _StreamingStructuredMessageRendererState
               result != null
           ? _receipt(waits.isEmpty ? result : waits.last)
           : null;
-      final running = receipt?.status == 'running';
+      final lastReceiptPartId = waits.isNotEmpty
+          ? waits.last.partId
+          : result?.partId ?? part.partId;
+      // A running background receipt only keeps the call active while the model
+      // keeps waiting for it. Once the model moves on to another non-wait tool
+      // (or the reply settles), the unfinished background task no longer counts
+      // as a live call in this transcript group.
+      final movedOn =
+          result != null &&
+          receipt?.status == 'running' &&
+          _movesOnAfterLastReceipt(
+            ordered,
+            lastReceiptPartId,
+            _receipt(result).id,
+          );
+      final running = live && receipt?.status == 'running' && !movedOn;
       final toolCallComplete =
           !part.incomplete &&
           part.arguments != null &&

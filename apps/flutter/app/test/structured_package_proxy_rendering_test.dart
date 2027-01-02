@@ -203,6 +203,243 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets(
+    'package_proxy running receipts stop rendering as live cursors after model moves on',
+    (tester) async {
+      final source = StreamController<Object>();
+      addTearDown(source.close);
+      await tester.pumpWidget(
+        _messageApp(
+          const [],
+          contentStream: source.stream,
+          grouper: const ThinkToolsXmlNodeGrouper(showThinkingProcess: true),
+        ),
+      );
+      source.add(_partEvent(_proxyCall(sequence: 0, callId: 'call-1')));
+      source.add(_partEvent(_receipt(1, 'call-1', 'exec-a', 'running')));
+      source.add(
+        _partEvent(
+          const MessagePart(
+            partId: 'other-call',
+            sequence: 2,
+            kind: MessagePartKind.toolCall,
+            content: '',
+            toolCallId: 'other-1',
+            toolName: 'read_file',
+            arguments: ToolCallArguments(values: {}),
+            attributes: {},
+          ),
+        ),
+      );
+      source.add(
+        _partEvent(
+          const MessagePart(
+            partId: 'other-result',
+            sequence: 3,
+            kind: MessagePartKind.toolResult,
+            content: 'ok',
+            toolCallId: 'other-1',
+            toolName: 'read_file',
+            attributes: {'status': 'success'},
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(markdownStreamRenderInterval);
+      await tester.pump(const Duration(milliseconds: 300));
+
+      await tester.tap(find.textContaining('次调用').first);
+      await tester.pump();
+      final proxyRows = tester
+          .widgetList<ToolCallRow>(find.byType(ToolCallRow))
+          .where((row) => row.presentation.toolName == 'super_admin:terminal')
+          .toList();
+      expect(proxyRows, hasLength(1));
+      expect(proxyRows.single.isStreaming, isFalse);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'abandoned running proxy receipt stops timing once model moves on and reply ends',
+    (tester) async {
+      final source = StreamController<Object>();
+      addTearDown(source.close);
+      await tester.pumpWidget(
+        _messageApp(
+          const [],
+          contentStream: source.stream,
+          grouper: const ThinkToolsXmlNodeGrouper(showThinkingProcess: true),
+        ),
+      );
+      source.add(_partEvent(_proxyCall()));
+      source.add(_partEvent(_receipt(1, 'call-1', 'exec-a', 'running')));
+      source.add(
+        _partEvent(
+          const MessagePart(
+            partId: 'prose-1',
+            sequence: 2,
+            kind: MessagePartKind.markdown,
+            content: 'Switching to another check.',
+            toolCallId: null,
+            toolName: null,
+            attributes: {},
+          ),
+        ),
+      );
+      source.add(
+        _partEvent(
+          const MessagePart(
+            partId: 'later-call',
+            sequence: 3,
+            kind: MessagePartKind.toolCall,
+            content: '',
+            toolCallId: 'later-1',
+            toolName: 'read_file',
+            arguments: ToolCallArguments(values: {}),
+            attributes: {},
+          ),
+        ),
+      );
+      source.add(
+        _partEvent(
+          const MessagePart(
+            partId: 'later-result',
+            sequence: 4,
+            kind: MessagePartKind.toolResult,
+            content: 'done',
+            toolCallId: 'later-1',
+            toolName: 'read_file',
+            attributes: {'status': 'success'},
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(markdownStreamRenderInterval);
+      await tester.pump(const Duration(milliseconds: 300));
+
+      // The earlier group that owned the abandoned running execution is settled.
+      expect(find.textContaining('正在执行'), findsOneWidget);
+      expect(find.textContaining('已完成'), findsOneWidget);
+
+      // Reply completes; no group keeps the stale running timer.
+      source.add(
+        const MarkdownStreamEvent(chatId: 'test', eventType: 'completed'),
+      );
+      await tester.pump();
+      await tester.pump(markdownStreamRenderInterval);
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.textContaining('正在执行'), findsNothing);
+      expect(find.textContaining('已完成'), findsNWidgets(2));
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets('error ending reply settles abandoned running proxy receipts', (
+    tester,
+  ) async {
+    final source = StreamController<Object>();
+    addTearDown(source.close);
+    await tester.pumpWidget(
+      _messageApp(
+        const [],
+        contentStream: source.stream,
+        grouper: const ThinkToolsXmlNodeGrouper(showThinkingProcess: true),
+      ),
+    );
+    source.add(_partEvent(_proxyCall()));
+    source.add(_partEvent(_receipt(1, 'call-1', 'exec-a', 'running')));
+    await tester.pump();
+    await tester.pump(markdownStreamRenderInterval);
+    expect(find.textContaining('正在执行'), findsOneWidget);
+
+    source.add(
+      const MarkdownStreamEvent(
+        chatId: 'test',
+        eventType: 'error',
+        value: 'model request failed',
+      ),
+    );
+    await tester.pump();
+    await tester.pump(markdownStreamRenderInterval);
+    await tester.pump(const Duration(milliseconds: 300));
+
+    expect(find.textContaining('正在执行'), findsNothing);
+    expect(find.textContaining('已完成'), findsOneWidget);
+    final rows = tester
+        .widgetList<ToolCallRow>(find.byType(ToolCallRow))
+        .toList();
+    // Group is folded by default; expand to verify no row is streaming.
+    await tester.tap(find.textContaining('已完成'));
+    await tester.pump();
+    final expandedRows = tester
+        .widgetList<ToolCallRow>(find.byType(ToolCallRow))
+        .toList();
+    expect(expandedRows, isNotEmpty);
+    for (final row in expandedRows) {
+      expect(row.isStreaming, isFalse);
+    }
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets(
+    'parallel sibling calls emitted before a running receipt do not mark it abandoned',
+    (tester) async {
+      final source = StreamController<Object>();
+      addTearDown(source.close);
+      await tester.pumpWidget(
+        _messageApp(
+          const [],
+          contentStream: source.stream,
+          grouper: const ThinkToolsXmlNodeGrouper(showThinkingProcess: true),
+        ),
+      );
+      // Both calls were emitted in one parallel batch; sibling tool call came
+      // before the proxy call's 20s timeout receipt arrived.
+      source.add(_partEvent(_proxyCall(sequence: 0, callId: 'call-1')));
+      source.add(
+        _partEvent(
+          const MessagePart(
+            partId: 'sibling-call',
+            sequence: 1,
+            kind: MessagePartKind.toolCall,
+            content: '',
+            toolCallId: 'sibling-1',
+            toolName: 'read_file',
+            arguments: ToolCallArguments(values: {}),
+            attributes: {},
+          ),
+        ),
+      );
+      source.add(_partEvent(_receipt(2, 'call-1', 'exec-a', 'running')));
+      source.add(
+        _partEvent(
+          const MessagePart(
+            partId: 'sibling-result',
+            sequence: 3,
+            kind: MessagePartKind.toolResult,
+            content: 'ok',
+            toolCallId: 'sibling-1',
+            toolName: 'read_file',
+            attributes: {'status': 'success'},
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(markdownStreamRenderInterval);
+      await tester.pump(const Duration(milliseconds: 300));
+
+      await tester.tap(find.textContaining('次调用').first);
+      await tester.pump();
+      final proxyRows = tester
+          .widgetList<ToolCallRow>(find.byType(ToolCallRow))
+          .where((row) => row.presentation.toolName == 'super_admin:terminal')
+          .toList();
+      expect(proxyRows.single.isStreaming, isTrue);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
 }
 
 /// Builds the localized structured-message surface used by these rendering cases.
