@@ -37,6 +37,85 @@ void main() {
     final l10n = AppLocalizations.of(
       tester.element(find.byType(RedactionSettingsPanel)),
     )!;
+    expect(find.text(l10n.settingsRedactionEmpty), findsOneWidget);
+    expect(find.text(l10n.settingsRedactionDelay), findsOneWidget);
+    final now = DateTime.now().millisecondsSinceEpoch;
+    bridge.history = [
+      core.LocalRedactionRecord(
+        timeMs: now,
+        inputTokens: 100,
+        elapsedMicros: 1250,
+        total: 2,
+        items: const [
+          core.LocalRedactionItem(
+            label: 'PHONE',
+            preview: '138••••1234',
+            token: '⟦PHONE_123456789abc_1⟧',
+            count: 2,
+          ),
+        ],
+      ),
+    ];
+    await _tapVisible(tester, find.byTooltip(l10n.refresh));
+    await tester.pumpAndSettle();
+    expect(find.text(l10n.settingsRedactionTrendPending), findsOneWidget);
+    expect(
+      find.text(
+        l10n.settingsRedactionMeasurement(
+          '100',
+          l10n.settingsRedactionNumber(1.25),
+        ),
+      ),
+      findsOneWidget,
+    );
+    bridge.history.addAll([
+      core.LocalRedactionRecord(
+        timeMs: now - 1,
+        total: 0,
+        items: const [],
+        inputTokens: 200,
+        elapsedMicros: 4250,
+      ),
+      core.LocalRedactionRecord(
+        timeMs: now - 2,
+        total: 0,
+        items: const [],
+        inputTokens: 400,
+        elapsedMicros: 5250,
+      ),
+      core.LocalRedactionRecord(
+        timeMs: now - 3,
+        total: 0,
+        items: const [],
+        inputTokens: null,
+        elapsedMicros: null,
+      ),
+    ]);
+    await _tapVisible(tester, find.byTooltip(l10n.refresh));
+    await tester.pumpAndSettle();
+    expect(find.text(l10n.settingsRedactionTrendPending), findsNothing);
+    expect(
+      find.text(
+        l10n.settingsRedactionTrend('+${l10n.settingsRedactionNumber(12.143)}'),
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.text(
+        l10n.settingsRedactionMeasurement(
+          '200',
+          l10n.settingsRedactionNumber(4.25),
+        ),
+      ),
+      findsOneWidget,
+    );
+    expect(find.text(l10n.settingsRedactionTypePhone), findsOneWidget);
+    expect(find.text('138••••1234'), findsOneWidget);
+    expect(find.text('⟦PHONE_123456789abc_1⟧'), findsOneWidget);
+    expect(find.text('×2'), findsOneWidget);
+    await _tapVisible(tester, find.text(l10n.settingsRedactionCount(2)));
+    await tester.pumpAndSettle();
+    expect(find.text('138••••1234'), findsNothing);
     final toggle = find.byType(SatinSwitchTile);
     expect(tester.widget<SatinSwitchTile>(toggle).value, isFalse);
     expect(tester.widget<SatinSwitchTile>(toggle).onChanged, isNull);
@@ -720,6 +799,7 @@ List<core.LocalModelCatalogStatus> _catalog() => [
 class _Bridge extends OperitRuntimeBridge {
   bool privacyInstalled = false;
   bool privacyEnabled = false;
+  List<core.LocalRedactionRecord> history = const [];
   List<core.LocalModelCatalogStatus>? catalog;
   List<core.LocalModelInstallStatus> installStatuses = [];
   List<core.LocalEngineKind> importEngines = const [
@@ -837,6 +917,8 @@ class _Bridge extends OperitRuntimeBridge {
   Future<Uint8List> callBytes(CoreCallRequest request) async {
     Object? result;
     switch (request.methodName) {
+      case 'getRedactionHistory':
+        result = history.map((record) => record.toJson()).toList();
       case 'getRedactionSettings':
       case 'setRedactionEnabled':
         if (request.methodName == 'setRedactionEnabled') {
