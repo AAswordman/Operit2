@@ -13,8 +13,10 @@ use std::{
 };
 use tokio::sync::{mpsc, watch, Notify};
 
-pub(crate) const MAX_HOST_WORKERS: usize = 36;
-pub(crate) const MAX_BLOCKING_HELPERS: usize = 2;
+// Keep admission and actual Tokio execution capacity aligned for synchronous Host jobs.
+pub(crate) const MAX_BLOCKING_HELPERS: usize = 16;
+// The remaining execution classes together reserve 30 workers for dependency and I/O progress.
+pub(crate) const MAX_HOST_WORKERS: usize = 30 + MAX_BLOCKING_HELPERS;
 const TASK_CAPACITY: usize = 4096;
 const IDLE_WORKER_MS: u64 = 30_000;
 
@@ -35,7 +37,7 @@ impl ExecutionClass {
     fn limit(self) -> usize {
         match self {
             Self::Cooperative => 3,
-            Self::Blocking => 6,
+            Self::Blocking => MAX_BLOCKING_HELPERS,
             Self::Synchronization => 2,
             Self::Affine | Self::Dependency => 4,
             Self::Service => 16,
@@ -193,7 +195,7 @@ impl RuntimeTaskQueue {
         let mut builder = tokio::runtime::Builder::new_current_thread();
         builder
             .enable_time()
-            .max_blocking_threads(MAX_BLOCKING_HELPERS)
+            .max_blocking_threads(MAX_BLOCKING_HELPERS.min(maxWorkers))
             .thread_stack_size(blockingStackSize)
             .thread_name("operit-io-b");
         if enableIo {
