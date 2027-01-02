@@ -1,13 +1,20 @@
 import OpenUiScreen from "./ui/index.ui.js";
-import { prompt, promptWithoutTools } from "openui:prompt";
 
-/** Adds the exact upstream library instructions only at the system-prompt composition boundary. */
+const example = `For interactive replies, use literal OpenUI Lang without code fences. Use positional arguments and one assignment per line.
+<openui>
+root = Card([TextContent("Count: " + $n), Buttons([Button("+1", @Set($n, $n + 1))])])
+$n = 0
+</openui>`;
+
+/** Shows one interactive example without embedding the component catalog. */
 export function onSystemPrompt(event: ToolPkg.SystemPromptComposeHookEvent): ToolPkg.PromptHookObjectResult | void {
   if (event.eventName !== "after_compose_system_prompt") return;
   const current = event.eventPayload.systemPrompt;
   if (typeof current !== "string") throw new Error("OpenUI requires the composed system prompt");
-  const instructions = event.eventPayload.toolsEnabled === false ? promptWithoutTools : prompt;
-  return { systemPrompt: current + "\n\n" + instructions };
+  const toolHint = event.eventPayload.toolsEnabled === false
+    ? ""
+    : "\nQuery and Mutation may use only tools and arguments available in this chat.";
+  return { systemPrompt: current + "\n\n" + example + toolHint };
 }
 
 /** Routes the plugin-owned XML tag into one persistent Compose DSL screen. */

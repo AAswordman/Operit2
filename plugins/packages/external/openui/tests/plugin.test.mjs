@@ -3,6 +3,7 @@ import { test } from "node:test";
 import vm from "node:vm";
 import { readFile } from "node:fs/promises";
 import { build } from "esbuild";
+import { strFromU8, unzipSync } from "fflate";
 import { root } from "../scripts/build.mjs";
 import path from "node:path";
 
@@ -12,8 +13,10 @@ function evaluateModule(source, globals, require) {
   vm.runInNewContext(source, { module, exports: module.exports, console, Promise, Map, ...globals, require });
   return module.exports;
 }
-const screenSource = await readFile(path.join(root, "dist/ui/index.ui.js"), "utf8");
-const mainSource = await readFile(path.join(root, "dist/main.js"), "utf8");
+const archive = unzipSync(await readFile(path.join(root, "dist/openui.toolpkg")));
+const manifest = JSON.parse(strFromU8(archive["manifest.json"]));
+const screenSource = strFromU8(archive["dist/ui/index.ui.js"]);
+const mainSource = strFromU8(archive[manifest.main]);
 const protocolBuild = await build({ absWorkingDir: root, entryPoints: ["src/protocol.ts"], bundle: true, platform: "node", format: "cjs", write: false });
 const protocol = evaluateModule(protocolBuild.outputFiles[0].text, {}, undefined);
 
@@ -26,7 +29,7 @@ function createScreenHarness(xmlContent) {
     /** Registers one named privileged interface. */
     addJavascriptInterface(name, methods) { interfaces.set(name, methods); },
     /** Removes a disposed interface. */
-    removeJavascriptInterface(name) { interfaces.delete(name); },
+    async removeJavascriptInterface(name) { interfaces.delete(name); },
     /** Captures scripts sent to the retained browser document. */
     async evaluateJavascript(script) { scripts.push(script); },
   };
@@ -113,7 +116,7 @@ test("the envelope preserves OpenUI code, dollars and every partial closing deli
 });
 
 /** Verifies public hook registration and prompt ownership. */
-test("registration and model instructions belong entirely to the optional plugin", function registrations() {
+test("the packaged OpenUI hook adds only a short example and respects tool availability", function registrations() {
   const registered = { xml: [], prompts: [] };
   const main = evaluateModule(mainSource, {
     ToolPkg: {
@@ -130,16 +133,16 @@ test("registration and model instructions belong entirely to the optional plugin
   assert.equal(registered.xml.length, 1);
   assert.equal(registered.xml[0].tag, "openui");
   assert.equal(registered.prompts.length, 1);
-  assert.equal(main.onSystemPrompt({ eventName: "before_compose_system_prompt", eventPayload: { systemPrompt: "base" } }), undefined);
-  const prompt = main.onSystemPrompt({ eventName: "after_compose_system_prompt", eventPayload: { systemPrompt: "base" } }).systemPrompt;
-  assert.ok(prompt.startsWith("base\n\nUse OpenUI Lang inside an <openui>"));
-  assert.ok(prompt.includes("EditableTable("));
-  assert.ok(prompt.includes("@Set("));
-  assert.match(prompt, /Query and Mutation may call/);
-  const disabled = main.onSystemPrompt({ eventName: "after_compose_system_prompt", eventPayload: { systemPrompt: "base", toolsEnabled: false } }).systemPrompt;
-  assert.ok(disabled.startsWith("base\n\nUse OpenUI Lang"));
-  assert.ok(disabled.includes("@Set("));
-  assert.doesNotMatch(disabled, /Query and Mutation may call|@Run\(|Query\(|Mutation\(/);
+  const compose = registered.prompts[0].function;
+  assert.equal(compose({ eventName: "before_compose_system_prompt", eventPayload: { systemPrompt: "base" } }), undefined);
+  for (const toolsEnabled of [true, false]) {
+    const { systemPrompt } = compose({ eventName: "after_compose_system_prompt", eventPayload: { systemPrompt: "base", toolsEnabled } });
+    const added = systemPrompt.length - "base".length;
+    assert.ok(added <= 320, `OpenUI added ${added} characters with toolsEnabled=${toolsEnabled}`);
+    assert.match(systemPrompt, /^base\n\n[^\n]+\n<openui>\nroot = .*@Set\([\s\S]+\n<\/openui>/);
+    if (toolsEnabled) assert.match(systemPrompt, /Query and Mutation/);
+    else assert.doesNotMatch(systemPrompt, /Query|Mutation|@Run/);
+  }
   const rendered = main.onXmlRender({ eventPayload: { tagName: "openui", xmlContent: "<openui>root = Card([])</openui>", chatId: "target" } });
   assert.equal(rendered.composeDsl.state.chatId, "target");
   assert.equal(typeof rendered.composeDsl.screen, "function");
