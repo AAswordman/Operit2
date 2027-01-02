@@ -210,22 +210,33 @@ fn build_base_payload(tool: &AITool) -> Value {
     })
 }
 
+#[path = "observer_lanes.rs"]
+mod observer_lanes;
+#[path = "tool_observers.rs"]
+mod tool_observers;
+
 /// Delivers lifecycle notifications to their actual registered main-runtime handlers.
 fn deliver(runtime: &ToolPkgBridgeRuntime, eventName: &str, eventPayload: Value) {
-    let runtime = runtime.to_owned();
+    static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let notificationId = NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let payloadBytes = tool_observers::payload_bytes(&eventPayload);
+    let Some(ingress) = tool_observers::reserve(payloadBytes, notificationId) else { return };
+    let registry = runtime.tool_handler().getOrCreatePackageManager();
+    let instance = Arc::as_ptr(&registry) as usize;
     let eventName = eventName.to_owned();
     // The shared pipeline enters this hook's scope before dispatching its notification.
     let invocationContext = ToolExecutionManager::currentToolInvocationContext()
         .expect("Tool lifecycle notifications require the native invocation context");
     let executionContext = invocationContext.turnSnapshot().cloned();
+    let caller = invocationContext.clone();
     super::ToolPkgHookBridgeSupport::scheduleToolPkgNotification(
         "operit-toolpkg-notification",
         move || {
             Box::pin(invocationContext.scope(async move {
-                let runtime = &runtime;
+                let _reservation = ingress;
                 let eventName = &eventName;
                 let manager = match RuntimePackageManager::readySnapshot(
-                    runtime.tool_handler().getOrCreatePackageManager(),
+                    registry.clone(),
                 ).await {
                     Ok(manager) => manager,
                     Err(error) => {
@@ -240,6 +251,8 @@ fn deliver(runtime: &ToolPkgBridgeRuntime, eventName: &str, eventPayload: Value)
                         functionName: hook.function,
                         functionSource: hook.functionSource,
                     }));
+                let generation = manager.observer_registry_generation();
+                let shared = Arc::new(eventPayload);
                 for hook in hooks {
                     let ownerContext = match ToolPkgToolLifecycleBridge::executionContextForOwner(
                         &manager, executionContext.as_ref(), &hook.containerPackageName,
@@ -250,56 +263,84 @@ fn deliver(runtime: &ToolPkgBridgeRuntime, eventName: &str, eventPayload: Value)
                             return;
                         }
                     };
-                    let mut payload = eventPayload.clone();
-                    payload["runtimeContext"] = ownerContext;
-                    ChainLogger::verbose_with_level(
-                        PLUGIN_CHAIN,
-                        "plugin.toolpkg.tool_lifecycle.run.start",
-                        &[
-                            ("event", eventName.to_string()),
-                            ("package", hook.containerPackageName.clone()),
-                            ("hookId", hook.hookId.clone()),
-                            ("function", hook.functionName.clone()),
-                        ],
-                        operit_util::AppLogger::VERBOSE_LEVEL_3,
-                    );
-                    match manager
-                        .runToolPkgMainHook(
-                            &hook.containerPackageName,
-                            &hook.functionName,
-                            TOOLPKG_EVENT_TOOL_LIFECYCLE,
-                            Some(eventName),
-                            Some(&hook.hookId),
-                            hook.functionSource.as_deref(),
-                            payload,
-                            None,
-                            None,
-                            None,
-                        )
-                        .await
-                    {
-                        Ok(_) => ChainLogger::verbose_with_level(
-                            PLUGIN_CHAIN,
-                            "plugin.toolpkg.tool_lifecycle.run.done",
-                            &[
-                                ("event", eventName.to_string()),
-                                ("package", hook.containerPackageName.clone()),
-                                ("hookId", hook.hookId.clone()),
-                            ],
-                            operit_util::AppLogger::VERBOSE_LEVEL_3,
-                        ),
-                        Err(error) => ChainLogger::error(
-                            PLUGIN_CHAIN,
-                            "plugin.toolpkg.tool_lifecycle.run.error",
-                            &[
-                                ("event", eventName.to_string()),
-                                ("package", hook.containerPackageName.clone()),
-                                ("hookId", hook.hookId.clone()),
-                                ("function", hook.functionName.clone()),
-                                ("error", error),
-                            ],
-                        ),
-                    }
+                    let bytes = payloadBytes.saturating_add(tool_observers::payload_bytes(&ownerContext))
+                        .saturating_add(hook.functionSource.as_ref().map_or(0, String::len));
+                    let data = shared.clone();
+                    let event = eventName.to_owned();
+                    let registry = registry.clone();
+                    let context = caller.clone();
+                    tool_observers::enqueue(instance, hook.containerPackageName.clone(), notificationId, bytes, move || {
+                        Box::pin(context.scope(async move {
+                            let eventName = &event;
+                            let manager = match RuntimePackageManager::readySnapshot(registry).await {
+                                Ok(manager) => manager,
+                                Err(error) => {
+                                    ChainLogger::error(PLUGIN_CHAIN, "plugin.toolpkg.observer.snapshot.error", &[("error", error)]);
+                                    return;
+                                }
+                            };
+                            if manager.observer_registry_generation() != generation
+                                || !manager.getEnabledToolPkgContainerRuntimes().iter().any(|r| {
+                                    r.packageName == hook.containerPackageName && r.toolLifecycleHooks.iter().any(|h| {
+                                        h.id == hook.hookId && h.function == hook.functionName && h.functionSource == hook.functionSource
+                                    })
+                                })
+                            {
+                                ChainLogger::error(PLUGIN_CHAIN, "plugin.toolpkg.observer.stale", &[("id", notificationId.to_string())]);
+                                return;
+                            }
+                            let mut payload = (*data).clone();
+                            payload["runtimeContext"] = ownerContext;
+                            ChainLogger::verbose_with_level(
+                                PLUGIN_CHAIN,
+                                "plugin.toolpkg.tool_lifecycle.run.start",
+                                &[
+                                    ("event", eventName.to_string()),
+                                    ("package", hook.containerPackageName.clone()),
+                                    ("hookId", hook.hookId.clone()),
+                                    ("function", hook.functionName.clone()),
+                                ],
+                                operit_util::AppLogger::VERBOSE_LEVEL_3,
+                            );
+                            match manager
+                                .runToolPkgMainHook(
+                                    &hook.containerPackageName,
+                                    &hook.functionName,
+                                    TOOLPKG_EVENT_TOOL_LIFECYCLE,
+                                    Some(eventName),
+                                    Some(&hook.hookId),
+                                    hook.functionSource.as_deref(),
+                                    payload,
+                                    None,
+                                    None,
+                                    None,
+                                )
+                                .await
+                            {
+                                Ok(_) => ChainLogger::verbose_with_level(
+                                    PLUGIN_CHAIN,
+                                    "plugin.toolpkg.tool_lifecycle.run.done",
+                                    &[
+                                        ("event", eventName.to_string()),
+                                        ("package", hook.containerPackageName.clone()),
+                                        ("hookId", hook.hookId.clone()),
+                                    ],
+                                    operit_util::AppLogger::VERBOSE_LEVEL_3,
+                                ),
+                                Err(error) => ChainLogger::error(
+                                    PLUGIN_CHAIN,
+                                    "plugin.toolpkg.tool_lifecycle.run.error",
+                                    &[
+                                        ("event", eventName.to_string()),
+                                        ("package", hook.containerPackageName.clone()),
+                                        ("hookId", hook.hookId.clone()),
+                                        ("function", hook.functionName.clone()),
+                                        ("error", error),
+                                    ],
+                                ),
+                            }
+                        }))
+                    });
                 }
             }))
         },
