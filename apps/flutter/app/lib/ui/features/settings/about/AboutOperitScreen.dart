@@ -1,9 +1,11 @@
 // ignore_for_file: file_names
 
+import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:http/http.dart' as http;
 import 'package:operit2/l10n/AppLocalization.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -25,49 +27,147 @@ const String _contactEmail = 'aaswordsman@operit.app';
 final Uri _qqChannelUri = Uri.parse('https://pd.qq.com/g/OperitAI2025/');
 const String _qqChannelId = '#腾讯频道：OperitAI2025';
 
-/// Maintainer and contributor roster sourced from AAswordman/Operit2 GitHub
-/// contributors and repository commit history (avatars cached under assets).
-class _OperitMaintainer {
-  const _OperitMaintainer({
+/// A single contributor shown on the contribution star map.
+///
+/// `badge` is the author-provided role label. Core maintainers keep their
+/// original label; entries pulled straight from the leaderboard carry no
+/// built-in label and are therefore rendered as a plain contributor.
+class _Contributor {
+  const _Contributor({
     required this.login,
-    required this.core,
-    required this.ring,
-    required this.angleDeg,
+    required this.contributions,
+    required this.badge,
+    this.avatarAsset,
+    this.avatarUrl,
   });
 
   final String login;
-  final bool core;
-  final int ring;
-  final double angleDeg;
-
-  String get avatarAsset => 'assets/images/contributors/$login.png';
+  final int contributions;
+  final _ContributorBadge badge;
+  final String? avatarAsset;
+  final String? avatarUrl;
 
   Uri get profileUri => Uri.https('github.com', '/$login');
 }
 
-const List<_OperitMaintainer> _operitMaintainers = <_OperitMaintainer>[
-  // Inner semicircular flanks (core maintainers)
-  _OperitMaintainer(login: 'AAswordman', core: true, ring: 0, angleDeg: 180),
-  _OperitMaintainer(login: 'h4rm00n', core: true, ring: 0, angleDeg: 0),
-  _OperitMaintainer(login: 'luojiaping', core: true, ring: 0, angleDeg: 138),
-  _OperitMaintainer(login: 'yizhen47', core: true, ring: 0, angleDeg: 222),
-  _OperitMaintainer(login: 'AvaEthan', core: true, ring: 0, angleDeg: -42),
-  _OperitMaintainer(login: 'XYXinghe', core: true, ring: 0, angleDeg: 42),
+enum _ContributorBadge { core, contributor }
 
-  // Outer semicircular flanks (contributors)
-  _OperitMaintainer(login: 'hanguan512', core: false, ring: 1, angleDeg: 118),
-  _OperitMaintainer(login: 'YunXi-Aurora', core: false, ring: 1, angleDeg: -62),
-  _OperitMaintainer(login: '200621', core: false, ring: 1, angleDeg: 159),
-  _OperitMaintainer(login: 'ylh440104', core: false, ring: 1, angleDeg: -31),
-  _OperitMaintainer(login: 'K-S-D-M', core: false, ring: 1, angleDeg: 201),
-  _OperitMaintainer(login: 'hzblwhp', core: false, ring: 1, angleDeg: 0),
-  _OperitMaintainer(login: 'PlutoZB', core: false, ring: 1, angleDeg: 242),
-  _OperitMaintainer(login: 'xinchenok', core: false, ring: 1, angleDeg: 31),
-  _OperitMaintainer(login: 'Rilomilo', core: false, ring: 1, angleDeg: 62),
+_Contributor _builtInContributor(
+  String login,
+  int contributions, {
+  bool core = false,
+}) {
+  return _Contributor(
+    login: login,
+    contributions: contributions,
+    badge: core ? _ContributorBadge.core : _ContributorBadge.contributor,
+    avatarAsset: 'assets/images/contributors/$login.png',
+  );
+}
+
+/// 20 statically embedded contributors (top of the repository leaderboard,
+/// with the author's original core-maintainer labels). Avatars are cached
+/// locally so the wall still renders offline.
+final List<_Contributor> _builtInContributors = <_Contributor>[
+  _builtInContributor('AAswordman', 1542, core: true),
+  _builtInContributor('h4rm00n', 451, core: true),
+  _builtInContributor('yizhen47', 176, core: true),
+  _builtInContributor('luojiaping', 157, core: true),
+  _builtInContributor('AvaEthan', 67, core: true),
+  _builtInContributor('XYXinghe', 19, core: true),
+  _builtInContributor('YunXi-Aurora', 12),
+  _builtInContributor('hanguan512', 11),
+  _builtInContributor('peacegm365', 10),
+  _builtInContributor('1943767778', 6),
+  _builtInContributor('ylh440104', 5),
+  _builtInContributor('zojow123', 3),
+  _builtInContributor('MimicHunterZ', 3),
+  _builtInContributor('codex', 3),
+  _builtInContributor('200621', 3),
+  _builtInContributor('KsDm', 2),
+  _builtInContributor('Veniadmin', 2),
+  _builtInContributor('342620', 1),
+  _builtInContributor('hzblwhp', 1),
+  _builtInContributor('K-S-D-M', 1),
 ];
 
-/// Displays Operit2's identity, orbital maintainer contribution wall, update
-/// status, ecosystem links, and open-source licensing details.
+const int _maxContributors = 30;
+
+/// Fetches up to [_maxContributors] contributors from GitHub. Returns an empty
+/// list on any failure so callers can fall back to the embedded roster.
+Future<List<_Contributor>> _fetchLeaderboardContributors() async {
+  final uri = Uri.https(
+    'api.github.com',
+    '/repos/AAswordman/Operit2/contributors',
+    <String, String>{'per_page': '$_maxContributors', 'anon': 'false'},
+  );
+  try {
+    final response = await http
+        .get(
+          uri,
+          headers: <String, String>{
+            'Accept': 'application/vnd.github+json',
+            'User-Agent': 'Operit2-About-Contributors',
+          },
+        )
+        .timeout(const Duration(seconds: 8));
+    if (response.statusCode != 200) return const <_Contributor>[];
+    final decoded = jsonDecode(response.body);
+    if (decoded is! List) return const <_Contributor>[];
+    final people = <_Contributor>[];
+    for (final raw in decoded) {
+      if (raw is! Map<String, dynamic>) continue;
+      final login = raw['login'] as String?;
+      if (login == null || login.isEmpty) continue;
+      final contributions = raw['contributions'] is int
+          ? raw['contributions'] as int
+          : 0;
+      final avatar = raw['avatar_url'] as String?;
+      people.add(
+        _Contributor(
+          login: login,
+          contributions: contributions,
+          badge: _ContributorBadge.contributor,
+          avatarUrl: (avatar == null || avatar.isEmpty) ? null : avatar,
+        ),
+      );
+      if (people.length >= _maxContributors) break;
+    }
+    return people;
+  } catch (_) {
+    return const <_Contributor>[];
+  }
+}
+
+/// Merges built-in contributors with the live leaderboard. Built-in entries
+/// keep their author-set labels and local avatars; newcomers are appended and
+/// labelled as plain contributors. The result is capped at [_maxContributors]
+/// and sorted by contribution count.
+List<_Contributor> _mergeContributors(List<_Contributor> leaderboard) {
+  final seen = <String>{
+    for (final c in _builtInContributors) c.login.toLowerCase(),
+  };
+  final merged = <_Contributor>[..._builtInContributors];
+  for (final person in leaderboard) {
+    if (merged.length >= _maxContributors) break;
+    final key = person.login.toLowerCase();
+    if (!seen.add(key)) continue;
+    merged.add(person);
+  }
+  merged.sort((a, b) => b.contributions.compareTo(a.contributions));
+  return merged;
+}
+
+String _badgeLabel(_Contributor contributor, AppLocalizations l10n) {
+  switch (contributor.badge) {
+    case _ContributorBadge.core:
+      return l10n.aboutRoleCoreMaintainer;
+    case _ContributorBadge.contributor:
+      return l10n.aboutRoleContributor;
+  }
+}
+
+/// Displays Operit2's identity and an explorable contributor star map.
 class AboutOperitScreen extends StatelessWidget {
   const AboutOperitScreen({super.key});
 
@@ -140,8 +240,17 @@ class _AboutHeroContributionStageState
     with SingleTickerProviderStateMixin {
   late final Future<String> _appVersion;
   late final AnimationController _entranceController;
+  late final AnimationController _releaseController;
+  double _releaseFrom = 0.0;
+  double _releaseTo = 0.0;
+
+  List<_Contributor> _contributors = _builtInContributors;
   String? _hoveredLogin;
   String? _pinnedLogin;
+  double _panX = 0.0;
+  double _overscroll = 0.0;
+  bool _panInitialized = false;
+  bool _loadingLeaderboard = true;
 
   @override
   void initState() {
@@ -151,12 +260,32 @@ class _AboutHeroContributionStageState
       vsync: this,
       duration: const Duration(milliseconds: 520),
     )..forward();
+    _releaseController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 280),
+    );
+    _loadLeaderboard();
   }
 
   @override
   void dispose() {
     _entranceController.dispose();
+    _releaseController.dispose();
     super.dispose();
+  }
+
+  Future<void> _loadLeaderboard() async {
+    final fetched = await _fetchLeaderboardContributors();
+    if (!mounted) return;
+    setState(() {
+      if (fetched.isNotEmpty) {
+        _contributors = _mergeContributors(fetched);
+      }
+      _loadingLeaderboard = false;
+      _panInitialized = false;
+      _panX = 0.0;
+      _overscroll = 0.0;
+    });
   }
 
   Future<String> _readAppVersion() async {
@@ -168,19 +297,87 @@ class _AboutHeroContributionStageState
     return '${packageInfo.version}+${packageInfo.buildNumber}';
   }
 
-  _OperitMaintainer? get _activeMaintainer {
+  _Contributor? get _activeContributor {
     final activeLogin = _hoveredLogin ?? _pinnedLogin;
     if (activeLogin == null) return null;
-    for (final maintainer in _operitMaintainers) {
-      if (maintainer.login == activeLogin) return maintainer;
+    for (final contributor in _contributors) {
+      if (contributor.login == activeLogin) return contributor;
     }
     return null;
+  }
+
+  double get _effectiveOverscroll {
+    if (_releaseController.isAnimating) {
+      return _releaseFrom +
+          (_releaseTo - _releaseFrom) *
+              Curves.easeOutCubic.transform(_releaseController.value);
+    }
+    return _overscroll;
   }
 
   void _togglePinned(String login) {
     setState(() {
       _pinnedLogin = _pinnedLogin == login ? null : login;
     });
+  }
+
+  void _handlePanStart() {
+    _releaseController.stop();
+    _overscroll = 0.0;
+  }
+
+  void _handlePanUpdate(DragUpdateDetails details, double maxPan) {
+    final dx = details.delta.dx;
+    setState(() {
+      final raw = _panX + dx;
+      if (raw > 0) {
+        _panX = 0.0;
+        _overscroll = math.min(76.0, _overscroll + dx);
+      } else if (raw < -maxPan) {
+        _panX = -maxPan;
+        _overscroll = math.min(76.0, _overscroll + (-maxPan - raw));
+      } else {
+        _panX = raw;
+        _overscroll = 0.0;
+      }
+    });
+  }
+
+  void _handlePanEnd() {
+    final releaseHint = _overscroll >= 34.0;
+    if (releaseHint) {
+      _overscroll = 0.0;
+      _openContributorList();
+      return;
+    }
+    if (_overscroll > 0) {
+      _releaseFrom = _overscroll;
+      _releaseTo = 0.0;
+      _overscroll = 0.0;
+      _releaseController
+        ..reset()
+        ..forward();
+    }
+  }
+
+  void _openContributorList() {
+    final l10n = context.l10n;
+    HapticFeedback.lightImpact();
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      backgroundColor: Theme.of(context).colorScheme.surface,
+      builder: (sheetContext) => _ContributorListSheet(
+        title: l10n.aboutContributorsListTitle,
+        hint: l10n.aboutContributorsListHint,
+        contributors: _contributors,
+        onSelect: (contributor) {
+          Navigator.of(sheetContext).pop();
+          _launchExternalUri(context, contributor.profileUri);
+        },
+      ),
+    );
   }
 
   @override
@@ -190,7 +387,6 @@ class _AboutHeroContributionStageState
     final isDark = theme.brightness == Brightness.dark;
     final l10n = context.l10n;
     final radius = BorderRadius.circular(18);
-    final active = _activeMaintainer;
 
     return OperitGlassSurface(
       color: scheme.surfaceContainerHigh.withValues(
@@ -230,125 +426,177 @@ class _AboutHeroContributionStageState
             final stageHeight = compact
                 ? 198.0
                 : (horizontalShowcase ? 240.0 : 254.0);
-            final rxInner = compact
-                ? 68.0
-                : horizontalShowcase
-                ? 76.0
-                : (stageWidth * 0.19).clamp(76.0, 92.0);
-            final ryInner = compact ? 62.0 : (horizontalShowcase ? 74.0 : 82.0);
-            final rxOuter = compact
-                ? 114.0
-                : horizontalShowcase
-                ? 130.0
-                : (stageWidth * 0.31).clamp(124.0, 148.0);
-            final ryOuter = compact
-                ? 86.0
-                : (horizontalShowcase ? 106.0 : 114.0);
-            final logoDiameter = compact
-                ? 62.0
-                : (horizontalShowcase ? 72.0 : 78.0);
-            final innerAvatarSize = compact
-                ? 28.0
-                : (horizontalShowcase ? 34.0 : 38.0);
-            final outerAvatarSize = compact
-                ? 24.0
-                : (horizontalShowcase ? 28.0 : 31.0);
+
+            final count = _contributors.length;
+            final perRow = (count / 2).ceil();
+            final slotWidth = compact ? 56.0 : 64.0;
+            final contentWidth = (perRow + 1) * slotWidth + 24.0;
+            final mapWidth = math.max(stageWidth, contentWidth);
+            final maxPan = math.max(0.0, mapWidth - stageWidth);
+            if (!_panInitialized) {
+              _panX = -maxPan / 2;
+              _panInitialized = true;
+            }
+            _panX = _panX.clamp(-maxPan, 0.0);
 
             final center = Offset(stageWidth / 2, stageHeight / 2);
-            final activeOffset = active == null
-                ? null
-                : _orbitOffset(
-                    center: center,
-                    angleDeg: active.angleDeg,
-                    rx: active.ring == 0 ? rxInner : rxOuter,
-                    ry: active.ring == 0 ? ryInner : ryOuter,
-                  );
+            final laneOffset = compact ? 44.0 : (horizontalShowcase ? 50.0 : 56.0);
+            final nodeSize = compact ? 26.0 : 32.0;
 
-            final orbitHeader = Center(
-              child: Text(
-                l10n.aboutContributorsWallTitle,
-                textAlign: TextAlign.center,
-                style: theme.textTheme.titleMedium?.copyWith(
-                  fontWeight: FontWeight.w700,
-                  fontSize: compact ? 14.5 : 15.0,
-                  letterSpacing: 0.25,
-                  color: scheme.onSurface.withValues(alpha: 0.92),
+            final nodePositions = <Offset>[];
+            for (var i = 0; i < count; i++) {
+              final row = i % 2;
+              final col = i ~/ 2;
+              final x = 20.0 + col * slotWidth + (row == 1 ? slotWidth * 0.5 : 0);
+              final y = center.dy + (row == 0 ? -laneOffset : laneOffset);
+              nodePositions.add(Offset(x, y));
+            }
+
+            final viewOffset = _panX + _effectiveOverscroll;
+            final active = _activeContributor;
+            final activeIndex = active == null
+                ? null
+                : _contributors.indexWhere((c) => c.login == active.login);
+            final activeOffset = activeIndex == null ||
+                    activeIndex < 0 ||
+                    activeIndex >= nodePositions.length
+                ? null
+                : nodePositions[activeIndex] + Offset(viewOffset, 0);
+
+            final orbitHeader = Column(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                Text(
+                  l10n.aboutContributorsWallTitle,
+                  textAlign: TextAlign.center,
+                  style: theme.textTheme.titleMedium?.copyWith(
+                    fontWeight: FontWeight.w700,
+                    fontSize: compact ? 14.5 : 15.0,
+                    letterSpacing: 0.25,
+                    color: scheme.onSurface.withValues(alpha: 0.92),
+                  ),
                 ),
-              ),
+                const SizedBox(height: 2),
+                Text(
+                  l10n.aboutContributorsMapHint,
+                  textAlign: TextAlign.center,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    fontSize: compact ? 10.5 : 11.0,
+                    color: scheme.onSurfaceVariant.withValues(alpha: 0.86),
+                  ),
+                ),
+              ],
             );
 
-            final orbitCanvas = GestureDetector(
-              behavior: HitTestBehavior.translucent,
-              onTap: _pinnedLogin == null
-                  ? null
-                  : () => setState(() => _pinnedLogin = null),
-              child: SizedBox(
-                width: stageWidth,
-                height: stageHeight,
-                child: AnimatedBuilder(
-                  animation: _entranceController,
-                  builder: (context, child) {
-                    final intro = Curves.easeOutCubic.transform(
-                      _entranceController.value,
-                    );
-                    return Stack(
-                      clipBehavior: Clip.none,
-                      children: <Widget>[
-                        Positioned.fill(
-                          child: RepaintBoundary(
-                            child: CustomPaint(
-                              painter: _OrbitWallPainter(
-                                center: center,
-                                logoRadius: logoDiameter / 2,
-                                rxInner: rxInner,
-                                ryInner: ryInner,
-                                rxOuter: rxOuter,
-                                ryOuter: ryOuter,
-                                primaryColor: scheme.primary,
-                                outlineColor: scheme.outlineVariant,
-                                isDark: isDark,
-                                activePoint: activeOffset,
-                                introProgress: intro,
+            final mapCanvas = GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onHorizontalDragStart: (_) => _handlePanStart(),
+              onHorizontalDragUpdate: (details) =>
+                  _handlePanUpdate(details, maxPan),
+              onHorizontalDragEnd: (_) => _handlePanEnd(),
+              child: ClipRect(
+                child: SizedBox(
+                  width: stageWidth,
+                  height: stageHeight,
+                  child: AnimatedBuilder(
+                    animation: Listenable.merge(<Listenable>[
+                      _entranceController,
+                      _releaseController,
+                    ]),
+                    builder: (context, child) {
+                      final intro = Curves.easeOutCubic.transform(
+                        _entranceController.value,
+                      );
+                      final overscroll = _effectiveOverscroll;
+                      final offset = _panX + overscroll;
+                      return Stack(
+                        clipBehavior: Clip.none,
+                        children: <Widget>[
+                          Positioned.fill(
+                            child: RepaintBoundary(
+                              child: CustomPaint(
+                                painter: _ContributorMapPainter(
+                                  center: center,
+                                  nodePositions: nodePositions,
+                                  panX: offset,
+                                  activePoint: activeOffset,
+                                  primaryColor: scheme.primary,
+                                  outlineColor: scheme.outlineVariant,
+                                  isDark: isDark,
+                                  introProgress: intro,
+                                ),
                               ),
                             ),
                           ),
-                        ),
-                        Positioned(
-                          left: center.dx - logoDiameter / 2,
-                          top: center.dy - logoDiameter / 2,
-                          width: logoDiameter,
-                          height: logoDiameter,
-                          child: _CenterLogoMedallion(
-                            diameter: logoDiameter,
-                            highlighted: active != null,
+                          Positioned(
+                            left: center.dx - 30,
+                            top: center.dy - 30,
+                            width: 60,
+                            height: 60,
+                            child: _CenterLogoMedallion(
+                              diameter: 60,
+                              highlighted: active != null,
+                            ),
                           ),
-                        ),
-                        for (var i = 0; i < _operitMaintainers.length; i++)
-                          _buildMaintainerNode(
-                            context: context,
-                            maintainer: _operitMaintainers[i],
-                            index: i,
-                            center: center,
-                            rx: _operitMaintainers[i].ring == 0
-                                ? rxInner
-                                : rxOuter,
-                            ry: _operitMaintainers[i].ring == 0
-                                ? ryInner
-                                : ryOuter,
-                            avatarSize: _operitMaintainers[i].ring == 0
-                                ? innerAvatarSize
-                                : outerAvatarSize,
-                            activeLogin: active?.login,
-                          ),
-                      ],
-                    );
-                  },
+                          for (var i = 0; i < count; i++)
+                            _buildContributorNode(
+                              contributor: _contributors[i],
+                              index: i,
+                              position: nodePositions[i],
+                              panX: offset,
+                              size: nodeSize,
+                              viewportWidth: stageWidth,
+                              activeLogin: active?.login,
+                              intro: intro,
+                            ),
+                          if (overscroll > 6)
+                            Positioned(
+                              left: 0,
+                              right: 0,
+                              bottom: 2,
+                              child: Center(
+                                child: Opacity(
+                                  opacity: (overscroll / 34).clamp(0.0, 1.0),
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 12,
+                                      vertical: 5,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: scheme.primary.withValues(
+                                        alpha: isDark ? 0.22 : 0.12,
+                                      ),
+                                      borderRadius: BorderRadius.circular(999),
+                                      border: Border.all(
+                                        color: scheme.primary.withValues(
+                                          alpha: 0.35,
+                                        ),
+                                        width: 0.8,
+                                      ),
+                                    ),
+                                    child: Text(
+                                      l10n.aboutContributorsReleaseHint,
+                                      style: theme.textTheme.labelSmall?.copyWith(
+                                        color: scheme.primary,
+                                        fontWeight: FontWeight.w800,
+                                        fontSize: 10.5,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                        ],
+                      );
+                    },
+                  ),
                 ),
               ),
             );
 
             final floatingBadge = _MaintainerFloatingBadge(
               active: active,
+              contributions: active?.contributions,
               pinned: _pinnedLogin != null && _pinnedLogin == active?.login,
               onOpenProfile: active == null
                   ? null
@@ -356,6 +604,36 @@ class _AboutHeroContributionStageState
               onClearPin: _pinnedLogin == null
                   ? null
                   : () => setState(() => _pinnedLogin = null),
+            );
+
+            final listButton = TextButton.icon(
+              onPressed: _openContributorList,
+              icon: _loadingLeaderboard
+                  ? SizedBox.square(
+                      dimension: 13,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 1.6,
+                        color: scheme.primary,
+                      ),
+                    )
+                  : Icon(
+                      Icons.format_list_bulleted_rounded,
+                      size: 15,
+                      color: scheme.primary,
+                    ),
+              label: Text(
+                l10n.aboutContributorsListTitle,
+                style: theme.textTheme.labelMedium?.copyWith(
+                  color: scheme.primary,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+              style: TextButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
+                minimumSize: Size.zero,
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
             );
 
             if (horizontalShowcase) {
@@ -376,15 +654,16 @@ class _AboutHeroContributionStageState
                         children: <Widget>[
                           orbitHeader,
                           const SizedBox(height: 8),
-                          orbitCanvas,
-                          const SizedBox(height: 4),
+                          mapCanvas,
+                          const SizedBox(height: 2),
                           floatingBadge,
+                          listButton,
                         ],
                       ),
                     ),
                     const Padding(
                       padding: EdgeInsets.symmetric(horizontal: 24),
-                      child: _FadeVerticalDivider(height: 220),
+                      child: _FadeVerticalDivider(height: 240),
                     ),
                     Expanded(
                       child: Column(
@@ -417,9 +696,10 @@ class _AboutHeroContributionStageState
                 children: <Widget>[
                   orbitHeader,
                   const SizedBox(height: 12),
-                  Center(child: orbitCanvas),
-                  const SizedBox(height: 8),
+                  Center(child: mapCanvas),
+                  const SizedBox(height: 6),
                   floatingBadge,
+                  Center(child: listButton),
                   const SizedBox(height: 12),
                   const _FadeHairlineDivider(),
                   const SizedBox(height: 16),
@@ -435,74 +715,61 @@ class _AboutHeroContributionStageState
     );
   }
 
-  Widget _buildMaintainerNode({
-    required BuildContext context,
-    required _OperitMaintainer maintainer,
+  Widget _buildContributorNode({
+    required _Contributor contributor,
     required int index,
-    required Offset center,
-    required double rx,
-    required double ry,
-    required double avatarSize,
+    required Offset position,
+    required double panX,
+    required double size,
+    required double viewportWidth,
     required String? activeLogin,
+    required double intro,
   }) {
-    final offset = _orbitOffset(
-      center: center,
-      angleDeg: maintainer.angleDeg,
-      rx: rx,
-      ry: ry,
-    );
-    final delayFraction = (index * 0.032).clamp(0.0, 0.45);
+    final delayFraction = (index * 0.016).clamp(0.0, 0.4);
     final localProgress = Curves.easeOutBack.transform(
-      ((_entranceController.value - delayFraction) / (1.0 - delayFraction))
-          .clamp(0.0, 1.0),
+      ((intro - delayFraction) / (1.0 - delayFraction)).clamp(0.0, 1.0),
     );
-    final opacity = ((_entranceController.value - delayFraction) / 0.35).clamp(
-      0.0,
-      1.0,
-    );
-    final isSelected = activeLogin == maintainer.login;
+    final opacity = ((intro - delayFraction) / 0.35).clamp(0.0, 1.0);
+    final isSelected = activeLogin == contributor.login;
     final hasAnyActive = activeLogin != null;
+    final x = position.dx + panX - size / 2;
+    final y = position.dy - size / 2;
+
+    // Skip nodes that are far outside the visible viewport.
+    if (x < -size * 2 || x > viewportWidth + size) {
+      return const SizedBox.shrink();
+    }
 
     return Positioned(
-      left: offset.dx - avatarSize / 2,
-      top: offset.dy - avatarSize / 2,
-      width: avatarSize,
-      height: avatarSize,
+      left: x,
+      top: y,
+      width: size,
+      height: size,
       child: Opacity(
         opacity: opacity,
         child: Transform.scale(
           scale: 0.65 + 0.35 * localProgress,
-          child: _MaintainerOrbitalNode(
-            key: ValueKey<String>('about-maintainer-${maintainer.login}'),
-            maintainer: maintainer,
-            size: avatarSize,
+          child: _ContributorNode(
+            key: ValueKey<String>('about-contributor-${contributor.login}'),
+            contributor: contributor,
+            size: size,
             isActive: isSelected,
             isDimmed: hasAnyActive && !isSelected,
             onHoverChanged: (hovering) {
               setState(() {
                 if (hovering) {
-                  _hoveredLogin = maintainer.login;
-                } else if (_hoveredLogin == maintainer.login) {
+                  _hoveredLogin = contributor.login;
+                } else if (_hoveredLogin == contributor.login) {
                   _hoveredLogin = null;
                 }
               });
             },
-            onTap: () => _togglePinned(maintainer.login),
+            onTap: () => _togglePinned(contributor.login),
           ),
         ),
       ),
     );
   }
-}
-
-Offset _orbitOffset({
-  required Offset center,
-  required double angleDeg,
-  required double rx,
-  required double ry,
-}) {
-  final rad = angleDeg * math.pi / 180.0;
-  return Offset(center.dx + rx * math.cos(rad), center.dy + ry * math.sin(rad));
 }
 
 class _CenterLogoMedallion extends StatelessWidget {
@@ -559,10 +826,46 @@ class _CenterLogoMedallion extends StatelessWidget {
   }
 }
 
-class _MaintainerOrbitalNode extends StatelessWidget {
-  const _MaintainerOrbitalNode({
+Widget _contributorAvatar(
+  BuildContext context,
+  _Contributor contributor,
+  double size,
+) {
+  final fallbackColor = Theme.of(context).colorScheme.onSurfaceVariant;
+  final asset = contributor.avatarAsset;
+  if (asset != null) {
+    return Image.asset(
+      asset,
+      width: size,
+      height: size,
+      fit: BoxFit.cover,
+      filterQuality: FilterQuality.medium,
+      gaplessPlayback: true,
+    );
+  }
+  final url = contributor.avatarUrl;
+  if (url != null) {
+    return Image.network(
+      url,
+      width: size,
+      height: size,
+      fit: BoxFit.cover,
+      filterQuality: FilterQuality.medium,
+      gaplessPlayback: true,
+      errorBuilder: (_, _, _) => Icon(
+        Icons.person_rounded,
+        size: size * 0.6,
+        color: fallbackColor,
+      ),
+    );
+  }
+  return Icon(Icons.person_rounded, size: size * 0.6, color: fallbackColor);
+}
+
+class _ContributorNode extends StatelessWidget {
+  const _ContributorNode({
     super.key,
-    required this.maintainer,
+    required this.contributor,
     required this.size,
     required this.isActive,
     required this.isDimmed,
@@ -570,7 +873,7 @@ class _MaintainerOrbitalNode extends StatelessWidget {
     required this.onTap,
   });
 
-  final _OperitMaintainer maintainer;
+  final _Contributor contributor;
   final double size;
   final bool isActive;
   final bool isDimmed;
@@ -585,12 +888,12 @@ class _MaintainerOrbitalNode extends StatelessWidget {
 
     final borderColor = isActive
         ? scheme.primary
-        : maintainer.core
+        : contributor.badge == _ContributorBadge.core
         ? scheme.primary.withValues(alpha: isDark ? 0.50 : 0.42)
         : scheme.outlineVariant.withValues(alpha: isDark ? 0.58 : 0.72);
 
     return Tooltip(
-      message: '@${maintainer.login}',
+      message: '@${contributor.login}',
       excludeFromSemantics: true,
       waitDuration: const Duration(milliseconds: 350),
       child: MouseRegion(
@@ -602,7 +905,7 @@ class _MaintainerOrbitalNode extends StatelessWidget {
           onTap: onTap,
           child: Semantics(
             button: true,
-            label: maintainer.login,
+            label: contributor.login,
             child: AnimatedOpacity(
               duration: const Duration(milliseconds: 170),
               curve: Curves.easeOut,
@@ -624,7 +927,11 @@ class _MaintainerOrbitalNode extends StatelessWidget {
                         : scheme.surface,
                     border: Border.all(
                       color: borderColor,
-                      width: isActive ? 1.85 : (maintainer.core ? 1.25 : 0.9),
+                      width: isActive
+                          ? 1.85
+                          : (contributor.badge == _ContributorBadge.core
+                              ? 1.25
+                              : 0.9),
                     ),
                     boxShadow: <BoxShadow>[
                       BoxShadow(
@@ -641,14 +948,7 @@ class _MaintainerOrbitalNode extends StatelessWidget {
                     ],
                   ),
                   child: ClipOval(
-                    child: Image.asset(
-                      maintainer.avatarAsset,
-                      width: size,
-                      height: size,
-                      fit: BoxFit.cover,
-                      filterQuality: FilterQuality.medium,
-                      gaplessPlayback: true,
-                    ),
+                    child: _contributorAvatar(context, contributor, size),
                   ),
                 ),
               ),
@@ -660,115 +960,112 @@ class _MaintainerOrbitalNode extends StatelessWidget {
   }
 }
 
-class _OrbitWallPainter extends CustomPainter {
-  const _OrbitWallPainter({
+class _ContributorMapPainter extends CustomPainter {
+  const _ContributorMapPainter({
     required this.center,
-    required this.logoRadius,
-    required this.rxInner,
-    required this.ryInner,
-    required this.rxOuter,
-    required this.ryOuter,
+    required this.nodePositions,
+    required this.panX,
+    required this.activePoint,
     required this.primaryColor,
     required this.outlineColor,
     required this.isDark,
-    required this.activePoint,
     required this.introProgress,
   });
 
   final Offset center;
-  final double logoRadius;
-  final double rxInner;
-  final double ryInner;
-  final double rxOuter;
-  final double ryOuter;
+  final List<Offset> nodePositions;
+  final double panX;
+  final Offset? activePoint;
   final Color primaryColor;
   final Color outlineColor;
   final bool isDark;
-  final Offset? activePoint;
   final double introProgress;
 
   @override
   void paint(Canvas canvas, Size size) {
-    // Layered ambient radial aura behind the central Operit medallion.
+    // Ambient radial aura behind the central medallion.
     final haloPaint = Paint()
-      ..shader =
-          RadialGradient(
-            colors: <Color>[
-              primaryColor.withValues(
-                alpha: (isDark ? 0.20 : 0.11) * introProgress,
-              ),
-              primaryColor.withValues(
-                alpha: (isDark ? 0.06 : 0.03) * introProgress,
-              ),
-              primaryColor.withValues(alpha: 0.0),
-            ],
-            stops: const <double>[0.0, 0.52, 1.0],
-          ).createShader(
-            Rect.fromCenter(
-              center: center,
-              width: rxOuter * 2.1,
-              height: ryOuter * 2.1,
-            ),
-          );
+      ..shader = RadialGradient(
+        colors: <Color>[
+          primaryColor.withValues(alpha: (isDark ? 0.16 : 0.10) * introProgress),
+          primaryColor.withValues(alpha: 0.0),
+        ],
+        stops: const <double>[0.0, 1.0],
+      ).createShader(Rect.fromCircle(center: center, radius: 132));
     canvas.drawRect(Offset.zero & size, haloPaint);
 
-    // Subtle precision reticle ring hugging the central logo medallion.
-    final reticlePaint = Paint()
+    // Concentric orbital rings around the fixed centre.
+    final ringPaint = Paint()
       ..color = primaryColor.withValues(
-        alpha: (isDark ? 0.22 : 0.18) * introProgress,
+        alpha: (isDark ? 0.16 : 0.13) * introProgress,
       )
       ..style = PaintingStyle.stroke
-      ..strokeWidth = 0.85;
-    canvas.drawCircle(center, logoRadius + 10.0, reticlePaint);
+      ..strokeWidth = 0.9;
+    for (final radius in <double>[46, 78, 112]) {
+      canvas.drawOval(
+        Rect.fromCenter(
+          center: center,
+          width: radius * 2.3,
+          height: radius * 1.45,
+        ),
+        ringPaint,
+      );
+    }
 
-    // Semi-enclosing concentric circular left and right arcs with tapered alpha.
-    _drawTaperedSideArcs(
-      canvas: canvas,
-      rx: rxInner,
-      ry: ryInner,
-      sweepHalfDeg: 56.0 * introProgress,
-      maxAlpha: isDark ? 0.34 : 0.26,
-      baseColor: primaryColor,
-      strokeWidth: 1.15,
-      drawAnchors: true,
-    );
-    _drawTaperedSideArcs(
-      canvas: canvas,
-      rx: rxOuter,
-      ry: ryOuter,
-      sweepHalfDeg: 70.0 * introProgress,
-      maxAlpha: isDark ? 0.38 : 0.45,
-      baseColor: outlineColor,
-      strokeWidth: 0.95,
-      dashed: true,
-    );
+    // Map layer: tethers and halos scroll with the pan offset.
+    canvas.save();
+    canvas.translate(panX, 0);
+    final linkPaint = Paint()
+      ..color = outlineColor.withValues(
+        alpha: (isDark ? 0.30 : 0.38) * introProgress,
+      )
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 0.9;
+    for (final position in nodePositions) {
+      final control = Offset(
+        center.dx + (position.dx - center.dx) * 0.45,
+        center.dy,
+      );
+      final path = Path()
+        ..moveTo(center.dx, center.dy)
+        ..quadraticBezierTo(control.dx, control.dy, position.dx, position.dy);
+      canvas.drawPath(path, linkPaint);
+    }
+    for (final position in nodePositions) {
+      final glow = Paint()
+        ..shader = RadialGradient(
+          colors: <Color>[
+            primaryColor.withValues(alpha: (isDark ? 0.16 : 0.12) * introProgress),
+            primaryColor.withValues(alpha: 0.0),
+          ],
+        ).createShader(Rect.fromCircle(center: position, radius: 22));
+      canvas.drawCircle(position, 22, glow);
+    }
+    canvas.restore();
 
-    if (activePoint != null) {
-      final delta = activePoint! - center;
+    // Active contributor beam, drawn in viewport coordinates.
+    final point = activePoint;
+    if (point != null) {
+      final delta = point - center;
       final normal = Offset(-delta.dy, delta.dx);
       final control = Offset(
         center.dx + delta.dx * 0.5 + normal.dx * 0.14,
         center.dy + delta.dy * 0.5 + normal.dy * 0.14,
       );
-      final tetherPath = Path()
+      final beamPath = Path()
         ..moveTo(center.dx, center.dy)
-        ..quadraticBezierTo(
-          control.dx,
-          control.dy,
-          activePoint!.dx,
-          activePoint!.dy,
-        );
+        ..quadraticBezierTo(control.dx, control.dy, point.dx, point.dy);
       final beamPaint = Paint()
         ..shader = LinearGradient(
           colors: <Color>[
             primaryColor.withValues(alpha: 0.12),
             primaryColor.withValues(alpha: 0.78),
           ],
-        ).createShader(Rect.fromPoints(center, activePoint!))
+        ).createShader(Rect.fromPoints(center, point))
         ..style = PaintingStyle.stroke
         ..strokeWidth = 1.65
         ..strokeCap = StrokeCap.round;
-      canvas.drawPath(tetherPath, beamPaint);
+      canvas.drawPath(beamPath, beamPaint);
 
       final pulsePaint = Paint()
         ..shader = RadialGradient(
@@ -776,116 +1073,35 @@ class _OrbitWallPainter extends CustomPainter {
             primaryColor.withValues(alpha: isDark ? 0.34 : 0.22),
             primaryColor.withValues(alpha: 0.0),
           ],
-        ).createShader(Rect.fromCircle(center: activePoint!, radius: 26));
-      canvas.drawCircle(activePoint!, 26, pulsePaint);
-    }
-  }
-
-  void _drawTaperedSideArcs({
-    required Canvas canvas,
-    required double rx,
-    required double ry,
-    required double sweepHalfDeg,
-    required double maxAlpha,
-    required Color baseColor,
-    required double strokeWidth,
-    bool dashed = false,
-    bool drawAnchors = false,
-  }) {
-    if (sweepHalfDeg <= 1.0) return;
-    final rect = Rect.fromCenter(center: center, width: rx * 2, height: ry * 2);
-    final sweepRad = sweepHalfDeg * 2 * math.pi / 180.0;
-    final rightStart = -sweepHalfDeg * math.pi / 180.0;
-    final leftStart = (180.0 - sweepHalfDeg) * math.pi / 180.0;
-
-    Paint createTaperedPaint(double startAngleRad) {
-      return Paint()
-        ..shader = SweepGradient(
-          center: Alignment.center,
-          startAngle: 0.0,
-          endAngle: sweepRad,
-          transform: GradientRotation(startAngleRad),
-          colors: <Color>[
-            baseColor.withValues(alpha: 0.0),
-            baseColor.withValues(alpha: maxAlpha),
-            baseColor.withValues(alpha: maxAlpha),
-            baseColor.withValues(alpha: 0.0),
-          ],
-          stops: const <double>[0.0, 0.25, 0.75, 1.0],
-        ).createShader(rect)
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = strokeWidth
-        ..strokeCap = StrokeCap.round;
-    }
-
-    final rightPaint = createTaperedPaint(rightStart);
-    final leftPaint = createTaperedPaint(leftStart);
-
-    if (!dashed) {
-      canvas.drawArc(rect, rightStart, sweepRad, false, rightPaint);
-      canvas.drawArc(rect, leftStart, sweepRad, false, leftPaint);
-    } else {
-      const segments = 16;
-      final step = sweepRad / segments;
-      for (var i = 0; i < segments; i += 2) {
-        canvas.drawArc(
-          rect,
-          rightStart + step * i,
-          step * 0.72,
-          false,
-          rightPaint,
-        );
-        canvas.drawArc(
-          rect,
-          leftStart + step * i,
-          step * 0.72,
-          false,
-          leftPaint,
-        );
-      }
-    }
-
-    if (drawAnchors && introProgress > 0.75) {
-      final dotPaint = Paint()
-        ..color = baseColor.withValues(alpha: maxAlpha * 0.9)
-        ..style = PaintingStyle.fill;
-      for (final deg in <double>[
-        -sweepHalfDeg * 0.85,
-        sweepHalfDeg * 0.85,
-        180.0 - sweepHalfDeg * 0.85,
-        180.0 + sweepHalfDeg * 0.85,
-      ]) {
-        final pos = _orbitOffset(center: center, angleDeg: deg, rx: rx, ry: ry);
-        canvas.drawCircle(pos, 1.8, dotPaint);
-      }
+        ).createShader(Rect.fromCircle(center: point, radius: 26));
+      canvas.drawCircle(point, 26, pulsePaint);
     }
   }
 
   @override
-  bool shouldRepaint(covariant _OrbitWallPainter oldDelegate) {
+  bool shouldRepaint(covariant _ContributorMapPainter oldDelegate) {
     return oldDelegate.center != center ||
-        oldDelegate.logoRadius != logoRadius ||
-        oldDelegate.rxInner != rxInner ||
-        oldDelegate.ryInner != ryInner ||
-        oldDelegate.rxOuter != rxOuter ||
-        oldDelegate.ryOuter != ryOuter ||
+        oldDelegate.panX != panX ||
+        oldDelegate.activePoint != activePoint ||
         oldDelegate.primaryColor != primaryColor ||
         oldDelegate.outlineColor != outlineColor ||
         oldDelegate.isDark != isDark ||
-        oldDelegate.activePoint != activePoint ||
-        oldDelegate.introProgress != introProgress;
+        oldDelegate.introProgress != introProgress ||
+        oldDelegate.nodePositions.length != nodePositions.length;
   }
 }
 
 class _MaintainerFloatingBadge extends StatelessWidget {
   const _MaintainerFloatingBadge({
     required this.active,
+    required this.contributions,
     required this.pinned,
     required this.onOpenProfile,
     required this.onClearPin,
   });
 
-  final _OperitMaintainer? active;
+  final _Contributor? active;
+  final int? contributions;
   final bool pinned;
   final VoidCallback? onOpenProfile;
   final VoidCallback? onClearPin;
@@ -935,13 +1151,7 @@ class _MaintainerFloatingBadge extends StatelessWidget {
                     mainAxisSize: MainAxisSize.min,
                     children: <Widget>[
                       ClipOval(
-                        child: Image.asset(
-                          current.avatarAsset,
-                          width: 20,
-                          height: 20,
-                          fit: BoxFit.cover,
-                          gaplessPlayback: true,
-                        ),
+                        child: _contributorAvatar(context, current, 20),
                       ),
                       const SizedBox(width: 7),
                       Flexible(
@@ -969,9 +1179,7 @@ class _MaintainerFloatingBadge extends StatelessWidget {
                           borderRadius: BorderRadius.circular(999),
                         ),
                         child: Text(
-                          current.core
-                              ? l10n.aboutRoleCoreMaintainer
-                              : l10n.aboutRoleContributor,
+                          _badgeLabel(current, l10n),
                           style: theme.textTheme.labelSmall?.copyWith(
                             color: scheme.primary,
                             fontSize: 10,
@@ -979,6 +1187,17 @@ class _MaintainerFloatingBadge extends StatelessWidget {
                           ),
                         ),
                       ),
+                      if (contributions != null) ...<Widget>[
+                        const SizedBox(width: 5),
+                        Text(
+                          '$contributions',
+                          style: theme.textTheme.labelSmall?.copyWith(
+                            color: scheme.onSurfaceVariant,
+                            fontSize: 10,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ],
                       const SizedBox(width: 6),
                       _SpotlightActionPill(
                         label: 'GitHub',
@@ -1002,6 +1221,134 @@ class _MaintainerFloatingBadge extends StatelessWidget {
                     ],
                   ),
                 ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ContributorListSheet extends StatelessWidget {
+  const _ContributorListSheet({
+    required this.title,
+    required this.hint,
+    required this.contributors,
+    required this.onSelect,
+  });
+
+  final String title;
+  final String hint;
+  final List<_Contributor> contributors;
+  final ValueChanged<_Contributor> onSelect;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final satin = SettingsSatinPalette.of(theme);
+    final l10n = context.l10n;
+    final maxHeight = MediaQuery.of(context).size.height * 0.72;
+
+    return ConstrainedBox(
+      constraints: BoxConstraints(maxHeight: maxHeight),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 4, 16, 20),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            Row(
+              children: <Widget>[
+                Icon(Icons.leaderboard_rounded, size: 20, color: scheme.primary),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    title,
+                    style: theme.textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 2),
+            Padding(
+              padding: const EdgeInsets.only(left: 28),
+              child: Text(
+                hint,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
+            Flexible(
+              child: ListView.separated(
+                shrinkWrap: true,
+                itemCount: contributors.length,
+                separatorBuilder: (_, _) => const SizedBox(height: 6),
+                itemBuilder: (context, index) {
+                  final contributor = contributors[index];
+                  return Container(
+                    decoration: BoxDecoration(
+                      color: satin.trackFill,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: satin.trackBorder, width: 0.8),
+                    ),
+                    child: ListTile(
+                      leading: SizedBox(
+                        width: 30,
+                        child: Text(
+                          '${index + 1}',
+                          textAlign: TextAlign.center,
+                          style: theme.textTheme.titleMedium?.copyWith(
+                            color: scheme.primary,
+                            fontWeight: OperitFontWeight.bold,
+                          ),
+                        ),
+                      ),
+                      title: Row(
+                        children: <Widget>[
+                          ClipOval(
+                            child: _contributorAvatar(context, contributor, 28),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Text(
+                              '@${contributor.login}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: theme.textTheme.bodyMedium?.copyWith(
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      subtitle: Padding(
+                        padding: const EdgeInsets.only(left: 38, top: 2),
+                        child: Text(
+                          '${contributor.contributions}  ·  ${_badgeLabel(contributor, l10n)}',
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: scheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ),
+                      trailing: IconButton(
+                        icon: Icon(
+                          Icons.open_in_new_rounded,
+                          size: 18,
+                          color: scheme.primary,
+                        ),
+                        tooltip: l10n.aboutContributorsOpenProfile,
+                        onPressed: () => onSelect(contributor),
+                      ),
+                      onTap: () => onSelect(contributor),
+                    ),
+                  );
+                },
+              ),
+            ),
+          ],
         ),
       ),
     );
