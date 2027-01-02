@@ -1,3 +1,5 @@
+import 'dart:ui' as ui;
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:operit_ui/operit_ui.dart';
@@ -169,9 +171,82 @@ void main() {
     expect(topBar.titleContent, isNotNull);
   });
 
+  testWidgets('settings categories expose one selectable semantic action', (
+    tester,
+  ) async {
+    var selected = SettingsCategory.model;
+    final actions = <SettingsCategory>[];
+    await tester.pumpWidget(
+      OperitTheme(
+        initialThemePreferenceSnapshot:
+            UserPreferencesManager.defaultThemePreferenceSnapshot,
+        initialThemeIsReady: false,
+        unconfiguredChildEnabled: true,
+        hostInteractionHostsEnabled: false,
+        child: Scaffold(
+          body: StatefulBuilder(
+            builder: (context, setState) => SettingsCategoryList(
+              selectedCategory: selected,
+              onCategorySelected: (category) => setState(() {
+                actions.add(category);
+                selected = category;
+              }),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final l10n = AppLocalizations.of(
+      tester.element(find.byType(SettingsCategoryList)),
+    )!;
+    final model = SettingsCategorySpec.of(SettingsCategory.model, l10n);
+    final local = SettingsCategorySpec.of(SettingsCategory.localModels, l10n);
+    final modelNode = find.semantics.byLabel(
+      RegExp(
+        '^${RegExp.escape(model.title)}[\\s\\S]*${RegExp.escape(model.subtitle)}\$',
+      ),
+    );
+    final localNode = find.semantics.byLabel(
+      RegExp(
+        '^${RegExp.escape(local.title)}[\\s\\S]*${RegExp.escape(local.subtitle)}\$',
+      ),
+    );
+    for (final finder in [modelNode, localNode]) {
+      expect(finder.evaluate(), hasLength(1));
+      final data = finder.evaluate().single.getSemanticsData();
+      expect(data.flagsCollection.isButton, isTrue);
+      expect(data.hasAction(ui.SemanticsAction.tap), isTrue);
+    }
+    expect(
+      modelNode.evaluate().single.flagsCollection.isSelected,
+      ui.Tristate.isTrue,
+    );
+    expect(
+      localNode.evaluate().single.flagsCollection.isSelected,
+      ui.Tristate.isFalse,
+    );
+    tester.semantics.tap(localNode);
+    await tester.pumpAndSettle();
+    expect(actions, [SettingsCategory.localModels]);
+    expect(
+      modelNode.evaluate().single.flagsCollection.isSelected,
+      ui.Tristate.isFalse,
+    );
+    expect(
+      localNode.evaluate().single.flagsCollection.isSelected,
+      ui.Tristate.isTrue,
+    );
+  });
+
   testWidgets('AppContent delegates wide settings top bar and back control', (
     tester,
   ) async {
+    final previousLanguage = UserPreferencesManager.appLanguage.value;
+    UserPreferencesManager.appLanguage.value = AppLanguage.chinese;
+    addTearDown(
+      () => UserPreferencesManager.appLanguage.value = previousLanguage,
+    );
     tester.view.physicalSize = const Size(920, 900);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
@@ -257,6 +332,8 @@ void main() {
 
     final backButton = find.byIcon(Icons.arrow_back);
     expect(backButton, findsOneWidget);
+    expect(find.byTooltip('后退'), findsOneWidget);
+    expect(find.byTooltip('Back'), findsNothing);
     expect(tester.getTopLeft(backButton).dx, lessThan(260));
     await tester.tap(backButton);
     expect(wentBack, isTrue);

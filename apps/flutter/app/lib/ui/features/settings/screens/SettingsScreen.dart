@@ -336,7 +336,7 @@ class _SettingsSidebarHeader extends StatelessWidget {
                 child: IconButton(
                   onPressed: onGoBack,
                   icon: Icon(Icons.arrow_back, color: foregroundColor),
-                  tooltip: 'Back',
+                  tooltip: context.l10n.back,
                 ),
               ),
             ] else
