@@ -389,6 +389,7 @@ class _DeviceSpaceGraphState extends State<DeviceSpaceGraph>
               Positioned.fill(
                 child: GestureDetector(
                   behavior: HitTestBehavior.opaque,
+                  excludeFromSemantics: true,
                   onTap: _closeDetails,
                   child: RepaintBoundary(
                     child: CustomPaint(
@@ -978,10 +979,19 @@ class _GraphDeviceDetails extends StatelessWidget {
                   icon: const Icon(Icons.link_off_rounded, size: 19),
                   color: scheme.error,
                 ),
-              IconButton(
-                tooltip: MaterialLocalizations.of(context).closeButtonTooltip,
-                onPressed: onClose,
-                icon: const Icon(Icons.close_rounded, size: 18),
+              Tooltip(
+                message: MaterialLocalizations.of(context).closeButtonTooltip,
+                excludeFromSemantics: true,
+                child: IconButton(
+                  onPressed: onClose,
+                  icon: Icon(
+                    Icons.close_rounded,
+                    size: 18,
+                    semanticLabel: MaterialLocalizations.of(
+                      context,
+                    ).closeButtonTooltip,
+                  ),
+                ),
               ),
             ],
           ),
