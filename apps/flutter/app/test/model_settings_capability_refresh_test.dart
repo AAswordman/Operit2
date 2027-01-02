@@ -174,7 +174,7 @@ void main() {
     await tester.tap(section);
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
-    final advanced = find.text(l10n.settingsModelAdvancedConfigurations(6));
+    final advanced = find.text(l10n.settingsModelAdvancedConfigurations(7));
     await tester.ensureVisible(advanced);
     await tester.tap(advanced);
     await tester.pumpAndSettle();
@@ -1276,7 +1276,7 @@ void main() {
       );
       await tester.tap(find.text(l10n.settingsModelFunctionMappingsSection));
       await tester.pumpAndSettle();
-      final advanced = find.text(l10n.settingsModelAdvancedConfigurations(6));
+      final advanced = find.text(l10n.settingsModelAdvancedConfigurations(7));
       await tester.ensureVisible(advanced);
       await tester.tap(advanced);
       await tester.pumpAndSettle();

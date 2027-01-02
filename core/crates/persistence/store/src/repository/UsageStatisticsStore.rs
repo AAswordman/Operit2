@@ -1114,6 +1114,7 @@ fn functionTypeName(functionType: &FunctionType) -> &'static str {
         FunctionType::IMAGE_RECOGNITION => "IMAGE_RECOGNITION",
         FunctionType::AUDIO_RECOGNITION => "AUDIO_RECOGNITION",
         FunctionType::VIDEO_RECOGNITION => "VIDEO_RECOGNITION",
+        FunctionType::TOOL_REVIEW => "TOOL_REVIEW",
     }
 }
 
@@ -1132,6 +1133,7 @@ fn parseFunctionType(value: &str) -> Result<FunctionType, SqliteStoreError> {
         "IMAGE_RECOGNITION" => Ok(FunctionType::IMAGE_RECOGNITION),
         "AUDIO_RECOGNITION" => Ok(FunctionType::AUDIO_RECOGNITION),
         "VIDEO_RECOGNITION" => Ok(FunctionType::VIDEO_RECOGNITION),
+        "TOOL_REVIEW" => Ok(FunctionType::TOOL_REVIEW),
         _ => Err(SqliteStoreError::Message(format!(
             "unknown usage request functionType: {value}"
         ))),

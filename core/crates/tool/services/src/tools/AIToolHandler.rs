@@ -44,12 +44,22 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::runtime_support::{ToolRuntimeDependencies, ToolRuntimeSupport};
+use crate::tools::HighRiskToolCatalog::HighRiskToolCatalog;
+use crate::tools::ToolReviewService::{ToolReviewOutcome, ToolReviewService};
 
 /// Classifies file-bound invocation failures as policy restrictions or invalid requests.
 #[derive(Debug, PartialEq, Eq)]
 enum WorkspaceBoundaryError {
     RequiresApproval(String),
     InvalidRequest(String),
+}
+
+/// Selects which AI compliance review toggle governs one reviewed tool call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ReviewScope {
+    FileInside,
+    FileOutside,
+    HighRisk,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -887,7 +897,7 @@ impl AIToolHandler {
             })?;
         let context = self.getContext();
         let workspaceBoundary = Self::checkWorkspaceBoundary(&mode, tool, &accessSpec, Some(&context));
-        let policyOverrideReason = match (mode.allowsEffect(accessSpec.effect), workspaceBoundary) {
+        let mut policyOverrideReason = match (mode.allowsEffect(accessSpec.effect), workspaceBoundary) {
             (_, Err(WorkspaceBoundaryError::InvalidRequest(error))) => {
                 return Err(ToolResult {
                     toolName: tool.name.clone(),
@@ -904,6 +914,20 @@ impl AIToolHandler {
             (true, Err(WorkspaceBoundaryError::RequiresApproval(reason))) => Some(reason),
             (true, Ok(())) => None,
         };
+        // AI compliance review only applies where the permission mode already allows the effect;
+        // a review pass supersedes the workspace/policy approval below.
+        let reviewApproved = if mode.allowsEffect(accessSpec.effect) {
+            match self.runToolCallReview(tool, &accessSpec, chatId.clone()).await {
+                Ok(true) => true,
+                Ok(false) => false,
+                Err(denied) => return Err(denied),
+            }
+        } else {
+            false
+        };
+        if reviewApproved {
+            policyOverrideReason = None;
+        }
         let policyOverrideApproved = if let Some(reason) = policyOverrideReason.as_deref() {
             let approved = permissionSystem
                 .checkSandboxEscapeApprovalAsync(tool, chatId.clone())
@@ -934,6 +958,7 @@ impl AIToolHandler {
             && accessSpec.effect == ToolEffect::WRITE
             && matches!(accessSpec.boundary, ToolBoundary::None)
             && !policyOverrideApproved
+            && !reviewApproved
         {
             let approved = permissionSystem
                 .checkSandboxEscapeApprovalAsync(tool, chatId.clone())
@@ -1067,6 +1092,206 @@ impl AIToolHandler {
         )));
     }
 
+    /// File-tool review zone: where the target paths sit relative to the current workspace folders.
+    fn fileToolReviewZone(&self, tool: &AITool) -> bool {
+        let Some(runtimeContext) = ToolExecutionManager::currentToolRuntimeContext() else {
+            return false;
+        };
+        let workspaceFolders = runtimeContext
+            .workspaceFolders
+            .iter()
+            .map(|folder| folder.trim().to_string())
+            .filter(|folder| !folder.is_empty())
+            .collect::<Vec<_>>();
+        if workspaceFolders.is_empty() {
+            return false;
+        }
+        let host = self.getContext();
+        let Ok(filesystem) = host.vfs() else {
+            return false;
+        };
+        let paths = tool
+            .parameters
+            .iter()
+            .filter(|parameter| matches!(parameter.name.as_str(), "path" | "source" | "destination"))
+            .map(|parameter| parameter.value.trim())
+            .filter(|path| !path.is_empty())
+            .collect::<Vec<_>>();
+        if paths.is_empty() {
+            return false;
+        }
+        let qualifiedDirectory = runtimeContext.workspacePath.as_deref().and_then(VfsPath::splitNodePath);
+        let localNode = if qualifiedDirectory.is_some()
+            || workspaceFolders.iter().any(|folder| VfsPath::splitNodePath(folder).is_some())
+        {
+            let Some(storage) = host.runtimeStorageHost.clone() else { return false; };
+            match operit_store::CoreNodeIdentityStore::CoreNodeIdentityStore::new(storage).identity() {
+                Ok(identity) => Some(identity.nodeId),
+                Err(_) => return false,
+            }
+        } else {
+            None
+        };
+        for path in paths {
+            let Ok(address) = VfsPath::resolveAddress(runtimeContext.workspacePath.as_deref(), path)
+            else {
+                return false;
+            };
+            let Some(localPath) = VfsPath::localPath(&address, localNode.as_deref()) else {
+                return false;
+            };
+            let inside = workspaceFolders.iter().any(|folder| {
+                let Some(folderLocal) = VfsPath::localPath(folder, localNode.as_deref()) else {
+                    return false;
+                };
+                filesystem.isWithin(folderLocal, &localPath).unwrap_or(false)
+            });
+            if !inside {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Classifies the review scope for one tool call, or None when review does not apply.
+    fn reviewScopeFor(&self, tool: &AITool, accessSpec: &ToolAccessSpec) -> Option<(ReviewScope, &'static str)> {
+        let isFileTool = matches!(
+            accessSpec.boundary,
+            ToolBoundary::FilePath { .. } | ToolBoundary::FilePair { .. }
+        ) || HighRiskToolCatalog::isFileTool(&tool.name);
+        if isFileTool {
+            let inside = self.fileToolReviewZone(tool);
+            return Some((
+                if inside { ReviewScope::FileInside } else { ReviewScope::FileOutside },
+                if inside {
+                    "inside the workspace"
+                } else {
+                    "OUTSIDE the workspace (or no workspace bound)"
+                },
+            ));
+        }
+        if HighRiskToolCatalog::isHighRiskTool(&tool.name) {
+            Some((
+                ReviewScope::HighRisk,
+                "high-risk tool call (not workspace-scoped)",
+            ))
+        } else {
+            None
+        }
+    }
+
+    /// Runs the AI compliance review gate for one invocation when its toggle is enabled.
+    /// Returns Ok(true) when review approved the call and supersedes the policy approval,
+    /// Ok(false) when review does not apply (keep the normal policy flow), or
+    /// Err(denied result) when the user denied a review-driven confirmation.
+    async fn runToolCallReview(
+        &self,
+        tool: &AITool,
+        accessSpec: &ToolAccessSpec,
+        chatId: Option<String>,
+    ) -> Result<bool, ToolResult> {
+        let permissionSystem = self.getToolPermissionSystem();
+        let Some((scope, scopeLabel)) = self.reviewScopeFor(tool, accessSpec) else {
+            return Ok(false);
+        };
+        let enabled = match permissionSystem.getToolReviewSettings().await {
+            Ok(settings) => match scope {
+                ReviewScope::FileInside => settings.insideWorkspace,
+                ReviewScope::FileOutside => settings.outsideWorkspace,
+                ReviewScope::HighRisk => settings.highRiskTools,
+            },
+            Err(error) => {
+                return Err(ToolResult {
+                    toolName: tool.name.clone(),
+                    success: false,
+                    result: stringResultData(""),
+                    error: Some(format!("AI tool review settings unavailable: {error}")),
+                });
+            }
+        };
+        if !enabled {
+            return Ok(false);
+        }
+        let workspaceRoot = ToolExecutionManager::currentToolRuntimeContext()
+            .and_then(|context| context.workspacePath.clone());
+        match ToolReviewService::review(
+            self.runtimeSupport(),
+            tool,
+            scopeLabel,
+            workspaceRoot.as_deref(),
+            chatId.as_deref(),
+        )
+        .await
+        {
+            ToolReviewOutcome::Compliant { reason } => {
+                self.notifyToolPermissionChecked(tool, true, Some(&format!("AI review passed: {reason}")));
+                Ok(true)
+            }
+            ToolReviewOutcome::NonCompliant { reason } => {
+                let description =
+                    format!("AI review flagged this call as non-compliant: {reason}. Confirm whether to allow it.");
+                let approved = match permissionSystem
+                    .checkApprovalWithDescriptionAsync(tool, chatId.clone(), description)
+                    .await
+                {
+                    Ok(approved) => approved,
+                    Err(error) => {
+                        return Err(ToolResult {
+                            toolName: tool.name.clone(),
+                            success: false,
+                            result: stringResultData(""),
+                            error: Some(error.to_string()),
+                        });
+                    }
+                };
+                if !approved {
+                    let error = format!("Tool call flagged non-compliant by AI review: {reason}.");
+                    self.notifyToolPermissionChecked(tool, false, Some(&error));
+                    return Err(ToolResult {
+                        toolName: tool.name.clone(),
+                        success: false,
+                        result: stringResultData(""),
+                        error: Some(error),
+                    });
+                }
+                self.notifyToolPermissionChecked(
+                    tool,
+                    true,
+                    Some("AI review flagged call; user approved."),
+                );
+                Ok(true)
+            }
+            ToolReviewOutcome::Failed { message } => {
+                let description = format!("AI review could not complete: {message}. Confirm whether to allow this call.");
+                let approved = match permissionSystem
+                    .checkApprovalWithDescriptionAsync(tool, chatId.clone(), description)
+                    .await
+                {
+                    Ok(approved) => approved,
+                    Err(error) => {
+                        return Err(ToolResult {
+                            toolName: tool.name.clone(),
+                            success: false,
+                            result: stringResultData(""),
+                            error: Some(error.to_string()),
+                        });
+                    }
+                };
+                if !approved {
+                    self.notifyToolPermissionChecked(tool, false, Some(&message));
+                    return Err(ToolResult {
+                        toolName: tool.name.clone(),
+                        success: false,
+                        result: stringResultData(""),
+                        error: Some(message),
+                    });
+                }
+                self.notifyToolPermissionChecked(tool, true, Some("AI review failed; user approved."));
+                Ok(true)
+            }
+        }
+    }
+
     /// Executes every caller through one pipeline, with hooks and permissions selected by native AI policy.
     #[allow(non_snake_case)]
     pub async fn executeToolInvocation(
@@ -1148,6 +1373,9 @@ impl AIToolHandler {
         let request = &resolved;
         let legacyTool = request.toLegacyTool();
         let tool = || &legacyTool;
+        // The reserved call_purpose declaration is consumed by the review flow only; strip it
+        // before validation and execution so executors and proxy whitelists never see it.
+        let executionRequest = request.withoutCallPurpose();
         let isAiInvocation = matches!(policy, ToolExecutionPolicy::Ai);
         let logExecution = if isAiInvocation {
             ChainLogger::info
@@ -1199,7 +1427,7 @@ impl AIToolHandler {
             }
             let executor = self.getToolExecutor(&request.name)
                 .ok_or_else(|| format!("Registered executor disappeared: {}", request.name))?;
-            let prepared = match executor.prepare(request, context, isAiInvocation) {
+            let prepared = match executor.prepare(&executionRequest, context, isAiInvocation) {
                 Ok(prepared) => prepared,
                 Err(error) => return Ok(vec![Self::failedInvocation(tool(), format!("Invalid tool invocation: {error}"))]),
             };
@@ -2287,6 +2515,14 @@ mod tests {
     /// Rejects business dependencies so lifecycle tests cannot accidentally execute application services.
     struct UnusedRuntimeSupport {
         package_assets: Option<&'static [RuntimePluginAsset]>,
+        reviewResponse: Option<Result<&'static str, &'static str>>,
+        reviewCalls: Option<Arc<AtomicUsize>>,
+    }
+    impl UnusedRuntimeSupport {
+        /// Builds the default rejecting runtime stub with no configured review response.
+        fn new(package_assets: Option<&'static [RuntimePluginAsset]>) -> Self {
+            Self { package_assets, reviewResponse: None, reviewCalls: None }
+        }
     }
     impl ToolRuntimeSupport for UnusedRuntimeSupport {
         /// Rejects device cleanup calls in tests that never bind device transports.
@@ -2448,6 +2684,17 @@ mod tests {
         &'a self,
         request: RuntimeChatCallRequest,
     ) -> ToolRuntimeSupportFuture<'a, Result<String, String>> {
+        if request.functionType == operit_model::FunctionType::FunctionType::TOOL_REVIEW {
+            if let Some(calls) = &self.reviewCalls {
+                calls.fetch_add(1, Ordering::SeqCst);
+            }
+            let result = match self.reviewResponse {
+                Some(Ok(response)) => Ok(response.to_string()),
+                Some(Err(error)) => Err(error.to_string()),
+                None => panic!("Unexpected tool review call without a configured response"),
+            };
+            return Box::pin(async move { result });
+        }
         assert_eq!(request.functionType, operit_model::FunctionType::FunctionType::AUDIO_RECOGNITION);
         let id = request.turns[1].content.strip_prefix("<link type=\"audio\" id=\"")
             .and_then(|text| text.strip_suffix("\"></link>\n\nUser context:\nTranscribe this"))
@@ -2511,10 +2758,37 @@ mod tests {
             )));
         }
 
+        /// Builds a fixture whose review model returns the supplied verdict and counts calls.
+        async fn with_review(response: Result<&'static str, &'static str>) -> (Self, Arc<AtomicUsize>) {
+            Self::configure_package_scheduler();
+            let calls = Arc::new(AtomicUsize::new(0));
+            let support: Arc<dyn ToolRuntimeSupport> = Arc::new(UnusedRuntimeSupport {
+                package_assets: None,
+                reviewResponse: Some(response),
+                reviewCalls: Some(calls.clone()),
+            });
+            let fixture = Self::build_package_fixture_with_support(
+                Arc::new(operit_js_bridge::javascript::JsExecutionProvider::HostJsExecutionProvider::new()),
+                support,
+            ).await;
+            (fixture, calls)
+        }
+
         /// Constructs isolated storage and registry state around the selected provider.
         async fn build_package_fixture(
             package_assets: Option<&'static [RuntimePluginAsset]>,
             provider: Arc<dyn operit_plugin_sdk::javascript::JsExecutionProvider>,
+        ) -> Self {
+            Self::build_package_fixture_with_support(
+                provider,
+                Arc::new(UnusedRuntimeSupport::new(package_assets)),
+            ).await
+        }
+
+        /// Constructs isolated storage and registry state around explicit runtime support.
+        async fn build_package_fixture_with_support(
+            provider: Arc<dyn operit_plugin_sdk::javascript::JsExecutionProvider>,
+            runtime_support: Arc<dyn ToolRuntimeSupport>,
         ) -> Self {
             let root = std::env::temp_dir().join(format!("operit-tool-pipeline-{}", uuid::Uuid::new_v4()));
             std::fs::create_dir_all(&root).unwrap();
@@ -2533,7 +2807,7 @@ mod tests {
                         hostRuntimeTaskSchedulerHost: Some(operit_host_api::HostManager::defaultHostRuntimeTaskSchedulerHost()),
                         ..Default::default() },
                     runtimeDependencies: ToolRuntimeDependencies::new(
-                        Arc::new(UnusedRuntimeSupport { package_assets }),
+                        runtime_support,
                         provider,
                     ),
                     hooks: Vec::new(), toolPermissionSystem: permissions, packageManager: None,
@@ -2815,9 +3089,11 @@ mod tests {
     struct PipelineCleanup(std::path::PathBuf);
     impl Drop for PipelineCleanup {
         /// Removes the isolated root after the handler and its SQLite connections have dropped.
+        /// Windows can keep shared SQLite/preference cache handles alive until process exit, so
+        /// isolated test-directory cleanup is best effort there.
         fn drop(&mut self) {
             assert_eq!(self.0.parent(), Some(std::env::temp_dir().as_path()));
-            std::fs::remove_dir_all(&self.0).unwrap();
+            let _ = std::fs::remove_dir_all(&self.0);
         }
     }
 
@@ -2871,7 +3147,7 @@ mod tests {
             ).unwrap();
             let tools = crate::tools::defaultTool::standard::StandardFileSystemTools::StandardFileSystemTools::new(
                 files.clone(), Arc::new(TransferTestHttp), None, storage,
-                Arc::new(UnusedRuntimeSupport { package_assets: None }),
+                Arc::new(UnusedRuntimeSupport::new(None)),
             );
             Self { tools, files, root }
         }
@@ -2915,7 +3191,7 @@ mod tests {
             runtimeStorageHost: Some(storage),
             hostRuntimeTaskSchedulerHost: Some(operit_host_api::HostManager::defaultHostRuntimeTaskSchedulerHost()),
             ..Default::default()
-        }, ToolRuntimeDependencies::new(Arc::new(UnusedRuntimeSupport { package_assets: None }),
+        }, ToolRuntimeDependencies::new(Arc::new(UnusedRuntimeSupport::new(None)),
             Arc::new(operit_js_bridge::javascript::JsExecutionProvider::HostJsExecutionProvider::new())));
         handler.registerBuiltinTool(BuiltinToolName::WriteFile, RegisteredToolExecutor::Asynchronous(Box::new(FileSystemToolExecutor {
             tools: fixture.tools.clone(), operation: FileSystemToolOperation::WriteFile,
@@ -4776,5 +5052,167 @@ mod tests {
                 "File tool execution requires tool runtime context".to_string()
             ))
         );
+    }
+
+    /// Drives the review gate through real preflight for each toggle, verdict and mode branch.
+    #[tokio::test(flavor = "current_thread")]
+    async fn ai_tool_review_gates_preflight_for_scopes_verdicts_and_modes() {
+        use crate::tools::ToolPermissionSystem::{PermissionRequestResult, ToolReviewSettings};
+        operit_host_api::HostManager::setDefaultHostJavaScriptRuntimeHost(Arc::new(
+            operit_host_native_scheduler::NativeHostJavaScriptRuntimeHost::new(),
+        ));
+        let file_write = ToolAccessSpec {
+            effect: ToolEffect::WRITE,
+            boundary: ToolBoundary::FilePath { effect: ToolEffect::WRITE },
+        };
+        let high_risk = ToolAccessSpec { effect: ToolEffect::WRITE, boundary: ToolBoundary::None };
+        let turn = || ToolRuntimeContext {
+            callerName: None,
+            callerChatId: Some("review-chat".into()),
+            callerParticipantId: None,
+            workspacePath: Some("/operitapp/workspaces/project".into()),
+            workspaceFolders: vec!["/operitapp/workspaces/project".into()],
+            extensionOwner: "config-owner".into(),
+            executionData: Default::default(),
+        };
+        let inside_tool = pathTool("/operitapp/workspaces/project/file.txt");
+        let outside_tool = pathTool("/operitapp/outputs/report.txt");
+
+        // Preflight emits lifecycle hooks, so drive it under the native invocation and runtime scope.
+        macro_rules! preflight {
+            ($handler:expr, $tool:expr, $access:expr) => {{
+                let handler_ref = &$handler;
+                let context = ToolInvocationContext::capture(handler_ref.clone())
+                    .withPolicy(&ToolExecutionPolicy::Ai);
+                context.scope(ToolExecutionManager::scopeToolRuntimeContext(
+                    turn(),
+                    handler_ref.executeAccessPreflightAsync($tool, $access),
+                ))
+            }};
+        }
+
+        // Toggle off: the review model is never consulted and existing policy proceeds unchanged.
+        let (fixture, calls) = PipelineFixture::with_review(Ok(r#"{"compliant": true, "reason": "ok"}"#)).await;
+        let permissions = fixture.handler.getToolPermissionSystem();
+        permissions.saveAiPermissionMode(AiPermissionMode::WorkspaceWrite).await.unwrap();
+        let result = preflight!(fixture.handler, &inside_tool, file_write.clone()).await;
+        assert!(result.is_ok());
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        drop(permissions);
+        drop(fixture);
+
+        // Inside-workspace toggle: a compliant verdict approves a workspace file and consults review once.
+        let (fixture, calls) = PipelineFixture::with_review(Ok(r#"{"compliant": true, "reason": "safe edit"}"#)).await;
+        let permissions = fixture.handler.getToolPermissionSystem();
+        permissions.saveAiPermissionMode(AiPermissionMode::WorkspaceWrite).await.unwrap();
+        permissions.saveToolReviewSettings(ToolReviewSettings {
+            insideWorkspace: true,
+            outsideWorkspace: false,
+            highRiskTools: false,
+        }).await.unwrap();
+        let requested = Arc::new(AtomicUsize::new(0));
+        let counter = requested.clone();
+        permissions.setAsyncPermissionRequester(move |_, _, _| {
+            counter.fetch_add(1, Ordering::SeqCst);
+            async { PermissionRequestResult::DENY }
+        });
+        let result = preflight!(fixture.handler, &inside_tool, file_write.clone()).await;
+        assert!(result.is_ok());
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(requested.load(Ordering::SeqCst), 0);
+        drop(permissions);
+        drop(fixture);
+
+        // Compliant review supersedes policy approval for an enabled toggle, including outside the workspace.
+        let (fixture, calls) = PipelineFixture::with_review(Ok(r#"{"compliant": true, "reason": "safe write"}"#)).await;
+        let permissions = fixture.handler.getToolPermissionSystem();
+        permissions.saveAiPermissionMode(AiPermissionMode::WorkspaceWrite).await.unwrap();
+        permissions.saveToolReviewSettings(ToolReviewSettings {
+            insideWorkspace: false,
+            outsideWorkspace: true,
+            highRiskTools: false,
+        }).await.unwrap();
+        let requested = Arc::new(AtomicUsize::new(0));
+        let counter = requested.clone();
+        permissions.setAsyncPermissionRequester(move |_, _, _| {
+            counter.fetch_add(1, Ordering::SeqCst);
+            async { PermissionRequestResult::DENY }
+        });
+        let result = preflight!(fixture.handler, &outside_tool, file_write.clone()).await;
+        assert!(result.is_ok());
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(requested.load(Ordering::SeqCst), 0);
+        drop(permissions);
+        drop(fixture);
+
+        // Non-compliant review forces manual approval with the review reason; denial blocks execution.
+        let (fixture, calls) = PipelineFixture::with_review(Ok(r#"{"compliant": false, "reason": "writes outside task scope"}"#)).await;
+        let permissions = fixture.handler.getToolPermissionSystem();
+        permissions.saveAiPermissionMode(AiPermissionMode::WorkspaceWrite).await.unwrap();
+        permissions.saveToolReviewSettings(ToolReviewSettings {
+            insideWorkspace: false,
+            outsideWorkspace: true,
+            highRiskTools: false,
+        }).await.unwrap();
+        let descriptions = Arc::new(Mutex::new(Vec::<String>::new()));
+        let captured = descriptions.clone();
+        permissions.setAsyncPermissionRequester(move |_, description, _| {
+            captured.lock().unwrap().push(description);
+            async { PermissionRequestResult::DENY }
+        });
+        let denied = preflight!(fixture.handler, &outside_tool, file_write.clone()).await.unwrap_err();
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert!(denied.error.unwrap().contains("flagged non-compliant by AI review: writes outside task scope"));
+        let captured_text = descriptions.lock().unwrap().join("\n");
+        assert!(captured_text.contains("flagged this call as non-compliant: writes outside task scope"), "{captured_text}");
+        drop(permissions);
+        drop(fixture);
+
+        // High-risk review failure (here a model error) falls back to manual approval, and approval lets it run.
+        let (fixture, calls) = PipelineFixture::with_review(Err("model offline")).await;
+        let permissions = fixture.handler.getToolPermissionSystem();
+        permissions.saveAiPermissionMode(AiPermissionMode::Full).await.unwrap();
+        permissions.saveToolReviewSettings(ToolReviewSettings {
+            insideWorkspace: false,
+            outsideWorkspace: false,
+            highRiskTools: true,
+        }).await.unwrap();
+        let descriptions = Arc::new(Mutex::new(Vec::<String>::new()));
+        let captured = descriptions.clone();
+        permissions.setAsyncPermissionRequester(move |_, description, _| {
+            captured.lock().unwrap().push(description);
+            async { PermissionRequestResult::ALLOW }
+        });
+        let high_risk_tool = AITool { name: "execute_cli_command".into(), parameters: Vec::new() };
+        let result = preflight!(fixture.handler, &high_risk_tool, high_risk.clone()).await;
+        assert!(result.is_ok());
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        let captured_text = descriptions.lock().unwrap().join("\n");
+        assert!(captured_text.contains("AI review could not complete: Tool review failed: model offline"), "{captured_text}");
+        drop(permissions);
+        drop(fixture);
+
+        // A mode that denies the effect never consults review; existing approval policy still runs.
+        let (fixture, calls) = PipelineFixture::with_review(Ok(r#"{"compliant": true, "reason": "ok"}"#)).await;
+        let permissions = fixture.handler.getToolPermissionSystem();
+        permissions.saveAiPermissionMode(AiPermissionMode::ReadOnly).await.unwrap();
+        permissions.saveToolReviewSettings(ToolReviewSettings {
+            insideWorkspace: true,
+            outsideWorkspace: true,
+            highRiskTools: true,
+        }).await.unwrap();
+        let descriptions = Arc::new(Mutex::new(Vec::<String>::new()));
+        let captured = descriptions.clone();
+        permissions.setAsyncPermissionRequester(move |_, description, _| {
+            captured.lock().unwrap().push(description);
+            async { PermissionRequestResult::DENY }
+        });
+        let denied = preflight!(fixture.handler, &inside_tool, file_write).await.unwrap_err();
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        assert_eq!(denied.error.as_deref(), Some("User denied the tool execution."));
+        let captured_text = descriptions.lock().unwrap().join("\n");
+        assert!(captured_text.contains("list_files"), "{captured_text}");
+        drop(permissions);
+        drop(fixture);
     }
 }

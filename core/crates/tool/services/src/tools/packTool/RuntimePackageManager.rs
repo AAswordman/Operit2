@@ -38,6 +38,7 @@ use std::sync::Mutex;
 use crate::runtime_support::{RuntimePluginAsset, ToolRuntimeSupport};
 use crate::tools::condition::ConditionEvaluator::{ConditionEvaluator, ConditionValue};
 use crate::tools::mcp::MCPManager::MCPManager;
+use crate::tools::HighRiskToolCatalog::HighRiskToolCatalog;
 use crate::tools::a2a::A2ARepository::{is_a2a_package, A2ARepository};
 use crate::tools::mcp::MCPPackage::MCPPackage;
 use crate::tools::mcp::MCPServerConfig::MCPServerConfig;
@@ -5455,6 +5456,16 @@ impl RuntimePackageManager {
                         parameter.description.resolve(false)
                     ));
                 }
+            }
+            // Reviewable package tools accept the optional call-purpose declaration.
+            if HighRiskToolCatalog::isReviewableTool(&tool.name)
+                && !tool.parameters.iter().any(|parameter| parameter.name == HighRiskToolCatalog::CALL_PURPOSE_PARAM)
+            {
+                prompt.push_str(&format!(
+                    "  - {} (optional): {}\n",
+                    HighRiskToolCatalog::CALL_PURPOSE_PARAM,
+                    HighRiskToolCatalog::CALL_PURPOSE_DESCRIPTION
+                ));
             }
             prompt.push('\n');
         }

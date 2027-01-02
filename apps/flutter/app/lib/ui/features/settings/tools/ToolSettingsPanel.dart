@@ -33,6 +33,9 @@ class _ToolSettingsPanelState extends State<ToolSettingsPanel>
   core_proxy.AiPermissionMode? _permissionMode;
   int _permissionRevision = 0;
   bool _savingPermissionMode = false;
+  core_proxy.ToolReviewSettings? _toolReview;
+  int _toolReviewRevision = 0;
+  bool _savingToolReview = false;
 
   @override
   void initState() {
@@ -57,10 +60,13 @@ class _ToolSettingsPanelState extends State<ToolSettingsPanel>
   /// Refreshes settings without replacing a newer local permission choice.
   Future<_ToolSettingsData> _load() async {
     final permissionRevision = ++_permissionRevision;
+    final toolReviewRevision = ++_toolReviewRevision;
     final host = await widget.clients.servicesRuntimeHostInfoService
         .runtimeHostDescriptor();
     final permissionMode = await widget.clients.permissionsToolPermissionSystem
         .getAiPermissionMode();
+    final toolReview = await widget.clients.permissionsToolPermissionSystem
+        .getToolReviewSettings();
     final data = _ToolSettingsData(
       host: host,
       hostRequirements: await _HostAuthorizationBridge.requirements(host),
@@ -75,6 +81,11 @@ class _ToolSettingsPanelState extends State<ToolSettingsPanel>
         permissionRevision == _permissionRevision &&
         !_savingPermissionMode) {
       _permissionMode = permissionMode;
+    }
+    if (mounted &&
+        toolReviewRevision == _toolReviewRevision &&
+        !_savingToolReview) {
+      _toolReview = toolReview;
     }
     return data;
   }
@@ -102,6 +113,27 @@ class _ToolSettingsPanelState extends State<ToolSettingsPanel>
     } finally {
       if (mounted) {
         _savingPermissionMode = false;
+        _reload();
+      }
+    }
+  }
+
+  /// Persists tool review toggles in order while keeping the latest choice visible.
+  Future<void> _setToolReview(core_proxy.ToolReviewSettings next) async {
+    ++_toolReviewRevision;
+    setState(() => _toolReview = next);
+    if (_savingToolReview) return;
+    _savingToolReview = true;
+    try {
+      while (true) {
+        final selected = _toolReview!;
+        await widget.clients.permissionsToolPermissionSystem
+            .saveToolReviewSettings(settings: selected);
+        if (_sameToolReview(selected, _toolReview!)) break;
+      }
+    } finally {
+      if (mounted) {
+        _savingToolReview = false;
         _reload();
       }
     }
@@ -184,6 +216,7 @@ class _ToolSettingsPanelState extends State<ToolSettingsPanel>
         }
         final activePermissionMode = _permissionMode!;
         final activeSummary = _modeFor(activePermissionMode, l10n);
+        final toolReview = _toolReview!;
 
         return LayoutBuilder(
           builder: (context, constraints) {
@@ -223,6 +256,62 @@ class _ToolSettingsPanelState extends State<ToolSettingsPanel>
                   requirements: data.hostRequirements,
                   onRequest: _requestHostAuthorization,
                   requesting: _requestingRequirement != null,
+                ),
+              ],
+            );
+
+            final toolReviewCard = SatinSectionCard(
+              icon: Icons.fact_check_outlined,
+              title: l10n.settingsToolsToolReviewSection,
+              margin: const EdgeInsets.only(bottom: 10),
+              children: <Widget>[
+                SatinSwitchTile(
+                  tileKey: const ValueKey(
+                    'settings.toolReview.insideWorkspace',
+                  ),
+                  icon: Icons.folder_outlined,
+                  title: l10n.settingsToolsToolReviewInside,
+                  subtitle: l10n.settingsToolsToolReviewInsideDesc,
+                  value: toolReview.insideWorkspace,
+                  onChanged: (value) => _setToolReview(
+                    core_proxy.ToolReviewSettings(
+                      insideWorkspace: value,
+                      outsideWorkspace: _toolReview!.outsideWorkspace,
+                      highRiskTools: _toolReview!.highRiskTools,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 6),
+                SatinSwitchTile(
+                  tileKey: const ValueKey(
+                    'settings.toolReview.outsideWorkspace',
+                  ),
+                  icon: Icons.drive_file_move_outlined,
+                  title: l10n.settingsToolsToolReviewOutside,
+                  subtitle: l10n.settingsToolsToolReviewOutsideDesc,
+                  value: toolReview.outsideWorkspace,
+                  onChanged: (value) => _setToolReview(
+                    core_proxy.ToolReviewSettings(
+                      insideWorkspace: _toolReview!.insideWorkspace,
+                      outsideWorkspace: value,
+                      highRiskTools: _toolReview!.highRiskTools,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 6),
+                SatinSwitchTile(
+                  tileKey: const ValueKey('settings.toolReview.highRiskTools'),
+                  icon: Icons.warning_amber_rounded,
+                  title: l10n.settingsToolsToolReviewHighRisk,
+                  subtitle: l10n.settingsToolsToolReviewHighRiskDesc,
+                  value: toolReview.highRiskTools,
+                  onChanged: (value) => _setToolReview(
+                    core_proxy.ToolReviewSettings(
+                      insideWorkspace: _toolReview!.insideWorkspace,
+                      outsideWorkspace: _toolReview!.outsideWorkspace,
+                      highRiskTools: value,
+                    ),
+                  ),
                 ),
               ],
             );
@@ -329,6 +418,7 @@ class _ToolSettingsPanelState extends State<ToolSettingsPanel>
                   ),
                   const SizedBox(height: 10),
                 ] else ...<Widget>[modeCard, authorizationCard],
+                toolReviewCard,
                 advancedCard,
               ],
             );
@@ -1550,6 +1640,14 @@ class _ModeSummary {
   final String label;
   final String description;
 }
+
+bool _sameToolReview(
+  core_proxy.ToolReviewSettings first,
+  core_proxy.ToolReviewSettings second,
+) =>
+    first.insideWorkspace == second.insideWorkspace &&
+    first.outsideWorkspace == second.outsideWorkspace &&
+    first.highRiskTools == second.highRiskTools;
 
 _ModeSummary _modeFor(core_proxy.AiPermissionMode mode, AppLocalizations l10n) {
   return switch (mode) {

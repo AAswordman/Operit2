@@ -3046,6 +3046,13 @@ fn buildPackageProxyToolPrompt() -> ToolPrompt {
                 description: "Foreground wait from 0 to 20000 milliseconds, default 20000. Expiry keeps the execution running; 0 returns immediately.".to_string(),
                 required: false, default: Some("20000".to_string()),
             },
+            crate::chat::config::SystemToolPrompts::ToolParameterSchema {
+                name: "call_purpose".to_string(),
+                value_type: "string".to_string(),
+                description: "optional, one short sentence declaring WHY this call is needed, used for AI compliance review".to_string(),
+                required: false,
+                default: None,
+            },
         ]),
         parametersStructured: Some(vec![
             ToolParameterSchema {
@@ -3068,6 +3075,13 @@ fn buildPackageProxyToolPrompt() -> ToolPrompt {
                 name: "timeout_ms".to_string(), r#type: "integer".to_string(),
                 description: "Foreground wait from 0 to 20000 milliseconds, default 20000; expiry keeps execution running.".to_string(),
                 required: false, default: Some("20000".to_string()),
+            },
+            ToolParameterSchema {
+                name: "call_purpose".to_string(),
+                r#type: "string".to_string(),
+                description: "optional, one short sentence declaring WHY this call is needed, used for AI compliance review".to_string(),
+                required: false,
+                default: None,
             },
         ]),
         details: String::new(),
@@ -3268,6 +3282,7 @@ fn function_type_name(functionType: &FunctionType) -> &'static str {
         FunctionType::IMAGE_RECOGNITION => "IMAGE_RECOGNITION",
         FunctionType::AUDIO_RECOGNITION => "AUDIO_RECOGNITION",
         FunctionType::VIDEO_RECOGNITION => "VIDEO_RECOGNITION",
+        FunctionType::TOOL_REVIEW => "TOOL_REVIEW",
     }
 }
 
@@ -4104,5 +4119,20 @@ mod package_proxy_json_tests {
         assert_eq!(parameter.r#type, "object");
         assert!(parameter.description.contains("JSON"));
         assert!(!parameter.description.contains("YAML"));
+    }
+
+    #[test]
+    fn package_proxy_advertises_optional_call_purpose_in_both_schema_representations() {
+        let prompt = buildPackageProxyToolPrompt();
+        let schema: serde_json::Value = serde_json::from_str(&prompt.parameters).unwrap();
+        assert_eq!(schema["properties"]["call_purpose"]["type"], "string");
+        let parameter = prompt
+            .parametersStructured
+            .unwrap()
+            .into_iter()
+            .find(|p| p.name == "call_purpose")
+            .expect("call_purpose schema");
+        assert!(!parameter.required);
+        assert_eq!(parameter.r#type, "string");
     }
 }

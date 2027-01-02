@@ -455,6 +455,37 @@ void main() {
     );
   }
 
+  testWidgets('tool review switches persist from the controls tab', (
+    tester,
+  ) async {
+    final bridge = _MenuBridge();
+    await tester.pumpWidget(
+      _app(
+        AgentInputMenuPopup(
+          viewModel: ChatViewModel(bridge: bridge),
+          currentChatId: 'computer-chat',
+          onDismiss: () {},
+          isChatContextCurrent: () => true,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final inside = find.text('审查工作区内文件操作');
+    await tester.ensureVisible(inside);
+    await tester.tap(inside);
+    await tester.pumpAndSettle();
+    final saved = bridge.calls.singleWhere(
+      (call) => call.methodName == 'saveToolReviewSettings',
+    );
+    expect((saved.args as Map)['settings'], <String, Object?>{
+      'insideWorkspace': true,
+      'outsideWorkspace': false,
+      'highRiskTools': false,
+    });
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('menu polls changes from owner and rebinds on chat switch', (
     tester,
   ) async {
@@ -629,6 +660,11 @@ class _MenuBridge extends OperitRuntimeBridge {
   bool disableStream = true;
   Completer<void>? pendingMutation;
   List<InputMenuToggleDefinitionSnapshot>? customPluginToggles;
+  Map<String, Object?> toolReview = <String, Object?>{
+    'insideWorkspace': false,
+    'outsideWorkspace': false,
+    'highRiskTools': false,
+  };
 
   /// Records exact owning-chat calls and the actual empty plugin registry.
   @override
@@ -670,6 +706,13 @@ class _MenuBridge extends OperitRuntimeBridge {
         await pendingMutation?.future;
         value = true;
       case 'respondChatToolPermission':
+        value = null;
+      case 'getToolReviewSettings':
+        value = toolReview;
+      case 'saveToolReviewSettings':
+        toolReview = Map<String, Object?>.from(
+          (request.args as Map<String, Object?>)['settings'] as Map,
+        );
         value = null;
       default:
         throw StateError(

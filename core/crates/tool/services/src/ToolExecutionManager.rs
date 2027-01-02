@@ -94,7 +94,7 @@ impl ToolCall {
     pub(crate) fn resolveTarget(&self) -> Result<Self, String> {
         if self.name != PACKAGE_PROXY_TOOL_NAME { return Ok(self.clone()); }
         for key in self.parameters.keys() {
-            if !matches!(key.as_str(), "tool_name" | "params" | "timeout_ms") {
+            if !matches!(key.as_str(), "tool_name" | "params" | "timeout_ms" | "call_purpose") {
                 return Err(format!("Unexpected proxy parameter: {key}. Put target tool parameters inside params as a JSON object."));
             }
         }
@@ -107,13 +107,25 @@ impl ToolCall {
             _ => return Err("tool_name must use packageName:toolName format".into()),
         }
         let value = self.parameters.get("params").ok_or("Proxy params is required")?;
-        let object = match value {
+        let mut object = match value {
             serde_json::Value::String(text) => serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(text).map_err(|error| error.to_string())?,
             serde_json::Value::Object(object) => object.clone(),
             _ => return Err("Proxy params must be a JSON object or its legacy text encoding".into()),
         };
+        // A top-level declaration parameter is review-only and carries over to the resolved target
+        // call so the compliance review can read it before it is stripped from execution arguments.
+        if let Some(serde_json::Value::String(purpose)) = self.parameters.get("call_purpose") {
+            object.entry("call_purpose".to_string()).or_insert_with(|| serde_json::Value::String(purpose.clone()));
+        }
         let parameters = object.into_iter().collect::<BTreeMap<_, _>>();
         Ok(Self { name: name.to_string(), parameters })
+    }
+
+    /// Removes the reserved call_purpose declaration from execution arguments.
+    pub fn withoutCallPurpose(&self) -> ToolCall {
+        let mut parameters = self.parameters.clone();
+        parameters.remove("call_purpose");
+        ToolCall { name: self.name.clone(), parameters }
     }
 
     /// Adapts values only at the legacy executor and text-hook contract boundary.
@@ -746,5 +758,38 @@ mod tests {
         assert_eq!(intent.targetNodeId, "core-target-1");
     }
 
+    /// A reserved call_purpose is available to review but never reaches execution arguments.
+    #[test]
+    fn call_purpose_is_propagated_for_review_and_stripped_before_execution() {
+        let request = ToolCall {
+            name: "package_proxy".into(),
+            parameters: BTreeMap::from([
+                ("tool_name".to_string(), serde_json::json!("pkg:write_file")),
+                ("params".to_string(), serde_json::json!({"path": "/workspace/a"})),
+                ("timeout_ms".to_string(), serde_json::json!(1000)),
+                ("call_purpose".to_string(), serde_json::json!("declared")),
+            ]),
+        };
+        let resolved = request.resolveTarget().unwrap();
+        assert_eq!(resolved.parameters["call_purpose"], serde_json::json!("declared"));
+        let sanitized = resolved.withoutCallPurpose();
+        assert!(sanitized.parameters.get("call_purpose").is_none());
+        assert_eq!(sanitized.parameters["path"], serde_json::json!("/workspace/a"));
+        assert_eq!(sanitized.name, "pkg:write_file");
 
+        // A declaration inside the forwarded params is preserved for review and stripped after.
+        let inner = ToolCall {
+            name: "package_proxy".into(),
+            parameters: BTreeMap::from([
+                ("tool_name".to_string(), serde_json::json!("pkg:write_file")),
+                (
+                    "params".to_string(),
+                    serde_json::json!({"path": "/workspace/b", "call_purpose": "inner"}),
+                ),
+            ]),
+        };
+        let resolved_inner = inner.resolveTarget().unwrap();
+        assert_eq!(resolved_inner.parameters["call_purpose"], serde_json::json!("inner"));
+        assert!(resolved_inner.withoutCallPurpose().parameters.get("call_purpose").is_none());
+    }
 }

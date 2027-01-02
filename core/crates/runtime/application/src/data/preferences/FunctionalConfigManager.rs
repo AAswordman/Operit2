@@ -469,13 +469,15 @@ impl FunctionalConfigManager {
         Self::functionTypeValues()
             .into_iter()
             .map(|functionType| {
-                (
-                    functionType,
-                    FunctionModelBinding::new(
-                        ModelConfigManager::DEFAULT_PROVIDER_ID.to_string(),
-                        ModelConfigManager::DEFAULT_MODEL_ID.to_string(),
-                    ),
-                )
+                let mut binding = FunctionModelBinding::new(
+                    ModelConfigManager::DEFAULT_PROVIDER_ID.to_string(),
+                    ModelConfigManager::DEFAULT_MODEL_ID.to_string(),
+                );
+                if functionType == FunctionType::TOOL_REVIEW {
+                    // 未单独指定审查模型时跟随对话模型，避免首次初始化固定到占位模型。
+                    binding.followsChat = true;
+                }
+                (functionType, binding)
             })
             .collect()
     }
@@ -494,6 +496,7 @@ impl FunctionalConfigManager {
             FunctionType::IMAGE_RECOGNITION,
             FunctionType::AUDIO_RECOGNITION,
             FunctionType::VIDEO_RECOGNITION,
+            FunctionType::TOOL_REVIEW,
         ]
     }
 
@@ -511,6 +514,7 @@ impl FunctionalConfigManager {
             FunctionType::IMAGE_RECOGNITION => "IMAGE_RECOGNITION",
             FunctionType::AUDIO_RECOGNITION => "AUDIO_RECOGNITION",
             FunctionType::VIDEO_RECOGNITION => "VIDEO_RECOGNITION",
+            FunctionType::TOOL_REVIEW => "TOOL_REVIEW",
         }
     }
 
@@ -528,6 +532,7 @@ impl FunctionalConfigManager {
             "IMAGE_RECOGNITION" => Ok(FunctionType::IMAGE_RECOGNITION),
             "AUDIO_RECOGNITION" => Ok(FunctionType::AUDIO_RECOGNITION),
             "VIDEO_RECOGNITION" => Ok(FunctionType::VIDEO_RECOGNITION),
+            "TOOL_REVIEW" => Ok(FunctionType::TOOL_REVIEW),
             _ => Err(FunctionalConfigError::UnknownFunctionType(
                 value.to_string(),
             )),
@@ -953,5 +958,45 @@ mod tests {
 
         assert_eq!(resolved.providerId, "summary-provider");
         assert_eq!(resolved.modelId, "summary-model");
+    }
+
+    #[test]
+    fn tool_review_defaults_to_follow_chat_and_accepts_explicit_model() {
+        let defaults = FunctionalConfigManager::defaultBinding();
+        assert!(defaults[&FunctionType::TOOL_REVIEW].followsChat);
+        assert!(!defaults[&FunctionType::CHAT].followsChat);
+
+        let mut map = HashMap::new();
+        map.insert(FunctionType::CHAT, binding("chat-provider", "chat-model", false));
+        map.insert(FunctionType::TOOL_REVIEW, binding("old-provider", "old-model", true));
+        FunctionalConfigManager::normalizeBinding(&mut map);
+        assert_eq!(map[&FunctionType::TOOL_REVIEW].providerId, "chat-provider");
+        assert_eq!(map[&FunctionType::TOOL_REVIEW].modelId, "chat-model");
+        assert!(map[&FunctionType::TOOL_REVIEW].followsChat);
+        assert_eq!(
+            FunctionalConfigManager::resolveBinding(&map, &FunctionType::TOOL_REVIEW)
+                .unwrap()
+                .modelId,
+            "chat-model"
+        );
+
+        map.insert(
+            FunctionType::TOOL_REVIEW,
+            binding("review-provider", "review-model", false),
+        );
+        assert_eq!(
+            FunctionalConfigManager::resolveBinding(&map, &FunctionType::TOOL_REVIEW)
+                .unwrap()
+                .modelId,
+            "review-model"
+        );
+        assert_eq!(
+            FunctionalConfigManager::parseFunctionType("TOOL_REVIEW").unwrap(),
+            FunctionType::TOOL_REVIEW
+        );
+        assert_eq!(
+            FunctionalConfigManager::functionTypeName(FunctionType::TOOL_REVIEW),
+            "TOOL_REVIEW"
+        );
     }
 }

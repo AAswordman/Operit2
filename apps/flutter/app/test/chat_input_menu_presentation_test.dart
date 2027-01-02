@@ -967,6 +967,14 @@ class _ContextBridge extends OperitRuntimeBridge {
           pluginChangeVersion: 0,
           pluginToggles: [],
         ).toJson();
+      case 'getToolReviewSettings':
+        value = const <String, Object?>{
+          'insideWorkspace': false,
+          'outsideWorkspace': false,
+          'highRiskTools': false,
+        };
+      case 'saveToolReviewSettings':
+        value = null;
       case 'getToolPkgPublicApiOwners':
         if (args['apiName'] != 'chat.context.actions') {
           throw StateError('Unexpected API discovery');

@@ -334,6 +334,12 @@ class _AgentInputMenuPopupState extends State<AgentInputMenuPopup> {
   int _inFlightMutations = 0;
   _ToolPermissionMode? _optimisticPermissionMode;
   bool? _optimisticDisableStreamOutput;
+  core_proxy.ToolReviewSettings _toolReview =
+      const core_proxy.ToolReviewSettings(
+        insideWorkspace: false,
+        outsideWorkspace: false,
+        highRiskTools: false,
+      );
   final Map<String, bool> _optimisticPluginStates = <String, bool>{};
   bool _contextHasContent = false;
   bool _sectionsHasContent = false;
@@ -346,6 +352,7 @@ class _AgentInputMenuPopupState extends State<AgentInputMenuPopup> {
         _cachedInputMenuDataByClients[widget.viewModel.clients]?[widget
             .currentChatId];
     _settingsFuture = _loadSettings();
+    unawaited(_loadToolReview());
     _startPluginChangeObserver();
   }
 
@@ -368,6 +375,12 @@ class _AgentInputMenuPopupState extends State<AgentInputMenuPopup> {
           _cachedInputMenuDataByClients[widget.viewModel.clients]?[widget
               .currentChatId];
       _settingsFuture = _loadSettings();
+      _toolReview = const core_proxy.ToolReviewSettings(
+        insideWorkspace: false,
+        outsideWorkspace: false,
+        highRiskTools: false,
+      );
+      unawaited(_loadToolReview());
     }
   }
 
@@ -446,6 +459,33 @@ class _AgentInputMenuPopupState extends State<AgentInputMenuPopup> {
       if (_optimisticPluginStates[toggle.id] == toggle.isChecked) {
         _optimisticPluginStates.remove(toggle.id);
       }
+    }
+  }
+
+  /// Reads the AI tool review switches from the shared permission preferences.
+  Future<void> _loadToolReview() async {
+    final clients = widget.viewModel.clients;
+    try {
+      final settings = await clients.permissionsToolPermissionSystem
+          .getToolReviewSettings();
+      if (!mounted || widget.viewModel.clients != clients) return;
+      setState(() => _toolReview = settings);
+    } catch (error) {
+      debugPrint('Chat input menu tool review: $error');
+    }
+  }
+
+  /// Saves a review switch immediately while keeping the latest choice visible.
+  Future<void> _setToolReview(core_proxy.ToolReviewSettings next) async {
+    final clients = widget.viewModel.clients;
+    final previous = _toolReview;
+    setState(() => _toolReview = next);
+    try {
+      await clients.permissionsToolPermissionSystem
+          .saveToolReviewSettings(settings: next);
+    } catch (error) {
+      if (mounted) setState(() => _toolReview = previous);
+      debugPrint('Chat input menu tool review save: $error');
     }
   }
 
@@ -721,8 +761,10 @@ class _AgentInputMenuPopupState extends State<AgentInputMenuPopup> {
                     firstChild: _ControlsTabPane(
                       permissionMode: effectiveMode,
                       disableStreamOutput: effectiveDisableStream,
+                      toolReview: _toolReview,
                       onSelectPermission: _setPermissionMode,
                       onToggleStream: () => _toggleDisableStreamOutput(data),
+                      onToggleToolReview: _setToolReview,
                     ),
                     secondChild: _PluginsTabPane(
                       clients: widget.viewModel.clients,
@@ -1074,14 +1116,18 @@ class _ControlsTabPane extends StatelessWidget {
   const _ControlsTabPane({
     required this.permissionMode,
     required this.disableStreamOutput,
+    required this.toolReview,
     required this.onSelectPermission,
     required this.onToggleStream,
+    required this.onToggleToolReview,
   });
 
   final _ToolPermissionMode permissionMode;
   final bool disableStreamOutput;
+  final core_proxy.ToolReviewSettings toolReview;
   final ValueChanged<_ToolPermissionMode> onSelectPermission;
   final VoidCallback onToggleStream;
+  final ValueChanged<core_proxy.ToolReviewSettings> onToggleToolReview;
 
   @override
   Widget build(BuildContext context) {
@@ -1154,6 +1200,57 @@ class _ControlsTabPane extends StatelessWidget {
               _PermissionModeSelector(
                 selectedMode: permissionMode,
                 onSelected: onSelectPermission,
+              ),
+            ],
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(10, 0, 10, 4),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              Text(
+                context.l10n.settingsToolsToolReviewSection,
+                style: textTheme.labelSmall?.copyWith(
+                  fontSize: 11,
+                  color: colorScheme.onSurfaceVariant,
+                  fontWeight: OperitFontWeight.bold,
+                ),
+              ),
+              const SizedBox(height: 2),
+              _ToolReviewToggleRow(
+                title: context.l10n.settingsToolsToolReviewInside,
+                checked: toolReview.insideWorkspace,
+                onTap: () => onToggleToolReview(
+                  core_proxy.ToolReviewSettings(
+                    insideWorkspace: !toolReview.insideWorkspace,
+                    outsideWorkspace: toolReview.outsideWorkspace,
+                    highRiskTools: toolReview.highRiskTools,
+                  ),
+                ),
+              ),
+              _ToolReviewToggleRow(
+                title: context.l10n.settingsToolsToolReviewOutside,
+                checked: toolReview.outsideWorkspace,
+                onTap: () => onToggleToolReview(
+                  core_proxy.ToolReviewSettings(
+                    insideWorkspace: toolReview.insideWorkspace,
+                    outsideWorkspace: !toolReview.outsideWorkspace,
+                    highRiskTools: toolReview.highRiskTools,
+                  ),
+                ),
+              ),
+              _ToolReviewToggleRow(
+                title: context.l10n.settingsToolsToolReviewHighRisk,
+                checked: toolReview.highRiskTools,
+                onTap: () => onToggleToolReview(
+                  core_proxy.ToolReviewSettings(
+                    insideWorkspace: toolReview.insideWorkspace,
+                    outsideWorkspace: toolReview.outsideWorkspace,
+                    highRiskTools: !toolReview.highRiskTools,
+                  ),
+                ),
               ),
             ],
           ),
@@ -1419,6 +1516,70 @@ class _PluginsTabPane extends StatelessWidget {
             ),
         ],
       ),
+    );
+  }
+}
+
+class _ToolReviewToggleRow extends StatelessWidget {
+  const _ToolReviewToggleRow({
+    required this.title,
+    required this.checked,
+    required this.onTap,
+  });
+
+  final String title;
+  final bool checked;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    final row = ThemeComposerTactilePress(
+      pressScale: 0.975,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(8),
+        hoverColor: colorScheme.onSurface.withValues(alpha: 0.05),
+        onTap: () {
+          HapticFeedback.selectionClick();
+          onTap();
+        },
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 5),
+          child: Row(
+            children: <Widget>[
+              Expanded(
+                child: Text(
+                  title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: textTheme.bodySmall?.copyWith(
+                    fontSize: 11.5,
+                    color: colorScheme.onSurface,
+                    fontWeight: OperitFontWeight.bold,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 6),
+              _CompactPillSwitch(
+                checked: checked,
+                onTap: () {
+                  HapticFeedback.selectionClick();
+                  onTap();
+                },
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    return Semantics(
+      container: true,
+      excludeSemantics: true,
+      label: title,
+      toggled: checked,
+      onTap: onTap,
+      child: row,
     );
   }
 }

@@ -975,6 +975,7 @@ fn parseFunctionType(value: String) -> Result<FunctionType, String> {
         "IMAGE_RECOGNITION" => Ok(FunctionType::IMAGE_RECOGNITION),
         "AUDIO_RECOGNITION" => Ok(FunctionType::AUDIO_RECOGNITION),
         "VIDEO_RECOGNITION" => Ok(FunctionType::VIDEO_RECOGNITION),
+        "TOOL_REVIEW" => Ok(FunctionType::TOOL_REVIEW),
         other => Err(format!("Invalid functionType: {other}")),
     }
 }

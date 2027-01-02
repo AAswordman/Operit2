@@ -13,4 +13,5 @@ pub enum FunctionType {
     IMAGE_RECOGNITION,
     AUDIO_RECOGNITION,
     VIDEO_RECOGNITION,
+    TOOL_REVIEW,
 }

@@ -8879,6 +8879,7 @@ class _FunctionMappingGroupsState extends State<_FunctionMappingGroups> {
         core_proxy.FunctionType.imageRecognition,
         core_proxy.FunctionType.audioRecognition,
         core_proxy.FunctionType.videoRecognition,
+        core_proxy.FunctionType.toolReview,
       ];
 
   @override
@@ -10121,6 +10122,8 @@ String _functionTypeTitle(
       l10n.settingsModelFunctionAudioRecognition,
     core_proxy.FunctionType.videoRecognition =>
       l10n.settingsModelFunctionVideoRecognition,
+    core_proxy.FunctionType.toolReview =>
+      l10n.settingsModelFunctionToolReview,
   };
 }
 
@@ -10149,6 +10152,8 @@ String _functionTypeDescription(
       l10n.settingsModelFunctionAudioRecognitionDescription,
     core_proxy.FunctionType.videoRecognition =>
       l10n.settingsModelFunctionVideoRecognitionDescription,
+    core_proxy.FunctionType.toolReview =>
+      l10n.settingsModelFunctionToolReviewDescription,
   };
 }
 

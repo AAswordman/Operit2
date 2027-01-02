@@ -979,6 +979,7 @@ fn parseFunctionType(value: &str) -> Result<FunctionType, String> {
         "IMAGE_RECOGNITION" => Ok(FunctionType::IMAGE_RECOGNITION),
         "AUDIO_RECOGNITION" => Ok(FunctionType::AUDIO_RECOGNITION),
         "VIDEO_RECOGNITION" => Ok(FunctionType::VIDEO_RECOGNITION),
+        "TOOL_REVIEW" => Ok(FunctionType::TOOL_REVIEW),
         other => Err(format!("invalid FunctionType: {other}")),
     }
 }
@@ -997,6 +998,7 @@ fn functionTypes() -> Vec<FunctionType> {
         FunctionType::IMAGE_RECOGNITION,
         FunctionType::AUDIO_RECOGNITION,
         FunctionType::VIDEO_RECOGNITION,
+        FunctionType::TOOL_REVIEW,
     ]
 }
 
@@ -1014,6 +1016,7 @@ fn functionTypeName(functionType: &FunctionType) -> &'static str {
         FunctionType::IMAGE_RECOGNITION => "IMAGE_RECOGNITION",
         FunctionType::AUDIO_RECOGNITION => "AUDIO_RECOGNITION",
         FunctionType::VIDEO_RECOGNITION => "VIDEO_RECOGNITION",
+        FunctionType::TOOL_REVIEW => "TOOL_REVIEW",
     }
 }
 

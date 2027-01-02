@@ -156,6 +156,21 @@ impl MessageCoordinationDelegate {
         }
     }
 
+    /// Selects the single character card that may own a custom summary prompt.
+    /// Group chats and model-only chats always follow the global prompt.
+    pub(crate) fn summaryCardIdForConfiguration(
+        configuration: &ChatConfigurationResult,
+    ) -> Option<&str> {
+        if configuration.historyPolicy.isolateParticipants || configuration.participants.len() != 1 {
+            return None;
+        }
+        let id = configuration.profile.id.trim();
+        if id.is_empty() || id == "model:chat" {
+            return None;
+        }
+        Some(id)
+    }
+
     /// Subscribes non-fatal processing errors into toast notifications.
     fn ensureNonFatalErrorCollectorStarted(&mut self) {
         if self.nonFatalErrorCollectorJob.is_some() {
@@ -1185,7 +1200,9 @@ impl MessageCoordinationDelegate {
             .loadChatHistory(request.chatId.clone()).await.map_err(|error| error.to_string())?
             .ok_or_else(|| format!("Chat does not exist: {}", request.chatId))?;
         let summaryOptions = self.chatHistoryDelegate.summaryOptionsForChat(
-            &chat, request.promptFunctionType.clone(),
+            &chat,
+            request.promptFunctionType.clone(),
+            Self::summaryCardIdForConfiguration(&request.configuration),
         ).await?;
         let summaryInput = messages.clone();
         self.messageProcessingDelegate.setInputProcessingStateForChat(request.chatId.clone(),
@@ -1289,7 +1306,11 @@ impl MessageCoordinationDelegate {
             }).await.map_err(|error| error.to_string())?;
             let chat = self.chatHistoryDelegate.chatHistoryManager.loadChatHistory(chatId.clone()).await
                 .map_err(|error| error.to_string())?.ok_or("chat.summary.unavailable")?;
-            let options = self.chatHistoryDelegate.summaryOptionsForChat(&chat, PromptFunctionType::CHAT).await?;
+            let options = self.chatHistoryDelegate.summaryOptionsForChat(
+                &chat,
+                PromptFunctionType::CHAT,
+                Self::summaryCardIdForConfiguration(&configuration),
+            ).await?;
             let summaryToast = self.messageProcessingDelegate.toastEventFlow.clone();
             let stream = preview.insert(self.chatHistoryDelegate.beginSummaryPreview(
                 chatId.clone(), beforeTimestamp, afterTimestamp,
@@ -1569,6 +1590,48 @@ mod automatic_summary_tests {
         assert_eq!(
             MessageCoordinationDelegate::summaryErrorMessage(AiServiceError::ConnectionFailed("DNS lookup failed".into())),
             "chat.summary.connection:DNS lookup failed",
+        );
+    }
+
+    /// Only a single character-card chat selects the card-owned summary prompt.
+    #[test]
+    fn summary_prompt_uses_the_card_only_for_single_card_chats() {
+        fn configuration(participants: Vec<&str>, isolate: bool) -> ChatConfigurationResult {
+            let profile = |id: &str| serde_json::json!({
+                "id": id, "name": id, "avatarUri": null,
+                "introPrompt": "", "userPreferencesText": "", "openingStatement": "",
+                "modelBinding": {"providerId": "provider", "modelId": "model"}, "ttsConfigId": "voice",
+                "toolAccess": {"enabled": false, "allowedBuiltinTools": [], "allowedPackages": [], "allowedSkills": [], "allowedMcpServers": []},
+                "resources": []
+            });
+            let profiles = participants.iter().map(|id| profile(id)).collect::<Vec<_>>();
+            let mut result: ChatConfigurationResult = serde_json::from_value(serde_json::json!({
+                "contextKey": "context",
+                "historyPolicy": {"isolateParticipants": isolate, "labelUserMessages": false},
+                "profile": profiles[0].clone(), "participants": profiles, "executionData": {"version": 1}
+            })).unwrap();
+            result.extensionOwner = "owner".into();
+            result
+        }
+        assert_eq!(
+            MessageCoordinationDelegate::summaryCardIdForConfiguration(&configuration(vec!["card-a"], false)),
+            Some("card-a")
+        );
+        assert_eq!(
+            MessageCoordinationDelegate::summaryCardIdForConfiguration(&configuration(vec!["model:chat"], false)),
+            None
+        );
+        assert_eq!(
+            MessageCoordinationDelegate::summaryCardIdForConfiguration(&configuration(vec!["card-a", "card-b"], true)),
+            None
+        );
+        assert_eq!(
+            MessageCoordinationDelegate::summaryCardIdForConfiguration(&configuration(vec!["card-a"], true)),
+            None
+        );
+        assert_eq!(
+            MessageCoordinationDelegate::summaryCardIdForConfiguration(&configuration(vec!["  "], false)),
+            None
         );
     }
 
