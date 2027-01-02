@@ -55,6 +55,10 @@ enum Mode {
         raw: String,
         previous: Option<char>,
     },
+    // A dollar closer is not confirmed until its following character is known.
+    DollarClose {
+        raw: String,
+    },
     Label {
         raw: String,
         depth: usize,
@@ -76,6 +80,7 @@ pub struct MarkdownInlineStream {
     styles: Vec<(char, usize, InlineKind)>,
     previous: Option<char>,
     depth: usize,
+    replaying_dollar: bool,
     #[cfg(test)]
     pub processed_chars: usize,
 }
@@ -93,6 +98,7 @@ impl MarkdownInlineStream {
             styles: Vec::new(),
             previous: None,
             depth,
+            replaying_dollar: false,
             #[cfg(test)]
             processed_chars: 0,
         }
@@ -125,6 +131,21 @@ impl MarkdownInlineStream {
         for ch in text.chars() {
             Self::text(out, InlineKind::Text, ch);
         }
+    }
+
+    /// Reinterpret a rejected or unfinished dollar candidate as Markdown.
+    /// The opening dollar and any other dollars in its buffered contents are
+    /// literal; do not start overlapping math candidates while replaying.
+    fn replay_dollar(&mut self, raw: &str, out: &mut Vec<InlineToken>) {
+        debug_assert!(raw.starts_with('$'));
+        Self::text(out, InlineKind::Text, '$');
+        self.previous = Some('$');
+        let was_replaying = std::mem::replace(&mut self.replaying_dollar, true);
+        for ch in raw[1..].chars() {
+            self.step(ch, out);
+            self.previous = Some(ch);
+        }
+        self.replaying_dollar = was_replaying;
     }
 
     fn step(&mut self, ch: char, out: &mut Vec<InlineToken>) {
@@ -206,13 +227,17 @@ impl MarkdownInlineStream {
                 }
                 if !paren && !escape && ch == '$' && previous.is_some_and(|ch| !ch.is_whitespace())
                 {
-                    raw.push(ch);
-                    out.push(InlineToken::Text(InlineKind::Latex, raw));
+                    self.mode = Mode::DollarClose { raw };
                     return;
                 }
                 if ch == '\n' || ch == '\r' {
-                    raw.push(ch);
-                    Self::literal(out, &raw);
+                    if paren {
+                        raw.push(ch);
+                        Self::literal(out, &raw);
+                    } else {
+                        self.replay_dollar(&raw, out);
+                        self.step(ch, out);
+                    }
                     return;
                 }
                 raw.push(ch);
@@ -230,6 +255,21 @@ impl MarkdownInlineStream {
                         raw,
                         previous: Some(ch),
                     };
+                }
+            }
+            Mode::DollarClose { mut raw } => {
+                if ch.is_ascii_digit() {
+                    // A dollar immediately followed by a digit cannot close math.
+                    // Replay the rejected opener and its contents, then let this
+                    // dollar start a new candidate (unless another syntax owns it).
+                    self.replay_dollar(&raw, out);
+                    self.step('$', out);
+                    self.previous = Some('$');
+                    self.step(ch, out);
+                } else {
+                    raw.push('$');
+                    out.push(InlineToken::Text(InlineKind::Latex, raw));
+                    self.normal(ch, out);
                 }
             }
             Mode::Label {
@@ -344,7 +384,7 @@ impl MarkdownInlineStream {
                     before: self.previous,
                 }
             }
-            '$' => {
+            '$' if !self.replaying_dollar => {
                 self.mode = Mode::Latex {
                     paren: false,
                     escape: false,
@@ -459,7 +499,16 @@ impl MarkdownInlineStream {
     /// Flushes only undecided input. Called at a block boundary or end of stream.
     pub fn finish(&mut self) -> Vec<InlineToken> {
         let mut out = Vec::new();
-        match std::mem::replace(&mut self.mode, Mode::Text) {
+        let mode = match std::mem::replace(&mut self.mode, Mode::Text) {
+            Mode::Latex {
+                paren: false, raw, ..
+            } => {
+                self.replay_dollar(&raw, &mut out);
+                std::mem::replace(&mut self.mode, Mode::Text)
+            }
+            mode => mode,
+        };
+        match mode {
             Mode::Text => {}
             Mode::Escape => Self::literal(&mut out, "\\"),
             Mode::Delimiter { ch, count, before } => {
@@ -479,6 +528,10 @@ impl MarkdownInlineStream {
                 }
             }
             Mode::Latex { raw, .. } => Self::literal(&mut out, &raw),
+            Mode::DollarClose { mut raw } => {
+                raw.push('$');
+                out.push(InlineToken::Text(InlineKind::Latex, raw));
+            }
             Mode::Label { raw, .. } => {
                 Self::literal(&mut out, "[");
                 Self::literal(&mut out, &raw);

@@ -21,6 +21,9 @@ or store ownership.
 - `src/OperitPaths.rs`: runtime path helpers built from the configured root.
 - `src/stream/`: shared stream abstractions and operators.
 - `src/streamnative/`: native stream splitting helpers.
+  Inline dollar math requires a non-whitespace opening/closing boundary and
+  a closing dollar not immediately followed by an ASCII digit. Rejected or
+  unfinished dollar candidates preserve normal inline Markdown formatting.
 - `src/AppLogger.rs` and `src/ChainLogger.rs`: logging utilities.
 - `src/ImagePoolManager.rs` and `src/ImageBitmapLimiter.rs`: a single image-input
   boundary for chat, tools, and providers. Registration decodes PNG, JPEG, GIF,
