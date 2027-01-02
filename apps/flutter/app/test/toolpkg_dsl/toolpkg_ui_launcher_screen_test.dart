@@ -1,6 +1,8 @@
 import '../support/compose_session_fixture.dart';
 import 'package:operit2/core/compose/compose_program_buffer.dart';
 import 'package:operit2/core/application/PluginHotReload.dart';
+import 'package:operit2/ui/main/navigation/ToolPkgCodeUpdateRegistry.dart';
+import 'package:operit2/l10n/AppLocalization.dart' as app_l10n;
 import 'dart:async';
 import 'dart:convert';
 import 'package:operit2/data/preferences/UserPreferencesManager.dart';
@@ -3003,6 +3005,211 @@ void main() {
     expect(dismissArgs['actionId'], 'dismiss_input_chip');
     expect(dismissArgs['payload'], isNull);
   });
+
+  testWidgets(
+    'native code update banner reloads the page session when tapped',
+    (tester) async {
+      final bridge = _ToolPkgDslTestBridge();
+      final source = StreamController<String>.broadcast();
+      final registry = ToolPkgCodeUpdateRegistry(
+        updatesStream: () => source.stream,
+      )..start();
+      addTearDown(() async {
+        await source.close();
+        registry.dispose();
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          locale: const Locale('zh'),
+          home: ToolPkgCodeUpdateScope(
+            registry: registry,
+            child: ToolPkgUiLauncherScreen(
+              clients: GeneratedCoreProxyClients(bridge),
+              plugin: _pluginRuntime(),
+              showLauncherChrome: false,
+            ),
+          ),
+        ),
+      );
+      await _pumpComposeReload(tester);
+      expect(find.text('插件已更新'), findsNothing);
+
+      source.add('{"seq":1,"packages":["demo_toolpkg"]}');
+      await _pumpComposeReload(tester);
+      expect(find.text('插件已更新'), findsOneWidget);
+      expect(find.text('立即重载'), findsOneWidget);
+
+      final beforeRelease = bridge.calls
+          .where((c) => c.methodName == 'releaseToolPkgExecutionEngine')
+          .length;
+      final beforeAcquire = bridge.calls
+          .where((c) => c.methodName == 'acquireToolPkgExecutionEngine')
+          .length;
+
+      await tester.tap(find.text('立即重载'));
+      await _pumpComposeReload(tester);
+
+      final afterRelease = bridge.calls
+          .where((c) => c.methodName == 'releaseToolPkgExecutionEngine')
+          .length;
+      final afterAcquire = bridge.calls
+          .where((c) => c.methodName == 'acquireToolPkgExecutionEngine')
+          .length;
+      expect(afterRelease, greaterThan(beforeRelease));
+      expect(afterAcquire, greaterThan(beforeAcquire));
+      expect(registry.isPending('demo_toolpkg'), isFalse);
+      expect(find.text('插件已更新'), findsNothing);
+      expect(find.text('Counter: 0'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'sheet reloadAll via registry handlers awaits real panel reload and reports failure',
+    (tester) async {
+      final bridge = _ToolPkgDslTestBridge();
+      final source = StreamController<String>.broadcast();
+      final registry = ToolPkgCodeUpdateRegistry(
+        updatesStream: () => source.stream,
+      )..start();
+      addTearDown(() async {
+        await source.close();
+        registry.dispose();
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          locale: const Locale('zh'),
+          home: ToolPkgCodeUpdateScope(
+            registry: registry,
+            child: ToolPkgUiLauncherScreen(
+              clients: GeneratedCoreProxyClients(bridge),
+              plugin: _pluginRuntime(),
+              showLauncherChrome: false,
+            ),
+          ),
+        ),
+      );
+      await _pumpComposeReload(tester);
+      source.add('{"seq":1,"packages":["demo_toolpkg"]}');
+      await _pumpComposeReload(tester);
+      expect(registry.isPending('demo_toolpkg'), isTrue);
+
+      final beforeAcquire = bridge.calls
+          .where((c) => c.methodName == 'acquireToolPkgExecutionEngine')
+          .length;
+
+      final gate = Completer<void>();
+      bridge.acquireCompletion = gate;
+      final reloadFuture = registry.reloadAll();
+      var finished = false;
+      reloadFuture.then(
+        (_) => finished = true,
+        onError: (_) => finished = true,
+      );
+      for (var i = 0; i < 10; i++) {
+        await tester.pump(const Duration(milliseconds: 20));
+        await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      }
+      expect(finished, isFalse);
+      expect(registry.isPending('demo_toolpkg'), isTrue);
+      expect(
+        bridge.calls
+            .where((c) => c.methodName == 'acquireToolPkgExecutionEngine')
+            .length,
+        greaterThan(beforeAcquire),
+      );
+
+      bridge.acquireCompletion = null;
+      gate.complete();
+      await reloadFuture;
+      await _pumpComposeReload(tester);
+      expect(registry.pending, isEmpty);
+
+      source.add('{"seq":2,"packages":["demo_toolpkg"]}');
+      await _pumpComposeReload(tester);
+      expect(registry.isPending('demo_toolpkg'), isTrue);
+      bridge.failNextAcquire = true;
+      Object? caught;
+      final failedFuture = registry.reloadAll().catchError((Object e) {
+        caught = e;
+      });
+      await tester.pump(const Duration(milliseconds: 50));
+      await _pumpComposeReload(tester);
+      await failedFuture;
+      expect(caught, isNotNull);
+      expect(registry.isPending('demo_toolpkg'), isTrue);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'banner reload keeps pending until reload completes and preserves it on failure',
+    (tester) async {
+      final bridge = _ToolPkgDslTestBridge();
+      final source = StreamController<String>.broadcast();
+      final registry = ToolPkgCodeUpdateRegistry(
+        updatesStream: () => source.stream,
+      )..start();
+      addTearDown(() async {
+        await source.close();
+        registry.dispose();
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          locale: const Locale('zh'),
+          home: ToolPkgCodeUpdateScope(
+            registry: registry,
+            child: ToolPkgUiLauncherScreen(
+              clients: GeneratedCoreProxyClients(bridge),
+              plugin: _pluginRuntime(),
+              showLauncherChrome: false,
+            ),
+          ),
+        ),
+      );
+      await _pumpComposeReload(tester);
+      source.add('{"seq":1,"packages":["demo_toolpkg"]}');
+      await _pumpComposeReload(tester);
+      expect(registry.isPending('demo_toolpkg'), isTrue);
+
+      // 1) Block reload acquire: banner and pending must survive until it finishes.
+      final gate = Completer<void>();
+      bridge.acquireCompletion = gate;
+      await tester.tap(find.text('立即重载'));
+      // Let post-frame task start and hit the blocked acquire.
+      for (var i = 0; i < 8; i++) {
+        await tester.pump(const Duration(milliseconds: 20));
+      }
+      expect(bridge.acquireCompletion, isNotNull);
+      expect(registry.isPending('demo_toolpkg'), isTrue);
+      expect(find.text('插件已更新'), findsOneWidget);
+
+      bridge.acquireCompletion = null;
+      gate.complete();
+      await _pumpComposeReload(tester);
+      expect(registry.isPending('demo_toolpkg'), isFalse);
+      expect(find.text('插件已更新'), findsNothing);
+
+      // 2) Failing reload: pending and banner must remain for retry, loading cleared.
+      source.add('{"seq":2,"packages":["demo_toolpkg"]}');
+      await _pumpComposeReload(tester);
+      expect(registry.isPending('demo_toolpkg'), isTrue);
+      bridge.failNextAcquire = true;
+      await tester.tap(find.text('立即重载'));
+      await _pumpComposeReload(tester);
+      expect(registry.isPending('demo_toolpkg'), isTrue);
+      expect(find.text('插件已更新'), findsOneWidget);
+      expect(find.text('立即重载'), findsOneWidget);
+    },
+  );
 }
 
 /// Flushes stream teardown, including Dart's cached cancellation future which
@@ -3317,6 +3524,7 @@ class _ToolPkgDslTestBridge extends OperitRuntimeBridge {
   Completer<void>? releaseCompletion;
   var _count = 0;
   var _checked = false;
+  bool failNextAcquire = false;
   final _sessions = <String, _DslFixtureSession>{};
 
   /// Encodes decoded test responses using the current native bridge envelope.
@@ -3380,6 +3588,10 @@ class _ToolPkgDslTestBridge extends OperitRuntimeBridge {
         await _sessions[id]!.updates.close();
         return null;
       case 'acquireToolPkgExecutionEngine':
+        if (failNextAcquire) {
+          failNextAcquire = false;
+          throw StateError('injected engine acquire failure');
+        }
         final pending = acquireCompletion;
         if (pending != null) await pending.future;
         return null;

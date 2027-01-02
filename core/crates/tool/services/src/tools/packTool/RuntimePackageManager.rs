@@ -463,6 +463,57 @@ pub struct RuntimePackageManager {
     storageHost: Arc<dyn RuntimeStorageHost>,
 }
 
+struct ToolPkgCodeBroadcaster {
+    flow: operit_store::PreferencesDataStore::MutableStateFlow<String>,
+    seq: std::sync::atomic::AtomicU64,
+    bound: std::sync::Mutex<BTreeSet<u64>>,
+}
+
+static TOOL_PKG_CODE_BROADCASTER: std::sync::OnceLock<ToolPkgCodeBroadcaster> =
+    std::sync::OnceLock::new();
+
+fn code_update_broadcaster() -> &'static ToolPkgCodeBroadcaster {
+    TOOL_PKG_CODE_BROADCASTER.get_or_init(|| ToolPkgCodeBroadcaster {
+        flow: operit_store::PreferencesDataStore::mutableStateFlow("{}".to_string()),
+        seq: std::sync::atomic::AtomicU64::new(1),
+        bound: std::sync::Mutex::new(BTreeSet::new()),
+    })
+}
+
+
+/// Formats a code-update event with a strictly increasing sequence number so
+/// `StateFlow` (which suppresses equal consecutive values) never drops repeats.
+fn format_tool_pkg_code_update(seq: u64, packages: &[String]) -> String {
+    serde_json::json!({ "seq": seq, "packages": packages }).to_string()
+}
+
+impl ToolPkgCodeBroadcaster {
+    fn publish(&self, packages: Vec<String>) {
+        if packages.is_empty() {
+            return;
+        }
+        let seq = self.seq.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.flow.set_value(format_tool_pkg_code_update(seq, &packages));
+    }
+
+    fn observe(
+        &self,
+        manager: &ToolPkgManager,
+    ) -> operit_store::PreferencesDataStore::StateFlow<String> {
+        let identity = manager.identityKey();
+        let mut bound = self.bound.lock().expect("code broadcaster lock");
+        if bound.insert(identity) {
+            let subscription =
+                manager.addCodeRevisionListener(Arc::new(|names| {
+                    code_update_broadcaster().publish(names);
+                }));
+            // Retaining the handle matches the process-wide singleton flow (bound once per app process).
+            std::mem::forget(subscription);
+        }
+        self.flow.asStateFlow()
+    }
+}
+
 impl RuntimePackageManager {
     /// Queues writers asynchronously and publishes each completed edit exactly once.
     /// Readers keep using the previous registry while an edit is in progress.
@@ -2013,7 +2064,13 @@ impl RuntimePackageManager {
         Ok(())
     }
 
+    /// Observes ToolPkg source-code replacements as JSON `{ "seq": number, "packages": [names] }`.
+    /// Pure enable/disable toggles and unchanged rescans never emit.
     #[allow(non_snake_case)]
+    pub fn toolPkgCodeUpdatesFlow(&self) -> operit_store::PreferencesDataStore::StateFlow<String> {
+        code_update_broadcaster().observe(self.toolPkgManager())
+    }
+
     /// Returns executable ToolPkg containers in prerequisite order.
     pub fn getEnabledToolPkgContainerRuntimes(&self) -> Vec<ToolPkgContainerRuntime> {
         self.toolPkgManager().getEnabledToolPkgContainerRuntimes(&self.enabledPackageNamesFromScopes().into_iter().collect::<Vec<_>>())

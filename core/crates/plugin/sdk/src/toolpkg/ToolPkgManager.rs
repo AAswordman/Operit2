@@ -1,7 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{Hash, Hasher};
 use std::io::Read;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
+use std::sync::{Arc, Mutex};
 
 use arc_swap::{ArcSwap, Guard};
 
@@ -28,6 +29,25 @@ fn dependency_version_matches(requirement: &ToolPkgManifestRequirement, version:
 
 /// Listener notified when the set of active ToolPkg containers changes.
 pub type ToolPkgRuntimeChangeListener = Arc<dyn Fn(Vec<ToolPkgContainerRuntime>) + Send + Sync>;
+
+/// Listener notified with container package names whose source fingerprint changed.
+static TOOL_PKG_MANAGER_NEXT_IDENTITY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+pub type ToolPkgCodeRevisionListener = Arc<dyn Fn(Vec<String>) + Send + Sync>;
+
+/// Keeps a code-revision subscription active until dropped.
+pub struct ToolPkgCodeRevisionSubscription {
+    id: usize,
+    listeners: Arc<Mutex<BTreeMap<usize, ToolPkgCodeRevisionListener>>>,
+}
+
+impl Drop for ToolPkgCodeRevisionSubscription {
+    fn drop(&mut self) {
+        if let Ok(mut listeners) = self.listeners.lock() {
+            listeners.remove(&self.id);
+        }
+    }
+}
 
 /// Creates JavaScript engines used to execute ToolPkg hooks and UI scripts.
 pub trait ToolPkgExecutionEngineFactory: Send + Sync {
@@ -142,6 +162,9 @@ struct ToolPkgState {
 pub struct ToolPkgManager {
     state: Arc<ArcSwap<ToolPkgState>>,
     runtimeChangeListeners: Arc<ArcSwap<Vec<ToolPkgRuntimeChangeListener>>>,
+    codeRevisionListeners: Arc<Mutex<BTreeMap<usize, ToolPkgCodeRevisionListener>>>,
+    nextCodeRevisionListenerId: Arc<AtomicUsize>,
+    identityId: u64,
     executionEngineFactory: Arc<dyn ToolPkgExecutionEngineFactory>,
     assetSource: Arc<dyn ToolPkgAssetSource>,
     filesystem: Arc<VisualFileSystem>,
@@ -157,7 +180,9 @@ impl ToolPkgManager {
         Self {
             state: Arc::new(ArcSwap::from_pointee(ToolPkgState::default())),
             runtimeChangeListeners: Arc::new(ArcSwap::from_pointee(Vec::new())),
-            executionEngineFactory,
+            codeRevisionListeners: Arc::new(Mutex::new(BTreeMap::new())),
+            nextCodeRevisionListenerId: Arc::new(AtomicUsize::new(1)),
+            identityId: TOOL_PKG_MANAGER_NEXT_IDENTITY.fetch_add(1, AtomicOrdering::Relaxed),            executionEngineFactory,
             assetSource,
             filesystem,
         }
@@ -368,15 +393,20 @@ impl ToolPkgManager {
         let runtime = &loadResult.containerRuntime;
         let name = &loadResult.containerPackage.name;
         let revision = self.runtimeRevision(runtime);
-        let removed = self.updateState(|state| {
+        let (removed, codeChanged) = self.updateState(|state| {
             let catalog = Arc::make_mut(&mut state.catalog);
+            let previousRevision = catalog.revisions.get(name).copied().flatten();
+            let codeChanged = previousRevision.is_some() && previousRevision != revision && revision.is_some();
             catalog.revisions.insert(name.clone(), revision);
             catalog.containers.insert(name.clone(), runtime.clone());
             for child in &runtime.subpackages {
                 catalog.subpackages.insert(child.packageName.clone(), child.clone());
             }
-            Arc::make_mut(&mut state.engines).revokeContainers(std::slice::from_ref(name))
+            (Arc::make_mut(&mut state.engines).revokeContainers(std::slice::from_ref(name)), codeChanged)
         });
+        if codeChanged {
+            self.emitCodeRevision(vec![name.clone()]);
+        }
         for engine in removed { engine.destroy(); }
         loadResult.subpackagePackages
     }
@@ -431,13 +461,47 @@ impl ToolPkgManager {
     #[allow(non_snake_case)]
     pub fn publishRuntimeMaps(&mut self, prepared: PreparedToolPkgRuntimeMaps) -> Vec<Arc<dyn JsExecutionEngine>> {
         let prepared = Arc::new(prepared);
-        self.updateState(|state| {
+        let (retired, codeChanged) = self.updateState(|state| {
             let revoked = state.catalog.revisions.iter().filter_map(|(name, revision)| {
                 (revision.is_none() || prepared.revisions.get(name) != Some(revision)).then(|| name.clone())
             }).collect::<Vec<_>>();
+            let mut codeChanged = prepared.revisions.iter().filter_map(|(name, revision)| {
+                match (state.catalog.revisions.get(name).copied().flatten(), *revision) {
+                    (Some(previous), Some(current)) if previous != current => Some(name.clone()),
+                    _ => None,
+                }
+            }).collect::<Vec<_>>();
+            codeChanged.sort();
             state.catalog = prepared.clone();
-            Arc::make_mut(&mut state.engines).revokeContainers(&revoked)
-        })
+            (Arc::make_mut(&mut state.engines).revokeContainers(&revoked), codeChanged)
+        });
+        if !codeChanged.is_empty() {
+            self.emitCodeRevision(codeChanged);
+        }
+        retired
+    }
+
+    /// Returns a process-unique key shared by clones of this manager's live state.
+    pub fn identityKey(&self) -> u64 {
+        self.identityId
+    }
+
+    /// Observes source fingerprint changes for already-installed containers.
+    pub fn addCodeRevisionListener(
+        &self,
+        listener: ToolPkgCodeRevisionListener,
+    ) -> ToolPkgCodeRevisionSubscription {
+        let id = self.nextCodeRevisionListenerId.fetch_add(1, AtomicOrdering::Relaxed);
+        self.codeRevisionListeners.lock().expect("code revision listener lock").insert(id, listener);
+        ToolPkgCodeRevisionSubscription { id, listeners: self.codeRevisionListeners.clone() }
+    }
+
+    fn emitCodeRevision(&self, names: Vec<String>) {
+        if names.is_empty() { return; }
+        let listeners = self.codeRevisionListeners.lock().map(|map| map.values().cloned().collect::<Vec<_>>()).unwrap_or_default();
+        for listener in listeners {
+            listener(names.clone());
+        }
     }
 
     /// Fingerprints source content at catalog boundaries, never on the invocation hot path.
@@ -2675,6 +2739,75 @@ mod tests {
         assert_eq!(finishImmediateAcquisition(manager.leaseToolPkgMainExecutionEngine("package_a")).err().unwrap(),
             "ToolPkg execution owner has shut down");
         manager.shutdownExecutionEngines();
+    }
+
+    /// Emits only when an existing container's source fingerprint actually changes.
+    #[test]
+    fn codeRevisionListenerReportsOnlyChangedExistingCode() {
+        let (mut manager, _) = recordingManager();
+        let fs = Arc::new(TestFileSystemHost::default());
+        fs.files.lock().unwrap().insert("/packages/a.toolpkg".into(), mainScriptArchive("exports.v = 1;"));
+        fs.files.lock().unwrap().insert("/packages/b.toolpkg".into(), mainScriptArchive("exports.v = 1;"));
+        manager.filesystem = Arc::new(operit_vfs::VisualFileSystem::VisualFileSystem::builtinOnly(fs.clone(), "/".into(), "/workspaces".into()));
+        for name in ["package_a", "package_b"] {
+            let mut runtime = manager.getToolPkgContainerRuntime(name).unwrap();
+            runtime.sourceType = ToolPkgSourceType::EXTERNAL;
+            runtime.sourcePath = format!("/operitapp/data/packages/{}.toolpkg", name.strip_prefix("package_").unwrap());
+            manager.registerToolPkg(ToolPkgLoadResult {
+                containerPackage: ToolPackage { name: name.into(), ..ToolPackage::default() },
+                containerRuntime: runtime,
+                ..ToolPkgLoadResult::default()
+            });
+        }
+
+        let events = Arc::new(Mutex::new(Vec::<Vec<String>>::new()));
+        let sink = events.clone();
+        let _subscription = manager.addCodeRevisionListener(Arc::new(move |names| {
+            sink.lock().unwrap().push(names);
+        }));
+
+        // Identical rescan publishes nothing.
+        let containers = manager.getToolPkgContainerRuntimeMap();
+        let subpackages = manager.getToolPkgSubpackageRuntimeMap();
+        manager.replaceRuntimeMaps(containers, subpackages);
+        assert!(events.lock().unwrap().is_empty(), "identical rescan must not emit code updates");
+
+        // Package A source bytes change -> only package_a is emitted.
+        fs.files.lock().unwrap().insert("/packages/a.toolpkg".into(), mainScriptArchive("exports.v = 2;"));
+        let prepared = manager.prepareRuntimeMaps(
+            manager.getToolPkgContainerRuntimeMap(),
+            manager.getToolPkgSubpackageRuntimeMap(),
+        );
+        let _ = manager.publishRuntimeMaps(prepared);
+        assert_eq!(*events.lock().unwrap(), vec![vec!["package_a".to_string()]]);
+
+        // Direct re-register of package_b with changed source emits package_b once.
+        fs.files.lock().unwrap().insert("/packages/b.toolpkg".into(), mainScriptArchive("exports.v = 3;"));
+        let mut runtime_b = manager.getToolPkgContainerRuntime("package_b").unwrap();
+        runtime_b.version = "2.0.0".into();
+        manager.registerToolPkg(ToolPkgLoadResult {
+            containerPackage: ToolPackage { name: "package_b".into(), ..ToolPackage::default() },
+            containerRuntime: runtime_b,
+            ..ToolPkgLoadResult::default()
+        });
+        assert_eq!(events.lock().unwrap().last().unwrap(), &vec!["package_b".to_string()]);
+
+        // Unchanged repeated publish / re-register never emits code revisions
+        // (enable/disable sets live outside catalog revisions and never touch fingerprints).
+        events.lock().unwrap().clear();
+        let containers_now = manager.getToolPkgContainerRuntimeMap();
+        let subpackages_now = manager.getToolPkgSubpackageRuntimeMap();
+        manager.replaceRuntimeMaps(containers_now.clone(), subpackages_now.clone());
+        let prepared_again = manager.prepareRuntimeMaps(containers_now, subpackages_now);
+        let _ = manager.publishRuntimeMaps(prepared_again);
+        assert!(events.lock().unwrap().is_empty(), "unchanged repeated publish/rescan must not emit");
+
+        // Clones share identity; separately created managers never share identity (no pointer ABA).
+        let cloned = manager.clone();
+        assert_eq!(manager.identityKey(), cloned.identityKey());
+        let (other, _) = recordingManager();
+        assert_ne!(manager.identityKey(), other.identityKey());
+        assert_ne!(manager.identityKey(), 0);
     }
 
 }

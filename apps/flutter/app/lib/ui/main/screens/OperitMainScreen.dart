@@ -35,6 +35,7 @@ import '../layout/SidebarDockController.dart';
 import '../navigation/AppNavigationModels.dart';
 import '../navigation/AppRouteCatalog.dart';
 import '../navigation/ToolPkgCatalogChangeBus.dart';
+import '../navigation/ToolPkgCodeUpdateRegistry.dart';
 import 'OperitScreens.dart';
 import '../../features/packages/screens/ToolPkgUiLauncherScreen.dart';
 
@@ -140,6 +141,9 @@ class _OperitMainScreenState extends State<OperitMainScreen> {
         .listen((_) {
           ToolPkgCatalogChangeBus.notifyCatalogChanged(reloadPluginCode: false);
         });
+    ToolPkgCodeUpdateRegistry.instance.bindPackageManager(
+      _clients.application.packageManager(),
+    );
     unawaited(_loadSidebarDockPreferences());
     unawaited(_initializeDrawerData());
     WidgetsBinding.instance.addPostFrameCallback((_) {

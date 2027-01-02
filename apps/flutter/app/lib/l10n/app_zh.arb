@@ -5380,5 +5380,12 @@
   "hostPermissionOhosBluetoothTitle": "蓝牙授权",
   "hostPermissionOhosBluetoothDescription": "允许 Host 扫描、连接和读写经典蓝牙或 BLE 设备。",
   "workspaceNewFile": "新建文件",
-  "workspaceNewFolder": "新建文件夹"
+  "workspaceNewFolder": "新建文件夹",
+  "toolPkgCodeReloadBannerTitle": "插件已更新",
+  "toolPkgCodeReloadAction": "立即重载",
+  "toolPkgCodeReloadAllAction": "全部重载",
+  "toolPkgCodeChangedAttentionTitle": "{count} 个插件代码已变更",
+  "@toolPkgCodeChangedAttentionTitle": {"placeholders": {"count": {"type": "int"}}},
+  "toolPkgCodeChangedSheetTitle": "代码已变更的插件",
+  "toolPkgCodeChangedSheetSubtitle": "新代码已安装，但正在运行的插件会话仍使用旧代码。重载后无需重启软件即可生效。"
 }

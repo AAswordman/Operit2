@@ -6221,5 +6221,12 @@
   "hostPermissionOhosBluetoothTitle": "Доступ к Bluetooth",
   "hostPermissionOhosBluetoothDescription": "Разрешает хосту обнаруживать устройства Bluetooth Classic и BLE, подключаться к ним и обмениваться данными.",
   "workspaceNewFile": "Новый файл",
-  "workspaceNewFolder": "Новая папка"
+  "workspaceNewFolder": "Новая папка",
+  "toolPkgCodeReloadBannerTitle": "Плагин обновлён",
+  "toolPkgCodeReloadAction": "Перезагрузить",
+  "toolPkgCodeReloadAllAction": "Перезагрузить все",
+  "toolPkgCodeChangedAttentionTitle": "Код изменён у {count} плагинов",
+  "@toolPkgCodeChangedAttentionTitle": {"placeholders": {"count": {"type": "int"}}},
+  "toolPkgCodeChangedSheetTitle": "Плагины с изменённым кодом",
+  "toolPkgCodeChangedSheetSubtitle": "Новый код установлен, но активные сеансы используют старый. Перезагрузите, чтобы применить его без перезапуска Operit."
 }

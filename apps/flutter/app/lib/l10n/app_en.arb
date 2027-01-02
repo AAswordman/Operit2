@@ -7678,5 +7678,12 @@
   "hostPermissionOhosBluetoothTitle": "Bluetooth access",
   "hostPermissionOhosBluetoothDescription": "Allows the host to find, connect to, and exchange data with Bluetooth Classic and BLE devices.",
   "workspaceNewFile": "New File",
-  "workspaceNewFolder": "New Folder"
+  "workspaceNewFolder": "New Folder",
+  "toolPkgCodeReloadBannerTitle": "Plugin updated",
+  "toolPkgCodeReloadAction": "Reload now",
+  "toolPkgCodeReloadAllAction": "Reload all",
+  "toolPkgCodeChangedAttentionTitle": "{count} plugins have code changes",
+  "@toolPkgCodeChangedAttentionTitle": {"placeholders": {"count": {"type": "int"}}},
+  "toolPkgCodeChangedSheetTitle": "Plugins with updated code",
+  "toolPkgCodeChangedSheetSubtitle": "New code is installed, but running plugin sessions still use the previous code. Reload to apply it without restarting Operit."
 }
