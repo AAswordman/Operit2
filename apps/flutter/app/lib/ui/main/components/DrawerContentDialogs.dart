@@ -329,6 +329,107 @@ class _WorkspaceSettingsDialogState extends State<WorkspaceSettingsDialog> {
   }
 }
 
+/// Requires the exact phrase `确认删除` before enabling a destructive confirmation.
+class WorkspaceDangerConfirmDialog extends StatefulWidget {
+  const WorkspaceDangerConfirmDialog({
+    super.key,
+    required this.title,
+    required this.description,
+    this.confirmLabel = '确认删除',
+    this.requiredPhrase = '确认删除',
+  });
+
+  final String title;
+  final String description;
+  final String confirmLabel;
+  final String requiredPhrase;
+
+  static Future<bool?> show(
+    BuildContext context, {
+    required String title,
+    required String description,
+    String confirmLabel = '确认删除',
+    String requiredPhrase = '确认删除',
+  }) => showDialog<bool>(
+    context: context,
+    builder: (_) => WorkspaceDangerConfirmDialog(
+      title: title,
+      description: description,
+      confirmLabel: confirmLabel,
+      requiredPhrase: requiredPhrase,
+    ),
+  );
+
+  @override
+  State<WorkspaceDangerConfirmDialog> createState() =>
+      _WorkspaceDangerConfirmDialogState();
+}
+
+class _WorkspaceDangerConfirmDialogState
+    extends State<WorkspaceDangerConfirmDialog> {
+  final TextEditingController _phraseController = TextEditingController();
+
+  bool get _phraseMatched => _phraseController.text.trim() == widget.requiredPhrase;
+
+  @override
+  void dispose() {
+    _phraseController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    final scheme = Theme.of(context).colorScheme;
+    return AlertDialog(
+      title: Row(
+        children: <Widget>[
+          Icon(Icons.warning_amber_rounded, color: scheme.error),
+          const SizedBox(width: 8),
+          Expanded(child: Text(widget.title)),
+        ],
+      ),
+      content: SizedBox(
+        width: 380,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Text(widget.description),
+            const SizedBox(height: 14),
+            TextField(
+              controller: _phraseController,
+              onChanged: (_) => setState(() {}),
+              decoration: InputDecoration(
+                labelText: '请输入「${widget.requiredPhrase}」以继续',
+                hintText: widget.requiredPhrase,
+                border: const OutlineInputBorder(),
+                errorText: _phraseController.text.trim().isEmpty ||
+                        _phraseMatched
+                    ? null
+                    : '输入内容不匹配，请准确输入「${widget.requiredPhrase}」',
+              ),
+            ),
+          ],
+        ),
+      ),
+      actions: <Widget>[
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(false),
+          child: Text(l10n.cancel),
+        ),
+        FilledButton(
+          onPressed: _phraseMatched
+              ? () => Navigator.of(context).pop(true)
+              : null,
+          style: FilledButton.styleFrom(backgroundColor: scheme.error),
+          child: Text(widget.confirmLabel),
+        ),
+      ],
+    );
+  }
+}
+
 class DeleteWorkspaceDialog extends StatelessWidget {
   const DeleteWorkspaceDialog({
     super.key,
@@ -342,26 +443,12 @@ class DeleteWorkspaceDialog extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
-    return AlertDialog(
-      title: Text(context.l10n.uiDrawerContentLabel2),
-      content: Text(
-        recordMissing
-            ? l10n.drawerDeleteWorkspaceMissingRecordConfirm
-            : l10n.drawerDeleteWorkspaceConfirm(name),
-      ),
-      actions: <Widget>[
-        TextButton(
-          onPressed: () => Navigator.of(context).pop(false),
-          child: Text(l10n.cancel),
-        ),
-        TextButton(
-          onPressed: () => Navigator.of(context).pop(true),
-          style: TextButton.styleFrom(
-            foregroundColor: Theme.of(context).colorScheme.error,
-          ),
-          child: Text(l10n.delete),
-        ),
-      ],
+    return WorkspaceDangerConfirmDialog(
+      title: '解绑并删除工作区',
+      description: recordMissing
+          ? l10n.drawerDeleteWorkspaceMissingRecordConfirm
+          : l10n.drawerDeleteWorkspaceConfirm(name),
+      confirmLabel: l10n.delete,
     );
   }
 }
@@ -554,79 +641,177 @@ class _ConversationActionTile extends StatelessWidget {
   }
 }
 
-class WorkspacePickerDialog extends StatelessWidget {
-  /// Creates a compact picker for registered workspaces.
+class WorkspacePickerDialog extends StatefulWidget {
+  /// Creates a compact picker for registered workspaces with optional management actions.
   const WorkspacePickerDialog({
     super.key,
     required this.workspaces,
     this.currentWorkspaceId,
     this.title,
+    this.onDeleteWorkspace,
+    this.onRemoveWorkspaceTag,
   });
 
   final List<core_proxy.Workspace> workspaces;
   final String? currentWorkspaceId;
   final String? title;
+  final Future<void> Function(core_proxy.Workspace workspace)?
+      onDeleteWorkspace;
+  final Future<void> Function(core_proxy.Workspace workspace)?
+      onRemoveWorkspaceTag;
+
+  @override
+  State<WorkspacePickerDialog> createState() => _WorkspacePickerDialogState();
+}
+
+class _WorkspacePickerDialogState extends State<WorkspacePickerDialog> {
+  bool _busy = false;
+  String? _error;
+
+  Future<void> _handleManagementAction(
+    core_proxy.Workspace workspace, {
+    required bool delete,
+  }) async {
+    if (_busy) return;
+    final confirmed = await WorkspaceDangerConfirmDialog.show(
+      context,
+      title: delete ? '删除工作区' : '去除工作区标签',
+      description: delete
+          ? '确定删除工作区“${workspace.name}”？\n\n内部共享工作区及非共享工作区中未被其他工作区使用的文件将被删除，所有会话绑定及目录挂载将解除。会话和外部挂载目录中的文件会保留。'
+          : '确定去除工作区“${workspace.name}”的标签吗？\n\n会话绑定与工作区记录将被清除；若目录为应用创建且仍保留默认 .operit 配置，也会一并清除。文件夹中的其他文件会保留，之后将不再作为 Operit 工作区显示。',
+      confirmLabel: delete ? '确认删除' : '去除标签',
+    );
+    if (!mounted || confirmed != true) return;
+    final callback = delete
+        ? widget.onDeleteWorkspace
+        : widget.onRemoveWorkspaceTag;
+    if (callback == null) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      await callback(workspace);
+      if (mounted) Navigator.of(context).pop();
+    } catch (error) {
+      if (mounted) setState(() => _error = error.toString());
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
-    final choices = workspaces
-        .where((workspace) => workspace.id != currentWorkspaceId)
+    final choices = widget.workspaces
+        .where((workspace) => workspace.id != widget.currentWorkspaceId)
         .toList(growable: false);
+    final scheme = Theme.of(context).colorScheme;
+    final canManage = widget.onDeleteWorkspace != null ||
+        widget.onRemoveWorkspaceTag != null;
     return AlertDialog(
-      title: Text(title ?? l10n.uiDrawerContentDialogsLabel2),
+      title: Text(widget.title ?? l10n.uiDrawerContentDialogsLabel2),
       titleTextStyle: Theme.of(context).textTheme.titleMedium,
       titlePadding: const EdgeInsets.fromLTRB(20, 16, 20, 8),
       contentPadding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
       actionsPadding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
       content: SizedBox(
-        width: 320,
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxHeight: 320),
-          child: choices.isEmpty
-              ? Padding(
-                  padding: const EdgeInsets.all(8),
-                  child: Text(l10n.drawerNoAvailableWorkspaces),
-                )
-              : ListView.separated(
-                  shrinkWrap: true,
-                  padding: EdgeInsets.zero,
-                  itemCount: choices.length,
-                  separatorBuilder: (_, _) => const Divider(height: 1),
-                  itemBuilder: (context, index) {
-                    final workspace = choices[index];
-                    final folderSummary = workspace.folders
-                        .map((folder) => folder.path)
-                        .join(' · ');
-                    return ListTile(
-                      dense: true,
-                      contentPadding: const EdgeInsets.symmetric(horizontal: 8),
-                      minLeadingWidth: 20,
-                      horizontalTitleGap: 10,
-                      leading: const Icon(
-                        Icons.folder_special_outlined,
-                        size: 20,
-                      ),
-                      title: Text(
-                        workspace.name,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                      subtitle: Text(
-                        folderSummary,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                      onTap: () => Navigator.of(context).pop(workspace.id),
-                    );
-                  },
-                ),
+        width: canManage ? 400 : 320,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 320),
+              child: choices.isEmpty
+                  ? Padding(
+                      padding: const EdgeInsets.all(8),
+                      child: Text(l10n.drawerNoAvailableWorkspaces),
+                    )
+                  : ListView.separated(
+                      shrinkWrap: true,
+                      padding: EdgeInsets.zero,
+                      itemCount: choices.length,
+                      separatorBuilder: (_, _) => const Divider(height: 1),
+                      itemBuilder: (context, index) {
+                        final workspace = choices[index];
+                        final folderSummary = workspace.folders
+                            .map((folder) => folder.path)
+                            .join(' · ');
+                        return ListTile(
+                          dense: true,
+                          contentPadding:
+                              const EdgeInsets.symmetric(horizontal: 8),
+                          minLeadingWidth: 20,
+                          horizontalTitleGap: 10,
+                          leading: const Icon(
+                            Icons.folder_special_outlined,
+                            size: 20,
+                          ),
+                          title: Text(
+                            workspace.name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          subtitle: Text(
+                            folderSummary,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          trailing: canManage
+                              ? Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: <Widget>[
+                                    if (widget.onRemoveWorkspaceTag != null)
+                                      IconButton(
+                                        tooltip: '去除工作区标签',
+                                        icon: const Icon(
+                                          Icons.link_off_rounded,
+                                          size: 18,
+                                        ),
+                                        onPressed: _busy
+                                            ? null
+                                            : () => _handleManagementAction(
+                                                  workspace,
+                                                  delete: false,
+                                                ),
+                                      ),
+                                    if (widget.onDeleteWorkspace != null)
+                                      IconButton(
+                                        tooltip: '删除工作区',
+                                        icon: Icon(
+                                          Icons.delete_outline_rounded,
+                                          size: 18,
+                                          color: scheme.error,
+                                        ),
+                                        onPressed: _busy
+                                            ? null
+                                            : () => _handleManagementAction(
+                                                  workspace,
+                                                  delete: true,
+                                                ),
+                                      ),
+                                  ],
+                                )
+                              : null,
+                          onTap: _busy
+                              ? null
+                              : () => Navigator.of(context).pop(workspace.id),
+                        );
+                      },
+                    ),
+            ),
+            if (_error != null) ...<Widget>[
+              const SizedBox(height: 8),
+              Text(_error!, style: TextStyle(color: scheme.error)),
+            ],
+          ],
         ),
       ),
       actions: <Widget>[
         TextButton(
           onPressed: () => Navigator.of(context).pop(),
-          child: Text(context.l10n.cancel),
+          child: Text(l10n.cancel),
         ),
       ],
     );

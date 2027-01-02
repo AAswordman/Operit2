@@ -213,6 +213,27 @@ extension _LazyWorkspaceContent on _DrawerContentState {
                       _chatCoreProxy,
                     ),
                   ),
+            onUnbind: section.workspaceId == null
+                ? null
+                : () => unawaited(
+                    _unbindWorkspaceById(
+                      section.workspaceId!,
+                      section.label,
+                    ),
+                  ),
+            onReset: section.workspace == null
+                ? null
+                : () => unawaited(
+                    _resetWorkspaceById(section.workspaceId!, section.label),
+                  ),
+            onRemoveTag: section.workspaceId == null
+                ? null
+                : () => unawaited(
+                    _removeWorkspaceTagById(
+                      section.workspaceId!,
+                      section.label,
+                    ),
+                  ),
             onDelete: section.workspaceId == null
                 ? null
                 : () => unawaited(_deleteWorkspace(section)),

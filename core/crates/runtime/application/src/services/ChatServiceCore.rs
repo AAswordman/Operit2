@@ -2291,6 +2291,192 @@ impl ChatServiceCore {
         }
     }
 
+    /// Returns the VFS path without a node qualification for filesystem operations.
+    fn folderLocalPath(address: &str) -> &str {
+        VfsPath::splitNodePath(address)
+            .map(|(_, path)| path)
+            .unwrap_or(address)
+    }
+
+    /// Clears workspace bindings from every chat without touching workspace files or records.
+    async fn clearWorkspaceChatBindings(&self, workspaceId: &str) -> Result<(), String> {
+        let manager = &self.chatHistoryDelegate.chatHistoryManager;
+        let chats = manager
+            .loadChatHistories().await
+            .map_err(|error| error.to_string())?
+            .into_iter()
+            .filter(|chat| chat.workspaceId.as_deref() == Some(workspaceId))
+            .collect::<Vec<_>>();
+        for chat in chats {
+            manager
+                .updateChatWorkspaceId(chat.id.clone(), None).await
+                .map_err(|error| error.to_string())?;
+            self.chatHistoryDelegate
+                .notifyChatWorkspaceChanged(&chat.id).await;
+        }
+        Ok(())
+    }
+
+    /// Creates a named workspace rooted at a user-selected local folder and binds the chat.
+    #[allow(non_snake_case)]
+    pub fn createAndBindWorkspaceFromFolder(
+        &mut self,
+        chatId: String,
+        name: String,
+        source: String,
+    ) -> impl std::future::Future<Output = Result<String, String>> + 'static {
+        let operation = self.captureOperation();
+        async move {
+            let name = name.trim().to_owned();
+            if name.is_empty() {
+                return Err("Workspace name is required".to_string());
+            }
+            let manager = &operation.chatHistoryDelegate.chatHistoryManager;
+            manager.loadChatHistory(chatId.clone()).await
+                .map_err(|error| error.to_string())?
+                .ok_or_else(|| format!("Chat does not exist: {chatId}"))?;
+            if manager.listWorkspaces().await
+                .map_err(|error| error.to_string())?
+                .iter()
+                .any(|workspace| workspace.name.eq_ignore_ascii_case(&name)) {
+                return Err(format!("Workspace already exists: {name}"));
+            }
+            let folder = operation.chatHistoryDelegate.resolveWorkspaceFolder(source, None).await?;
+            // Mirror built-in workspace creation: add the blank `.operit/config.json`
+            // when absent, without overwriting a folder's existing project config.
+            let localFolderPath = Self::folderLocalPath(&folder.path);
+            let configPath = VfsPath::joinVfsPath(localFolderPath, ".operit/config.json")?;
+            if !operation.filesystem.fileExists(&configPath)?.exists {
+                let operitDir = VfsPath::joinVfsPath(localFolderPath, ".operit")?;
+                if !operation.filesystem.fileExists(&operitDir)?.exists {
+                    operation.filesystem.makeDirectory(&operitDir, true)?;
+                }
+                if let Ok(config) = WorkspaceUtils::blankProjectConfigJson() {
+                    let _ = operation.filesystem.writeFile(&configPath, &config, false);
+                }
+            }
+            let workspace = manager.createWorkspace(
+                name.clone(),
+                vec![operit_model::Workspace::WorkspaceFolder {
+                    name,
+                    path: folder.path.clone(),
+                }],
+            ).await.map_err(|error| error.to_string())?;
+            manager
+                .updateChatWorkspaceId(chatId.clone(), Some(workspace.id)).await
+                .map_err(|error| error.to_string())?;
+            operation.chatHistoryDelegate.notifyChatWorkspaceChanged(&chatId).await;
+            Ok(folder.path)
+        }
+    }
+
+    /// Clears workspace contents while preserving the `.operit` directory created with the workspace.
+    #[allow(non_snake_case)]
+    pub fn resetWorkspace(
+        &mut self,
+        workspaceId: String,
+    ) -> impl std::future::Future<Output = Result<(), String>> + 'static {
+        let operation = self.captureOperation();
+        async move {
+            let manager = &operation.chatHistoryDelegate.chatHistoryManager;
+            let workspace = operation.selectedWorkspace(&workspaceId).await?;
+            let others = manager.listWorkspaces().await
+                .map_err(|error| error.to_string())?
+                .into_iter()
+                .filter(|other| other.id != workspaceId)
+                .collect::<Vec<_>>();
+            let overlaps = |left: &str, right: &str| {
+                left == right
+                    || left.starts_with(&format!("{right}/"))
+                    || right.starts_with(&format!("{left}/"))
+            };
+            let mut visited = std::collections::BTreeSet::new();
+            for folder in &workspace.folders {
+                if !visited.insert(folder.path.clone()) {
+                    continue;
+                }
+                if others.iter().any(|other| other.folders.iter()
+                    .any(|candidate| overlaps(&folder.path, &candidate.path))) {
+                    continue;
+                }
+                let localFolderPath = Self::folderLocalPath(&folder.path);
+                for entry in operation.filesystem.listFiles(localFolderPath)? {
+                    if entry.name == ".operit" {
+                        continue;
+                    }
+                    let path = VfsPath::joinVfsPath(localFolderPath, &entry.name)?;
+                    operation.filesystem.deleteFile(&path, entry.isDirectory)?;
+                }
+            }
+            operation.chatHistoryDelegate.notifyWorkspaceFoldersChanged(&workspaceId).await
+        }
+    }
+
+    /// Detaches every chat from a workspace while keeping its record, folders and files.
+    #[allow(non_snake_case)]
+    pub fn unbindWorkspace(
+        &mut self,
+        workspaceId: String,
+    ) -> impl std::future::Future<Output = Result<(), String>> + 'static {
+        let operation = self.captureOperation();
+        async move {
+            operation.chatHistoryDelegate.chatHistoryManager
+                .getWorkspace(&workspaceId).await
+                .map_err(|error| error.to_string())?
+                .ok_or_else(|| format!("workspace does not exist: {workspaceId}"))?;
+            operation.clearWorkspaceChatBindings(&workspaceId).await
+        }
+    }
+
+    /// Removes the Operit workspace tag: detaches chats, deletes the workspace record
+    /// and clears the generated `.operit` config from app-owned internal folders.
+    #[allow(non_snake_case)]
+    pub fn removeWorkspaceTag(
+        &mut self,
+        workspaceId: String,
+    ) -> impl std::future::Future<Output = Result<(), String>> + 'static {
+        let operation = self.captureOperation();
+        async move {
+            let manager = &operation.chatHistoryDelegate.chatHistoryManager;
+            let workspace = manager.getWorkspace(&workspaceId).await
+                .map_err(|error| error.to_string())?
+                .ok_or_else(|| format!("workspace does not exist: {workspaceId}"))?;
+            let others = manager.listWorkspaces().await
+                .map_err(|error| error.to_string())?
+                .into_iter()
+                .filter(|other| other.id != workspaceId)
+                .collect::<Vec<_>>();
+            operation.clearWorkspaceChatBindings(&workspaceId).await?;
+            manager.deleteWorkspace(workspaceId.clone()).await
+                .map_err(|error| error.to_string())?;
+            let blankConfig = WorkspaceUtils::blankProjectConfigJson()?;
+            for folder in &workspace.folders {
+                let localFolderPath = Self::folderLocalPath(&folder.path);
+                if VfsPath::workspaceFolderSharing(localFolderPath) != Some(true) {
+                    continue;
+                }
+                if others.iter().any(|other| other.folders.iter()
+                    .any(|candidate| candidate.path == folder.path)) {
+                    continue;
+                }
+                let configPath = VfsPath::joinVfsPath(localFolderPath, ".operit/config.json")?;
+                if operation.filesystem.fileExists(&configPath)?.exists
+                    && operation.filesystem.readFile(&configPath).ok().as_deref()
+                        == Some(blankConfig.as_str())
+                {
+                    let _ = operation.filesystem.deleteFile(&configPath, false);
+                    let operitDir = VfsPath::joinVfsPath(localFolderPath, ".operit")?;
+                    if operation.filesystem.listFiles(&operitDir)
+                        .map(|entries| entries.is_empty())
+                        .unwrap_or(false) {
+                        let _ = operation.filesystem.deleteFile(&operitDir, false);
+                    }
+                }
+            }
+            Ok(())
+        }
+    }
+
     /// Removes the workspace binding from a chat without deleting workspace files.
     #[allow(non_snake_case)]
     pub fn unbindChatFromWorkspace(&mut self, chatId: String) -> impl std::future::Future<Output = Result<(), String>> + 'static {

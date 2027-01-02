@@ -1915,11 +1915,11 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
     showDialog<void>(
       context: context,
       builder: (dialogContext) => WorkspaceCreateDialog(
-        onCreateWorkspace: (name) {
+        onCreateWorkspace: (name, folderSource) {
           if (widget.currentChatId != chatId) {
             throw StateError(dialogContext.l10n.workspaceCurrentChatSwitched);
           }
-          return _createWorkspace(name);
+          return _createWorkspace(name, folderSource);
         },
       ),
     );
@@ -2280,6 +2280,18 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
         builder: (dialogContext) => WorkspacePickerDialog(
           workspaces: workspaces,
           title: dialogContext.l10n.workspaceSelectExisting,
+          onDeleteWorkspace: (workspace) async {
+            await widget.chatCore.deleteWorkspace(
+              workspaceId: workspace.id,
+            );
+            _refreshWorkspaceFolders(chatId);
+          },
+          onRemoveWorkspaceTag: (workspace) async {
+            await widget.chatCore.removeWorkspaceTag(
+              workspaceId: workspace.id,
+            );
+            _refreshWorkspaceFolders(chatId);
+          },
         ),
       );
       if (!mounted || widget.currentChatId != chatId || id == null) return;
@@ -2303,11 +2315,20 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
     _refreshWorkspaceFolders(chatId);
   }
 
-  /// Creates a named workspace and switches the workspace panel back to files.
-  Future<void> _createWorkspace(String name) async {
+  /// Creates a named workspace, optionally rooted at a user-selected folder,
+  /// and switches the workspace panel back to files.
+  Future<void> _createWorkspace(String name, String? folderSource) async {
     final chatId = widget.currentChatId;
     if (chatId == null) throw StateError('No current chat');
-    await widget.chatCore.createAndBindWorkspace(chatId: chatId, name: name);
+    if (folderSource != null) {
+      await widget.chatCore.createAndBindWorkspaceFromFolder(
+        chatId: chatId,
+        name: name,
+        source: folderSource,
+      );
+    } else {
+      await widget.chatCore.createAndBindWorkspace(chatId: chatId, name: name);
+    }
     _refreshWorkspaceFolders(chatId);
   }
 

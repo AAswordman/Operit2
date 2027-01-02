@@ -281,6 +281,15 @@ fn createProjectConfigIfNeeded(
         .map_err(|error| error.to_string())
 }
 
+/// Returns the exact `.operit/config.json` written for a blank created workspace.
+/// Custom folder workspaces and tag removal reuse it so both stay consistent
+/// with the built-in creation flow.
+#[allow(non_snake_case)]
+pub fn blankProjectConfigJson() -> Result<String, String> {
+    serde_json::to_string_pretty(&generateBlankProjectConfig())
+        .map_err(|error| error.to_string())
+}
+
 #[allow(non_snake_case)]
 fn generateBlankProjectConfig() -> Value {
     json!({
