@@ -799,6 +799,298 @@ void main() {
     expect(tester.widget<EditableText>(input).focusNode.hasFocus, isTrue);
   });
 
+  testWidgets('script overflow menu offers environment only when declared', (
+    tester,
+  ) async {
+    const id = 'demo_script';
+    final bridge = _CatalogBridge()
+      ..fileInstalledEntry = _entry(id: id, kind: 'script', source: 'manual')
+      ..packageTools = const core_proxy.ToolPackage(
+        name: id,
+        description: core_proxy.LocalizedText(values: {}),
+        displayName: core_proxy.LocalizedText(values: {}),
+        tools: [],
+        states: [],
+        env: [_tokenVariable],
+        isBuiltIn: false,
+        enabledByDefault: false,
+        category: 'Other',
+        author: [],
+      );
+    await tester.pumpWidget(
+      _manager(
+        bridge,
+        child: ExtensionDetailScreen(
+          kind: 'script',
+          id: id,
+          clients: GeneratedCoreProxyClients(bridge),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(Icons.more_vert_rounded));
+    await tester.pumpAndSettle();
+    expect(find.text('环境变量'), findsOneWidget);
+    await tester.tap(find.text('环境变量'));
+    await tester.pumpAndSettle();
+    expect(find.byType(PackageEnvironmentVariablesDialog), findsOneWidget);
+    expect(
+      tester
+          .widget<TextField>(
+            find.byKey(const ValueKey('package-env:$id:TOKEN')),
+          )
+          .controller!
+          .text,
+      'stored',
+    );
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+
+    final emptyBridge = _CatalogBridge()
+      ..fileInstalledEntry = _entry(id: id, kind: 'script', source: 'manual')
+      ..packageTools = const core_proxy.ToolPackage(
+        name: id,
+        description: core_proxy.LocalizedText(values: {}),
+        displayName: core_proxy.LocalizedText(values: {}),
+        tools: [],
+        states: [],
+        env: [],
+        isBuiltIn: false,
+        enabledByDefault: false,
+        category: 'Other',
+        author: [],
+      );
+    await tester.pumpWidget(
+      _manager(
+        emptyBridge,
+        child: ExtensionDetailScreen(
+          kind: 'script',
+          id: id,
+          clients: GeneratedCoreProxyClients(emptyBridge),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(Icons.more_vert_rounded));
+    await tester.pumpAndSettle();
+    expect(find.text('复制 ID'), findsOneWidget);
+    expect(find.text('环境变量'), findsNothing);
+  });
+
+  testWidgets('toolpkg overflow aggregates all env subpackages into one owner', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(400, 1400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    core_proxy.ToolPkgSubpackageInfo sub(
+      String packageName,
+      String id,
+      bool enabled,
+    ) => core_proxy.ToolPkgSubpackageInfo(
+      packageName: packageName,
+      subpackageId: id,
+      displayName: 'Child $id',
+      description: '',
+      enabledByDefault: true,
+      toolCount: 1,
+      enabled: enabled,
+    );
+    core_proxy.ToolPackage pkg(String name, List<core_proxy.EnvVar> env) =>
+        core_proxy.ToolPackage(
+          name: name,
+          description: const core_proxy.LocalizedText(values: {}),
+          displayName: core_proxy.LocalizedText(values: {'zh': name}),
+          tools: const [],
+          states: const [],
+          env: env,
+          isBuiltIn: false,
+          enabledByDefault: true,
+          category: 'toolpkg',
+          author: const [],
+        );
+    const enabledChild = 'com.demo.alpha';
+    const disabledChild = 'com.demo.beta';
+    const plainChild = 'com.demo.plain';
+    final children = [
+      sub(enabledChild, 'alpha', true),
+      sub(disabledChild, 'beta', false),
+      sub(plainChild, 'plain', false),
+    ];
+    final bridge = _CatalogBridge()
+      ..enabled = true
+      ..details = core_proxy.ToolPkgContainerDetails(
+        packageName: 'toolpkg',
+        displayName: 'Demo toolpkg',
+        description: 'Demo description',
+        version: '1.0.0',
+        apiVersion: '2.0.0',
+        logoResourceKey: null,
+        logoMimeType: null,
+        author: <String>['Operit'],
+        requires: <core_proxy.ToolPkgManifestRequirement>[],
+        resourceCount: 0,
+        workspaceTemplateCount: 0,
+        uiModuleCount: 0,
+        toolboxUiModules: const <core_proxy.ToolPkgToolboxUiModule>[],
+        subpackages: children,
+        workspaceTemplates: const <core_proxy.ToolPkgWorkspaceTemplate>[],
+      )
+      ..availablePackages = {
+        enabledChild: pkg(enabledChild, const [_tokenVariable]),
+        disabledChild: pkg(disabledChild, const [_tokenVariable]),
+        plainChild: pkg(plainChild, const []),
+      }
+      ..environmentValues = {
+        enabledChild: const {'TOKEN': 'shared-token'},
+      };
+    await tester.pumpWidget(
+      _manager(
+        bridge,
+        child: ExtensionDetailScreen(
+          kind: 'toolpkg',
+          id: 'toolpkg',
+          clients: GeneratedCoreProxyClients(bridge),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(Icons.more_vert_rounded));
+    await tester.pumpAndSettle();
+    expect(find.text('环境变量'), findsOneWidget);
+    await tester.tap(find.text('环境变量'));
+    await tester.pumpAndSettle();
+    final dialog = find.byType(PackageEnvironmentVariablesDialog);
+    expect(dialog, findsOneWidget);
+    expect(
+      find.descendant(of: dialog, matching: find.text(enabledChild)),
+      findsWidgets,
+    );
+    expect(
+      find.descendant(of: dialog, matching: find.text(disabledChild)),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: dialog, matching: find.text(plainChild)),
+      findsNothing,
+    );
+    // ExpansionTiles render one shared field per installation owner; expand
+    // the second section to prove the same controller is reused.
+    await tester.tap(find.text(disabledChild));
+    await tester.pumpAndSettle();
+    final fieldA = find.byKey(
+      const ValueKey('package-env:$enabledChild:TOKEN'),
+    );
+    final fieldB = find.byKey(
+      const ValueKey('package-env:$disabledChild:TOKEN'),
+    );
+    expect(fieldA, findsOneWidget);
+    expect(fieldB, findsOneWidget);
+    expect(
+      identical(
+        tester.widget<TextField>(fieldA).controller,
+        tester.widget<TextField>(fieldB).controller,
+      ),
+      isTrue,
+    );
+    expect(
+      tester.widget<TextField>(fieldA).controller!.text,
+      'shared-token',
+    );
+    await tester.enterText(fieldA, 'updated-token');
+    await tester.tap(find.text('保存'));
+    await tester.pumpAndSettle();
+    expect(bridge.environmentWrites, 1);
+    expect(bridge.environmentValues['toolpkg'], {'TOKEN': 'updated-token'});
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('detail menu hides environment for skill, mcp and script without env', (
+    tester,
+  ) async {
+    for (final kind in const ['skill', 'mcp']) {
+      final bridge = _CatalogBridge();
+      await tester.pumpWidget(
+        _manager(
+          bridge,
+          child: ExtensionDetailScreen(
+            kind: kind,
+            id: kind,
+            clients: GeneratedCoreProxyClients(bridge),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byIcon(Icons.more_vert_rounded));
+      await tester.pumpAndSettle();
+      expect(find.text('环境变量'), findsNothing);
+      await tester.tapAt(const Offset(10, 10));
+      await tester.pumpAndSettle();
+    }
+  });
+
+  testWidgets('toolpkg without env subpackages hides overflow environment', (
+    tester,
+  ) async {
+    final sub = core_proxy.ToolPkgSubpackageInfo(
+      packageName: 'com.demo.plain',
+      subpackageId: 'plain',
+      displayName: 'Plain',
+      description: '',
+      enabledByDefault: true,
+      toolCount: 0,
+      enabled: true,
+    );
+    final bridge = _CatalogBridge()
+      ..enabled = true
+      ..details = core_proxy.ToolPkgContainerDetails(
+        packageName: 'toolpkg',
+        displayName: 'Demo toolpkg',
+        description: 'Demo description',
+        version: '1.0.0',
+        apiVersion: '2.0.0',
+        logoResourceKey: null,
+        logoMimeType: null,
+        author: <String>['Operit'],
+        requires: const <core_proxy.ToolPkgManifestRequirement>[],
+        resourceCount: 0,
+        workspaceTemplateCount: 0,
+        uiModuleCount: 0,
+        toolboxUiModules: const <core_proxy.ToolPkgToolboxUiModule>[],
+        subpackages: [sub],
+        workspaceTemplates: const <core_proxy.ToolPkgWorkspaceTemplate>[],
+      )
+      ..availablePackages = {
+        'com.demo.plain': core_proxy.ToolPackage(
+          name: 'com.demo.plain',
+          description: const core_proxy.LocalizedText(values: {}),
+          displayName: const core_proxy.LocalizedText(values: {'zh': 'Plain'}),
+          tools: const [],
+          states: const [],
+          env: const [],
+          isBuiltIn: false,
+          enabledByDefault: true,
+          category: 'toolpkg',
+          author: const [],
+        ),
+      };
+    await tester.pumpWidget(
+      _manager(
+        bridge,
+        child: ExtensionDetailScreen(
+          kind: 'toolpkg',
+          id: 'toolpkg',
+          clients: GeneratedCoreProxyClients(bridge),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(Icons.more_vert_rounded));
+    await tester.pumpAndSettle();
+    expect(find.text('复制 ID'), findsOneWidget);
+    expect(find.text('环境变量'), findsNothing);
+  });
+
   testWidgets('tapping a subpackage opens its detail dialog with its tools', (
     tester,
   ) async {
@@ -2211,6 +2503,9 @@ class _CatalogBridge extends OperitRuntimeBridge {
   core_proxy.ToolPkgContainerRuntime runtime = _toolpkgRuntime();
   core_proxy.ToolPkgContainerDetails? details;
   core_proxy.ToolPackage? packageTools;
+  Map<String, core_proxy.ToolPackage> availablePackages = const {};
+  Map<String, Map<String, String>> environmentValues = const {};
+  int environmentWrites = 0;
   final requestedPackageTools = <String>[];
   final requestedUiModules = <String>[];
   final dependencyRuntimes = <core_proxy.ToolPkgContainerRuntime>[];
@@ -2332,14 +2627,46 @@ class _CatalogBridge extends OperitRuntimeBridge {
         return details?.toJson();
       case 'getExecutableAvailablePackages':
         return {packageTools!.name: packageTools!.toJson()};
+      case 'getAvailablePackages':
+        return {
+          for (final entry in availablePackages.entries)
+            entry.key: entry.value.toJson(),
+        };
+      case 'getEnabledPackageNames':
+        return <String>[
+          if (enabled) runtime.packageName,
+          for (final subpackage in details?.subpackages ?? const <core_proxy.ToolPkgSubpackageInfo>[])
+            if (subpackage.enabled) subpackage.packageName,
+        ];
       case 'getPackageEnvironment':
-        expect((request.args as Map)['packageName'], packageTools!.name);
+        final packageName = (request.args as Map)['packageName'] as String;
+        if (packageTools == null || packageTools!.name != packageName) {
+          return {
+            'ownerId': runtime.packageName,
+            'variables': Map<String, String>.of(
+              environmentValues[runtime.packageName] ??
+                  const <String, String>{},
+            ),
+          };
+        }
         return {
           'ownerId': packageTools!.category == 'toolpkg'
               ? 'toolpkg'
               : packageTools!.name,
           'variables': {'TOKEN': 'stored'},
         };
+      case 'editPackageEnvironment':
+        final args = request.args as Map;
+        environmentWrites++;
+        environmentValues = {
+          ...environmentValues,
+          runtime.packageName: {
+            ...?environmentValues[runtime.packageName],
+            for (final entry in (args['changes'] as Map).entries)
+              if (entry.value != null) entry.key as String: entry.value as String,
+          },
+        };
+        return null;
       case 'getPackageTools':
         final packageName = (request.args as Map)['packageName'] as String;
         requestedPackageTools.add(packageName);

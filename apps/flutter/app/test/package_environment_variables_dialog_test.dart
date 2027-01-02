@@ -182,6 +182,72 @@ void main() {
     expect(find.byType(PackageEnvironmentVariablesDialog), findsNothing);
   });
 
+  testWidgets('explicit packages include disabled children and merge shared keys', (
+    tester,
+  ) async {
+    final bridge = _EnvironmentBridge(
+      packages: [
+        _package('alpha', ['TOKEN', 'ALPHA_KEY'], label: 'Alpha'),
+        _package('beta', ['TOKEN'], label: 'Beta'),
+        _package('disabled_other', ['OTHER'], label: 'Other'),
+      ],
+      enabled: ['alpha'],
+      owners: {'alpha': 'container', 'beta': 'container'},
+      environments: {
+        'container': {'TOKEN': 'shared-token', 'ALPHA_KEY': 'keep-me'},
+      },
+    );
+    await _openEditor(
+      tester,
+      bridge,
+      packages: [
+        bridge.packages[0],
+        bridge.packages[1],
+        _package('empty_env', [], label: 'Empty'),
+      ],
+    );
+    expect(bridge.readPackages, ['alpha', 'beta']);
+    expect(find.text('Other'), findsNothing);
+    await tester.tap(find.text('Beta'));
+    await tester.pumpAndSettle();
+    expect(
+      _controller(tester, 'alpha', 'TOKEN'),
+      same(_controller(tester, 'beta', 'TOKEN')),
+    );
+    await tester.enterText(_field('beta', 'TOKEN'), 'new-shared-token');
+    await tester.tap(find.text('保存'));
+    await tester.pumpAndSettle();
+    expect(bridge.writes, 1);
+    expect(bridge.environments['container'], {
+      'TOKEN': 'new-shared-token',
+      'ALPHA_KEY': 'keep-me',
+    });
+    expect(bridge.environments['disabled_other'], isEmpty);
+  });
+
+  testWidgets('global editor without packages still filters by enabled list', (
+    tester,
+  ) async {
+    final bridge = _EnvironmentBridge(
+      packages: [
+        _package('on_pkg', ['TOKEN']),
+        _package('off_pkg', ['TOKEN']),
+      ],
+      enabled: ['on_pkg'],
+    );
+    await _openEditor(tester, bridge);
+    expect(bridge.readPackages, ['on_pkg']);
+  });
+
+  testWidgets('empty explicit package list loads empty state without bridge reads', (
+    tester,
+  ) async {
+    final bridge = _EnvironmentBridge();
+    await _openEditor(tester, bridge, packages: const []);
+    expect(find.text('当前已启用的工具包没有声明需要的环境变量。'), findsOneWidget);
+    expect(bridge.readPackages, isEmpty);
+  });
+
   testWidgets('shows declaration metadata without applying defaults', (
     tester,
   ) async {
@@ -275,7 +341,11 @@ void main() {
 }
 
 /// Mounts the localized editor and waits for the runtime responses.
-Future<void> _openEditor(WidgetTester tester, _EnvironmentBridge bridge) async {
+Future<void> _openEditor(
+  WidgetTester tester,
+  _EnvironmentBridge bridge, {
+  List<core_proxy.ToolPackage>? packages,
+}) async {
   await tester.pumpWidget(
     MaterialApp(
       localizationsDelegates: AppLocalizations.localizationsDelegates,
@@ -287,6 +357,7 @@ Future<void> _openEditor(WidgetTester tester, _EnvironmentBridge bridge) async {
             onPressed: () => PackageEnvironmentVariablesDialog.show(
               context: context,
               clients: GeneratedCoreProxyClients(bridge),
+              packages: packages,
             ),
             child: const Text('open-editor'),
           ),
