@@ -608,22 +608,21 @@ class StoreFilterChip extends StatelessWidget {
 
 /// Segmented switch whose selection block slides on a spring.
 ///
-/// It sizes each segment to its widest label, so it can sit in a row or in
-/// the top bar title without a bounded width.
+/// Equal segments size to the widest label, up to the available width.
 class StoreSegmentedTabs extends StatelessWidget {
   const StoreSegmentedTabs({
     super.key,
     required this.labels,
     required this.selectedIndex,
     required this.onSelected,
-    this.segmentWidth = 64,
+    this.minSegmentWidth = 64,
     this.height = 36,
   });
 
   final List<Widget> labels;
   final int selectedIndex;
   final ValueChanged<int> onSelected;
-  final double segmentWidth;
+  final double minSegmentWidth;
   final double height;
 
   @override
@@ -633,7 +632,8 @@ class StoreSegmentedTabs extends StatelessWidget {
     final motion = ExtensionMotion.of(context);
     final dark = theme.brightness == Brightness.dark;
     final count = labels.length;
-    final width = segmentWidth * storeTextScale(context);
+    if (count == 0) return const SizedBox.shrink();
+    final textScale = storeTextScale(context);
     // The same tones as SettingsSegmentedSelector, with a sliding selection.
     final selectedBackground = dark
         ? colorScheme.primary.withValues(alpha: 0.22)
@@ -642,7 +642,7 @@ class StoreSegmentedTabs extends StatelessWidget {
         ? colorScheme.primary
         : colorScheme.onPrimaryContainer;
     return Container(
-      height: height,
+      height: height * textScale,
       padding: const EdgeInsets.all(3),
       decoration: BoxDecoration(
         color: dark
@@ -656,69 +656,85 @@ class StoreSegmentedTabs extends StatelessWidget {
           width: 0.8,
         ),
       ),
-      child: SizedBox(
-        width: width * count,
-        child: Stack(
-          children: <Widget>[
-            AnimatedPositioned(
-              duration: motion.reduced
-                  ? Duration.zero
-                  : const Duration(milliseconds: 420),
-              curve: ExtensionMotion.spring,
-              left: width * selectedIndex,
-              top: 0,
-              bottom: 0,
-              width: width,
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  color: selectedBackground,
-                  borderRadius: BorderRadius.circular(8),
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          minWidth: minSegmentWidth * count * textScale,
+        ),
+        child: IntrinsicWidth(
+          // The row sizes the stack; the highlight follows those same segments.
+          child: Stack(
+            children: <Widget>[
+              Positioned.fill(
+                child: AnimatedAlign(
+                  duration: motion.reduced
+                      ? Duration.zero
+                      : const Duration(milliseconds: 420),
+                  curve: ExtensionMotion.spring,
+                  alignment: AlignmentDirectional(
+                    count == 1 ? 0 : 2 * selectedIndex / (count - 1) - 1,
+                    0,
+                  ),
+                  child: FractionallySizedBox(
+                    widthFactor: 1 / count,
+                    heightFactor: 1,
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: selectedBackground,
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                    ),
+                  ),
                 ),
               ),
-            ),
-            Row(
-              children: <Widget>[
-                for (var index = 0; index < count; index += 1)
-                  SizedBox(
-                    width: width,
-                    child: Semantics(
-                      selected: index == selectedIndex,
-                      button: true,
-                      child: Material(
-                        type: MaterialType.transparency,
-                        child: InkWell(
-                          borderRadius: BorderRadius.circular(8),
-                          onTap: () => onSelected(index),
-                          child: Center(
-                            child: AnimatedDefaultTextStyle(
-                              duration: motion.standard,
-                              style:
-                                  (theme.textTheme.labelLarge ??
-                                          const TextStyle())
-                                      .copyWith(
-                                        color: index == selectedIndex
-                                            ? selectedForeground
-                                            : colorScheme.onSurfaceVariant,
-                                        fontWeight: OperitFontWeight.bold,
-                                      ),
-                              child: IconTheme.merge(
-                                data: IconThemeData(
-                                  size: 16,
-                                  color: index == selectedIndex
-                                      ? selectedForeground
-                                      : colorScheme.onSurfaceVariant,
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  for (var index = 0; index < count; index += 1)
+                    Expanded(
+                      child: Semantics(
+                        selected: index == selectedIndex,
+                        button: true,
+                        child: Material(
+                          type: MaterialType.transparency,
+                          child: InkWell(
+                            borderRadius: BorderRadius.circular(8),
+                            onTap: () => onSelected(index),
+                            child: Center(
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 6,
                                 ),
-                                child: labels[index],
+                                child: AnimatedDefaultTextStyle(
+                                  duration: motion.standard,
+                                  style:
+                                      (theme.textTheme.labelLarge ??
+                                              const TextStyle())
+                                          .copyWith(
+                                            color: index == selectedIndex
+                                                ? selectedForeground
+                                                : colorScheme.onSurfaceVariant,
+                                            fontWeight: OperitFontWeight.bold,
+                                          ),
+                                  child: IconTheme.merge(
+                                    data: IconThemeData(
+                                      size: 16,
+                                      color: index == selectedIndex
+                                          ? selectedForeground
+                                          : colorScheme.onSurfaceVariant,
+                                    ),
+                                    child: labels[index],
+                                  ),
+                                ),
                               ),
                             ),
                           ),
                         ),
                       ),
                     ),
-                  ),
-              ],
-            ),
-          ],
+                ],
+              ),
+            ],
+          ),
         ),
       ),
     );
