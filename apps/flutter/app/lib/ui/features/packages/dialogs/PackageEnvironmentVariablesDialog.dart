@@ -26,18 +26,21 @@ class PackageEnvironmentVariablesDialog extends StatefulWidget {
     super.key,
     required this.clients,
     this.package,
+    this.packages,
     this.focusVariable,
   });
 
   final GeneratedCoreProxyClients clients;
   final core_proxy.ToolPackage? package;
+  final List<core_proxy.ToolPackage>? packages;
   final String? focusVariable;
 
-  /// Opens the editor for one installed package or the enabled package list.
+  /// Opens the editor for one package, an explicit package list, or enabled packages.
   static Future<void> show({
     required BuildContext context,
     required GeneratedCoreProxyClients clients,
     core_proxy.ToolPackage? package,
+    List<core_proxy.ToolPackage>? packages,
     String? focusVariable,
   }) {
     return showDialog<void>(
@@ -46,6 +49,7 @@ class PackageEnvironmentVariablesDialog extends StatefulWidget {
       builder: (context) => PackageEnvironmentVariablesDialog(
         clients: clients,
         package: package,
+        packages: packages,
         focusVariable: focusVariable,
       ),
     );
@@ -96,11 +100,37 @@ class _PackageEnvironmentVariablesDialogState
         .toList();
   }
 
+  /// Resolves target packages by explicit list, single package, then enabled list.
+  Future<List<core_proxy.ToolPackage>> _targetPackages() async {
+    final explicit = widget.packages;
+    if (explicit != null) {
+      final seen = <String>{};
+      return [
+        for (final package in explicit)
+          if (package.env.isNotEmpty && seen.add(package.name)) package,
+      ];
+    }
+    final package = widget.package;
+    if (package != null) {
+      return package.env.isEmpty ? const [] : [package];
+    }
+    return _enabledPackages();
+  }
+
   /// Reads only the environments shown by this editor.
   Future<void> _load() async {
     try {
-      final package = widget.package;
-      final packages = package == null ? await _enabledPackages() : [package];
+      final packages = await _targetPackages();
+      if (packages.isEmpty) {
+        if (!mounted) {
+          return;
+        }
+        setState(() {
+          _loading = false;
+          _loaded = true;
+        });
+        return;
+      }
       final preferences = widget.clients.preferences.envPreferences;
       final environments = await Future.wait(
         packages.map(

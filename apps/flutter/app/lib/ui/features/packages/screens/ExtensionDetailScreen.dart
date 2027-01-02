@@ -124,6 +124,7 @@ class _ExtensionDetailScreenState extends State<ExtensionDetailScreen>
   late final DeviceSpaceState _space = DeviceSpaceState.of(widget.clients);
   String _installScope = defaultExtensionInstallScope;
   _KindDetails? _details;
+  List<core_proxy.ToolPackage> _environmentPackages = const [];
   Object? _detailsError;
   String? _detailsMarker;
   bool _useEnglish = false;
@@ -216,17 +217,53 @@ class _ExtensionDetailScreenState extends State<ExtensionDetailScreen>
     setState(() => _detailsError = null);
     try {
       final details = await _fetchDetails();
+      final environmentPackages = await _resolveEnvironmentPackages(details);
       if (!mounted) {
         return;
       }
-      setState(() => _details = details);
+      setState(() {
+        _details = details;
+        _environmentPackages = environmentPackages;
+      });
     } catch (error, stackTrace) {
       debugPrint('Failed to load extension details: $error\n$stackTrace');
       if (!mounted) {
         return;
       }
-      setState(() => _detailsError = error);
+      setState(() {
+        _detailsError = error;
+        _environmentPackages = const [];
+      });
     }
+  }
+
+  /// Resolves environment-declaring packages belonging to this detail page.
+  Future<List<core_proxy.ToolPackage>> _resolveEnvironmentPackages(
+    _KindDetails details,
+  ) async {
+    final packageManager = _clients.application.packageManager();
+    if (details is _ScriptDetails) {
+      return details.package.env.isEmpty
+          ? const <core_proxy.ToolPackage>[]
+          : <core_proxy.ToolPackage>[details.package];
+    }
+    if (details is _ToolPkgDetails) {
+      final subpackageNames = (details.details?.subpackages ?? const [])
+          .map((subpackage) => subpackage.packageName)
+          .toSet();
+      if (subpackageNames.isEmpty) {
+        return const <core_proxy.ToolPackage>[];
+      }
+      final available = await packageManager.getAvailablePackages();
+      final packages = [
+        for (final name in subpackageNames)
+          if (available[name] case final package? when package.env.isNotEmpty)
+            package,
+      ];
+      packages.sort((a, b) => a.name.compareTo(b.name));
+      return packages;
+    }
+    return const <core_proxy.ToolPackage>[];
   }
 
   Future<_KindDetails> _fetchDetails() async {
@@ -1767,6 +1804,16 @@ class _ExtensionDetailScreenState extends State<ExtensionDetailScreen>
             );
           case 'reload':
             unawaited(_loadDetails());
+          case 'environment':
+            if (_environmentPackages.isNotEmpty) {
+              unawaited(
+                PackageEnvironmentVariablesDialog.show(
+                  context: context,
+                  clients: _clients,
+                  packages: _environmentPackages,
+                ),
+              );
+            }
         }
       },
       itemBuilder: (context) => <PopupMenuEntry<String>>[
@@ -1784,6 +1831,14 @@ class _ExtensionDetailScreenState extends State<ExtensionDetailScreen>
             title: Text(context.l10n.uiExtensionDetailScreenTitle13),
           ),
         ),
+        if (_environmentPackages.isNotEmpty)
+          PopupMenuItem<String>(
+            value: 'environment',
+            child: ListTile(
+              leading: const Icon(Icons.key_outlined),
+              title: Text(context.l10n.extensionsEnvironment),
+            ),
+          ),
         if (entry.source != 'builtin' && !entry.isCustomized)
           PopupMenuItem<String>(
             value: 'remove',
