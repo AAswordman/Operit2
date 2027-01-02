@@ -1,0 +1,227 @@
+name: TalkBack Android Preview
+
+on:
+  push:
+    branches:
+      - test/talkback-accessibility-preview-20261223
+
+permissions:
+  contents: read
+
+jobs:
+  build-android-runtime:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Android runtime build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            bison \
+            build-essential \
+            bzip2 \
+            ca-certificates \
+            curl \
+            diffutils \
+            flex \
+            gawk \
+            gzip \
+            patch \
+            pkg-config \
+            tar \
+            unzip \
+            xz-utils
+
+      - name: Fetch Android runtime sources
+        shell: pwsh
+        run: pwsh -NoProfile -File tools/runtime/android/fetch_sources.ps1
+
+      - name: Fetch Android NDK
+        run: bash tools/runtime/android/fetch_ndk_wsl.sh
+
+      - name: Build Android terminal runtime
+        run: |
+          export ANDROID_NDK_HOME="$HOME/.cache/operit-android-runtime/android-ndk-r29-beta4"
+          bash tools/runtime/android/build_android_tools_wsl.sh
+          bash tools/runtime/android/build_alpine_rootfs_wsl.sh
+
+      - name: Upload Android terminal runtime
+        uses: actions/upload-artifact@v4
+        with:
+          name: operit2-android-runtime-${{ github.sha }}
+          path: |
+            apps/flutter/app/android/app/src/main/jniLibs/arm64-v8a/libbash.so
+            apps/flutter/app/android/app/src/main/jniLibs/arm64-v8a/liboperit_busybox.so
+            apps/flutter/app/android/app/src/main/jniLibs/arm64-v8a/liboperit_loader.so
+            apps/flutter/app/android/app/src/main/jniLibs/arm64-v8a/liboperit_proot.so
+            apps/flutter/app/android/app/src/main/assets/android-runtime/arm64-v8a/rootfs.tar.gz.bin
+            apps/flutter/app/android/app/src/main/assets/android-runtime/arm64-v8a/rootfs.tar.gz.bin.sha256
+          if-no-files-found: error
+          retention-days: 1
+
+  build-android:
+    needs: build-android-runtime
+    runs-on: windows-2025
+    timeout-minutes: 180
+    env:
+      RUSTFLAGS: -Awarnings
+      RUST_TOOLCHAIN_VERSION: 1.95.0
+      FVM_VERSION: 4.3.0
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download Android terminal runtime
+        uses: actions/download-artifact@v4
+        with:
+          name: operit2-android-runtime-${{ github.sha }}
+          path: apps/flutter/app/android/app/src/main
+
+      - name: Install bootstrap Dart
+        uses: dart-lang/setup-dart@v1
+        with:
+          sdk: 3.11.5
+
+      - name: Install Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Install Emscripten
+        uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: 4.0.10
+          actions-cache-folder: emsdk-cache
+
+      - name: Install plugin build tools
+        shell: pwsh
+        run: |
+          npm install --prefix .ci-tools/typescript --no-audit --no-fund typescript@5.9.3
+          corepack enable
+
+      - name: Install Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Install FVM
+        shell: pwsh
+        run: |
+          dart pub global activate fvm $env:FVM_VERSION
+          "$env:APPDATA\Pub\Cache\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+
+      - name: Install project Flutter SDK
+        working-directory: apps/flutter/app
+        shell: pwsh
+        run: fvm install --skip-pub-get
+
+      - name: Install Android CMake
+        shell: pwsh
+        run: |
+          $sdk = $env:ANDROID_HOME
+          if ([string]::IsNullOrWhiteSpace($sdk)) {
+            $sdk = $env:ANDROID_SDK_ROOT
+          }
+          if ([string]::IsNullOrWhiteSpace($sdk)) {
+            throw "ANDROID_HOME or ANDROID_SDK_ROOT must identify the Android SDK"
+          }
+          $sdkmanager = Join-Path $sdk "cmdline-tools/latest/bin/sdkmanager.bat"
+          if (-not (Test-Path -LiteralPath $sdkmanager)) {
+            $sdkmanager = Get-ChildItem -Path (Join-Path $sdk "cmdline-tools") -Filter sdkmanager.bat -Recurse -File -ErrorAction SilentlyContinue |
+              Select-Object -First 1 -ExpandProperty FullName
+          }
+          if (-not $sdkmanager -or -not (Test-Path -LiteralPath $sdkmanager)) {
+            throw "Android SDK command-line tools (sdkmanager.bat) were not found under $sdk"
+          }
+          & $sdkmanager "--sdk_root=$sdk" --install "cmake;3.22.1"
+          if ($LASTEXITCODE -ne 0) {
+            throw "Failed to install Android SDK CMake 3.22.1"
+          }
+          $cmakeBin = Join-Path $sdk "cmake/3.22.1/bin"
+          foreach ($tool in @("cmake.exe", "ninja.exe")) {
+            $path = Join-Path $cmakeBin $tool
+            if (-not (Test-Path -LiteralPath $path)) {
+              throw "Android SDK tool was not installed at $path"
+            }
+          }
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN_VERSION }}
+          targets: aarch64-linux-android
+
+      - name: Prepare Android bindgen libclang
+        shell: pwsh
+        run: |
+          $version = "21.1.8"
+          $packageName = "libclang.runtime.win-x64.$version"
+          $toolsDir = "target/operit-build-tools"
+          $packageDir = Join-Path $toolsDir $packageName
+          $archive = Join-Path $toolsDir "$packageName.nupkg"
+          New-Item -ItemType Directory -Force -Path $toolsDir | Out-Null
+          Invoke-WebRequest -Uri "https://www.nuget.org/api/v2/package/libclang.runtime.win-x64/$version" -OutFile $archive
+          Expand-Archive -Path $archive -DestinationPath $packageDir -Force
+          $libclang = Join-Path $packageDir "runtimes/win-x64/native/libclang.dll"
+          if (-not (Test-Path -LiteralPath $libclang)) {
+            throw "Android bindgen libclang was not prepared at $libclang"
+          }
+
+      - name: Cache source-built Android V8
+        uses: actions/cache@v4
+        with:
+          path: tools/release/work/android-v8
+          key: ${{ runner.os }}-${{ runner.arch }}-android-v8-${{ hashFiles('tools/build_scripts/prepare_android_v8.py', 'apps/flutter/native/operit-flutter-bridge/Cargo.lock') }}
+
+      - name: Build installable TalkBack debug APK
+        shell: python
+        run: |
+          import sys
+          from pathlib import Path
+
+          sys.path.insert(0, str(Path("tools/build_scripts").resolve()))
+          from common import (
+              FLUTTER_APP_DIR, REPO_ROOT, copy_required_file, flutter_command,
+              flutter_pub_get, generate_dart_proxy_artifacts, prepare_plugin_assets, run,
+          )
+          from build_flutter_android import (
+              configure_android_flutter_sdk, verify_android_runtime_assets,
+          )
+          from android_native_pages import verify_apk
+
+          # Use the existing .debug application ID and Android debug signing;
+          # no release credentials or production signing changes are needed.
+          prepare_plugin_assets(flutter_assets=True)
+          flutter = flutter_command()
+          configure_android_flutter_sdk(flutter)
+          generate_dart_proxy_artifacts()
+          flutter_pub_get(enforce_lockfile=True)
+          run([
+              flutter, "build", "apk", "--debug", "--split-per-abi",
+              "--target-platform", "android-arm64",
+              "--android-project-arg=operitRuntime=app",
+          ], cwd=FLUTTER_APP_DIR)
+          apk = FLUTTER_APP_DIR / "build/app/outputs/flutter-apk/app-arm64-v8a-debug.apk"
+          verify_android_runtime_assets(apk, "arm64-v8a")
+          verify_apk(apk)
+          copy_required_file(
+              apk, REPO_ROOT / "artifacts/operit2-talkback-preview-arm64-v8a-debug.apk",
+          )
+
+      - name: Upload TalkBack preview APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: operit2-talkback-preview-debug-${{ github.sha }}
+          path: artifacts/operit2-talkback-preview-arm64-v8a-debug.apk
+          if-no-files-found: error
+          retention-days: 14

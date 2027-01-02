@@ -2,6 +2,8 @@
 
 import 'dart:math' as math;
 
+import 'dart:ui' show SemanticsRole;
+
 import 'package:flutter/material.dart';
 
 import 'RetainedPage.dart';
@@ -27,6 +29,7 @@ class AdaptiveSidePanel extends StatefulWidget {
     required this.onOpenChanged,
     required this.panel,
     required this.child,
+    this.semanticLabel,
     this.layout = SidePanelLayout.adaptive,
     this.breakpoint = 600,
     this.defaultWidth = 360,
@@ -46,6 +49,9 @@ class AdaptiveSidePanel extends StatefulWidget {
   final ValueChanged<bool> onOpenChanged;
   final Widget panel;
   final Widget child;
+
+  /// Names the modal panel in overlay mode; split panes are not routes.
+  final String? semanticLabel;
 
   /// Explicit split and overlay layouts are independent of window geometry.
   final SidePanelLayout layout;
@@ -219,7 +225,19 @@ class _AdaptiveSidePanelState extends State<AdaptiveSidePanel> {
                     padding: useSplitLayout
                         ? widget.widePanelPadding
                         : EdgeInsets.zero,
-                    child: widget.panel,
+                    child: Semantics(
+                      scopesRoute: !useSplitLayout,
+                      namesRoute: !useSplitLayout,
+                      explicitChildNodes: true,
+                      role: useSplitLayout
+                          ? SemanticsRole.none
+                          : SemanticsRole.dialog,
+                      label: useSplitLayout
+                          ? null
+                          : widget.semanticLabel ??
+                                MaterialLocalizations.of(context).drawerLabel,
+                      child: widget.panel,
+                    ),
                   ),
                 ),
               ),

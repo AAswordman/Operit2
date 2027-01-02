@@ -293,16 +293,19 @@ class _RequestParametersState extends State<_RequestParameters> {
           onFocusChange: (focused) {
             if (!focused && mounted) _commit(spec);
           },
-          child: _ModernNumberField(
-            controller: _controllers[spec.id]!,
-            suffix: '',
-            hint: range,
-            keyboardType: TextInputType.numberWithOptions(
-              decimal: spec.initial is double,
-              signed: spec.min < 0,
+          child: Semantics(
+            label: spec.label,
+            child: _ModernNumberField(
+              controller: _controllers[spec.id]!,
+              suffix: '',
+              hint: range,
+              keyboardType: TextInputType.numberWithOptions(
+                decimal: spec.initial is double,
+                signed: spec.min < 0,
+              ),
+              invalid: _invalid.contains(spec.id),
+              onSubmitted: (_) => _commit(spec),
             ),
-            invalid: _invalid.contains(spec.id),
-            onSubmitted: (_) => _commit(spec),
           ),
         ),
         if (_invalid.contains(spec.id))

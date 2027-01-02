@@ -377,47 +377,60 @@ class StoreGetButton extends StatelessWidget {
       );
     }
     final enabled = onPressed != null && !busy && !done;
-    return AnimatedContainer(
-      duration: motion.standard,
-      curve: ExtensionMotion.enter,
-      height: large ? 38 : 32,
-      constraints: BoxConstraints(minWidth: large ? 104 : 68),
-      decoration: ShapeDecoration(
-        color: onPressed == null && !busy && !done
-            ? background.withValues(alpha: 0.5)
-            : background,
-        shape: const StadiumBorder(),
-      ),
-      child: Material(
-        type: MaterialType.transparency,
-        child: InkWell(
-          customBorder: const StadiumBorder(),
-          onTap: enabled ? onPressed : null,
-          child: Padding(
-            padding: EdgeInsets.symmetric(horizontal: large ? 18 : 14),
-            child: DefaultTextStyle.merge(
-              style: textTheme.labelLarge?.copyWith(
-                color: foreground,
-                fontWeight: OperitFontWeight.bold,
-              ),
-              child: Center(
-                widthFactor: 1,
-                child: AnimatedSize(
-                  duration: motion.standard,
-                  curve: ExtensionMotion.enter,
-                  child: AnimatedSwitcher(
+    // Keep one readable node while the visual label morphs into a spinner.
+    return Semantics(
+      container: true,
+      button: true,
+      focusable: true,
+      enabled: enabled,
+      label: done
+          ? doneLabel ?? context.l10n.localModelsFilterInstalled
+          : label,
+      value: busy ? context.l10n.loading : null,
+      onTap: enabled ? onPressed : null,
+      excludeSemantics: true,
+      child: AnimatedContainer(
+        duration: motion.standard,
+        curve: ExtensionMotion.enter,
+        height: large ? 38 : 32,
+        constraints: BoxConstraints(minWidth: large ? 104 : 68),
+        decoration: ShapeDecoration(
+          color: onPressed == null && !busy && !done
+              ? background.withValues(alpha: 0.5)
+              : background,
+          shape: const StadiumBorder(),
+        ),
+        child: Material(
+          type: MaterialType.transparency,
+          child: InkWell(
+            customBorder: const StadiumBorder(),
+            onTap: enabled ? onPressed : null,
+            child: Padding(
+              padding: EdgeInsets.symmetric(horizontal: large ? 18 : 14),
+              child: DefaultTextStyle.merge(
+                style: textTheme.labelLarge?.copyWith(
+                  color: foreground,
+                  fontWeight: OperitFontWeight.bold,
+                ),
+                child: Center(
+                  widthFactor: 1,
+                  child: AnimatedSize(
                     duration: motion.standard,
-                    transitionBuilder: (child, animation) => FadeTransition(
-                      opacity: animation,
-                      child: ScaleTransition(
-                        scale: Tween<double>(
-                          begin: 0.8,
-                          end: 1,
-                        ).animate(animation),
-                        child: child,
+                    curve: ExtensionMotion.enter,
+                    child: AnimatedSwitcher(
+                      duration: motion.standard,
+                      transitionBuilder: (child, animation) => FadeTransition(
+                        opacity: animation,
+                        child: ScaleTransition(
+                          scale: Tween<double>(
+                            begin: 0.8,
+                            end: 1,
+                          ).animate(animation),
+                          child: child,
+                        ),
                       ),
+                      child: content,
                     ),
-                    child: content,
                   ),
                 ),
               ),

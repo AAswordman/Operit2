@@ -572,6 +572,7 @@ class _ChatContextStatsTopBarButtonState
         _processingState.tag != 'Summarizing';
     final hasSync = _space.syncProgress.isNotEmpty || _observedSync.isNotEmpty;
     return OperitModalOverlay(
+      semanticLabel: context.l10n.uiContextUsagePanelChildren,
       onDismiss: _closeMenu,
       children: <Widget>[
         CustomSingleChildLayout(

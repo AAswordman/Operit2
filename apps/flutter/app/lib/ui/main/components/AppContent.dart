@@ -375,6 +375,7 @@ class _AppContentState extends State<AppContent> {
                                   screenKey == currentScreenKey ||
                                   screenKey == effectivePreviousKey,
                               isCurrentScreen: screenKey == currentScreenKey,
+                              routeTitle: widget.currentRouteTitle,
                               snapshotDuringExit:
                                   screenKey == effectivePreviousKey &&
                                   screenKey != currentScreenKey,
@@ -426,6 +427,7 @@ class _AnimatedScreenSlot extends StatefulWidget {
     required this.screenKey,
     required this.isActiveInStack,
     required this.isCurrentScreen,
+    required this.routeTitle,
     required this.snapshotDuringExit,
     required this.drawerSnapshotScreenKey,
     required this.isNavigatingBack,
@@ -440,6 +442,7 @@ class _AnimatedScreenSlot extends StatefulWidget {
   final String screenKey;
   final bool isActiveInStack;
   final bool isCurrentScreen;
+  final String routeTitle;
   final bool snapshotDuringExit;
   final ValueListenable<String?> drawerSnapshotScreenKey;
   final bool isNavigatingBack;
@@ -566,7 +569,20 @@ class _AnimatedScreenSlotState extends State<_AnimatedScreenSlot> {
     return Positioned.fill(
       child: RetainedPage(
         active: widget.isActiveInStack,
-        child: animatedScreen,
+        // Each cached page needs its own route node: changing only a shared
+        // label does not trigger Flutter's Android window-name update. Keep the
+        // outgoing page painted without exposing it as the topmost route.
+        child: ExcludeSemantics(
+          excluding: !widget.isCurrentScreen,
+          child: Semantics(
+            container: true,
+            scopesRoute: true,
+            namesRoute: true,
+            label: widget.routeTitle,
+            explicitChildNodes: true,
+            child: animatedScreen,
+          ),
+        ),
       ),
     );
   }

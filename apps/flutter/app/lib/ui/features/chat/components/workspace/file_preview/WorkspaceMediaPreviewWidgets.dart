@@ -8,6 +8,8 @@ import 'package:video_player/video_player.dart';
 import 'package:operit2/core/logging/ClientLogger.dart';
 import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
+import '../../../../../../l10n/AppLocalization.dart';
+
 import 'WorkspaceMediaSource.dart';
 
 /// Owns a player URL for exactly one mounted file, including pending opens.
@@ -146,8 +148,7 @@ class _WorkspaceAudioPreviewState extends State<WorkspaceAudioPreview> {
   }
 
   /// Keeps errors from pending seek operations on the preview.
-  void _seek(double value) {
-    final position = Duration(milliseconds: value.round());
+  void _seek(Duration position) {
     unawaited(_player.seek(position).catchError(_onAudioError));
   }
 
@@ -188,16 +189,10 @@ class _WorkspaceAudioPreviewState extends State<WorkspaceAudioPreview> {
                 ),
               ),
               const SizedBox(height: 18),
-              Slider(
-                value: _duration.inMilliseconds <= 0
-                    ? 0
-                    : _position.inMilliseconds
-                          .clamp(0, _duration.inMilliseconds)
-                          .toDouble(),
-                max: _duration.inMilliseconds <= 0
-                    ? 1
-                    : _duration.inMilliseconds.toDouble(),
-                onChanged: _seek,
+              _PlaybackProgressSlider(
+                position: _position,
+                duration: _duration,
+                onSeek: _seek,
               ),
               Row(
                 mainAxisAlignment: MainAxisAlignment.center,
@@ -205,6 +200,9 @@ class _WorkspaceAudioPreviewState extends State<WorkspaceAudioPreview> {
                   Text(_formatDuration(_position)),
                   const SizedBox(width: 14),
                   IconButton.filled(
+                    tooltip: playing
+                        ? context.l10n.pause
+                        : context.l10n.mediaPlay,
                     onPressed: _togglePlayback,
                     icon: Icon(playing ? Icons.pause : Icons.play_arrow),
                   ),
@@ -273,6 +271,9 @@ class _WorkspaceVideoPreviewState extends State<WorkspaceVideoPreview> {
                     animation: controller,
                     builder: (context, child) {
                       return IconButton.filled(
+                        tooltip: controller.value.isPlaying
+                            ? context.l10n.pause
+                            : context.l10n.mediaPlay,
                         onPressed: () {
                           if (controller.value.isPlaying) {
                             controller.pause();
@@ -292,10 +293,13 @@ class _WorkspaceVideoPreviewState extends State<WorkspaceVideoPreview> {
                     left: 12,
                     right: 12,
                     bottom: 8,
-                    child: VideoProgressIndicator(
-                      controller,
-                      allowScrubbing: true,
-                      padding: EdgeInsets.zero,
+                    child: AnimatedBuilder(
+                      animation: controller,
+                      builder: (context, child) => _PlaybackProgressSlider(
+                        position: controller.value.position,
+                        duration: controller.value.duration,
+                        onSeek: controller.seekTo,
+                      ),
                     ),
                   ),
                 ],
@@ -304,6 +308,38 @@ class _WorkspaceVideoPreviewState extends State<WorkspaceVideoPreview> {
           ),
         );
       },
+    );
+  }
+}
+
+/// Audio and video share a standard adjustable control with time values.
+class _PlaybackProgressSlider extends StatelessWidget {
+  const _PlaybackProgressSlider({
+    required this.position,
+    required this.duration,
+    required this.onSeek,
+  });
+
+  final Duration position;
+  final Duration duration;
+  final ValueChanged<Duration> onSeek;
+
+  @override
+  Widget build(BuildContext context) {
+    final durationMs = duration.inMilliseconds;
+    return Slider(
+      label: context.l10n.mediaPlaybackProgress,
+      value: position.inMilliseconds
+          .clamp(0, durationMs > 0 ? durationMs : 0)
+          .toDouble(),
+      max: durationMs > 0 ? durationMs.toDouble() : 1,
+      semanticFormatterCallback: (value) => context.l10n.mediaPlaybackPosition(
+        _formatDuration(Duration(milliseconds: value.round())),
+        _formatDuration(duration),
+      ),
+      onChanged: durationMs > 0
+          ? (value) => onSeek(Duration(milliseconds: value.round()))
+          : null,
     );
   }
 }

@@ -16,6 +16,7 @@ void main() {
         late final OverlayEntry entry;
         entry = OverlayEntry(
           builder: (context) => OperitModalOverlay(
+            semanticLabel: "$label window",
             onDismiss: () {
               entries.remove(entry);
               entry.remove();
@@ -54,10 +55,27 @@ void main() {
       await tester.pump();
       expect(find.semantics.byLabel('Underlying chat'), findsNothing);
       expect(find.semantics.byLabel('First popup'), findsOneWidget);
+      final route = find.semantics
+          .byLabel('First popup window')
+          .evaluate()
+          .single;
+      final data = route.getSemanticsData();
+      expect(data.flagsCollection.scopesRoute, isTrue);
+      expect(data.flagsCollection.namesRoute, isTrue);
+      expect(data.role, SemanticsRole.dialog);
+      // Rebuilding live popup data must not create a new route identity.
+      entries.single.markNeedsBuild();
+      await tester.pump();
+      expect(
+        find.semantics.byLabel('First popup window').evaluate().single.id,
+        route.id,
+      );
       open(hostContext, 'Second popup');
       await tester.pump();
       expect(find.semantics.byLabel('First popup'), findsNothing);
       expect(find.semantics.byLabel('Second popup'), findsOneWidget);
+      expect(find.semantics.byLabel('First popup window'), findsNothing);
+      expect(find.semantics.byLabel('Second popup window'), findsOneWidget);
 
       for (final remainingLabel in ['First popup', 'Underlying chat']) {
         final close = find.semantics.byLabel('Close').evaluate().single;

@@ -821,15 +821,33 @@ class _RequestCompressionSelector extends StatelessWidget {
                 spacing: 5,
                 runSpacing: 5,
                 children: [
-                  ProviderChoiceChip(
+                  Semantics(
+                    container: true,
+                    excludeSemantics: true,
                     label: l10n.settingsModelUncompressed,
-                    selected: !gzip,
+                    checked: !gzip,
+                    inMutuallyExclusiveGroup: true,
+                    enabled: true,
                     onTap: () => onChanged(false),
+                    child: ProviderChoiceChip(
+                      label: l10n.settingsModelUncompressed,
+                      selected: !gzip,
+                      onTap: () => onChanged(false),
+                    ),
                   ),
-                  ProviderChoiceChip(
+                  Semantics(
+                    container: true,
+                    excludeSemantics: true,
                     label: 'gzip',
-                    selected: gzip,
+                    checked: gzip,
+                    inMutuallyExclusiveGroup: true,
+                    enabled: true,
                     onTap: () => onChanged(true),
+                    child: ProviderChoiceChip(
+                      label: 'gzip',
+                      selected: gzip,
+                      onTap: () => onChanged(true),
+                    ),
                   ),
                 ],
               ),
@@ -1584,6 +1602,7 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
         final width = (viewport.width - 48).clamp(300.0, 500.0).toDouble();
         final listHeight = (options.length * 56.0).clamp(64.0, 320.0);
         return SatinModalShell(
+          semanticLabel: l10n.settingsModelApiEndpoint,
           width: width,
           animateDimensions: false,
           child: Column(
@@ -1611,11 +1630,15 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
                     ),
                     const SizedBox(width: 10),
                     Expanded(
-                      child: Text(
-                        l10n.settingsModelApiEndpoint,
-                        style: theme.textTheme.titleSmall?.copyWith(
-                          fontSize: 14.5,
-                          fontWeight: FontWeight.w700,
+                      child: Semantics(
+                        container: true,
+                        header: true,
+                        child: Text(
+                          l10n.settingsModelApiEndpoint,
+                          style: theme.textTheme.titleSmall?.copyWith(
+                            fontSize: 14.5,
+                            fontWeight: FontWeight.w700,
+                          ),
                         ),
                       ),
                     ),
@@ -1981,16 +2004,20 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
             child: Row(
               children: <Widget>[
                 Flexible(
-                  child: Text(
-                    editing
-                        ? l10n.settingsModelProviderType
-                        : l10n.settingsModelCreateProvider,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.titleMedium?.copyWith(
-                      fontSize: 15.5,
-                      fontWeight: FontWeight.w700,
-                      letterSpacing: 0.1,
+                  child: Semantics(
+                    container: true,
+                    header: true,
+                    child: Text(
+                      editing
+                          ? l10n.settingsModelProviderType
+                          : l10n.settingsModelCreateProvider,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.titleMedium?.copyWith(
+                        fontSize: 15.5,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: 0.1,
+                      ),
                     ),
                   ),
                 ),
@@ -2069,16 +2096,20 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
               children: <Widget>[
-                Text(
-                  editing
-                      ? l10n.settingsModelEditProvider
-                      : l10n.settingsModelCreateProvider,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: theme.textTheme.titleMedium?.copyWith(
-                    fontSize: 15,
-                    fontWeight: FontWeight.w700,
-                    height: 1.15,
+                Semantics(
+                  container: true,
+                  header: true,
+                  child: Text(
+                    editing
+                        ? l10n.settingsModelEditProvider
+                        : l10n.settingsModelCreateProvider,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.titleMedium?.copyWith(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w700,
+                      height: 1.15,
+                    ),
                   ),
                 ),
                 Text(
@@ -2107,6 +2138,11 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
         : _buildConfigFooter(context, editing: editing);
 
     return SatinModalShell(
+      semanticLabel: isPicker && editing
+          ? l10n.settingsModelProviderType
+          : editing
+          ? l10n.settingsModelEditProvider
+          : l10n.settingsModelCreateProvider,
       width: modalWidth,
       height: modalHeight,
       animateDimensions: true,
@@ -4196,13 +4232,17 @@ class _ProviderHeaderCapsule extends StatelessWidget {
           ),
           const SizedBox(width: 8),
           Flexible(
-            child: Text(
-              label,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                color: colorScheme.onSurface,
-                fontWeight: OperitFontWeight.bold,
+            child: Semantics(
+              container: true,
+              header: true,
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                  color: colorScheme.onSurface,
+                  fontWeight: OperitFontWeight.bold,
+                ),
               ),
             ),
           ),
@@ -5163,11 +5203,12 @@ class _ProviderDetailScreenState extends State<_ProviderDetailScreen>
     final colorScheme = Theme.of(context).colorScheme;
     final provider = _provider;
     if (provider == null) {
-      return const SatinModalShell(
+      return SatinModalShell(
+        semanticLabel: l10n.loading,
         width: 420,
         height: 220,
         animateDimensions: false,
-        child: Center(child: M3LoadingIndicator(size: 32)),
+        child: const Center(child: M3LoadingIndicator(size: 32)),
       );
     }
     final viewport = MediaQuery.sizeOf(context);
@@ -5204,6 +5245,7 @@ class _ProviderDetailScreenState extends State<_ProviderDetailScreen>
       addAction = null;
     }
     return SatinModalShell(
+      semanticLabel: provider.name,
       width: dialogWidth,
       height: dialogHeight,
       animateDimensions: false,

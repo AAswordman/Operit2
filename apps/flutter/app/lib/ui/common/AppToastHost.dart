@@ -455,7 +455,7 @@ class _NoticeBody extends StatelessWidget {
             ? SelectableText(message, style: style)
             : Text(message, style: style);
         if (!needsExpansion) {
-          return text;
+          return Semantics(container: true, liveRegion: true, child: text);
         }
         final l10n = context.l10n;
 
@@ -470,17 +470,27 @@ class _NoticeBody extends StatelessWidget {
             if (expanded)
               ConstrainedBox(
                 constraints: BoxConstraints(maxHeight: expandedHeight),
-                child: SingleChildScrollView(child: text),
+                child: SingleChildScrollView(
+                  child: Semantics(
+                    container: true,
+                    liveRegion: true,
+                    child: text,
+                  ),
+                ),
               )
             else
               ClipRect(
                 child: ConstrainedBox(
                   constraints: const BoxConstraints(maxHeight: _maxBodyHeight),
-                  child: Text(
-                    message,
-                    style: style,
-                    maxLines: 6,
-                    overflow: TextOverflow.ellipsis,
+                  child: Semantics(
+                    container: true,
+                    liveRegion: true,
+                    child: Text(
+                      message,
+                      style: style,
+                      maxLines: 6,
+                      overflow: TextOverflow.ellipsis,
+                    ),
                   ),
                 ),
               ),

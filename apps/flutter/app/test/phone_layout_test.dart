@@ -45,6 +45,12 @@ void main() {
       drawerOpen.value = true;
       await tester.pumpAndSettle();
       expect(find.semantics.byLabel('Underlying chat'), findsNothing);
+      final drawerLabel = MaterialLocalizations.of(
+        tester.element(find.byType(PhoneLayout)),
+      ).drawerLabel;
+      final drawer = find.semantics.byLabel(drawerLabel).evaluate().single;
+      expect(drawer.getSemanticsData().flagsCollection.scopesRoute, isTrue);
+      expect(drawer.getSemanticsData().flagsCollection.namesRoute, isTrue);
       final barrier = find.byKey(const ValueKey('phoneDrawerDismissBarrier'));
       final close = tester.getSemantics(barrier);
       final data = close.getSemanticsData();
@@ -61,6 +67,7 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(drawerOpen.value, isFalse);
+      expect(find.semantics.byLabel(drawerLabel), findsNothing);
       expect(find.semantics.byLabel('Underlying chat'), findsOneWidget);
       await tester.pumpWidget(const SizedBox.shrink());
       semantics.dispose();

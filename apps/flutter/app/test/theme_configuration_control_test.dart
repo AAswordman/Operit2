@@ -159,6 +159,235 @@ void main() {
     expect(bridge.preferences['bubble_ai_system_font_name'], 'default');
   });
 
+  testWidgets('theme color picker accessibility labels presets and selection', (
+    tester,
+  ) async {
+    final semantics = tester.ensureSemantics();
+    tester.binding.platformDispatcher.localesTestValue = const [Locale('zh')];
+    addTearDown(tester.binding.platformDispatcher.clearLocalesTestValue);
+    final bridge = _ThemeBridge();
+    final snapshot = ThemePreferenceSnapshot.fromJson({
+      ...UserPreferencesManager.defaultThemePreferenceSnapshot.toJson(),
+      'useCustomColors': true,
+      'customPrimaryColor': 0xFFE53935,
+      'customSecondaryColor': 0xFFFFFFFF,
+    });
+    await _pumpEditor(
+      tester,
+      bridge,
+      size: const Size(1100, 1250),
+      initialSnapshot: snapshot,
+    );
+    final l10n = AppLocalizations.of(
+      tester.element(find.byKey(const ValueKey('appearance-editor-tabs'))),
+    )!;
+    await _tapSetting(
+      tester,
+      find.text(l10n.settingsAppearanceColorCustom).first,
+    );
+    final primary = find.semantics.byLabel(l10n.settingsAppearancePrimaryColor);
+    final primaryData = primary.evaluate().single.getSemanticsData();
+    expect(primaryData.flagsCollection.isButton, isTrue);
+    expect(primaryData.value, '#E53935');
+    tester.semantics.tap(primary);
+    await tester.pumpAndSettle();
+
+    final swatches = find.semantics.byPredicate((node) {
+      final data = node.getSemanticsData();
+      return data.flagsCollection.isButton &&
+          data.flagsCollection.isSelected != ui.Tristate.none &&
+          RegExp(r'^#[0-9A-F]{6}$').hasMatch(data.value);
+    });
+    final nodes = swatches.evaluate().toList();
+    expect(nodes, hasLength(20));
+    expect(nodes.map((node) => node.label).toSet(), hasLength(20));
+    for (final node in nodes) {
+      expect(node.label, isNotEmpty);
+      expect(node.getSemanticsData().hasAction(ui.SemanticsAction.tap), isTrue);
+      expect(node.childrenCount, 0);
+    }
+    final red = find.semantics.byLabel('红色');
+    final white = find.semantics.byLabel('白色');
+    expect(red.evaluate().single.value, '#E53935');
+    expect(
+      red.evaluate().single.getSemanticsData().flagsCollection.isSelected,
+      ui.Tristate.isTrue,
+    );
+    final whiteId = white.evaluate().single.id;
+    tester.semantics.tap(white);
+    await tester.pumpAndSettle();
+    expect(white.evaluate().single.id, whiteId);
+    expect(white.evaluate().single.value, '#FFFFFF');
+    expect(
+      white.evaluate().single.getSemanticsData().flagsCollection.isSelected,
+      ui.Tristate.isTrue,
+    );
+    expect(
+      red.evaluate().single.getSemanticsData().flagsCollection.isSelected,
+      ui.Tristate.isFalse,
+    );
+    expect(
+      find.semantics
+          .byLabel(l10n.settingsAppearanceCurrentColor)
+          .evaluate()
+          .single
+          .value,
+      startsWith('#FFFFFF'),
+    );
+    expect(bridge.appearanceWrites, isEmpty);
+    tester.semantics.tap(find.semantics.byLabel(l10n.save));
+    await tester.pumpAndSettle();
+    expect(bridge.preferences['custom_primary_color'], 0xFFFFFFFF);
+    expect(find.byType(Dialog), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+    semantics.dispose();
+  });
+
+  testWidgets(
+    'theme color picker accessibility names channels and adjusts values',
+    (tester) async {
+      final semantics = tester.ensureSemantics();
+      final bridge = _ThemeBridge();
+      await _pumpEditor(tester, bridge, size: const Size(1100, 1250));
+      final l10n = AppLocalizations.of(
+        tester.element(find.byKey(const ValueKey('appearance-editor-tabs'))),
+      )!;
+      await _tapSetting(
+        tester,
+        find.text(l10n.settingsAppearanceColorCustom).first,
+      );
+      tester.semantics.tap(
+        find.semantics.byLabel(l10n.settingsAppearancePrimaryColor),
+      );
+      await tester.pumpAndSettle();
+      final fields = find.descendant(
+        of: find.byType(Dialog).last,
+        matching: find.byType(TextField),
+      );
+      final spectrum = find.semantics
+          .byLabel(l10n.settingsAppearanceColorSpectrum)
+          .evaluate()
+          .single
+          .getSemanticsData();
+      expect(spectrum.value, contains(l10n.settingsAppearanceSaturation));
+      expect(spectrum.value, contains(l10n.settingsAppearanceBrightness));
+      expect(spectrum.hint, l10n.settingsAppearanceColorSpectrumHint);
+
+      for (final label in [
+        l10n.settingsAppearanceHue,
+        l10n.settingsAppearanceSaturation,
+        l10n.settingsAppearanceBrightness,
+      ]) {
+        expect(
+          find.semantics.byPredicate(
+            (node) =>
+                node.getSemanticsData().flagsCollection.isTextField &&
+                node.label == label,
+          ),
+          findsOneWidget,
+        );
+      }
+
+      Future<void> adjust(String label, ui.SemanticsAction action) async {
+        final slider = find.semantics.byPredicate(
+          (node) =>
+              node.getSemanticsData().flagsCollection.isSlider &&
+              node.label == label,
+        );
+        final node = slider.evaluate().first;
+        final data = node.getSemanticsData();
+        final expected = action == ui.SemanticsAction.increase
+            ? data.increasedValue
+            : data.decreasedValue;
+        expect(expected, isNotEmpty);
+        tester.binding.performSemanticsAction(
+          ui.SemanticsActionEvent(
+            type: action,
+            viewId: tester.view.viewId,
+            nodeId: node.id,
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(slider.evaluate().first.id, node.id);
+        expect(slider.evaluate().first.value, expected);
+      }
+
+      await adjust(l10n.settingsAppearanceHue, ui.SemanticsAction.increase);
+      await adjust(
+        l10n.settingsAppearanceSaturation,
+        ui.SemanticsAction.increase,
+      );
+      await adjust(
+        l10n.settingsAppearanceBrightness,
+        ui.SemanticsAction.decrease,
+      );
+
+      tester.semantics.tap(find.semantics.byLabel('RGB'));
+      await tester.pumpAndSettle();
+      for (final color in ['red', 'green', 'blue']) {
+        expect(
+          find.semantics.byPredicate(
+            (node) =>
+                node.getSemanticsData().flagsCollection.isTextField &&
+                node.label == l10n.settingsAppearanceColorName(color),
+          ),
+          findsOneWidget,
+        );
+      }
+      expect(
+        find.semantics
+            .byLabel('RGB')
+            .evaluate()
+            .single
+            .getSemanticsData()
+            .flagsCollection
+            .isSelected,
+        ui.Tristate.isTrue,
+      );
+      expect(
+        find.semantics
+            .byLabel('HSV')
+            .evaluate()
+            .single
+            .getSemanticsData()
+            .flagsCollection
+            .isSelected,
+        ui.Tristate.isFalse,
+      );
+      await adjust(
+        l10n.settingsAppearanceColorName('red'),
+        ui.SemanticsAction.increase,
+      );
+
+      tester.semantics.tap(find.semantics.byLabel('HEX'));
+      await tester.pumpAndSettle();
+      expect(
+        find.semantics.byPredicate(
+          (node) =>
+              node.getSemanticsData().flagsCollection.isTextField &&
+              node.label == 'HEX',
+        ),
+        findsOneWidget,
+      );
+      await tester.enterText(fields, '#269D8F');
+      await tester.pumpAndSettle();
+      expect(
+        find.semantics
+            .byLabel(l10n.settingsAppearanceCurrentColor)
+            .evaluate()
+            .single
+            .value,
+        startsWith('#269D8F'),
+      );
+      tester.semantics.tap(find.semantics.byLabel(l10n.cancel));
+      await tester.pumpAndSettle();
+      expect(bridge.appearanceWrites, isEmpty);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+      semantics.dispose();
+    },
+  );
+
   testWidgets('theme color picker syncs HSV, RGB and HEX inputs', (
     tester,
   ) async {

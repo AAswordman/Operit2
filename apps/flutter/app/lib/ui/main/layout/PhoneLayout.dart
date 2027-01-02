@@ -339,42 +339,48 @@ class _PhoneLayoutState extends State<PhoneLayout>
       blurStyle: BlurStyle.outer,
       color: Colors.black.withValues(alpha: 0.12),
     );
-    final drawer = ThemeDesktopSidebarSurface(
-      color: appearance.containerColor,
-      snapshot: OperitTheme.of(context).themePreferenceSnapshot,
-      borderRadius: drawerBorderRadius,
-      child: FadeTransition(
-        opacity: Animation<double>.fromValueListenable(
-          _drawerProgressController,
-          transformer: _drawerOpacity,
-        ),
-        child: RepaintBoundary(
-          // Keep drawer controls within the system insets while its background
-          // extends beneath both system bars.
-          child: SafeArea(
-            left: false,
-            right: false,
-            child: ValueListenableBuilder<DrawerConversationState>(
-              valueListenable: widget.drawerConversationState,
-              builder: (context, drawerState, _) {
-                return DrawerContent(
-                  bridge: widget.bridge,
-                  key: const ValueKey<String>('phoneDrawerContent'),
-                  navigationEntries: widget.navigationEntries,
-                  pluginEntries: widget.pluginSidebarEntries,
-                  selectedRouteId: widget.selectedRouteId,
-                  appearance: appearance,
-                  histories: drawerState.histories,
-                  activeStreamingChatIds: drawerState.activeStreamingChatIds,
-                  attention: drawerState.attention,
-                  currentChatId: drawerState.currentChatId,
-                  errorMessage: drawerState.errorMessage,
-                  loading: drawerState.loading,
-                  onNavigationEntrySelected: _handleNavigationEntrySelected,
-                  onConversationActivated: _handleConversationActivated,
-                  onPluginDockDragChanged: _handlePluginDockDragChanged,
-                );
-              },
+    final drawer = Semantics(
+      scopesRoute: true,
+      namesRoute: true,
+      explicitChildNodes: true,
+      label: MaterialLocalizations.of(context).drawerLabel,
+      child: ThemeDesktopSidebarSurface(
+        color: appearance.containerColor,
+        snapshot: OperitTheme.of(context).themePreferenceSnapshot,
+        borderRadius: drawerBorderRadius,
+        child: FadeTransition(
+          opacity: Animation<double>.fromValueListenable(
+            _drawerProgressController,
+            transformer: _drawerOpacity,
+          ),
+          child: RepaintBoundary(
+            // Keep drawer controls within the system insets while its background
+            // extends beneath both system bars.
+            child: SafeArea(
+              left: false,
+              right: false,
+              child: ValueListenableBuilder<DrawerConversationState>(
+                valueListenable: widget.drawerConversationState,
+                builder: (context, drawerState, _) {
+                  return DrawerContent(
+                    bridge: widget.bridge,
+                    key: const ValueKey<String>('phoneDrawerContent'),
+                    navigationEntries: widget.navigationEntries,
+                    pluginEntries: widget.pluginSidebarEntries,
+                    selectedRouteId: widget.selectedRouteId,
+                    appearance: appearance,
+                    histories: drawerState.histories,
+                    activeStreamingChatIds: drawerState.activeStreamingChatIds,
+                    attention: drawerState.attention,
+                    currentChatId: drawerState.currentChatId,
+                    errorMessage: drawerState.errorMessage,
+                    loading: drawerState.loading,
+                    onNavigationEntrySelected: _handleNavigationEntrySelected,
+                    onConversationActivated: _handleConversationActivated,
+                    onPluginDockDragChanged: _handlePluginDockDragChanged,
+                  );
+                },
+              ),
             ),
           ),
         ),

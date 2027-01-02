@@ -194,6 +194,7 @@ class _WorkspaceSettingsDialogState extends State<WorkspaceSettingsDialog> {
     final theme = Theme.of(context);
     final folders = workspace.folders;
     return SatinModalShell(
+      semanticLabel: l10n.workspaceSetupTitle,
       width: 520,
       child: Column(
         mainAxisSize: MainAxisSize.min,

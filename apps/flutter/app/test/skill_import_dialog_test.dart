@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:typed_data';
+import 'dart:ui' show SemanticsAction, SemanticsActionEvent;
 
 import 'package:file_selector_platform_interface/file_selector_platform_interface.dart';
 import 'package:flutter/material.dart';
@@ -13,6 +14,83 @@ import 'package:operit2/core/proxy/generated/CoreProxyModels.g.dart';
 import 'package:operit2/ui/features/packages/dialogs/SkillImportDialog.dart';
 
 void main() {
+  testWidgets('attachment removal names the file and removes only it', (
+    tester,
+  ) async {
+    final semantics = tester.ensureSemantics();
+    final originalSelector = FileSelectorPlatform.instance;
+    FileSelectorPlatform.instance = _ZipSelector();
+    addTearDown(() => FileSelectorPlatform.instance = originalSelector);
+    try {
+      await tester.pumpWidget(
+        MaterialApp(
+          locale: const Locale('zh'),
+          theme: ThemeData(useMaterial3: false),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => TextButton(
+                onPressed: () => showDialog<void>(
+                  context: context,
+                  builder: (_) => SkillImportDialog(
+                    clients: GeneratedCoreProxyClients(_SkillImportBridge([])),
+                  ),
+                ),
+                child: const Text('Open import'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('Open import'));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.text(
+          AppLocalizations.of(
+            tester.element(find.byType(SkillImportDialog)),
+          )!.skillImportDirect,
+        ),
+      );
+      await tester.pumpAndSettle();
+      final l10n = AppLocalizations.of(
+        tester.element(find.byType(SkillImportDialog)),
+      )!;
+      await tester.ensureVisible(find.text(l10n.addAttachment));
+      await tester.tap(find.text(l10n.addAttachment));
+      await tester.pumpAndSettle();
+      final remove = find.byTooltip(l10n.removeAttachment('brief.txt'));
+      await tester.ensureVisible(remove);
+      await tester.pumpAndSettle();
+      expect(remove, findsOneWidget);
+      expect(
+        tester.getSemantics(remove),
+        isSemantics(
+          tooltip: l10n.removeAttachment('brief.txt'),
+          isButton: true,
+          hasEnabledState: true,
+          isEnabled: true,
+          hasTapAction: true,
+        ),
+      );
+      tester.binding.performSemanticsAction(
+        SemanticsActionEvent(
+          type: SemanticsAction.tap,
+          viewId: tester.view.viewId,
+          nodeId: tester.getSemantics(remove).id,
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('brief.txt'), findsNothing);
+      expect(find.byTooltip(l10n.removeAttachment('brief.txt')), findsNothing);
+      expect(find.text('notes.md'), findsOneWidget);
+      expect(find.byTooltip(l10n.removeAttachment('notes.md')), findsOneWidget);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      semantics.dispose();
+    }
+  });
+
   testWidgets('ZIP import applies the chosen scope to every new skill', (
     tester,
   ) async {
@@ -144,6 +222,13 @@ class _ZipSelector extends FileSelectorPlatform {
     String? initialDirectory,
     String? confirmButtonText,
   }) async => XFile('/tmp/skills.zip');
+
+  @override
+  Future<List<XFile>> openFiles({
+    List<XTypeGroup>? acceptedTypeGroups,
+    String? initialDirectory,
+    String? confirmButtonText,
+  }) async => [XFile('/tmp/brief.txt'), XFile('/tmp/notes.md')];
 }
 
 class _SkillImportBridge extends OperitRuntimeBridge {

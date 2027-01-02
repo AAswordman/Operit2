@@ -279,12 +279,12 @@ function renderNativeEntity(ctx: ComposeDslContext, input: NativeEntityInput, li
   /** Groups read-only content with its label. */
   function section(title: string, value: string): ComposeNode {
     return ctx.UI.Column({ fillMaxWidth: true, paddingBottom: 8, spacing: 4 }, [
-      caption(title), ctx.UI.SelectionContainer({}, paragraph(value)),
+      caption(title), paragraph(value),
     ]);
   }
   /** Shares the settings field decoration while retaining the full-screen editor for long text. */
   function field(key: string, label: string, value: string, apply: (value: string) => void, lines = 1): ComposeNode {
-    const expand = ctx.UI.IconButton({ key: "entity-expand-" + key, width: 28, height: 28, enabled,
+    const expand = ctx.UI.IconButton({ key: "entity-expand-" + key, tooltip: format("expandEditor", label), width: 28, height: 28, enabled,
       contentPadding: { horizontal: 0, vertical: 0 },
       onClick: () => {
         assertOwner();

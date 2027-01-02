@@ -133,6 +133,7 @@ export function satinControls(ctx: ComposeDslContext, enabled: boolean) {
         modifier: ctx.Modifier.border(0.8, outline, shape) }, items.map(({ id, label, key: itemKey }) => {
         const selected = current === id, pill = { cornerRadius: 7.8 };
         return ctx.UI.Box({ key: itemKey ?? key + ":" + id, weight: 1, paddingHorizontal: 3, paddingVertical: 8, contentAlignment: "center",
+          semantics: { selected, mergeDescendants: true },
           ...(selected ? { background: selectedFill, backgroundShape: pill, modifier: ctx.Modifier.border(0.85, selectedBorder, pill) } : {}),
           ...(enabled ? { onClick: () => select(id) } : {}) }, ctx.UI.Text({ text: label, fontSize: 12, textAlign: "center",
           fontWeight: selected ? "600" : "500", color: selected ? colors.primary : colors.onSurfaceVariant }));

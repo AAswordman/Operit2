@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:operit2/core/logging/ClientLogger.dart';
 import 'package:operit2/core/update/AppUpdateController.dart';
@@ -135,6 +136,43 @@ void main() {
     dispatcher.localesTestValue = const [Locale('zh')];
     addTearDown(dispatcher.clearLocalesTestValue);
   });
+  testWidgets('update dialog exposes its title as the window route name', (
+    tester,
+  ) async {
+    final semantics = tester.ensureSemantics();
+    final controller = AppUpdateController(backend: _Backend());
+    await controller.check();
+    late BuildContext host;
+    await tester.pumpWidget(
+      _app(
+        Builder(
+          builder: (context) {
+            host = context;
+            return const Text('Underlying settings');
+          },
+        ),
+      ),
+    );
+    final title = host.l10n.appUpdateAvailableTitle;
+    final closed = showAppUpdateDialog(
+      host,
+      controller: controller,
+      automatic: true,
+    );
+    await tester.pumpAndSettle();
+    final node = find.semantics.byLabel(title).evaluate().single;
+    expect(node.getSemanticsData().flagsCollection.namesRoute, isTrue);
+    expect(node.getSemanticsData().flagsCollection.isHeader, isTrue);
+    expect(find.semantics.byLabel('Underlying settings'), findsNothing);
+    Navigator.of(host).pop();
+    await tester.pumpAndSettle();
+    await closed;
+    expect(find.semantics.byLabel('Underlying settings'), findsOneWidget);
+    controller.dispose();
+    await tester.pumpWidget(const SizedBox.shrink());
+    semantics.dispose();
+  });
+
   test(
     'selected original must pass verification before any patch download',
     () async {

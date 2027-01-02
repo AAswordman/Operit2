@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:typed_data';
+import 'dart:ui' show SemanticsAction, SemanticsActionEvent;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
@@ -221,6 +222,8 @@ void main() {
   testWidgets(
     'provider limit fields reject non-integer text and save integers',
     (tester) async {
+      final semantics = tester.ensureSemantics();
+      addTearDown(semantics.dispose);
       tester.view.devicePixelRatio = 1;
       tester.view.physicalSize = const Size(1000, 1600);
       addTearDown(tester.view.resetDevicePixelRatio);
@@ -314,10 +317,46 @@ void main() {
       await tester.pump(const Duration(seconds: 5));
 
       // A valid draft reaches Core with integer fields and can also be saved.
-      final gzip = find.text('gzip');
-      await tester.ensureVisible(gzip);
+      await tester.ensureVisible(find.text('gzip'));
+      await tester.pumpAndSettle();
+      final gzip = find.bySemanticsLabel('gzip');
+      final uncompressed = find.bySemanticsLabel(l10n.settingsModelUncompressed);
+      void expectCompression(bool selected) {
+        for (final (option, label, checked) in [
+          (uncompressed, l10n.settingsModelUncompressed, !selected),
+          (gzip, 'gzip', selected),
+        ]) {
+          expect(option, findsOneWidget);
+          final node = tester.getSemantics(option);
+          expect(
+            node,
+            isSemantics(
+              label: label,
+              hasCheckedState: true,
+              isChecked: checked,
+              isInMutuallyExclusiveGroup: true,
+              hasTapAction: true,
+            ),
+          );
+          expect(node.childrenCount, 0);
+        }
+      }
+
+      expectCompression(false);
+      for (final (option, selected) in [(gzip, true), (uncompressed, false)]) {
+        tester.binding.performSemanticsAction(
+          SemanticsActionEvent(
+            type: SemanticsAction.tap,
+            viewId: tester.view.viewId,
+            nodeId: tester.getSemantics(option).id,
+          ),
+        );
+        await tester.pumpAndSettle();
+        expectCompression(selected);
+      }
       await tester.tap(gzip);
       await tester.pumpAndSettle();
+      expectCompression(true);
       await tester.enterText(
         find.widgetWithText(TextFormField, l10n.settingsModelConnectTimeout),
         '7',

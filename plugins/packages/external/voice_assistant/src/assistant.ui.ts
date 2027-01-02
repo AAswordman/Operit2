@@ -73,10 +73,15 @@ export default function screen(ctx: ComposeDslContext): ComposeNode {
     ]);
   }
 
+  // Phase labels never include the sampled microphone level or animation frames.
+  const status = { idle: words.ready, listening: words.listen, recognizing: words.transcribe,
+    thinking: words.think, speaking: words.speaking, done: words.done, error: words.error,
+    capturing: words.capturing, review: words.check, preparing: words.preparing,
+    silent: words.again, noChat: words.missing, noReply: words.empty, stopping: words.stopping }[phase];
   if (windowLayout === "bubble") return ui.Box({
     fillMaxSize: true, contentAlignment: "center",
     modifier: ctx.Modifier.tapGestures({ onTap: () => assistant.resize("half") }),
-  }, [ui.Tooltip({ message: words.half }, orb(ctx, phase, level, "bubble"))]);
+  }, [ui.Tooltip({ message: [status, ...(phase === "error" && state.error ? [state.error] : []), words.expand].join(". ") }, orb(ctx, phase, level, "bubble"))]);
 
   if (zoom && preview) return ui.Column({ fillMaxSize: true, background: "#EA211F24", padding: 20,
     modifier: ctx.Modifier.safeDrawingPadding(), spacing: 10, horizontalAlignment: "center" }, [

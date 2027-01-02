@@ -4,6 +4,7 @@ import 'package:file_selector_platform_interface/file_selector_platform_interfac
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter/semantics.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:operit2/core/logging/ClientLogger.dart';
@@ -51,6 +52,126 @@ void main() {
     );
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets(
+    'keeps report text out of the large list item semantics',
+    (tester) async {
+      await _pumpDashboard(
+        tester,
+        bridge: _UsageStatisticsBridge(),
+        size: const Size(390, 844),
+      );
+      final metricKeys = [
+        'usage-kpi-tokens',
+        'usage-kpi-requests',
+        'usage-kpi-speed',
+        'usage-kpi-spend',
+      ];
+      final geometryKeys = [...metricKeys, 'usage-heatmap-calendar'];
+      final rects = {
+        for (final key in geometryKeys)
+          key: tester.getRect(find.byKey(ValueKey(key))),
+      };
+      final semantics = tester.ensureSemantics();
+      addTearDown(semantics.dispose);
+      await tester.pump();
+      for (final key in geometryKeys) {
+        expect(tester.getRect(find.byKey(ValueKey(key))), rects[key]);
+      }
+
+      final l10n = AppLocalizations.of(
+        tester.element(find.byType(UsageStatisticsDetailScreen)),
+      )!;
+      final titles = [
+        l10n.settingsDataDetailedStatsTotalTokens,
+        l10n.settingsDataDetailedStatsTotalRequests,
+        l10n.settingsUsageKpiThroughput,
+        l10n.settingsUsageColSpend,
+        l10n.settingsDataDetailedStatsHeatmapTitle,
+        l10n.settingsDataTimelineTitle,
+      ];
+
+      final owner = tester
+          .renderObject(find.byType(UsageStatisticsDetailScreen))
+          .owner!
+          .semanticsOwner!;
+
+      // Check assembled labels, not just the Semantics widgets' properties.
+      void expectNoCrossModuleLabel() {
+        void visit(SemanticsNode node) {
+          final label = node.getSemanticsData().label;
+          expect(
+            titles.where(label.contains).length,
+            lessThanOrEqualTo(1),
+            reason: 'One focus must not announce unrelated report modules: $label',
+          );
+          node.visitChildren((child) {
+            visit(child);
+            return true;
+          });
+        }
+        visit(owner.rootSemanticsNode!);
+        final content = tester.getSemantics(
+          find.byKey(const ValueKey('usage-report-content-semantics')),
+        );
+        expect(content.getSemanticsData().label, isEmpty);
+        expect(content.getSemanticsData().hasAction(SemanticsAction.tap), isFalse);
+      }
+
+      final analytics = find.byKey(const ValueKey('usage-tab-analytics'));
+      final quotas = find.byKey(const ValueKey('usage-tab-quotas'));
+      expect(
+        tester.getSemantics(analytics),
+        isSemantics(isButton: true, isSelected: true, hasTapAction: true),
+      );
+      expect(
+        tester.getSemantics(quotas),
+        isSemantics(isButton: true, isSelected: false, hasTapAction: true),
+      );
+      await tester.tap(quotas);
+      await tester.pumpAndSettle();
+      expect(tester.getSemantics(quotas), isSemantics(isSelected: true));
+      expect(find.byType(UsageQuotaCenterSection), findsOneWidget);
+      await tester.tap(analytics);
+      await tester.pumpAndSettle();
+      expect(tester.getSemantics(analytics), isSemantics(isSelected: true));
+      expectNoCrossModuleLabel();
+
+      final ids = <int>{};
+      for (final key in metricKeys) {
+        final card = find.byKey(ValueKey(key));
+        await tester.ensureVisible(card);
+        await tester.pumpAndSettle();
+        final node = tester.getSemantics(card);
+        expect(ids.add(node.id), isTrue);
+        final label = node.getSemanticsData().label;
+        final texts = tester.widgetList<Text>(
+          find.descendant(of: card, matching: find.byType(Text)),
+        );
+        for (final text in texts) {
+          if (text.data != null) expect(label, contains(text.data!));
+        }
+        expect(node.rect.size, tester.getSize(card));
+        expectNoCrossModuleLabel();
+      }
+
+      final requests = find.byKey(const ValueKey('usage-heatmap-metric-requests'));
+      await tester.ensureVisible(requests);
+      await tester.pumpAndSettle();
+      expectNoCrossModuleLabel();
+      final requestNode = tester.getSemantics(requests);
+      expect(
+        requestNode,
+        isSemantics(isButton: true, isSelected: false, hasTapAction: true),
+      );
+      owner.performAction(requestNode.id, SemanticsAction.tap);
+      await tester.pumpAndSettle();
+      expect(tester.getSemantics(requests), isSemantics(isSelected: true));
+
+      expect(tester.takeException(), isNull);
+    },
+    semanticsEnabled: false,
+  );
 
   testWidgets('spend KPI distinguishes complete, partial and unknown pricing', (
     tester,

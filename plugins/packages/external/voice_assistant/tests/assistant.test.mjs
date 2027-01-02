@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Assistant } from '../dist/assistant.js';
 import { registerToolPkg } from '../dist/main.js';
+import screenModule from '../dist/assistant.ui.js';
+import { strings } from '../dist/strings.js';
 
 /** Emits a complete snapshot for the same assistant message on each revision. */
 function snapshot(content, other = []) {
@@ -256,4 +258,63 @@ test('mute keeps streaming and closing drops late speech and text', async () => 
   assert.deepEqual(stopped, ['assistant-1-1', 'assistant-1-3', 'chat']);
   assert.equal(assistant.snapshot().answer, 'One. Two. Three.');
   assert.deepEqual(spoken, ['One.', 'Three.']);
+});
+
+/** Checks compiled screen props only; native semantics and TalkBack remain Flutter/device checks. */
+test('phase names are localized once, independent of level, and preserve the bubble expand gesture', async () => {
+  const state = { ...new Assistant(() => {}).snapshot(), layout: 'bubble' };
+  const resized = [];
+  let level = 0;
+  const session = { snapshot: () => state, resize: async layout => { resized.push(layout); } };
+  const ctx = {
+    UI: new Proxy({}, { get: (_, type) => (props = {}, children = []) => ({
+      type, props, children: Array.isArray(children) ? children : [children],
+    }) }),
+    Modifier: new Proxy({}, { get: (_, name) => (...args) => ({ name, args }) }),
+    useState(key, initial) { return [key === 'assistantWindow' ? true : key === 'level' ? level : initial, () => {}]; },
+    useRef(key, initial) { return { current: key === 'session' ? session : initial }; },
+    useEffect() {}, // No microphone polling, timers or host effects in this props check.
+    reportError(error) { throw error; },
+  };
+  const render = (energy = 0) => { level = energy; return screenModule.default(ctx); };
+  const nodes = node => [node, ...node.children.flatMap(nodes)];
+  const phases = {
+    idle: 'ready', listening: 'listen', recognizing: 'transcribe', thinking: 'think', speaking: 'speaking',
+    done: 'done', error: 'error', capturing: 'capturing', review: 'check', preparing: 'preparing',
+    silent: 'again', noChat: 'missing', noReply: 'empty', stopping: 'stopping',
+  };
+  const translations = {
+    'zh-CN': ['我在听', '正在识别你的话…', '正在思考…', '正在朗读', '本轮已结束', '语音助理出错', '展开为半屏'],
+    en: ['I’m listening', 'Transcribing…', 'Thinking…', 'Reading aloud', 'Response complete', 'Assistant error', 'Expand to half screen'],
+    fr: ['Je vous écoute', 'Transcription…', 'Je réfléchis…', 'Lecture à voix haute', 'Réponse terminée', 'Erreur de l’assistant', 'Ouvrir en demi-écran'],
+    ru_RU: ['Я слушаю', 'Распознаю речь…', 'Думаю…', 'Читаю ответ вслух', 'Ответ завершён', 'Ошибка помощника', 'Развернуть на половину экрана'],
+  };
+  for (const [locale, expected] of Object.entries(translations)) {
+    globalThis.getLang = () => locale;
+    const copy = strings();
+    assert.deepEqual(['listen', 'transcribe', 'think', 'speaking', 'done', 'error', 'expand'].map(key => copy[key]), expected);
+    let root;
+    for (const [phase, key] of Object.entries(phases)) {
+      Object.assign(state, { phase, error: phase === 'error' ? 'Audio unavailable' : '' });
+      root = render();
+      const tree = nodes(root), tip = root.children[0], canvas = tip.children[0];
+      assert.deepEqual(tree.map(node => node.type), ['Box', 'Tooltip', 'Canvas']);
+      assert.equal(tip.props.message, [copy[key], ...(state.error ? [state.error] : []), copy.expand].join('. '));
+      assert.equal(tree.some(node => node.props.semantics?.label || node.props.onClick), false, 'no additive label or second click');
+      assert.deepEqual([canvas.props.key, canvas.props.width, canvas.props.height], ['orb', 56, 56]);
+      assert.equal(root.props.fillMaxSize, true);
+      assert.equal(root.props.contentAlignment, 'center');
+    }
+    const gestures = nodes(root).filter(node => node.props.modifier);
+    assert.equal(gestures.length, 1);
+    assert.equal(root.props.modifier.name, 'tapGestures');
+    await root.props.modifier.args[0].onTap();
+  }
+  assert.deepEqual(resized, ['half', 'half', 'half', 'half']);
+
+  globalThis.getLang = () => 'en';
+  Object.assign(state, { phase: 'listening', error: '' });
+  const quiet = render(0), loud = render(1);
+  assert.equal(quiet.children[0].props.message, loud.children[0].props.message);
+  assert.notDeepEqual(quiet.children[0].children[0].props.commands, loud.children[0].children[0].props.commands);
 });

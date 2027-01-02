@@ -623,6 +623,17 @@ Widget _withDirectModifierProps(
   if (alpha != null && !_nodeOwnsDirectAlpha(nodeType)) {
     current = Opacity(opacity: alpha.clamp(0, 1), child: current);
   }
+  final semantics = _stringMap(props['semantics']);
+  if (semantics.isNotEmpty) {
+    final semanticChild = Semantics(
+      label: semantics['label'] as String?,
+      selected: semantics['selected'] as bool?,
+      child: current,
+    );
+    current = semantics['mergeDescendants'] == true
+        ? MergeSemantics(child: semanticChild)
+        : semanticChild;
+  }
   return current;
 }
 

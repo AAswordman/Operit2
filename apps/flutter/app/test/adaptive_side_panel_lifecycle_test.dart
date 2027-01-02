@@ -1,8 +1,79 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/semantics.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:operit2/ui/common/components/AdaptiveSidePanel.dart';
 
 void main() {
+  testWidgets('only overlay panels expose a named modal route', (tester) async {
+    final semantics = tester.ensureSemantics();
+    var open = false;
+    var layout = SidePanelLayout.overlay;
+    late StateSetter update;
+    const panelKey = ValueKey('retained-panel-action');
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: StatefulBuilder(
+            builder: (context, setState) {
+              update = setState;
+              return AdaptiveSidePanel(
+                open: open,
+                layout: layout,
+                semanticLabel: 'Workspace',
+                animate: false,
+                onOpenChanged: (value) => setState(() => open = value),
+                panel: Center(
+                  child: TextButton(
+                    key: panelKey,
+                    onPressed: () {},
+                    child: const Text('Panel action'),
+                  ),
+                ),
+                child: const Center(child: Text('Chat page')),
+              );
+            },
+          ),
+        ),
+      ),
+    );
+    final namedRoute = find.semantics.byLabel('Workspace');
+    expect(namedRoute, findsNothing);
+    update(() => open = true);
+    await tester.pumpAndSettle();
+    final panelElement = tester.element(find.byKey(panelKey));
+    final route = namedRoute.evaluate().single;
+    final data = route.getSemanticsData();
+    expect(data.flagsCollection.scopesRoute, isTrue);
+    expect(data.flagsCollection.namesRoute, isTrue);
+    expect(data.role, SemanticsRole.dialog);
+    expect(find.semantics.byLabel('Chat page'), findsNothing);
+    expect(find.semantics.byLabel('Panel action'), findsOneWidget);
+    update(() {});
+    await tester.pump();
+    expect(namedRoute.evaluate().single.id, route.id);
+    update(() => layout = SidePanelLayout.split);
+    await tester.pumpAndSettle();
+    expect(namedRoute, findsNothing);
+    expect(find.semantics.byLabel('Chat page'), findsOneWidget);
+    expect(tester.element(find.byKey(panelKey)), same(panelElement));
+    expect(
+      find.semantics.byPredicate(
+        (node) => node.getSemanticsData().role == SemanticsRole.dialog,
+      ),
+      findsNothing,
+    );
+    update(() => layout = SidePanelLayout.overlay);
+    await tester.pumpAndSettle();
+    expect(namedRoute, findsOneWidget);
+    tester.semantics.tap(find.semantics.byLabel('Close'));
+    await tester.pumpAndSettle();
+    expect(open, isFalse);
+    expect(namedRoute, findsNothing);
+    expect(find.semantics.byLabel('Chat page'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+    semantics.dispose();
+  });
+
   for (final layout in SidePanelLayout.values) {
     for (final open in <bool>[false, true]) {
       testWidgets(

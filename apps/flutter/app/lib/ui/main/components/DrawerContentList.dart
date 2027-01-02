@@ -79,30 +79,34 @@ extension _LazyWorkspaceContent on _DrawerContentState {
     return Padding(
       key: const ValueKey('recent-history-section'),
       padding: const EdgeInsetsDirectional.fromSTEB(14, 2, 12, 0),
-      child: InkWell(
-        key: const ValueKey('recent-history-header'),
-        borderRadius: BorderRadius.circular(8),
-        onTap: () => _toggleSection('recent'),
-        child: Padding(
-          padding: const EdgeInsetsDirectional.fromSTEB(8, 4, 6, 4),
-          child: Row(
-            children: <Widget>[
-              Expanded(
-                child: Text(
-                  AppLocalizationContext.current.uiDrawerContentDesktopChild,
-                  style: Theme.of(context).textTheme.labelLarge?.copyWith(
-                    color: appearance.titleColor,
-                    fontSize: 12.5,
-                    fontWeight: OperitFontWeight.medium,
+      child: Semantics(
+        button: true,
+        expanded: open,
+        child: InkWell(
+          key: const ValueKey('recent-history-header'),
+          borderRadius: BorderRadius.circular(8),
+          onTap: () => _toggleSection('recent'),
+          child: Padding(
+            padding: const EdgeInsetsDirectional.fromSTEB(8, 4, 6, 4),
+            child: Row(
+              children: <Widget>[
+                Expanded(
+                  child: Text(
+                    AppLocalizationContext.current.uiDrawerContentDesktopChild,
+                    style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                      color: appearance.titleColor,
+                      fontSize: 12.5,
+                      fontWeight: OperitFontWeight.medium,
+                    ),
                   ),
                 ),
-              ),
-              Icon(
-                open ? Icons.expand_less : Icons.expand_more,
-                size: 18,
-                color: appearance.itemColor.withValues(alpha: 0.7),
-              ),
-            ],
+                Icon(
+                  open ? Icons.expand_less : Icons.expand_more,
+                  size: 18,
+                  color: appearance.itemColor.withValues(alpha: 0.7),
+                ),
+              ],
+            ),
           ),
         ),
       ),

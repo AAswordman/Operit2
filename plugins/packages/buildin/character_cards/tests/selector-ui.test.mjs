@@ -45,6 +45,13 @@ test("registered native selector loads real records, avatars, current checks and
   assert.deepEqual(plain(body.props.modifier.__modifierOps), [{ name: "widthIn", args: [{ maxWidth: 360 }] }, { name: "heightIn", args: [{ minHeight: 420, maxHeight: 420 }] }]);
   const option = keyedNode(tree, "card:" + card.id);
   assert.equal(option.type, "Row"); assert.equal(typeof option.props.onClick.__actionId, "string");
+  assert.deepEqual(plain(option.props.semantics), { selected: true });
+  assert.deepEqual(plain(keyedNode(tree, "model:chat").props.semantics), { selected: false });
+  const close = keyedNode(tree, "selector-close");
+  assert.deepEqual(plain(close.props.semantics), { label: "关闭", mergeDescendants: true });
+  assert.equal(close.props.tooltip, undefined);
+  const closeIcons = composeNodes(close, node => node.type === "Icon" && node.props.name === "Close");
+  assert.equal(closeIcons.length, 1); assert.equal(closeIcons[0].props.contentDescription, undefined);
   assert.equal(composeNodes(option,
     /** Requires the actual saved URI and crop scale on the native Image node. */
     node => node.type === "Image" && node.props.uri === card.avatarUri && node.props.contentScale === "crop",

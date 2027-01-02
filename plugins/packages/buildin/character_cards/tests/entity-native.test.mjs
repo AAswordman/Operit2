@@ -240,7 +240,20 @@ test("native editor shares Satin fields, segmented tabs and compact binding rows
   assert.deepEqual([footer.props.paddingStart, footer.props.paddingTop, footer.props.paddingEnd, footer.props.paddingBottom], [16, 10, 16, 12]);
   assert.equal(footer.props.spacing, 8); assert.equal(footer.props.runSpacing, 8);
   assert.equal(keyedNode(tree, "entity-tab").type, "Row"); assert.equal(keyedNode(tree, "entity-pager").type, "HorizontalPager");
-  for (const i of [0, 1, 2]) {
+  const tabs = keyedNode(tree, "entity-tab").children;
+  assert.equal(tabs.length, 4);
+  assert.equal(keyedNode(tree, "entity-pager").children.length, tabs.length);
+  for (const [index, tab] of tabs.entries()) {
+    assert.equal(tab.type, "Box"); assert.equal(tab.props.key, "entity-tab-" + index);
+    assert.equal(typeof tab.props.onClick.__actionId, "string");
+    const labels = composeNodes(tab, node => node.type === "Text");
+    assert.equal(labels.length, 1); assert.ok(labels[0].props.text.length > 0);
+    // The merged Text supplies the name once; do not duplicate it with an explicit label.
+    assert.equal(tab.props.semantics.label, undefined);
+    assert.equal(tab.props.semantics.selected, index === keyedNode(tree, "entity-pager").props.currentPage);
+    assert.equal(tab.props.semantics.mergeDescendants, true);
+  }
+  for (let i = 0; i < tabs.length; i++) {
     const list = keyedNode(tree, "entity-body-" + i);
     assert.equal(list.type, "LazyColumn");
     for (const prop of ["paddingStart", "paddingTop", "paddingEnd", "paddingBottom"]) assert.equal(list.props[prop], undefined);
@@ -280,8 +293,18 @@ test("expanded native text is staged and native page swipes update the selected 
   assert.equal(keyedNode(ui.render().tree, "entity-field-characterSetting").props.value, "原始正文");
   await click(ui, "entity-expand-characterSetting"); await click(ui, "entity-expanded-input", "onValueChange", "确认展开正文"); await click(ui, "entity-primary");
   assert.equal(keyedNode(ui.render().tree, "entity-field-characterSetting").props.value, "确认展开正文");
-  await click(ui, "entity-pager", "onPageChanged", 2); assert.ok(keyedNode(ui.render().tree, "entity-tab-2").props.background);
-  await click(ui, "entity-tab-1"); assert.equal(keyedNode(ui.render().tree, "entity-pager").props.currentPage, 1);
+  await click(ui, "entity-pager", "onPageChanged", 3);
+  const swiped = ui.render().tree, swipePage = keyedNode(swiped, "entity-pager").props.currentPage;
+  assert.equal(swipePage, 3); assert.ok(keyedNode(swiped, "entity-tab-3").props.background);
+  for (const [index, tab] of keyedNode(swiped, "entity-tab").children.entries()) {
+    assert.equal(tab.props.semantics.selected, index === swipePage);
+  }
+  await click(ui, "entity-tab-1");
+  const selected = ui.render().tree, selectedPage = keyedNode(selected, "entity-pager").props.currentPage;
+  assert.equal(selectedPage, 1);
+  for (const [index, tab] of keyedNode(selected, "entity-tab").children.entries()) {
+    assert.equal(tab.props.semantics.selected, index === selectedPage);
+  }
   const saved = await click(ui, "entity-primary"); assert.equal(saved.actionResult.type, "toolpkg.presentation.complete");
   assert.equal((await plugin.api("character.get", { id: card.id })).characterSetting, "确认展开正文");
 });
