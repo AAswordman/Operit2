@@ -127,6 +127,42 @@ pub fn toolpkg(usage: &Value) -> Option<ProviderUsageSnapshot> {
     snapshot.has_known_fields().then_some(snapshot)
 }
 
+/// Includes measured failed attempts without turning unreported attempts into known zeroes.
+pub(super) fn aggregate_retry_usage(
+    previous: &[Option<ProviderUsageSnapshot>],
+    current: &Option<ProviderUsageSnapshot>,
+    reasoning_included_in_output: bool,
+    cache_write_separate_billing: bool,
+) -> Option<ProviderUsageSnapshot> {
+    if previous.is_empty() {
+        return current.clone();
+    }
+    let attempt_count = previous.len() as u32 + 1;
+    let reports = previous.iter().chain(std::iter::once(current))
+        .filter_map(Option::as_ref).collect::<Vec<_>>();
+    Some(ProviderUsageSnapshot {
+        totalInputTokens: sum_attempt_counter(&reports, |usage| usage.totalInputTokens),
+        uncachedInputTokens: sum_attempt_counter(&reports, |usage| usage.uncachedInputTokens),
+        cachedInputTokens: sum_attempt_counter(&reports, |usage| usage.cachedInputTokens),
+        outputTokens: sum_attempt_counter(&reports, |usage| usage.outputTokens),
+        cacheWriteTokens: sum_attempt_counter(&reports, |usage| usage.cacheWriteTokens),
+        reasoningTokens: sum_attempt_counter(&reports, |usage| usage.reasoningTokens),
+        reasoningIncludedInOutput: reasoning_included_in_output,
+        cacheWriteSeparateBilling: cache_write_separate_billing,
+        attemptCount: Some(attempt_count),
+        unreportedAttemptCount: Some(attempt_count - reports.len() as u32),
+    })
+}
+
+/// Sums a counter only when every received report supplies it; absent reports are tracked separately.
+fn sum_attempt_counter(
+    reports: &[&ProviderUsageSnapshot],
+    counter: impl Fn(&ProviderUsageSnapshot) -> Option<i64>,
+) -> Option<i64> {
+    if reports.is_empty() { return None; }
+    reports.iter().try_fold(0i64, |total, usage| Some(total.saturating_add(counter(usage)?)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -177,4 +213,24 @@ mod tests {
         assert_eq!(gemini.uncachedInputTokens, Some(40));
         assert_eq!(gemini.billed_output_tokens(), Some(13));
     }
+    /// Retains known Gemini counters while preserving a missing cache split and an unreported attempt.
+    #[test]
+    fn gemini_retry_aggregation_preserves_unknown_fields() {
+        let first = gemini(&json!({"promptTokenCount": 100, "candidatesTokenCount": 15, "thoughtsTokenCount": 4}));
+        let current = gemini(&json!({"promptTokenCount": 200, "cachedContentTokenCount": 50,
+            "candidatesTokenCount": 25, "thoughtsTokenCount": 6}));
+        let report = aggregate_retry_usage(&[None, first], &current, false, false).unwrap();
+        assert_eq!(report.totalInputTokens, Some(300));
+        assert_eq!(report.cachedInputTokens, None);
+        assert_eq!(report.uncachedInputTokens, None);
+        assert_eq!(report.billed_output_tokens(), Some(50));
+        assert_eq!(report.attemptCount, Some(3));
+        assert_eq!(report.unreportedAttemptCount, Some(1));
+        assert_eq!(aggregate_retry_usage(&[], &current, false, false), current);
+        let missing = aggregate_retry_usage(&[None], &None, false, false).unwrap();
+        assert!(!missing.has_known_fields());
+        assert_eq!(missing.attemptCount, Some(2));
+        assert_eq!(missing.unreportedAttemptCount, Some(2));
+    }
+
 }

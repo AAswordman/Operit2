@@ -1914,24 +1914,9 @@ impl AIService for OpenAIProvider {
     /// Includes reported failed attempts while identifying sends whose usage is unknown.
     fn reported_token_usage(&self) -> Option<ProviderUsageSnapshot> {
         let state = self.state.load();
-        if state.previousAttemptUsage.is_empty() {
-            return state.reportedUsage.clone();
-        }
-        let attemptCount = state.previousAttemptUsage.len() as u32 + 1;
-        let reports = state.previousAttemptUsage.iter().chain(std::iter::once(&state.reportedUsage))
-            .filter_map(Option::as_ref).collect::<Vec<_>>();
-        Some(ProviderUsageSnapshot {
-            totalInputTokens: sum_attempt_counter(&reports, |usage| usage.totalInputTokens),
-            uncachedInputTokens: sum_attempt_counter(&reports, |usage| usage.uncachedInputTokens),
-            cachedInputTokens: sum_attempt_counter(&reports, |usage| usage.cachedInputTokens),
-            outputTokens: sum_attempt_counter(&reports, |usage| usage.outputTokens),
-            cacheWriteTokens: sum_attempt_counter(&reports, |usage| usage.cacheWriteTokens),
-            reasoningTokens: sum_attempt_counter(&reports, |usage| usage.reasoningTokens),
-            reasoningIncludedInOutput: true,
-            cacheWriteSeparateBilling: false,
-            attemptCount: Some(attemptCount),
-            unreportedAttemptCount: Some(attemptCount - reports.len() as u32),
-        })
+        super::ProviderUsageNormalizer::aggregate_retry_usage(
+            &state.previousAttemptUsage, &state.reportedUsage, true, false,
+        )
     }
 
     fn input_token_count(&self) -> i64 {
@@ -2264,15 +2249,6 @@ impl OpenAIProvider {
         self.set_estimated_output_tokens(&chunks.iter().filter_map(|event| match event { AiResponseEvent::Text { text, .. } => Some(text.as_str()), _ => None }).collect::<String>());
         Ok(chunks)
     }
-}
-
-/// Sums a counter only when every received report supplies it; absent reports are tracked separately.
-fn sum_attempt_counter(
-    reports: &[&ProviderUsageSnapshot],
-    counter: impl Fn(&ProviderUsageSnapshot) -> Option<i64>,
-) -> Option<i64> {
-    if reports.is_empty() { return None; }
-    reports.iter().try_fold(0i64, |total, usage| Some(total.saturating_add(counter(usage)?)))
 }
 
 fn parse_tool_parameters(parameters: &str) -> Result<Value, AiServiceError> {

@@ -29,6 +29,7 @@ use operit_model::ModelConfigData::{
 };
 use operit_model::ModelParameter::{ModelParameter, ParameterCategory};
 use operit_model::PromptTurn::{PromptTurn, PromptTurnKind};
+use operit_model::ProviderUsageSnapshot::ProviderUsageSnapshot;
 use operit_model::ToolPrompt::ToolPrompt;
 use operit_util::stream::RevisableTextStream::{
     TextStreamEvent, TextStreamEventType,
@@ -54,7 +55,8 @@ pub struct GeminiProvider {
 
 #[derive(Clone, Debug, Default)]
 struct GeminiProviderState {
-    reportedUsage: Option<operit_model::ProviderUsageSnapshot::ProviderUsageSnapshot>,
+    reportedUsage: Option<ProviderUsageSnapshot>,
+    previousAttemptUsage: Vec<Option<ProviderUsageSnapshot>>,
     reportedUsageFields: Map<String, Value>,
     inputTokenCount: i64,
     cachedInputTokenCount: i64,
@@ -133,6 +135,27 @@ impl GeminiProvider {
             state.cachedInputTokenCount =
                 token_counts.cached_input.max(0).min(state.inputTokenCount);
             state.outputTokenCount = token_counts.output.max(0);
+        });
+    }
+
+    /// Resets displayed progress after rollback, retaining the server report until retry dispatch.
+    fn reset_live_attempt_counts(&mut self) {
+        self.set_token_counts(TokenCounts { input: 0, cached_input: 0, output: 0 });
+        self.state.update(|state| state.reasoningTokenCount = 0);
+        self.after_signature = false;
+    }
+
+    /// Archives one final cumulative report exactly once, when another attempt actually begins.
+    fn begin_usage_attempt(&self, retry: bool) {
+        self.state.update(|state| {
+            if retry {
+                let previous = state.reportedUsage.take();
+                state.previousAttemptUsage.push(previous);
+            } else {
+                state.previousAttemptUsage.clear();
+            }
+            state.reportedUsage = None;
+            state.reportedUsageFields.clear();
         });
     }
 
@@ -512,6 +535,7 @@ impl GeminiProvider {
         let mut retryCount = 0;
         loop {
             let request_body = self.create_request_body(&request)?;
+            self.begin_usage_attempt(retryCount > 0);
             let first_output = FirstOutputDeadline::new(Some(
                 self.http_options.firstOutputTimeoutSeconds.unwrap_or(FirstOutputDeadline::DEFAULT_SECONDS),
             ));
@@ -570,8 +594,9 @@ impl GeminiProvider {
         }));
         let mut retry_count = 0;
         loop {
-            self.reset_token_counts();
+            self.reset_live_attempt_counts();
             let request_body = self.create_request_body(&request)?;
+            self.begin_usage_attempt(retry_count > 0);
             let first_output = FirstOutputDeadline::new(Some(
                 self.http_options.firstOutputTimeoutSeconds.unwrap_or(FirstOutputDeadline::DEFAULT_SECONDS),
             ));
@@ -611,7 +636,7 @@ impl GeminiProvider {
                         event_type: TextStreamEventType::Rollback,
                         id: savepoint.clone(),
                     }));
-                    self.reset_token_counts();
+                    self.reset_live_attempt_counts();
                     if let Some(callback) = &request.on_non_fatal_error {
                         callback(retry_message(&retry_error_text(&error), retry_count));
                     }
@@ -776,11 +801,12 @@ impl AIService for GeminiProvider {
         self.http_options = options;
     }
 
-    /// Returns cumulative server metadata independently of locally estimated counters.
-    fn reported_token_usage(
-        &self,
-    ) -> Option<operit_model::ProviderUsageSnapshot::ProviderUsageSnapshot> {
-        self.state.load().reportedUsage.clone()
+    /// Returns received usage across attempts independently of live display counters.
+    fn reported_token_usage(&self) -> Option<ProviderUsageSnapshot> {
+        let state = self.state.load();
+        super::ProviderUsageNormalizer::aggregate_retry_usage(
+            &state.previousAttemptUsage, &state.reportedUsage, false, false,
+        )
     }
 
     fn input_token_count(&self) -> i64 {
@@ -800,17 +826,8 @@ impl AIService for GeminiProvider {
     }
 
     fn reset_token_counts(&mut self) {
-        self.set_token_counts(TokenCounts {
-            input: 0,
-            cached_input: 0,
-            output: 0,
-        });
-        self.state.update(|state| {
-            state.reasoningTokenCount = 0;
-            state.reportedUsage = None;
-            state.reportedUsageFields.clear();
-        });
-        self.after_signature = false;
+        self.reset_live_attempt_counts();
+        self.begin_usage_attempt(false);
     }
 
     fn cancel_streaming(&mut self) {
