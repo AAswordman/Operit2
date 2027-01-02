@@ -11,6 +11,16 @@ export type MemoryInfo = MemoryQueryMatch;
 export type QueryResult = MemoryQueryResult;
 export interface LinkInfo { linkId: string; sourceTitle: string; targetTitle: string; linkType: string; weight: number; description: string }
 interface Snapshot { seen: Set<string>; access: number; pending: Promise<void> }
+/** Bounds one snapshot-queue wait far beyond any live lookup, so only a host-cancelled one can trip it. */
+const SNAPSHOT_QUEUE_GUARD_MS = 45000;
+/** Waits for the previous snapshot lookup; a guard failure keeps the queue drainable instead of stranding every later query. */
+async function boundedQueueWait(pending: Promise<void>): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const guard = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => reject(new Error("Previous memory lookup never completed; retry the query once it settles")), SNAPSHOT_QUEUE_GUARD_MS);
+  });
+  try { await Promise.race([pending, guard]); } finally { clearTimeout(timer); }
+}
 /** Owns ephemeral pagination only; all records and mutations remain in the main file repository. */
 export class MemoryTools {
   private readonly snapshots = new Map<string, Map<string, Snapshot>>();
@@ -185,8 +195,8 @@ export class MemoryTools {
     const previous = snapshot.state.pending;
     let release!: () => void;
     snapshot.state.pending = new Promise<void>(resolve => { release = resolve; });
-    await previous;
     try {
+      await boundedQueueWait(previous);
       const excludeIds = [...snapshot.state.seen].map(/** Removes the exact selected owner namespace. */ identity => identity.slice(ownerKey.length + 1));
       const result = await this.domain("memory.searchWithOptions", { ownerKey, query, limit: count, excludeIds,
         folderPath: folder === undefined ? null : folder, relevanceThreshold: threshold === undefined ? MEMORY_SEARCH_THRESHOLD : threshold,

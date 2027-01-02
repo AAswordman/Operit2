@@ -14,6 +14,7 @@ import { readNextAutoSaveRun, writeNextAutoSaveRun } from "./device-schedule";
 import type { SourceEmbedding } from "../memory-jobs/embeddings";
 import { searchDocumentChunks } from "../search/chunks";
 import { prepareMemoryQuery, searchMemoryDatabase } from "../memory-search";
+import { withMemoryIndex } from "../search/state";
 
 type Owner = Omit<MemorySpace, "memories" | "links" | "chunks" | "candidates" | "embeddings">;
 interface Envelope<T> { ownerKey: string; record: T; embedding?: SourceEmbedding | null }
@@ -156,6 +157,12 @@ export class DatabaseMemoryRepository {
     if (owner === null) return [];
     return (await searchMemoryDatabase(this.memoryDatabase, owner, options, owner.value.searchConfig)).result.candidates.map(
       /** Returns the complete source records selected in the database. */ hit => hit.memory);
+  }
+
+  /** Applies pending synchronized journal changes to the retained owner index so send-path recall never pays a long catch-up. */
+  async warmMemoryIndex(ownerKey: string): Promise<void> {
+    requireId(ownerKey, "owner key");
+    await withMemoryIndex(this.memoryDatabase, ownerKey, async index => { await index.refresh(); });
   }
 
   /** Returns one filtered page and its database-counted snapshot exclusions. */
