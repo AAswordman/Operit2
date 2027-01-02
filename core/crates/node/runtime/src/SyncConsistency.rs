@@ -24,9 +24,9 @@ pub(super) enum Consistency {
 }
 
 impl Consistency {
-    /// Keep handoffs and outstanding repair evidence in the current pass.
-    pub(super) fn canDefer(&self, force: bool, urgent: bool, clean: bool) -> bool {
-        *self == Self::Stale && !force && !urgent && clean
+    /// Keep explicit repairs and unresolved failures in the current pass.
+    pub(super) fn canDefer(&self, force: bool, clean: bool) -> bool {
+        *self == Self::Stale && !force && clean
     }
 }
 
@@ -383,12 +383,11 @@ mod tests {
     /// Only stale background comparisons without outstanding failures may yield.
     #[test]
     fn stale_comparisons_yield_only_for_clean_background_work() {
-        assert!(Consistency::Stale.canDefer(false, false, true));
-        assert!(!Consistency::Stale.canDefer(true, false, true));
-        assert!(!Consistency::Stale.canDefer(false, true, true));
-        assert!(!Consistency::Stale.canDefer(false, false, false));
-        assert!(!Consistency::Unresolved.canDefer(false, false, true));
-        assert!(!Consistency::Complete.canDefer(false, false, true));
+        assert!(Consistency::Stale.canDefer(false, true));
+        assert!(!Consistency::Stale.canDefer(true, true));
+        assert!(!Consistency::Stale.canDefer(false, false));
+        assert!(!Consistency::Unresolved.canDefer(false, true));
+        assert!(!Consistency::Complete.canDefer(false, true));
     }
 
     /// Only exact snapshot races restart the current exchange; corruption remains an explicit failure.

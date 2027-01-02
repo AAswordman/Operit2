@@ -18,6 +18,7 @@ use crate::PreferencesDataStore::{
     PreferencesSyncedEntry,
 };
 use crate::SyncOperationStore::SyncOperation;
+use crate::Transaction::preference::{ReplayBatch, ReplayMode};
 
 /// Selects immutable merge declarations and explicit identity decisions without decoding business values.
 pub(crate) fn isMergeMetadata(operation: &SyncOperation) -> bool {
@@ -425,7 +426,7 @@ where F: Fn(&str,&str)->bool + Copy + 'a {
                 let changed = journal.writeJournal(move |j| j.set_compaction(&ownerPath, version, safe)).await
                     .map_err(|e| ApplyError::Retry(e.to_string()))?;
                 if changed && safe && (store.storageHost.exists(&owner.path).map_err(|e| ApplyError::Retry(e.to_string()))?
-                    || !journal.archivedPreferenceHistory(&owner.path).await.map_err(|e| ApplyError::Retry(e.to_string()))?.is_empty()) {
+                    || crate::Transaction::preference::has_history(&store).await.map_err(|e| ApplyError::Retry(e.to_string()))?) {
                     // Upgrade/reindex existing data without creating a missing owner before file repair.
                     applyDeclaredOperations(&store, schema, &[], &BTreeMap::new(), retain, true, BTreeMap::new()).await?;
                 }
@@ -582,27 +583,30 @@ where F: Fn(&str,&str)->bool {
             }
         }
     }
+    let mut owners = schema.stores.iter().filter(|owner| owner.path == path);
+    let mode = if independentHistory(store, owners.clone()) { ReplayMode::Compact }
+        else if owners.any(|owner| owner.merge.catalog.is_some()) { ReplayMode::Catalog }
+        else { ReplayMode::Direct };
     let rule = declaredRule(store, schema, externalAliases, retain).await?;
-    Box::pin(crate::Transaction::preference::apply(store, incoming, reindex, checkpoints, rule)).await
+    Box::pin(crate::Transaction::preference::apply(store, incoming, reindex, mode, checkpoints, rule)).await
 }
 
 /// Compile the same business rule for ordinary delivery, schema reindexing and reference projection.
 async fn declaredRule<'a, F>(store: &'a PreferencesDataStore, schema: &'a PreferenceMergeSchema,
     externalAliases: BTreeMap<String, String>, retain: F) -> Result<impl AsyncFn(
-        &mut Preferences, &[&SyncOperation], Option<&mut BTreeSet<String>>,
+        &mut Preferences, &mut ReplayBatch, Option<&mut BTreeSet<String>>,
     ) -> Result<(BTreeMap<String, String>, BTreeSet<String>), PreferencesDataStoreError> + 'a, PreferencesDataStoreError>
 where F: Fn(&str, &str) -> bool + 'a {
     let path = store.path().to_str().ok_or_else(||PreferencesDataStoreError::Message("Invalid preference path".into()))?;
     let encrypted = schema.owner(path).map_err(PreferencesDataStoreError::Message)?.ok_or_else(||PreferencesDataStoreError::Message("Preference owner is not registered".into()))?.encrypted;
     let version = store.syncSchemaVersion().await?;
-    Ok(async move |preferences: &mut Preferences, originals: &[&SyncOperation], replaced: Option<&mut BTreeSet<String>>| {
+    Ok(async move |preferences: &mut Preferences, batch: &mut ReplayBatch, replaced: Option<&mut BTreeSet<String>>| {
+        let mut entries = std::mem::take(&mut batch.entries);
         let ownsAlias = |key: &String| key.split_once('\u{1f}').is_some_and(|(owner, _)| owner == path);
         let mut owner = PreferenceMergeSchema { stores: schema.stores.iter().filter(|store| store.path == path).cloned().collect() };
         if let Some(value) = preferences.get(&stringPreferencesKey(PLUGIN_MERGE_DECLARATION_KEY)) {
             owner.declarePlugin(path, serde_json::from_value(value.clone())?).map_err(PreferencesDataStoreError::Message)?;
         }
-        let mut entries = originals.iter().copied().map(PreferencesSyncedEntry::fromOperation)
-            .collect::<Result<Vec<_>, _>>()?;
         for entry in &mut entries {
             entry.routeTo(path);
             if !entry.keys().contains(&PLUGIN_MERGE_DECLARATION_KEY) { continue; }
@@ -619,17 +623,13 @@ where F: Fn(&str, &str) -> bool + 'a {
             if !extracted && entry.identityAlias().is_none() { return Err(PreferencesDataStoreError::Message("Preference merge declarations must be complete immutable records".into())); }
         }
         validateSchema(&owner).map_err(PreferencesDataStoreError::Message)?;
-        let mut contract = crate::PluginPreferenceSchema::contract(originals.iter().copied().filter(|op| isMergeMetadata(op)))?;
-        if let Some(value) = preferences.get(&stringPreferencesKey(crate::PluginPreferenceSchema::KEY)) {
-            let local = serde_json::from_value(value.clone())?;
-            contract = Some(match contract { Some(incoming) => crate::PluginPreferenceSchema::combine(&local,&incoming)?,None => local });
-        }
+        let contract = preferences.get(&stringPreferencesKey(crate::PluginPreferenceSchema::KEY)).cloned();
         for entry in &mut entries {
             entry.rewriteRootEntries(|key, value| {
                 let canonical = if key == PLUGIN_MERGE_DECLARATION_KEY {
                     owner.stores.iter().find(|owner| owner.path == path).map(|owner| serde_json::to_value(&owner.merge)).transpose()?
                 } else if key == crate::PluginPreferenceSchema::KEY {
-                    contract.as_ref().map(serde_json::to_value).transpose()?
+                    contract.clone()
                 } else { None };
                 if let Some(canonical) = canonical {
                     *value.ok_or_else(||PreferencesDataStoreError::Message("Preference contracts cannot be deleted".into()))? = canonical;
@@ -637,7 +637,7 @@ where F: Fn(&str, &str) -> bool + 'a {
                 Ok(())
             })?;
         }
-        store.migrateSyncedEntries(version, preferences, &mut entries).await?;
+        crate::Transaction::preference::migrate_entries(store, version, preferences, &mut entries).await?;
         let schema = &owner;
         if entries.iter().any(|entry| entry.storagePath() != path)
             || schema.stores.iter().any(|store| store.path != path || store.encrypted != encrypted) {
@@ -646,7 +646,7 @@ where F: Fn(&str, &str) -> bool + 'a {
         let mut aliases = preferences.mergeAliases().clone();
         aliases.extend(externalAliases.clone());
         aliases.extend(declaredAliases(schema, &entries).map_err(PreferencesDataStoreError::Message)?);
-        let mut entries = entries.into_iter().filter(|entry| entry.identityAlias().is_none()).collect::<Vec<_>>();
+        entries.retain(|entry| entry.identityAlias().is_none());
         for entry in &mut entries {
             if let Some((store, catalog)) = schema.catalogs().next() {
                 entry.rewriteRootEntries(|key, value| {
@@ -666,23 +666,24 @@ where F: Fn(&str, &str) -> bool + 'a {
             }
         }
         let compact = independentHistory(store, &schema.stores);
-        let mut retired = PreferencesSyncedEntry::replay(&entries, preferences, compact, store, replaced).await?;
-        if compact {
-            let journal = crate::SyncOperationStore::SyncOperationStore::new(store.storageHost.clone(), operit_util::RuntimeStorageLayout::RUNTIME_SYNC_DIR_PATH);
-            let mut candidates = journal.archivedPreferenceEdits(path).await?.iter().map(PreferencesSyncedEntry::fromOperation)
-                .collect::<Result<Vec<_>, _>>()?;
-            candidates.extend(entries.iter().cloned());
-            let transactions = candidates.iter().map(PreferencesSyncedEntry::transaction).collect::<Result<Vec<_>, _>>()?
-                .into_iter().map(|transaction| (transaction.id.clone(), transaction)).collect::<BTreeMap<_, _>>();
-            retired.extend(crate::Transaction::compaction::superseded(transactions.values().filter(|transaction|
-                !transaction.id.starts_with("~import:") && transaction.edits.iter().all(|edit|
-                    !crate::PluginPreferenceSchema::reserved(edit.key()) && edit.key() != PLUGIN_MERGE_DECLARATION_KEY)))
-                .map_err(PreferencesDataStoreError::Message)?);
+        PreferencesSyncedEntry::replay(entries, preferences, compact.then_some(&mut batch.effects), store, replaced).await?;
+        let mut retired = batch.effects.superseded().map_err(PreferencesDataStoreError::Message)?;
+        if compact && !batch.complete {
+            let journal = store.syncOperationStore.as_ref().expect("synchronized preference owner");
+            let mut archived = journal.foldArchivedPreferenceOriginals(path, false, Default::default(),
+                |history: &mut crate::Transaction::compaction::Footprints, op| {
+                    use crate::SyncOperationStore::SyncOperationStoreError as Error;
+                    let tx = PreferencesSyncedEntry::fromOperation(&op).and_then(|entry| entry.transaction())
+                        .map_err(|error| Error::Message(error.to_string()))?;
+                    history.preference(&tx).map_err(Error::Message)
+                }).await?;
+            archived.extend(std::mem::take(&mut batch.effects));
+            retired.extend(archived.superseded().map_err(PreferencesDataStoreError::Message)?);
         }
         // Contract resolution is independent of business LWW order, including
         // schema-only checkpoints whose originals are already covered.
-        if let Some(contract) = &contract {
-            preferences.set(&stringPreferencesKey(crate::PluginPreferenceSchema::KEY), serde_json::to_value(contract)?);
+        if let Some(contract) = contract {
+            preferences.set(&stringPreferencesKey(crate::PluginPreferenceSchema::KEY), contract);
         }
         // Content identity is declared by the owner catalog; ignored fields are not business identity.
         for (store, catalog) in schema.catalogs() {

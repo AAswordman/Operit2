@@ -1485,84 +1485,71 @@ impl JsExecutionHost for AIToolHandler {
         Ok(Arc::new(host))
     }
 
-    /// Returns executable built-in and package tools with their declared parameters.
-    fn get_tool_catalog(&self) -> operit_plugin_sdk::javascript::JsExecutionFuture<Result<Value, String>> {
+    /// Builds schemas from one published runtime registry on explicit SDK discovery.
+    fn get_tool_catalog(&self) -> Result<Value, String> {
         let mut handler = self.clone();
-        Box::pin(async move {
-            handler.registerDefaultTools();
-            let language = handler.package_language()?;
-            let useEnglish = language.to_ascii_lowercase().starts_with("en");
-            let hostEnvironment = handler.getHostEnvironmentDescriptor();
-            let categories = handler
-                .runtimeSupport()
-                .buildBuiltinAndInternalCategories(useEnglish, &hostEnvironment);
-            let mut tools = Vec::new();
-            for category in categories {
-                for tool in category.tools {
-                    let parameters = tool
-                        .parametersStructured
-                        .unwrap_or_default()
-                        .into_iter()
-                        .map(|parameter| {
-                            json!({
-                                "name": parameter.name,
-                                "type": parameter.r#type,
-                                "description": parameter.description,
-                                "required": parameter.required,
-                                "default": parameter.default,
-                            })
+        handler.registerDefaultTools();
+        let language = handler.package_language()?;
+        let useEnglish = language.to_ascii_lowercase().starts_with("en");
+        let hostEnvironment = handler.getHostEnvironmentDescriptor();
+        let categories = handler
+            .runtimeSupport()
+            .buildBuiltinAndInternalCategories(useEnglish, &hostEnvironment);
+        let mut tools = Vec::new();
+        for category in categories {
+            for tool in category.tools {
+                let parameters = tool
+                    .parametersStructured
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|parameter| {
+                        json!({
+                            "name": parameter.name,
+                            "type": parameter.r#type,
+                            "description": parameter.description,
+                            "required": parameter.required,
+                            "default": parameter.default,
                         })
-                        .collect::<Vec<_>>();
-                    tools.push(json!({
-                        "name": tool.name,
-                        "description": tool.description,
-                        "parameters": parameters,
-                        "category": category.categoryName,
-                        "source": "builtin",
-                    }));
-                }
+                    })
+                    .collect::<Vec<_>>();
+                tools.push(json!({
+                    "name": tool.name,
+                    "description": tool.description,
+                    "parameters": parameters,
+                    "category": category.categoryName,
+                    "source": "builtin",
+                }));
             }
+        }
 
-            let packageManager = handler.getOrCreatePackageManager();
-            let packageNames = packageManager
-                .load_full()
-                .getAvailablePackages()
-                .keys()
-                .cloned()
-                .collect::<Vec<_>>();
-            for packageName in packageNames {
-                let package = packageManager
-                    .load_full()
-                    .getEffectivePackageTools(&packageName).await;
-                let Some(package) = package else {
-                    continue;
-                };
-                for tool in package.tools.into_iter().filter(|tool| !tool.advice) {
-                    let parameters = tool
-                        .parameters
-                        .into_iter()
-                        .map(|parameter| {
-                            json!({
-                                "name": parameter.name,
-                                "type": parameter.parameter_type,
-                                "description": parameter.description.resolve(useEnglish),
-                                "required": parameter.required,
-                                "default": Value::Null,
-                            })
+        let manager = handler.getOrCreatePackageManager().load_full();
+        for packageName in manager.catalogPackageNames() {
+            let Some((package, definitions)) = manager.effectiveTools(&packageName) else { continue; };
+            for tool in definitions.into_iter().filter(|tool| !tool.advice) {
+                let parameters = tool
+                    .parameters
+                    .iter()
+                    .map(|parameter| {
+                        json!({
+                            "name": parameter.name,
+                            "type": parameter.parameter_type,
+                            "description": parameter.description.resolve(useEnglish),
+                            "required": parameter.required,
+                            "default": Value::Null,
                         })
-                        .collect::<Vec<_>>();
-                    tools.push(json!({
-                        "name": format!("{}:{}", packageName, tool.name),
-                        "description": tool.description.resolve(useEnglish),
-                        "parameters": parameters,
-                        "category": package.category,
-                        "source": "package",
-                        "packageName": packageName,
-                    }));
-                }
+                    })
+                    .collect::<Vec<_>>();
+                tools.push(json!({
+                    "name": format!("{}:{}", packageName, tool.name),
+                    "description": tool.description.resolve(useEnglish),
+                    "parameters": parameters,
+                    "category": package.category,
+                    "source": "package",
+                    "packageName": packageName,
+                }));
             }
-            Ok(json!({ "tools": tools }))
-        })
+        }
+        Ok(json!({ "tools": tools }))
     }
 
     /// Executes a direct SDK request without AI interception, permissions or lifecycle hooks.
@@ -1578,7 +1565,8 @@ impl JsExecutionHost for AIToolHandler {
         if request.device.is_some() {
             let context = ToolInvocationContext::capture(self.clone());
             let support = self.runtimeSupport();
-            return Box::pin(async move { context.scope(async { support.executeDeviceTool(request).await }).await });
+            // Register the invocation under its caller before a cancellation can overtake it.
+            return context.scopeSync(|| support.executeDeviceTool(request));
         }
         if let Err(error) = self.admitTlsProfile(request.parameters.get("tls_profile")) {
             return Box::pin(async move {
@@ -2060,7 +2048,7 @@ impl JsExecutionHost for AIToolHandler {
         let owner = self.authenticatedExtensionOwner.clone();
         let scopes = self.packageScopes.clone();
         Box::pin(async move {
-            if target != "callToolPkgRoute" { return Err("Invalid plugin Call entry point".into()); }
+            if !matches!(target.as_str(), "callToolPkgRoute" | "callToolPkgOnNode") { return Err("Invalid plugin Call entry point".into()); }
             let args = toolPkgRouteArguments(&scopes, owner, method, args)?;
             let runtime = operit_link::coreRouteRuntime().ok_or("Core route runtime is not installed")?;
             let request = CoreCallRequest::new(operit_link::nextCoreRouteRequestId(&target), operit_link::CORE_INTERNAL_TARGET, target, args);
@@ -2396,6 +2384,10 @@ mod tests {
         /// Rejects unexpected application service access in execution pipeline tests.
     fn chatAgentStatus(&self, chatId: &str) -> Result<operit_plugin_sdk::js_sdk::results::AgentStatusResultData, String> { panic!("Unexpected runtime service: chatAgentStatus") }
         /// Rejects unexpected application service access in execution pipeline tests.
+    fn deleteMainChat<'a>(&'a self, _: &'a str) -> ToolRuntimeSupportFuture<'a, Result<bool, String>> {
+        panic!("Unexpected runtime service: deleteMainChat")
+    }
+    /// Rejects unexpected navigation in tool tests.
     fn switchMainChat<'a>(
         &'a self,
         chatId: &'a str,
@@ -2529,7 +2521,7 @@ mod tests {
             let storage = Arc::new(operit_host_native_storage::NativeRuntimeStorageHost::new(
                 root.join("runtime"), root.join("workspaces"),
             ));
-            let permissions = ToolPermissionSystem::withStorage(storage.clone());
+            let permissions = ToolPermissionSystem::newForOwner(storage.clone());
             permissions.saveAiPermissionMode(AiPermissionMode::ReadOnly).await.unwrap();
             let handler = AIToolHandler {
                 inner: Arc::new(ArcSwap::from_pointee(AIToolHandlerState {
@@ -2591,7 +2583,7 @@ mod tests {
     impl operit_plugin_sdk::javascript::JsExecutionProvider for CountingPackageProvider {
         /// Records each creation of a temporary registration engine.
         fn create_execution_engine(&self, host: Arc<dyn operit_plugin_sdk::javascript::JsExecutionHost>)
-            -> Result<Arc<dyn operit_plugin_sdk::javascript::JsExecutionEngine>, String> {
+            -> operit_plugin_sdk::javascript::JsExecutionCompletion<Result<Arc<dyn operit_plugin_sdk::javascript::JsExecutionEngine>, String>> {
             self.registrations.fetch_add(1, Ordering::SeqCst);
             if let Some(owner) = self.scanningOwner.lock().unwrap().as_ref().and_then(|owner| owner.upgrade()) {
                 assert!(futures_util::FutureExt::now_or_never(RuntimePackageManager::edit(&owner, |_| ())).is_some(),
@@ -2604,7 +2596,7 @@ mod tests {
         fn create_toolpkg_execution_engine(&self,
             host: Arc<dyn operit_plugin_sdk::javascript::JsExecutionHost>,
             context: operit_plugin_sdk::javascript::ToolPkgExecutionContext,
-        ) -> Result<Arc<dyn operit_plugin_sdk::javascript::JsExecutionEngine>, String> {
+        ) -> operit_plugin_sdk::javascript::JsExecutionCompletion<Result<Arc<dyn operit_plugin_sdk::javascript::JsExecutionEngine>, String>> {
             self.inner.create_toolpkg_execution_engine(host, context)
         }
 
@@ -3154,6 +3146,9 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn mcp_tools_register_without_ordinary_package_enablement() {
         use crate::tools::mcp_runtime::{MCPLocalServer::MCPLocalServer, plugins::MCPBridge::MCPBridge};
+        operit_host_api::HostManager::setDefaultHostJavaScriptRuntimeHost(Arc::new(
+            operit_host_native_scheduler::NativeHostJavaScriptRuntimeHost::new(),
+        ));
         let mut fixture = PipelineFixture::new().await;
         let context = fixture.handler.getContext();
         operit_store::RuntimeStorageHost::setDefaultRuntimeStorageHost(context.runtimeStorageHost.clone().unwrap());
@@ -3178,9 +3173,13 @@ mod tests {
         }).await;
         fixture.handler.registerPackageTools(manager.clone(), package);
         assert!(fixture.handler.hasToolExecutor(&format!("{id}:list_apks")));
+        assert!(manager.load().catalogPackageNames().contains(&id));
         local.setServerEnabled(&id, false).await.unwrap();
         assert!(manager.load_full().getEffectivePackageTools(&id).await.is_none());
         assert!(RuntimePackageManager::prepareMcpPackage(&manager, &id).await.unwrap_err().starts_with("MCP server is disabled:"));
+        assert!(!manager.load().catalogPackageNames().contains(&id));
+        local.setServerEnabled(&id, true).await.unwrap();
+        assert!(manager.load().catalogPackageNames().contains(&id));
         mcp.unregisterServer(&id);
         bridge.unregisterMcpService(&id);
     }

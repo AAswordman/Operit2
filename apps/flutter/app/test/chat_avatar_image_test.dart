@@ -9,7 +9,7 @@ import 'package:operit2/core/link/CoreLinkCodec.dart';
 import 'package:operit2/core/link/CoreLinkProtocol.dart';
 import 'package:operit2/core/proxy/generated/CoreProxyClients.g.dart';
 import 'package:operit2/ui/common/ChatAvatarImage.dart';
-import 'package:operit2/ui/features/packages/screens/ComposeDslImageSource.dart';
+import 'package:operit2/ui/common/ImageSource.dart';
 
 final _png = base64Decode(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAAXNSR0IArs4c6QAAAARnQU1BAACxjwv8YQUAAAAJcEhZcwAADsMAAA7DAcdvqGQAAAANSURBVBhXY2Bg+P8fAAMCAf/Jsq3uAAAAAElFTkSuQmCC',
@@ -31,7 +31,7 @@ void main() {
       expect(tester.takeException(), isNull);
       expect(tester.widget<RawImage>(find.byType(RawImage)).image, isNotNull);
       final provider = tester.widget<Image>(find.byType(Image)).image;
-      expect(provider, isA<ComposeDslVfsImage>());
+      expect(provider, isA<VfsImageProvider>());
 
       await _pumpAvatar(tester, path, clients);
       expect(bridge.paths, [path]);

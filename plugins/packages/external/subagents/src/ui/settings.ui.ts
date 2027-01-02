@@ -56,19 +56,27 @@ export default function Settings(ctx: ComposeDslContext): ComposeNode {
     return UI.Text({ text: message, fontSize: 11.5, color: colors.onSurfaceVariant });
   }
 
+  /** Converts a logarithmic drag position to the same whole-slot value used by the text field. */
+  function limitAt(position: number): string {
+    return String(Math.round(10 ** position));
+  }
+
   /** Keeps precise input and the preview track bound to the same draft. */
   function limitEditor(current: Capacity): ComposeNode {
     const valid = validLimit(limitDraft);
     const input = {
-      key: "subagents.limit", width: 48, singleLine: true, readOnly: busy, keyboardType: "number", imeAction: "done",
+      key: "subagents.limit", width: 56, singleLine: true, readOnly: busy, keyboardType: "number", imeAction: "done",
       value: limitDraft, onValueChange: setLimitDraft, onSubmitted: setLimit, style: { fontSize: 12 },
       decoration: { isDense: true, filled: true, fillColor: satin.badgeFill, cornerRadius: 6,
-        contentPadding: { horizontal: 8, vertical: 4 }, borderColor: valid ? satin.badgeBorder : colors.error,
+        contentPadding: { horizontal: 6, vertical: 4 }, borderColor: valid ? satin.badgeBorder : colors.error,
         focusedBorderColor: valid ? colors.primary : colors.error },
     };
-    return satin.scrub("subagents.limit-slider", "Tune", `${text("concurrencyLabel")}  (1–${MAX_ACTIVE_AGENTS})`,
-      valid ? Number(limitDraft) : current.limit, 1, MAX_ACTIVE_AGENTS, 1,
-      next => setLimitDraft(String(next)), next => { void setLimit(String(next)); }, UI.TextField(input));
+    return satin.scrub("Tune", `${text("concurrencyLabel")}  (1–${MAX_ACTIVE_AGENTS})`, {
+      key: "subagents.limit-slider", min: 0, max: Math.log10(MAX_ACTIVE_AGENTS),
+      value: Math.log10(valid ? Number(limitDraft) : current.limit),
+      onValueChange: position => setLimitDraft(limitAt(position)),
+      onValueChangeFinished: position => { void setLimit(limitAt(position)); },
+    }, [2, 5, 10, 20, 50, 100, 200, 500].map(Math.log10), UI.TextField(input));
   }
 
   /** Shows the pending save action in the same header slot as status refresh. */
@@ -91,11 +99,15 @@ export default function Settings(ctx: ComposeDslContext): ComposeNode {
     const badge = UI.Box({ paddingHorizontal: 7, paddingVertical: 3, background: satin.badgeFill, backgroundShape: shape,
       modifier: ctx.Modifier.border(0.7, satin.badgeBorder, shape) },
       UI.Text({ text: `${seconds} ${text("seconds")}`, fontSize: 11, fontWeight: "500", color: colors.onSurface }));
-    return satin.scrub("subagents.wait-slider", "Schedule", text("defaultWait"), Math.max(5, seconds), 5, 30, 5,
-      setWaitDraft, async next => {
-        if (next * 1000 !== current.defaultWaitMs) await update({ defaultWaitMs: next * 1000 });
+    return satin.scrub("Schedule", text("defaultWait"), {
+      key: "subagents.wait-slider", min: 5, max: 30, divisions: 5, value: Math.max(5, seconds),
+      onValueChange: next => setWaitDraft(Math.round(next)),
+      onValueChangeFinished: async next => {
+        const defaultWaitMs = Math.round(next) * 1000;
+        if (defaultWaitMs !== current.defaultWaitMs) await update({ defaultWaitMs });
         setWaitDraft(null);
-      }, badge);
+      },
+    }, [10, 15, 20, 25], badge);
   }
 
   ctx.useEffect("load", () => { void refresh(); return () => {}; }, []);

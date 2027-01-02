@@ -1337,6 +1337,7 @@ class _ChatAreaState extends State<ChatArea>
         children: <Widget>[
           MarkdownFileScope.forParts(
             parts: message.parts,
+            messageTimestamp: message.timestamp,
             fallbackBasePath: widget.fileDirectory,
             liveChatId: isStreaming ? currentChatId : null,
             clients: widget.clients,

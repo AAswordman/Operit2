@@ -20,7 +20,13 @@ const diffTextStyle = { fontSize: diffFontSize, fontFamily: 'monospace', lineHei
 
 type Source = 'git' | 'branch' | 'lastTurn';
 type Pane = 'changes' | 'tree';
-interface Input { files?: ReviewFile[]; messages?: ReviewMessage[]; chatId?: string }
+interface Input {
+  files?: ReviewFile[];
+  messages?: ReviewMessage[];
+  chatId?: string;
+  messageTimestamp?: number;
+  variantIndex?: number;
+}
 interface TreeEntry extends FileEntry { path: string; depth: number }
 
 /** Joins semantic workspace paths without guessing native platform separators. */
@@ -110,8 +116,11 @@ export default function Workspace(ctx: ComposeDslContext): ComposeNode {
   const changeTree = ctx.useMemo('change-tree', () => buildChangeTree(rows), [rows]);
   const visibleChanges = changeTreeRows(changeTree, new Set(query.trim() === '' ? collapsedChanges : []));
 
-  /** Follows new host review input while keeping user-owned layout and filter choices. */
-  ctx.useEffect('review-input', () => { setSource(lastTurn.length > 0 ? 'lastTurn' : 'git'); return () => {}; }, [lastTurn]);
+  /** Only a new review opened from a message can change the source after mount. */
+  ctx.useEffect('review-input', () => {
+    if (input.files?.length) setSource('lastTurn');
+    return () => {};
+  }, [input.chatId, input.messageTimestamp, input.variantIndex, input.files?.[0]?.path]);
 
   /** Gives each source request a composition-owned cancellation boundary. */
   ctx.useEffect('catalog-load', () => {

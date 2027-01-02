@@ -435,17 +435,13 @@ impl StandardChatManagerTool {
     }
 
     #[allow(non_snake_case)]
-    /// Deletes a chat through the chat history manager.
+    /// Deletes a conversation through the runtime that owns the active selection.
     pub async fn deleteChat(&self, tool: &AITool) -> ToolResult {
         let chatId = parameterValue(tool, "chat_id");
         if chatId.trim().is_empty() {
             return toolError(tool, "Invalid parameter: missing chat_id".to_string());
         }
-        let manager = match self.runtimeSupport.chatHistoryManager() {
-            Ok(manager) => manager,
-            Err(error) => return toolError(tool, format!("Error opening chat history: {error}")),
-        };
-        match manager.deleteChatHistory(chatId.clone()).await {
+        match self.runtimeSupport.deleteMainChat(&chatId).await {
             Ok(true) => successData(
                 tool,
                 ToolResultData::ChatDeleteResultData(ChatDeleteResultData {

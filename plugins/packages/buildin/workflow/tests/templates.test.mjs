@@ -3,17 +3,17 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
-const { execute } = require("../../dist/engine.js");
-const { newNode } = require("../../dist/model.js");
-const { templates } = require("../../dist/templates.js");
-const { validateGraph } = require("../../dist/validation.js");
+const { execute } = require("../dist/engine.js");
+const { newNode } = require("../dist/model.js");
+const { templates } = require("../dist/templates.js");
+const { validateGraph } = require("../dist/validation.js");
 globalThis.PluginConfig = {
   async use(_key, initial) {
     return structuredClone(initial);
   },
   async flush() {},
 };
-const { dispatch } = require("../../dist/service.js");
+const { dispatch } = require("../dist/service.js");
 
 /** Returns one template by its stable catalog name. */
 function template(name) {

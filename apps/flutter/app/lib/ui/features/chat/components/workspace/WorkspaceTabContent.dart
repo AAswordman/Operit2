@@ -138,6 +138,24 @@ class WorkspaceTabContent extends StatelessWidget {
   final MarkdownContentSplitter splitMarkdownContent;
   final Widget pluginHomeContent;
 
+  /// Forwards editor actions from file tabs and documents opened by a plugin.
+  void _handleFileAction(Object? result) {
+    if (result case {
+      'workspaceFileAction': 'quote',
+      'text': final String text,
+    }) {
+      if (text.trim().isNotEmpty && text.length <= 12000) {
+        onFileQuote?.call(text);
+      }
+    }
+    if (result case {
+      'workspaceFileAction': 'dirty',
+      'dirty': final bool dirty,
+    }) {
+      onFileDirty?.call(dirty);
+    }
+  }
+
   /// Builds the selected tab with shared workspace capability callbacks.
   @override
   Widget build(BuildContext context) {
@@ -283,22 +301,7 @@ class WorkspaceTabContent extends StatelessWidget {
                 child: Text(context.l10n.workspaceOpenWith),
               ),
             ),
-            onActionResult: (result) {
-              if (result case {
-                'workspaceFileAction': 'quote',
-                'text': final String text,
-              }) {
-                if (text.trim().isNotEmpty && text.length <= 12000) {
-                  onFileQuote?.call(text);
-                }
-              }
-              if (result case {
-                'workspaceFileAction': 'dirty',
-                'dirty': final bool dirty,
-              }) {
-                onFileDirty?.call(dirty);
-              }
-            },
+            onActionResult: _handleFileAction,
           );
         }
         return WorkspaceFilePreviewContent(
@@ -316,6 +319,7 @@ class WorkspaceTabContent extends StatelessWidget {
             presentation: presentation,
             workspacePath: workspacePath,
             hostState: pluginHostState,
+            onActionResult: _handleFileAction,
           );
         }
         final packageName = tab.pluginPackageName;

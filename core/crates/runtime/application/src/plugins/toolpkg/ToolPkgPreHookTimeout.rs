@@ -87,12 +87,13 @@ impl ToolPkgPreHookTimeout {
                         None,
                         timeout,
                     )
-                    .await?;
+                    .await;
                 let elapsed = currentTimeMillis().saturating_sub(started).max(0) as u64;
-                if budget.remainingMillis(packageName, elapsed).await.is_none() {
+                let remaining = budget.remainingMillis(packageName, elapsed).await;
+                if remaining.is_none() && result.is_ok() {
                     return Err(manager.reportToolPkgHookTimeout(packageName, hookId, stage));
                 }
-                Ok(result)
+                result
             }
             None => {
                 manager

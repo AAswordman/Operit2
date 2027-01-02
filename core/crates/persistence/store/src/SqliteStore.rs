@@ -2,6 +2,7 @@ use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::{Arc, Weak};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use operit_host_api::{HostError, RuntimeSqliteConnection, RuntimeSqliteTransaction};
 use arc_swap::ArcSwap;
@@ -36,6 +37,14 @@ pub enum SqliteStoreError {
 }
 
 type ObserverFuture = Pin<Box<dyn Future<Output = Result<(), SqliteStoreError>> + Send>>;
+/// Query inputs affected by message saves. Database-wide invalidation covers every input.
+#[derive(Clone, Copy)]
+pub(crate) enum QueryScope { Any, Chats, MessageCounts, Other }
+
+/// The message save paths never change the workspace binding or plugin storage.
+#[derive(Clone, Copy)]
+pub(crate) enum MessageChange { Content, ChatMetadata, Inserted }
+
 type InvalidationObserver = Arc<dyn Fn(SqliteStore) -> ObserverFuture + Send + Sync>;
 
 type ConnectionSlot = Option<Box<dyn RuntimeSqliteConnection>>;
@@ -81,8 +90,9 @@ pub struct SqliteStore {
     pub(crate) storage: Option<Arc<dyn operit_host_api::RuntimeStorageHost>>,
     sqliteHost: Arc<dyn operit_host_api::RuntimeSqliteHost>,
     connection: Arc<SharedConnection>,
-    observers: Arc<ArcSwap<Vec<InvalidationObserver>>>,
-    invalidation: Arc<Mutex<()>>,
+    reader: Option<Arc<SharedConnection>>,
+    observers: Arc<ArcSwap<Vec<(QueryScope, InvalidationObserver)>>>,
+    invalidation: Arc<AtomicUsize>,
     pub(crate) executionLeases: Arc<ChatExecutionLeases>,
 }
 
@@ -158,13 +168,45 @@ impl SqliteStore {
         &self, name: &'static str,
         action: impl FnOnce(&mut dyn RuntimeSqliteConnection) -> Result<T, SqliteStoreError> + Send + 'static,
     ) -> Result<T, SqliteStoreError> {
+        self.runOn(&self.connection, name, action).await
+    }
+
+    /// Live chat queries use a committed-image reader. Private migrations own one handle.
+    async fn runRead<T: Send + 'static>(
+        &self, name: &'static str,
+        action: impl FnOnce(&mut dyn RuntimeSqliteConnection) -> Result<T, SqliteStoreError> + Send + 'static,
+    ) -> Result<T, SqliteStoreError> {
+        let slot = match &self.reader {
+            Some(reader) => reader,
+            None => &self.connection,
+        };
+        self.runOn(slot, name, action).await
+    }
+
+    /// Keep only the selected handle reserved until its Host operation returns.
+    async fn runOn<T: Send + 'static>(
+        &self, slot: &Arc<SharedConnection>, name: &'static str,
+        action: impl FnOnce(&mut dyn RuntimeSqliteConnection) -> Result<T, SqliteStoreError> + Send + 'static,
+    ) -> Result<T, SqliteStoreError> {
         let storage = self.storage.as_deref().ok_or_else(|| SqliteStoreError::Message("SQLite storage host is unavailable".into()))?;
-        let wait = LockWait::new(name, self.connection.as_ref());
-        let mut guard = wait.acquired(self.connection.clone().lock_owned().await);
+        let wait = LockWait::new(name, slot.as_ref());
+        let mut guard = wait.acquired(slot.clone().lock_owned().await);
         crate::RuntimeStorageHost::storageOperation(storage, name, move || {
             let connection = guard.as_deref_mut().ok_or_else(|| SqliteStoreError::Message("SQLite database is closed".into()))?;
             action(connection)
         }).await?
+    }
+
+    /// Pin a single committed revision for multi-query reads without reserving the writer.
+    pub(crate) async fn readTransaction<T: Send + 'static>(
+        &self, action: impl FnOnce(&mut SqliteTransaction<'_>) -> Result<T, SqliteStoreError> + Send + 'static,
+    ) -> Result<T, SqliteStoreError> {
+        self.runRead("sqlite.readTransaction", move |connection| {
+            let mut tx = SqliteTransaction { inner: connection.beginReadTransaction()? };
+            let value = action(&mut tx)?;
+            tx.inner.commit()?;
+            Ok(value)
+        }).await
     }
 
     /// Submit a complete transaction, including rollback, as a single connection operation.
@@ -218,8 +260,26 @@ impl SqliteStore {
         Ok(())
     }
 
-    /// Reserve the shared connection slot before any database file is opened.
-    pub(crate) fn withConnection(
+    /// Reserve the live writer and its independent reader before registering the chat database.
+    pub(crate) fn chatDatabase(host: Arc<dyn operit_host_api::RuntimeSqliteHost>, path: &str) -> Self {
+        let mut store = Self::withConnection(host, path, None);
+        store.reader = Some(Arc::new(Mutex::new(None)));
+        store
+    }
+
+    /// Allow a writer to commit while a chat reader holds a snapshot, including after restore.
+    fn openChatReader(
+        storage: &dyn operit_host_api::RuntimeStorageHost, path: &str, writer: &mut dyn RuntimeSqliteConnection,
+    ) -> Result<Box<dyn RuntimeSqliteConnection>, HostError> {
+        writer.executeBatch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;")?;
+        let mut reader = storage.openTransactionReader(path)?;
+        reader.query("PRAGMA foreign_keys=ON", vec![])?;
+        reader.query("PRAGMA query_only=ON", vec![])?;
+        Ok(reader)
+    }
+
+    /// Private handles stay on one connection for migrations and connection-local SQL.
+    fn withConnection(
         host: Arc<dyn operit_host_api::RuntimeSqliteHost>,
         storagePath: &str,
         connection: Option<Box<dyn RuntimeSqliteConnection>>,
@@ -230,8 +290,9 @@ impl SqliteStore {
             storage: host.runtimeStorage(),
             sqliteHost: host,
             connection: Arc::new(SharedConnection::new(connection)),
+            reader: None,
             observers: Arc::new(ArcSwap::from_pointee(Vec::new())),
-            invalidation: Arc::new(Mutex::new(())),
+            invalidation: Arc::new(AtomicUsize::new(0)),
             executionLeases: Arc::new(ChatExecutionLeases::default()),
         }
     }
@@ -256,7 +317,18 @@ impl SqliteStore {
         }).await.map_err(SqliteStoreError::from)??;
         private.path = self.path.clone();
         migrate(private.clone()).await?;
-        *slot = private.intoPrivateConnection()?;
+        let mut writer = private.intoPrivateConnection()?.ok_or_else(|| SqliteStoreError::Message("Migration closed SQLite".into()))?;
+        if let Some(reader) = &self.reader {
+            let files = storage.clone();
+            let path = self.storagePath.clone();
+            let (primary, snapshot) = crate::RuntimeStorageHost::storageOperation(storage.as_ref(), "sqlite.openReader", move || {
+                let snapshot = Self::openChatReader(files.as_ref(), &path, writer.as_mut())?;
+                Ok::<_, HostError>((writer, snapshot))
+            }).await.map_err(SqliteStoreError::from)?.map_err(SqliteStoreError::from)?;
+            writer = primary;
+            *reader.lock().await = Some(snapshot);
+        }
+        *slot = Some(writer);
         Ok(())
     }
 
@@ -285,7 +357,7 @@ impl SqliteStore {
         let built = build(stage.clone()).await?;
         drop(stage.intoPrivateConnection()?);
         if !built { return Ok(false); }
-        self.reopenAfter(&mut guard.0, || Ok(session.commit()?))?;
+        self.reopenAfter(&mut guard.0, || Ok(session.commit()?)).await?;
         Ok(true)
     }
 
@@ -307,7 +379,7 @@ impl SqliteStore {
         if guard.is_none() {
             return Err(SqliteStoreError::Message("SQLite database is closed".into()));
         }
-        self.reopenAfter(&mut guard, copy)
+        self.reopenAfter(&mut guard, copy).await
     }
 
     /// Storage operations must use the same host that owns the SQLite connection.
@@ -364,15 +436,24 @@ impl SqliteStore {
     /// Restores the saved file even if the rejected replacement could not be opened.
     pub async fn undoFileReplacement(&self, undo: impl FnOnce() -> Result<(), SqliteStoreError>) -> Result<(), SqliteStoreError> {
         let mut guard = self.acquire("sqlite.undoFileReplacement").await;
-        self.reopenAfter(&mut guard, undo)
+        self.reopenAfter(&mut guard, undo).await
     }
 
-    /// Keeps the slot closed until the replacement has opened and passed connection setup.
-    fn reopenAfter<T>(&self, guard: &mut ConnectionSlot, copy: impl FnOnce() -> Result<T, SqliteStoreError>) -> Result<T, SqliteStoreError> {
+    /// Lock writer then reader before closing either. Never suspend with a closed database.
+    async fn reopenAfter<T>(&self, guard: &mut ConnectionSlot, copy: impl FnOnce() -> Result<T, SqliteStoreError>) -> Result<T, SqliteStoreError> {
+        let mut reader = match &self.reader {
+            Some(slot) => Some(slot.lock().await),
+            None => None,
+        };
+        if let Some(slot) = &mut reader { drop(slot.take()); }
         drop(guard.take());
         let result = copy();
         let reopened = self.sqliteHost.openSqliteDatabase(&self.storagePath).and_then(|mut connection| {
             Self::configureConnection(connection.as_mut())?;
+            if let Some(slot) = &mut reader {
+                let storage = self.storage.as_deref().ok_or_else(|| HostError::new("SQLite storage host is unavailable"))?;
+                **slot = Some(Self::openChatReader(storage, &self.storagePath, connection.as_mut())?);
+            }
             Ok(connection)
         });
         match reopened {
@@ -407,7 +488,7 @@ impl SqliteStore {
         params: Vec<SqliteValue>,
     ) -> Result<Vec<SqliteRow>, SqliteStoreError> {
         let sql = sql.to_owned();
-        self.runConnection("sqlite.queryRows", move |db| Ok(db.query(&sql, params)?)).await
+        self.runRead("sqlite.queryRows", move |db| Ok(db.query(&sql, params)?)).await
     }
 
     /// Runs a query and returns the first row, if one exists.
@@ -459,52 +540,62 @@ impl SqliteStore {
         F: FnOnce(SqliteStore) -> Fut + Clone + Send + Sync + 'static,
         Fut: Future<Output = Result<(), SqliteStoreError>> + Send + 'static,
     {
-        self.registerObserver(Arc::new(move |store| Box::pin(observer.clone()(store))));
+        self.registerObserver(QueryScope::Any, Arc::new(move |store| Box::pin(observer.clone()(store))));
         Ok(())
     }
 
     /// Keeps query observers only while their result flow has readers.
     /// Each execution owns a clone of the callback and can produce a Send future.
     pub(crate) async fn observeQuery<T, F, Fut>(
-        &self, query: F,
+        &self, scope: QueryScope, query: F,
     ) -> Result<crate::PreferencesDataStore::StateFlow<T>, SqliteStoreError>
     where
         T: Clone + PartialEq + Send + Sync + 'static,
         F: FnOnce(SqliteStore) -> Fut + Clone + Send + Sync + 'static,
         Fut: Future<Output = Result<T, SqliteStoreError>> + Send + 'static,
     {
-        // Initialization and refresh share one queue so a write cannot miss a new observer.
-        let _invalidation = operit_host_api::tracked_lock!("sqlite.invalidation", self.invalidation);
+        let before = self.invalidation.load(Ordering::SeqCst);
         let flow = crate::PreferencesDataStore::StateFlow::new(query.clone()(self.clone()).await?);
         let target = flow.weakTarget();
+        // Serialize successive publications to this flow only, never across unrelated queries.
+        let refresh = Arc::new(Mutex::new(()));
+        let initial = refresh.lock().await;
+        let updates = refresh.clone();
+        let refreshQuery = query.clone();
         let observer: InvalidationObserver = Arc::new(move |store| {
             let flow = target();
-            let query = query.clone();
+            let query = refreshQuery.clone();
+            let updates = updates.clone();
             Box::pin(async move {
                 if let Some(flow) = flow {
-                    let _invalidation = operit_host_api::tracked_lock!("sqlite.invalidation", store.invalidation);
-                    flow.set_value(query(store.clone()).await?);
+                    let _refresh = operit_host_api::tracked_lock!("sqlite.refresh", updates);
+                    flow.set_value(query(store).await?);
                 }
                 Ok(())
             })
         });
         let registry = Arc::downgrade(&self.observers);
-        self.registerObserver(observer.clone());
+        self.registerObserver(scope, observer.clone());
         flow.onDetach(move || {
             if let Some(registry) = registry.upgrade() {
                 registry.rcu(|current| {
-                    current.iter().filter(|item| !Arc::ptr_eq(item, &observer)).cloned().collect::<Vec<_>>()
+                    current.iter().filter(|(_, item)| !Arc::ptr_eq(item, &observer)).cloned().collect::<Vec<_>>()
                 });
             }
         });
+        // A commit between the initial query and registration may have missed this observer.
+        if self.invalidation.load(Ordering::SeqCst) != before {
+            flow.set_value(query(self.clone()).await?);
+        }
+        drop(initial);
         Ok(flow)
     }
 
     /// Publish one observer without running it inside the registry update.
-    fn registerObserver(&self, observer: InvalidationObserver) {
+    fn registerObserver(&self, scope: QueryScope, observer: InvalidationObserver) {
         self.observers.rcu(|current| {
             let mut observers = (**current).clone();
-            observers.push(observer.clone());
+            observers.push((scope, observer.clone()));
             observers
         });
     }
@@ -512,12 +603,21 @@ impl SqliteStore {
     #[allow(non_snake_case)]
     /// Notifies all registered invalidation observers.
     pub async fn notifyInvalidated(&self) -> Result<(), SqliteStoreError> {
-        let observers = {
-            let _invalidation = operit_host_api::tracked_lock!("sqlite.invalidation", self.invalidation);
-            self.observers.load_full()
-        };
-        for observer in observers.iter() {
-            observer(self.clone()).await?;
+        self.notifyChanges(None).await
+    }
+
+    /// Deliver general callbacks on every commit and refresh only affected query inputs.
+    pub(crate) async fn notifyChanges(&self, message: Option<MessageChange>) -> Result<(), SqliteStoreError> {
+        self.invalidation.fetch_add(1, Ordering::SeqCst);
+        let observers = self.observers.load_full();
+        for (scope, observer) in observers.iter() {
+            let affected = match scope {
+                QueryScope::Any => true,
+                QueryScope::Chats => !matches!(message, Some(MessageChange::Content)),
+                QueryScope::MessageCounts => matches!(message, None | Some(MessageChange::Inserted)),
+                QueryScope::Other => message.is_none(),
+            };
+            if affected { observer(self.clone()).await?; }
         }
         Ok(())
     }
@@ -897,11 +997,67 @@ mod transaction_lifecycle_tests {
             connection: Arc::new(SharedConnection::new(Some(Box::new(LifecycleConnection {
                 state: state.clone(),
             })))),
+            reader: None,
             observers: Arc::new(ArcSwap::from_pointee(Vec::new())),
-            invalidation: Arc::new(Mutex::new(())),
+            invalidation: Arc::new(AtomicUsize::new(0)),
             executionLeases: Arc::new(ChatExecutionLeases::default()),
         };
         (store, state)
+    }
+
+    /// A queued writer must not delay committed reads, and a pinned read must not prevent commit.
+    #[tokio::test]
+    async fn chat_reads_and_writes_hold_independent_slots() {
+        let root = std::env::temp_dir().join(format!("operit-locks-{}", uuid::Uuid::new_v4()));
+        let host = Arc::new(operit_host_native_storage::NativeRuntimeStorageHost::new(
+            root.join("runtime"), root.join("workspaces"),
+        ));
+        let store = SqliteStore::chatDatabase(host, "runtime/chat.sqlite");
+        store.initializeConnection(|db| async move {
+            db.executeBatch("CREATE TABLE t(v INTEGER); INSERT INTO t VALUES(1)").await
+        }).await.unwrap();
+        let mut writer = store.lockedConnection("test.writer").await.unwrap();
+        writer.executeBatch("BEGIN IMMEDIATE; UPDATE t SET v=2").unwrap();
+        let mut next = Box::pin(store.execute("UPDATE t SET v=3", vec![]));
+        assert!(futures_util::poll!(&mut next).is_pending());
+        let read = store.queryScalar::<i64>("SELECT v FROM t", vec![]);
+        assert_eq!(tokio::time::timeout(std::time::Duration::from_secs(3), read).await.unwrap().unwrap(), 1);
+        {
+            let mut reader = store.reader.as_ref().unwrap().lock().await;
+            let mut snapshot = reader.as_mut().unwrap().beginReadTransaction().unwrap();
+            assert_eq!(snapshot.query("SELECT v FROM t", vec![]).unwrap()[0].get::<_, i64>(0).unwrap(), 1);
+            writer.executeBatch("COMMIT").unwrap();
+            assert_eq!(snapshot.query("SELECT v FROM t", vec![]).unwrap()[0].get::<_, i64>(0).unwrap(), 1);
+            snapshot.commit().unwrap();
+        }
+        drop(writer);
+        assert_eq!(next.await.unwrap(), 1);
+        assert_eq!(store.readTransaction(|tx| tx.queryOne("SELECT v FROM t", vec![])?.unwrap().get::<_, i64>(0)).await.unwrap(), 3);
+        drop(store);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A slow first query must not block another subscription or miss a concurrent invalidation.
+    #[tokio::test]
+    async fn chat_subscription_initialization_is_independent_and_catches_changes() {
+        let (store, _) = lifecycleStore(false);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let release = Arc::new(tokio::sync::Notify::new());
+        let gate = release.clone();
+        let mut slow = Box::pin(store.observeQuery(QueryScope::Any, async move |_| {
+            let version = calls.fetch_add(1, Ordering::SeqCst);
+            if version == 0 { gate.notified().await; }
+            Ok(version)
+        }));
+        assert!(futures_util::poll!(&mut slow).is_pending());
+        let other = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            let other = store.observeQuery(QueryScope::Any, async |_| Ok(7)).await.unwrap();
+            store.notifyInvalidated().await.unwrap();
+            other
+        }).await.unwrap();
+        release.notify_one();
+        assert_eq!(slow.await.unwrap().value(), 1);
+        assert_eq!(other.value(), 7);
     }
 
     /// Chat observers must not keep their own SQLite connection alive after runtime teardown.

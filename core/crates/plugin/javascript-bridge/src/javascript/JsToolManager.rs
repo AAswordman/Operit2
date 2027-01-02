@@ -511,11 +511,8 @@ mod tests {
         }
 
         /// Returns an empty catalog for tests that do not install runtime tools.
-        fn get_tool_catalog(&self) -> operit_plugin_sdk::javascript::JsExecutionFuture<Result<Value, String>> {
-            let result = (|| {
-                Ok(serde_json::json!({ "tools": [] }))
-            })();
-            Box::pin(std::future::ready(result))
+        fn get_tool_catalog(&self) -> Result<Value, String> {
+            Ok(serde_json::json!({ "tools": [] }))
         }
 
         /// Rejects unexpected host tool calls from package execution tests.

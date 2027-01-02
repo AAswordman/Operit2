@@ -833,7 +833,8 @@ class UserPreferencesManager {
       if (customFontPath != null) 'customFontPath': customFontPath,
       if (fontScale != null) 'fontScale': fontScale,
       if (codeFontType != null) 'codeFontType': codeFontType,
-      if (codeFontSystemName != null) 'codeFontSystemName': codeFontSystemName,
+      if (codeFontType == FONT_TYPE_SYSTEM || codeFontSystemName != null)
+        'codeFontSystemName': codeFontSystemName,
       if (codeFontPath != null) 'codeFontPath': codeFontPath,
       if (changesGlobalFont || bubbleUserUseCustomFont != null)
         'bubbleUserUseCustomFont': changesGlobalFont

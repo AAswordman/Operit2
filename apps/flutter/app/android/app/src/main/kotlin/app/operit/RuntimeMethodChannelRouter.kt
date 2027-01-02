@@ -20,6 +20,8 @@ class RuntimeMethodChannelRouter(
             channel.setMethodCallHandler { call, result ->
                 when {
                     call.method == "recentCrashFiles" -> collectCrashFiles(activity.applicationContext, result)
+                    // Neither Android runtime mode owns a separate gateway to stop before exit.
+                    call.method == "stopGateway" -> result.success("""{"ok":true}""")
                     externalRuntimeChannel?.handle(call, result) == true -> Unit
                     call.method == "notificationActivationInitial" ->
                         result.success(activity.takeNotificationActivation())

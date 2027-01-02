@@ -18,7 +18,6 @@ fn native_context(host: Arc<dyn JsExecutionHost>, owner: &str) -> engine::JsCall
     engine::JsCallContext {
         interrupt: operit_host_api::HostJavaScriptExecutionInterrupt::unlimited(),
         executionHost: Some(host),
-        toolCatalog: Err("No tool catalog in this fixture".into()),
         runtimeKind: None,
         intermediateCallback: engine::JsIntermediateCallback::Text(None),
         executionListener: None,

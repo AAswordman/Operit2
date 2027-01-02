@@ -1446,9 +1446,10 @@ fn registerFileTransferTools(
 ) {
     use crate::tools::transfer::FileTransferTools::{
         FileTransferExecutor, FileTransferOperation, FS_PUSH_FILE_TOOL, FS_READ_CHUNK_TOOL,
-        FS_TRANSFER_BEGIN_TOOL, FS_TRANSFER_CHUNK_TOOL, FS_TRANSFER_COMMIT_TOOL,
+        FS_RESOLVE_TOOL, FS_TRANSFER_BEGIN_TOOL, FS_TRANSFER_CHUNK_TOOL, FS_TRANSFER_COMMIT_TOOL,
     };
     let endpoints = [
+        (FS_RESOLVE_TOOL, FileTransferOperation::Resolve),
         (FS_TRANSFER_BEGIN_TOOL, FileTransferOperation::Begin),
         (FS_TRANSFER_CHUNK_TOOL, FileTransferOperation::Chunk),
         (FS_TRANSFER_COMMIT_TOOL, FileTransferOperation::Commit),

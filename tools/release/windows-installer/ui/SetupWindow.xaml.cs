@@ -7,6 +7,8 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Media.Animation;
 using WinForms = System.Windows.Forms;
 
 namespace Operit.Installer
@@ -20,6 +22,9 @@ namespace Operit.Installer
         private bool finished;
         private bool succeeded;
         private bool finalizing;
+        private double progressTarget;
+        private const string CloseHint = "请先保存工作，继续后将关闭此位置的 Operit2。";
+        private const string CleanupHint = "勾选后将删除聊天、设置、插件、工作区和密钥，影响本机共享数据的其他副本。\n";
         public bool CancelRequested { get; private set; }
         public string InstallFolder { get; private set; }
         public SetupOperation Operation { get; private set; }
@@ -31,6 +36,8 @@ namespace Operit.Installer
             SetupDiagnostics diagnostics)
         {
             InitializeComponent();
+            MaxHeight = SystemParameters.WorkArea.Height;
+            Loaded += (sender, args) => RevealContent();
             this.start = start;
             this.installed = installed;
             this.diagnostics = diagnostics;
@@ -41,32 +48,26 @@ namespace Operit.Installer
             MsiLogButton.IsEnabled = !string.IsNullOrWhiteSpace(diagnostics.MsiLogPath);
             if (operation == SetupOperation.Update)
             {
-                Heading.Text = "更新 Operit2";
-                Description.Text = "发现已安装的旧版本，更新后即可使用新版本。";
+                Heading.Text = "准备更新";
+                Description.Text = "将保留聊天记录、设置、插件和工作区。";
                 MainButton.Content = "更新应用";
-                SecondaryButton.Content = "稍后再说";
-                LocationText.IsEnabled = false;
+                SecondaryButton.Content = "取消";
                 ChangeLocationButton.Visibility = Visibility.Collapsed;
-                InstallHint.Text = "更新将沿用当前安装位置。\n你的聊天记录、个人设置、插件和工作区会保留。";
             }
             else if (operation == SetupOperation.Repair || operation == SetupOperation.Remove)
             {
                 bool removing = operation == SetupOperation.Remove;
-                Heading.Text = removing ? "卸载 Operit2" : "管理 Operit2";
+                Heading.Text = removing ? "卸载应用" : "管理应用";
                 Description.Text = removing ? "移除应用，保留你的聊天记录和个人设置。"
                     : installed ? "修复应用文件，或从电脑中移除应用。" : "已安装相同版本，可修复应用文件。";
                 MainButton.Content = removing ? "确认卸载" : "修复应用";
-                SecondaryButton.Content = removing ? "取消" : installed ? "卸载应用" : "稍后再说";
-                LocationText.IsEnabled = false;
+                SecondaryButton.Content = removing ? "取消" : installed ? "卸载应用" : "取消";
                 ChangeLocationButton.Visibility = Visibility.Collapsed;
-                InstallHint.Text = removing
-                    ? "默认保留数据。勾选后会删除聊天、设置、插件、工作区和密钥，\n并影响本机共用这些数据的其他副本。"
-                    : installed ? "修复会恢复应用所需的文件。\n卸载会保留你的聊天记录和个人设置。"
-                    : "修复会恢复应用所需的文件。\n你的聊天记录和个人设置会保留。";
+                if (removing) InstallHint.Text = CleanupHint;
                 DeleteUserData.Visibility = removing ? Visibility.Visible : Visibility.Collapsed;
                 CleanupDetailsButton.Visibility = removing ? Visibility.Visible : Visibility.Collapsed;
             }
-            InstallHint.Text += "\n开始后会自动退出此安装位置的 Operit2。";
+            InstallHint.Text += CloseHint;
         }
 
         /// <summary>Launches from the user's desktop so Operit2 and its terminals do not inherit MSI RedirectionGuard.</summary>
@@ -129,12 +130,17 @@ namespace Operit.Installer
             running = true;
             LocationPanel.Visibility = Visibility.Collapsed;
             ProgressPanel.Visibility = Visibility.Visible;
-            Heading.Text = Operation == SetupOperation.Remove ? "正在卸载…"
-                : Operation == SetupOperation.Update ? "正在更新…"
-                : Operation == SetupOperation.Repair ? "正在修复…" : "正在安装…";
-            Description.Text = "很快就好，请保持安装窗口打开。";
+            Heading.Text = Operation == SetupOperation.Remove ? "正在卸载"
+                : Operation == SetupOperation.Update ? "正在更新"
+                : Operation == SetupOperation.Repair ? "正在修复" : "正在安装";
+            Description.Visibility = Visibility.Collapsed;
+            ChangeLocationButton.Visibility = Visibility.Collapsed;
+            if (SystemParameters.ClientAreaAnimation)
+                BeginAnimation(PhaseProperty, new DoubleAnimation(0, 1, TimeSpan.FromSeconds(9))
+                    { RepeatBehavior = RepeatBehavior.Forever });
             MainButton.IsEnabled = false;
-            MainButton.Content = "正在处理…";
+            RevealContent();
+
             SecondaryButton.Content = "取消";
             start.Set();
         }
@@ -145,13 +151,14 @@ namespace Operit.Installer
             if (!running && !finished && installed && Operation == SetupOperation.Repair)
             {
                 Operation = SetupOperation.Remove;
-                Heading.Text = "卸载 Operit2";
+                RevealContent();
+                Heading.Text = "卸载应用";
                 Description.Text = "移除应用，保留你的聊天记录和个人设置。";
                 MainButton.Content = "确认卸载";
                 SecondaryButton.Content = "取消";
                 DeleteUserData.Visibility = Visibility.Visible;
                 CleanupDetailsButton.Visibility = Visibility.Visible;
-                InstallHint.Text = "默认保留数据。勾选后会删除聊天、设置、插件、工作区和密钥，\n并影响本机共用这些数据的其他副本。\n开始后会自动退出此安装位置的 Operit2。";
+                InstallHint.Text = CleanupHint + CloseHint;
                 return;
             }
             Close();
@@ -227,14 +234,181 @@ namespace Operit.Installer
         /// <summary>Routes the custom close button through cancellation handling.</summary>
         private void RequestClose(object sender, RoutedEventArgs e) { Close(); }
 
-        /// <summary>Updates the progress display with MSI's reported work.</summary>
+        /// <summary>Collapses the primary action in place so the adjacent button follows its edge.</summary>
+        private void AnimateActions()
+        {
+            double width = running ? 0 : 152;
+            bool entering = MainButton.Visibility == Visibility.Collapsed;
+            double from = entering ? 0 : MainButton.ActualWidth;
+            MainButton.Visibility = Visibility.Visible;
+            MainButton.Width = width;
+            if (!SystemParameters.ClientAreaAnimation)
+            {
+                if (running) MainButton.Visibility = Visibility.Collapsed;
+                return;
+            }
+            var duration = TimeSpan.FromMilliseconds(running ? 360 : 470);
+            var resize = new DoubleAnimation(from, width, duration)
+            {
+                FillBehavior = FillBehavior.Stop,
+                EasingFunction = running ? (IEasingFunction)new CubicEase { EasingMode = EasingMode.EaseInOut }
+                    : new BackEase { EasingMode = EasingMode.EaseOut, Amplitude = 0.45 }
+            };
+            if (running) resize.Completed += (sender, args) =>
+            {
+                if (running) MainButton.Visibility = Visibility.Collapsed;
+            };
+            MainButton.BeginAnimation(WidthProperty, resize);
+            MainButton.ApplyTemplate();
+            var label = (ContentPresenter)MainButton.Template.FindName("Label", MainButton);
+            label.BeginAnimation(OpacityProperty, new DoubleAnimationUsingKeyFrames
+            {
+                KeyFrames =
+                {
+                    new LinearDoubleKeyFrame(running ? 1 : 0, TimeSpan.Zero),
+                    new LinearDoubleKeyFrame(0, TimeSpan.FromMilliseconds(90)),
+                    new LinearDoubleKeyFrame(running ? 0 : 1, TimeSpan.FromMilliseconds(240))
+                }
+            });
+            MainButton.BeginAnimation(OpacityProperty, new DoubleAnimation(running ? 1 : 0, running ? 0 : 1, duration)
+                { FillBehavior = FillBehavior.Stop });
+        }
+
+        /// <summary>Moves the title, content and action row into the next composition.</summary>
+        private void RevealContent()
+        {
+            double target = succeeded ? 2 : LocationPanel.Visibility == Visibility.Visible ? 0 : 1;
+            AnimateActions();
+            if (!SystemParameters.ClientAreaAnimation)
+            {
+                SetValue(StageProperty, target);
+                return;
+            }
+            var duration = TimeSpan.FromMilliseconds(360);
+            var easing = new CubicEase { EasingMode = EasingMode.EaseOut };
+            BeginAnimation(StageProperty, new DoubleAnimation(target, TimeSpan.FromMilliseconds(580))
+                { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseInOut } });
+            FooterSlide.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(16, 0, duration)
+                { EasingFunction = easing, FillBehavior = FillBehavior.Stop });
+            Slide.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(10, 0, duration)
+                { EasingFunction = easing, FillBehavior = FillBehavior.Stop });
+            ContentPanel.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, duration)
+                { EasingFunction = easing, FillBehavior = FillBehavior.Stop });
+        }
+
+        private static readonly DependencyProperty PhaseProperty = DependencyProperty.Register(
+            "Phase", typeof(double), typeof(SetupWindow), new PropertyMetadata(0.0, OnPhaseChanged));
+
+        private static readonly DependencyProperty StageProperty = DependencyProperty.Register(
+            "Stage", typeof(double), typeof(SetupWindow), new PropertyMetadata(0.0, OnPhaseChanged));
+
+        /// <summary>Combines page transitions and MSI progress without advancing the reported percentage.</summary>
+        private static void OnPhaseChanged(DependencyObject sender, DependencyPropertyChangedEventArgs args)
+        {
+            var window = (SetupWindow)sender;
+            window.DrawFolder();
+            if (window.ProgressPanel.IsVisible && args.Property == PhaseProperty)
+                window.DrawWave(4 * (double)args.NewValue);
+        }
+
+        /// <summary>Files slide behind the pocket as work advances. The receipt rises only on success.</summary>
+        private void DrawFolder()
+        {
+            double stage = (double)GetValue(StageProperty);
+            double complete = Math.Max(0, stage - 1);
+            double active = Math.Min(stage, 2 - stage);
+            double fraction = Progress.Value / 100;
+            double lift = Math.Sin((double)GetValue(PhaseProperty) * 4 * Math.PI) * active * (1 - fraction);
+            double filed = active * (0.1 + 0.9 * fraction);
+            BackShift.Y = 122 * Math.Min(1, 1.55 * filed + complete) - 4 * lift;
+            BackTilt.Angle = -13 * (1 - Math.Min(1, filed + complete));
+            SheetTilt.Angle = 9 * (1 - filed - complete) + 2 * lift;
+            SheetShift.Y = 151 * filed + 5 * lift;
+            SheetShift.X = -18 * (filed + complete);
+            Print.Opacity = Math.Max(0, 1 - complete * 4);
+            Check.StrokeDashOffset = 11 * Math.Min(1, (1 - complete) * 1.7);
+            PaperColor.Color = Color.FromRgb((byte)(197 - 15 * complete), (byte)(217 + 18 * complete),
+                (byte)(255 - 35 * complete));
+            LiningColor.Color = Color.FromRgb((byte)(59 - 5 * complete), (byte)(81 + 15 * complete),
+                (byte)(128 - 29 * complete));
+            PocketColor.Color = Color.FromRgb(37, (byte)(51 + 15 * complete), (byte)(77 - 9 * complete));
+            PathShift.Y = -18 * active;
+            TrackScale.ScaleX = Math.Min(1, stage * 1.5);
+        }
+
+        /// <summary>Initializes the wave after the progress track has been measured.</summary>
+        private void ProgressResized(object sender, SizeChangedEventArgs e)
+        {
+            DrawWave(4 * (double)GetValue(PhaseProperty));
+        }
+
+        /// <summary>Moves the wave within the reported extent, sweeping only while MSI is preparing.</summary>
+        private void DrawWave(double phase)
+        {
+            double width = Progress.ActualWidth;
+            double start = 2;
+            double end = width * Progress.Value / 100;
+            if (progressTarget == 0)
+            {
+                double center = width * (0.5 - 0.36 * Math.Cos(phase * 2 * Math.PI));
+                start = Math.Max(2, center - width * 0.14);
+                end = center + width * 0.14;
+            }
+            var wave = new StreamGeometry();
+            using (var pen = wave.Open())
+            {
+                for (double x = start; x < end + 1; x += 1)
+                {
+                    double y = 8 + 3 * Math.Sin(2 * Math.PI * (x / 32 - 3 * phase));
+                    var point = new Point(Math.Min(x, end), y);
+                    if (x == start) pen.BeginFigure(point, false, false);
+                    else pen.LineTo(point, true, true);
+                }
+            }
+            wave.Freeze();
+            Wave.Data = wave;
+        }
+
+        /// <summary>Stops progress animations when the operation leaves the progress page.</summary>
+        private void StopActivity()
+        {
+            ProgressPanel.Visibility = Visibility.Collapsed;
+            PercentText.Text = string.Empty;
+            double phase = (double)GetValue(PhaseProperty);
+            SetValue(PhaseProperty, phase);
+            BeginAnimation(PhaseProperty, null);
+            Progress.BeginAnimation(ProgressBar.ValueProperty, null);
+        }
+
+        /// <summary>Keeps the label aligned with the animated bar, leaving preparation unnumbered.</summary>
+        private void ProgressChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+        {
+            if (ProgressPanel.Visibility != Visibility.Visible) return;
+            double phase = (double)GetValue(PhaseProperty);
+            DrawFolder();
+            DrawWave(4 * phase);
+            int percent = (int)Math.Round(e.NewValue);
+            PercentText.Text = percent > 0 ? percent + "%" : string.Empty;
+        }
+
+        /// <summary>Interpolates distinct MSI updates from the current on-screen value.</summary>
         public void ReportProgress(double value, string action)
         {
-            Progress.Value = Math.Max(0, Math.Min(99, value));
-            PercentText.Text = Math.Round(Progress.Value) + "%";
+            double target = Math.Max(0, Math.Min(99, value));
+            if (target != progressTarget && ProgressPanel.Visibility == Visibility.Visible)
+            {
+                progressTarget = target;
+                double current = Progress.Value;
+                Progress.Value = target;
+                if (SystemParameters.ClientAreaAnimation)
+                    Progress.BeginAnimation(ProgressBar.ValueProperty, new DoubleAnimation(current, target,
+                        TimeSpan.FromMilliseconds(220)) { EasingFunction = new QuadraticEase
+                        { EasingMode = EasingMode.EaseOut }, FillBehavior = FillBehavior.Stop });
+            }
             if (action != null && !CancelRequested) ProgressText.Text = action;
             if (diagnostics.LoggingError != null)
             {
+                Description.Visibility = Visibility.Visible;
                 Description.Text = diagnostics.LoggingError;
                 CopyDetailsButton.Visibility = Visibility.Visible;
             }
@@ -244,21 +418,19 @@ namespace Operit.Installer
         public void ShowFailure()
         {
             ExpandDiagnostics();
+            RevealContent();
+            Description.Visibility = Visibility.Visible;
             Description.Text = "正在停止安装，请稍候…";
         }
 
         /// <summary>Shows a short explanation and keeps raw diagnostics in a collapsed details section.</summary>
         private void ExpandDiagnostics()
         {
-            BrandPanel.Visibility = Visibility.Collapsed;
-            Grid.SetColumn(ContentPanel, 0);
-            Grid.SetColumnSpan(ContentPanel, 2);
-            Width = Math.Min(900, SystemParameters.WorkArea.Width - 24);
-            Height = Math.Min(TechnicalDetails.IsExpanded ? 800 : 620, SystemParameters.WorkArea.Height - 24);
-            Left = SystemParameters.WorkArea.Left + (SystemParameters.WorkArea.Width - Width) / 2;
-            Top = SystemParameters.WorkArea.Top + (SystemParameters.WorkArea.Height - Height) / 2;
+            StopActivity();
             LocationPanel.Visibility = Visibility.Collapsed;
-            ProgressPanel.Visibility = Visibility.Collapsed;
+            Folder.Visibility = Visibility.Collapsed;
+            ContentPanel.Margin = new Thickness(0);
+            ContentPanel.MinHeight = 0;
             ResultText.Visibility = Visibility.Collapsed;
             FailurePanel.Visibility = Visibility.Visible;
             TechnicalDetails.Visibility = Visibility.Visible;
@@ -270,13 +442,6 @@ namespace Operit.Installer
             DiagnosticsPanel.Visibility = Visibility.Visible;
             ShowDiagnosticsButton.Visibility = Visibility.Collapsed;
             CopyDetailsButton.Visibility = Visibility.Visible;
-        }
-
-        /// <summary>Gives expanded technical details more space without enlarging the default error screen.</summary>
-        private void ResizeTechnicalDetails(object sender, RoutedEventArgs e)
-        {
-            Height = Math.Min(TechnicalDetails.IsExpanded ? 800 : 620, SystemParameters.WorkArea.Height - 24);
-            Top = SystemParameters.WorkArea.Top + (SystemParameters.WorkArea.Height - Height) / 2;
         }
 
         /// <summary>Opens the diagnostic report at any point without changing the MSI operation.</summary>
@@ -331,7 +496,9 @@ namespace Operit.Installer
             finished = true;
             succeeded = success;
             CloseButton.IsEnabled = true;
-            ProgressPanel.Visibility = Visibility.Collapsed;
+            ChangeLocationButton.Visibility = Visibility.Collapsed;
+            StopActivity();
+            LocationPanel.Visibility = Visibility.Collapsed;
             ResultText.Visibility = Visibility.Visible;
             MainButton.IsEnabled = true;
             SecondaryButton.IsEnabled = true;
@@ -339,18 +506,24 @@ namespace Operit.Installer
             if (success)
             {
                 Heading.Text = Operation == SetupOperation.Remove ? "卸载完成"
-                    : Operation == SetupOperation.Update ? "更新完成" : "一切就绪";
-                Description.Text = Operation == SetupOperation.Remove ? "期待与你再次相见。" : "你的 AI 工作空间，已准备就绪。";
+                    : Operation == SetupOperation.Update ? "更新完成" : Operation == SetupOperation.Repair ? "修复完成" : "安装完成";
+                Description.Visibility = Visibility.Collapsed;
                 ResultText.Text = Operation == SetupOperation.Remove
                     ? DeleteData ? "本机用户数据和 Operit2 凭据已删除。其他设备与云端的数据未被修改。" : "聊天记录和个人设置已保留。"
-                    : Operation == SetupOperation.Update ? "Operit2 已更新到新版本。\n你的聊天记录和个人设置已保留。"
-                    : "你可以从桌面或开始菜单打开 Operit2。\n\n让下一个想法，从这里开始。";
+                    : Operation == SetupOperation.Update ? "聊天记录和个人设置已保留。"
+                    : "你可以从桌面或开始菜单打开 Operit2。";
                 if (diagnostics.CleanupWarningCount > 0)
                 {
                     if (Operation == SetupOperation.Install) Heading.Text = "安装成功";
                     if (Operation == SetupOperation.Repair) Heading.Text = "修复成功";
+                    Description.Visibility = Visibility.Visible;
                     Description.Text = SetupDiagnostics.CleanupWarning;
                     DiagnosticsPanel.Visibility = Visibility.Visible;
+                }
+                if (Operation == SetupOperation.Remove)
+                {
+                    LocationLabel.Text = "原安装位置";
+                    SecondaryButton.Visibility = Visibility.Collapsed;
                 }
                 MainButton.Content = Operation == SetupOperation.Remove ? "完成" : "打开 Operit2";
             }
@@ -370,6 +543,7 @@ namespace Operit.Installer
                 SecondaryButton.Content = "关闭";
                 SecondaryButton.Visibility = canceled ? Visibility.Collapsed : Visibility.Visible;
             }
+            RevealContent();
         }
     }
 }

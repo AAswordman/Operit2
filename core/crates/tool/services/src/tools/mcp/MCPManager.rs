@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Weak};
 
 use arc_swap::{ArcSwap, ArcSwapOption};
@@ -17,6 +17,7 @@ struct MCPManagerState {
     context: HostManager,
     clientCache: BTreeMap<String, MCPBridgeClient>,
     serverConfigCache: BTreeMap<String, MCPServerConfig>,
+    hiddenServers: BTreeSet<String>,
     connectionFailureReasons: BTreeMap<String, String>,
 }
 
@@ -24,19 +25,25 @@ type RuntimeManagers = Vec<(Weak<dyn operit_host_api::RuntimeStorageHost>, Arc<A
 static INSTANCES: ArcSwapOption<RuntimeManagers> = ArcSwapOption::const_empty();
 
 impl MCPManager {
+    /// Locates the runtime that owns this storage without initializing another manager.
+    fn find(managers: &RuntimeManagers, owner: &Weak<dyn operit_host_api::RuntimeStorageHost>) -> Option<Self> {
+        managers.iter().find(|(key, _)| Weak::ptr_eq(key, owner))
+            .map(|(_, inner)| Self { inner: inner.clone() })
+    }
+
     /// Shares MCP state only between callers belonging to the same runtime storage owner.
     #[allow(non_snake_case)]
     pub fn getInstance(context: HostManager) -> Self {
         let owner = Arc::downgrade(context.runtimeStorageHost.as_ref().expect("MCP requires runtime storage"));
-        let find = |managers: &RuntimeManagers| managers.iter()
-            .find(|(key, _)| Weak::ptr_eq(key, &owner)).map(|(_, inner)| inner.clone());
-        if let Some(inner) = INSTANCES.load().as_deref().and_then(&find) {
-            return Self { inner };
+        let find = |managers: &RuntimeManagers| Self::find(managers, &owner);
+        if let Some(manager) = INSTANCES.load().as_deref().and_then(&find) {
+            return manager;
         }
         let inner = Arc::new(ArcSwap::from_pointee(MCPManagerState {
             context,
             clientCache: BTreeMap::new(),
             serverConfigCache: BTreeMap::new(),
+            hiddenServers: BTreeSet::new(),
             connectionFailureReasons: BTreeMap::new(),
         }));
         let previous = INSTANCES.rcu(|current| {
@@ -45,7 +52,7 @@ impl MCPManager {
             managers.push((owner.clone(), inner.clone()));
             Some(Arc::new(managers))
         });
-        Self { inner: previous.as_deref().and_then(find).unwrap_or(inner) }
+        previous.as_deref().and_then(find).unwrap_or(Self { inner })
     }
 
     /// Returns whether a server name has been registered.
@@ -55,6 +62,28 @@ impl MCPManager {
             .load()
             .serverConfigCache
             .contains_key(serverName)
+    }
+
+    /// Returns only registrations whose persisted definitions are still enabled.
+    pub(crate) fn catalogServerNames(&self) -> Vec<String> {
+        let state = self.inner.load();
+        state.serverConfigCache.keys().filter(|name| !state.hiddenServers.contains(*name)).cloned().collect()
+    }
+
+    /// Publishes local configuration changes to the owning registry without restarting clients.
+    pub(crate) fn publishServerVisibility(
+        storage: &Arc<dyn operit_host_api::RuntimeStorageHost>,
+        servers: &BTreeMap<String, crate::tools::mcp_runtime::MCPLocalServer::ServerConfig>,
+    ) {
+        let owner = Arc::downgrade(storage);
+        let Some(manager) = INSTANCES.load().as_deref().and_then(|entries| Self::find(entries, &owner)) else {
+            return;
+        };
+        manager.update(|state| {
+            state.hiddenServers = state.serverConfigCache.keys()
+                .filter(|name| servers.get(*name).is_none_or(|server| server.disabled))
+                .cloned().collect();
+        });
     }
 
     /// Returns all registered MCP server configurations.
@@ -108,6 +137,7 @@ impl MCPManager {
     pub fn registerServer(&self, serverName: String, serverConfig: MCPServerConfig) {
         self.update(|state| {
             state.serverConfigCache.insert(serverName.clone(), serverConfig.clone());
+            state.hiddenServers.remove(&serverName);
             state.connectionFailureReasons.remove(&serverName);
             state.clientCache.remove(&serverName);
         });
@@ -138,6 +168,7 @@ impl MCPManager {
     pub fn unregisterServer(&self, serverName: &str) {
         let previous = self.update(|state| {
             state.serverConfigCache.remove(serverName);
+            state.hiddenServers.remove(serverName);
             state.connectionFailureReasons.remove(serverName);
             state.clientCache.remove(serverName);
         });

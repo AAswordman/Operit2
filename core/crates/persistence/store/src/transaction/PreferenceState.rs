@@ -72,7 +72,7 @@ fn normalized(tx: &mut dyn RuntimeSqliteTransaction, path: &str) -> Result<bool,
 }
 
 /// Reads one revision from primitive SQL columns.
-fn revision(row: &SqliteRow, offset: usize) -> HostResult<Revision> {
+pub(super) fn revision(row: &SqliteRow, offset: usize) -> HostResult<Revision> {
     Ok(Revision {
         createdAt: row.valueAt(offset)?.asI64()?,
         originDeviceId: row.valueAt(offset + 1)?.asString()?,
@@ -111,10 +111,10 @@ fn read_additions(tx: &mut dyn RuntimeSqliteTransaction, path: &str, data: &mut 
         " AND scope IN (SELECT value FROM json_each(?2))"
     } else { "" };
     tx.visitRows(&format!("SELECT scope,time,origin,sequence,delta FROM (
-        SELECT scope,position,time,origin,sequence,delta FROM preference_additions WHERE path=?1{filter}
-        UNION ALL SELECT scope,e.value->>0,e.value->>1,origin,e.value->>2,e.value->>3
+        SELECT scope,position,time,origin,sequence,delta,0 AS packed,0 AS ordinal FROM preference_additions WHERE path=?1{filter}
+        UNION ALL SELECT scope,e.value->>0,e.value->>1,origin,e.value->>2,e.value->>3,1,e.key
         FROM preference_addition_baselines b CROSS JOIN json_each(b.entries) e WHERE b.path=?1{filter}
-    ) ORDER BY scope,position"), params, &mut |row| {
+    ) ORDER BY scope,position,packed,origin,ordinal"), params, &mut |row| {
         data.additions.entry(row.valueAt(0)?.asString()?).or_default().push(addition(&row, 1)?);
         Ok(())
     })?;
@@ -191,7 +191,8 @@ pub(super) async fn load_snapshot(
         read_metadata(tx, path, data)?;
         if additions {
             host.yieldStorageTurn().await?;
-            read_snapshot_additions(tx, path, data, host).await?;
+            read_additions(tx, path, data, None)?;
+            host.yieldStorageTurn().await?;
             owner.current.covered = read_snapshot_coverage(tx, path, host).await?;
         }
     }
@@ -271,93 +272,6 @@ fn read_metadata(tx: &mut dyn RuntimeSqliteTransaction, path: &str, data: &mut D
 }
 
 const SNAPSHOT_PAGE: usize = 512;
-
-/// Reads one baseline block per seek and inserts each entry in absolute position order.
-async fn read_snapshot_baselines(
-    tx: &mut (dyn RuntimeSqliteTransaction + Send), path: &str,
-    host: &dyn operit_host_api::RuntimeStorageHost,
-) -> Result<BTreeMap<String, BTreeMap<(i64, usize), Addition>>, Error> {
-    let mut packed = BTreeMap::<String, BTreeMap<(i64, usize), Addition>>::new();
-    let mut cursor: Option<(String, String)> = None;
-    loop {
-        let mut params = vec![text(path)];
-        let after = if let Some((scope, origin)) = &cursor {
-            params.extend([text(scope), text(origin)]);
-            " AND (scope,origin)>(?2,?3)"
-        } else { "" };
-        let rows = tx.query(&format!("SELECT scope,origin,entries FROM preference_addition_baselines
-            WHERE path=?1{after} ORDER BY scope,origin LIMIT 1"), params)?;
-        let Some(mut row) = rows.into_iter().next() else { break; };
-        let scope = row.valueAt(0)?.asString()?;
-        let origin = row.valueAt(1)?.asString()?;
-        let Some(SqliteValue::Text(entries)) = row.values.pop() else {
-            return Err(operit_host_api::HostError::new("Invalid preference baseline entries column").into());
-        };
-        let mut additions = packed.remove(&scope).unwrap_or_default();
-        let next_origin = origin.clone();
-        let additions = crate::RuntimeStorageHost::storageOperation(host, "decode preference baseline", move || {
-            let entries: Vec<[i64; 4]> = serde_json::from_str(&entries)?;
-            for [position, created_at, sequence, delta] in entries {
-                // Live rows use zero. Packed rows retain origin and JSON order at equal positions.
-                additions.insert((position, additions.len() + 1), Addition {
-                    revision: Revision { createdAt: created_at, originDeviceId: origin.clone(), sequence },
-                    delta,
-                });
-            }
-            Ok::<_, serde_json::Error>(additions)
-        }).await??;
-        if !additions.is_empty() { packed.insert(scope.clone(), additions); }
-        cursor = Some((scope, next_origin));
-        host.yieldStorageTurn().await?;
-    }
-    Ok(packed)
-}
-
-/// Seeks live additions in key order, merging packed and live positions before revision ordering.
-async fn read_snapshot_additions(
-    tx: &mut (dyn RuntimeSqliteTransaction + Send), path: &str, data: &mut Data,
-    host: &dyn operit_host_api::RuntimeStorageHost,
-) -> Result<(), Error> {
-    let mut packed = read_snapshot_baselines(tx, path, host).await?;
-    let mut cursor: Option<(String, i64)> = None;
-    loop {
-        let mut params = vec![text(path)];
-        let after = if let Some((scope, position)) = &cursor {
-            params.extend([text(scope), SqliteValue::Integer(*position)]);
-            " AND (scope,position)>(?2,?3)"
-        } else { "" };
-        let rows = tx.query(&format!("SELECT scope,position,time,origin,sequence,delta FROM preference_additions
-            WHERE path=?1{after} ORDER BY scope,position LIMIT {SNAPSHOT_PAGE}"), params)?;
-        let count = rows.len();
-        for row in rows {
-            let scope = row.valueAt(0)?.asString()?;
-            let position = row.valueAt(1)?.asI64()?;
-            let contribution = addition(&row, 2)?;
-            if let Some(additions) = packed.get_mut(&scope) {
-                additions.insert((position, 0), contribution);
-            } else {
-                data.additions.entry(scope.clone()).or_default().push(contribution);
-            }
-            cursor = Some((scope, position));
-        }
-        if count < SNAPSHOT_PAGE { break; }
-        host.yieldStorageTurn().await?;
-    }
-    let ordered = strings(tx, "SELECT scope FROM preference_addition_ordered WHERE path=?1", path)?;
-    let mut additions = std::mem::take(&mut data.additions);
-    data.additions = crate::RuntimeStorageHost::storageOperation(host, "assemble preference additions", move || {
-        for (scope, positioned) in packed {
-            additions.entry(scope).or_default().extend(positioned.into_values());
-        }
-        for scope in ordered {
-            if let Some(entries) = additions.get_mut(&scope) {
-                entries.sort_by(|left, right| left.revision.cmp(&right.revision));
-            }
-        }
-        additions
-    }).await?;
-    Ok(())
-}
 
 /// Seeks coverage IDs through the path's primary-key range in bounded pages.
 async fn read_snapshot_coverage(

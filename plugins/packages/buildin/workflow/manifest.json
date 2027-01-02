@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "toolpkg_id": "com.operit.workflow",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "supported_platforms": ["android", "ios", "ohos", "windows", "macos", "linux", "web"],
   "api_version": "2.0.1",
   "main": "dist/main.js",
@@ -27,11 +27,6 @@
       "key": "package_logo",
       "path": "resources/logo.svg",
       "mime": "image/svg+xml"
-    },
-    {
-      "key": "workflow_web",
-      "path": "resources/workflow.html",
-      "mime": "text/html"
     }
   ],
   "workflow_templates": [],

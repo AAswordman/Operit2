@@ -639,46 +639,6 @@ impl ChatServiceCore {
         }
     }
 
-    /// Clones the plugin execution host before releasing the borrowed chat core.
-    #[operit_route_macros::operit_core_internal]
-    pub fn toolPkgRouteHost(&self) -> AIToolHandler {
-        self.runtimeToolHandler()
-    }
-
-    /// Executes a decorated plugin method through the ordinary Binding route catalog.
-    #[operit_route_macros::operit_core_route(binding = bindingKey, permission = "target:runtime.execute")]
-    #[operit_route_macros::operit_core_internal]
-    pub fn callToolPkgRoute(&self, bindingKey: String, packageName: String, methodName: String, arguments: Vec<serde_json::Value>) -> impl std::future::Future<Output = Result<serde_json::Value, String>> + 'static {
-        let handler = self.runtimeToolHandler();
-        async move {
-            operit_tools::tools::packTool::ToolPkgRouteRuntime::invoke(handler, packageName, serde_json::json!({ "op": "call", "bindingKey": bindingKey, "methodName": methodName, "arguments": arguments })).await
-        }
-    }
-
-    /// Returns a captured Core stream for a decorated plugin async generator.
-    #[operit_route_macros::operit_core_route(binding = bindingKey)]
-    #[operit_route_macros::operit_core_internal]
-    pub fn watchToolPkgRoute(&self, bindingKey: String, packageName: String, methodName: String, arguments: Vec<serde_json::Value>) -> impl std::future::Future<Output = Result<operit_link::CoreStream<serde_json::Value>, String>> + 'static {
-        let handler = self.runtimeToolHandler();
-        async move {
-            operit_tools::tools::packTool::ToolPkgRouteRuntime::requireSpacePackage(&handler, &packageName).await?;
-            Ok(operit_tools::tools::packTool::ToolPkgRouteRuntime::stream(handler, packageName, bindingKey, methodName, arguments))
-        }
-    }
-
-    /// Consumes a typed ReverseStream in the decorated plugin's owning runtime.
-    #[operit_route_macros::operit_core_route(binding = bindingKey, permission = "target:runtime.execute")]
-    #[operit_route_macros::operit_core_internal]
-    pub fn pushToolPkgRoute(&self, bindingKey: String, packageName: String, methodName: String, arguments: Vec<serde_json::Value>, inputIndex: usize, input: operit_util::stream::ReverseStream::ReverseStream<serde_json::Value>) -> impl std::future::Future<Output = Result<(), String>> + 'static {
-        let handler = self.runtimeToolHandler();
-        async move {
-            operit_tools::tools::packTool::ToolPkgRouteRuntime::consume(
-                handler, packageName,
-                serde_json::json!({ "op":"pushOpen", "bindingKey":bindingKey, "methodName":methodName, "arguments":arguments, "inputIndex":inputIndex }), input,
-            ).await
-        }
-    }
-
     /// Returns the persistent AI service instance owned by one chat id.
     fn newEnhancedAiServiceForChat(&self, chatId: &str) -> Option<EnhancedAIService> {
         let baseService = self.enhancedAiService.as_ref()?;
@@ -1152,27 +1112,15 @@ impl ChatServiceCore {
     /// Reserves the current generation under Holder and completes cancellation after releasing it.
     #[operit_route_macros::operit_core_route(binding = chatId)]
     pub fn cancelMessage(&mut self, chatId: String) -> impl std::future::Future<Output = Result<(), String>> + 'static {
-        let turn = self.messageProcessingDelegate.readCurrentTurnCancellationSnapshot(chatId.clone());
         let processing = self.messageProcessingDelegate.clone_for_core();
         let mut history = self.chatHistoryDelegate.clone_for_core();
-        let pending = self.messageProcessingDelegate.cancelMessage(chatId.clone(), move |result| async move {
-            let partialMessage = match result {
-                Ok(message) => message,
-                Err(error) => {
-                    processing.failTurnReceipt(&chatId, error.clone());
-                    return Err(error);
-                }
-            };
-            if let (Some(turn), Some(partial)) = (turn, &partialMessage) {
-                if turn.turnOptions.persistTurn {
-                    if let Err(error) = history.commitAssistantMessageSegment(chatId.clone(), partial.clone(), None).await {
-                        processing.failTurnReceipt(&chatId, error.clone());
-                        return Err(error);
-                    }
-                }
+        let pending = self.messageProcessingDelegate.cancelMessage(chatId.clone(), move |turn, result| async move {
+            let partial = result?;
+            if let Some(message) = &partial {
+                history.commitAssistantMessageSegment(chatId.clone(), message.clone(), None).await?;
+                processing.recordCommittedAssistant(&chatId, turn, message, message.selectedVariantIndex);
             }
-            processing.completeCancelledTurnReceipt(&chatId, partialMessage.as_ref());
-            Ok(partialMessage)
+            Ok(partial)
         });
         async move { pending.await.map(|_| ()) }
     }
@@ -1672,31 +1620,34 @@ impl ChatServiceCore {
         let pendingQueues = self.pendingQueueStateFlow();
         async move {
             let service = service?;
-            if !history.chatHistoryManager.canDeleteChatHistory(chatId.clone()).await
-                .map_err(|error| error.to_string())?
-            {
-                return Err(format!("Chat is locked or does not exist: {chatId}"));
+            let ids = history.chatHistoryManager.chatDeletionIds(&chatId).await
+                .map_err(|error| error.to_string())?;
+            if ids.is_empty() {
+                return Err(format!("Chat does not exist or its tree contains a locked conversation: {chatId}"));
             }
-            processing.cancelMessageForDestructiveMutation(chatId.clone()).await?;
-            let backupWorkspacePath = match history.chatHistoryManager.loadChatHistory(chatId.clone()).await
-                .map_err(|error| error.to_string())? {
-                Some(chat) => history.primaryWorkspacePathForChat(&chat).await,
-                None => None,
-            };
-            let deleted = history.deleteChatHistory(&service, chatId.clone()).await?;
-            pendingQueues.update(|queues| {
-                queues.remove(&chatId);
-            });
-            if deleted {
-                if let Some(workspacePath) = backupWorkspacePath {
-                    WorkspaceBackupManager::getInstance(service.tool_handler.getContext())
-                        .deleteChatState(workspacePath, Some(chatId));
+            let mut backups = Vec::new();
+            for id in &ids {
+                processing.cancelMessageForDestructiveMutation(id.clone()).await?;
+                if let Some(chat) = history.chatHistoryManager.loadChatHistory(id.clone()).await
+                    .map_err(|error| error.to_string())?
+                {
+                    if let Some(path) = history.primaryWorkspacePathForChat(&chat).await {
+                        backups.push((id.clone(), path));
+                    }
                 }
+            }
+            history.deleteChatTree(&service, &ids).await?;
+            pendingQueues.update(|queues| {
+                for id in &ids { queues.remove(id); }
+            });
+            for (id, path) in backups {
+                WorkspaceBackupManager::getInstance(service.tool_handler.getContext())
+                    .deleteChatState(path, Some(id));
             }
             if let Some(statistics) = statistics.as_mut() {
                 history.syncTokenStatisticsForCurrentChat(statistics);
             }
-            Ok(deleted)
+            Ok(true)
         }
     }
 
@@ -3026,8 +2977,8 @@ impl ChatServiceCore {
         let manager = self.pluginPageManager();
         async move {
             let mut plugins = Vec::new();
-            for plugin in manager.getToolPkgContainerRuntimes() {
-                if plugin.packageName.len() > 108 || !manager.isPackageEnabled(&plugin.packageName).await {
+            for plugin in manager.getEnabledToolPkgContainerRuntimes() {
+                if plugin.packageName.len() > 108 {
                     continue;
                 }
                 let matches = match category.as_deref() {
@@ -3056,19 +3007,14 @@ impl ChatServiceCore {
         let _ = chatId;
         let manager = self.pluginPageManager();
         async move {
-            let plugin = manager.getToolPkgContainerRuntimes().into_iter()
+            let plugin = manager.getEnabledToolPkgContainerRuntimes().into_iter()
                 .find(|p| p.packageName == packageName && p.packageName.len() <= 108);
             let plugin = match plugin {
-                Some(plugin) if manager.isPackageEnabled(&plugin.packageName).await => plugin,
+                Some(plugin) => plugin,
                 _ => return ChatPluginDetails { error: "插件已关闭或不可用".into(), ..Default::default() },
             };
-            let mut tools = Vec::new();
-            for sub in &plugin.subpackages {
-                if !manager.isPackageEnabled(&sub.packageName).await { continue; }
-                if let Some(package) = manager.getEffectivePackageTools(&sub.packageName).await {
-                    tools.extend(package.tools.into_iter().map(|tool| pluginDisplayText(&tool.name, 64)));
-                }
-            }
+            let mut tools = manager.enabledSubpackageToolNames(&plugin).into_iter()
+                .map(|name| pluginDisplayText(&name, 64)).collect::<Vec<_>>();
             tools.sort(); tools.dedup();
             let total = tools.len().min(u32::MAX as usize) as u32;
             let offset = toolOffset.min(total.saturating_sub(1) / 3 * 3);
@@ -4018,6 +3964,13 @@ mod chat_deletion_tests {
         let filesystem = VisualFileSystem::fromStorage(Arc::new(PosixFileSystemHost::new()), host).unwrap();
         let mut core = ChatServiceCore::new(ChatSelectionMode::FOLLOW_GLOBAL, Arc::new(filesystem), operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(), operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost()).await;
         core.chatHistoryDelegate.openChatHistory("deleted-chat".into(), true).await.unwrap();
+        // The selected chat moved after it was opened. Its new group beats a closer timestamp.
+        let mut moved = database.chatDao().getChatById("deleted-chat").await.unwrap().unwrap();
+        moved.group = Some("project".into());
+        let mut live = database.chatDao().getChatById("live-chat").await.unwrap().unwrap();
+        live.group = moved.group.clone();
+        moved.updatedAt = 11;
+        database.chatDao().updateChats(vec![moved, live]).await.unwrap();
         let deletedFlow = core.chatHistoryDelegate.chatMessageFlowForChat("deleted-chat".into()).await;
         core.chatHistoryDelegate.chatMessageFlowsByChatId.load()["deleted-chat"].set_value(vec![
             ChatMessage::new_with_markdown_timestamp("ai".into(), "partial output".into(), 123)
@@ -4075,12 +4028,12 @@ mod chat_deletion_tests {
         assert!(streams[1].try_emit(operit_model::AiResponseStream::AiResponseEvent::text("still live")));
         assert!(!streams[0].try_emit(operit_model::AiResponseStream::AiResponseEvent::text("must be closed")));
         assert!(deletedFlow.value().is_empty());
-        assert!(core.chatHistoryDelegate.currentChatIdFlow.value().is_none());
-        assert!(core.chatHistoryDelegate.chatHistoryManager.currentChatIdFlow().unwrap().is_none());
+        assert_eq!(core.chatHistoryDelegate.currentChatIdFlow.value().as_deref(), Some("live-chat"));
+        assert_eq!(core.chatHistoryDelegate.chatHistoryManager.currentChatIdFlow().unwrap().as_deref(), Some("live-chat"));
         assert!(!core.pendingQueueStateFlow().value().contains_key("deleted-chat"));
         assert!(core.pendingQueueStateFlow().value().contains_key("live-chat"));
         assert!(!core.chatHistoryDelegate.chatConfigurationsFlow.value().contains_key("deleted-chat"));
-        assert!(core.chatHistoryDelegate.chatConfigurationsFlow.value().contains_key("live-chat"));
+        assert!(!core.chatHistoryDelegate.chatConfigurationsFlow.value().contains_key("live-chat"));
         assert!(core.chatHistoryDelegate.chatHistoryManager.loadChatHistory("deleted-chat".into()).await.unwrap().is_none());
         drop(runtimes);
 
@@ -4103,7 +4056,7 @@ mod chat_deletion_tests {
         assert!(!observer.isChatProcessing("missing-chat"));
         assert_eq!(observer.chatRuntimes.load().len(), runtimeCount);
 
-        // A local selection clears on deletion without changing the main selection.
+        // A local selection follows deletion without changing the main selection.
         database.chatDao().insertChat(ChatEntity::new("local-next".into(), "Local successor".into(), 15)).await.unwrap();
         core.chatHistoryDelegate.openChatHistory("older-chat".into(), true).await.unwrap();
         let mut local = ChatHistoryDelegate::withManager(ChatSelectionMode::LOCAL_ONLY, operit_store::repository::ChatHistoryManager::ChatHistoryManager::getInstanceWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(), operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost(), operit_store::RuntimeStorePaths::RuntimeStorePaths::default()).await.unwrap());
@@ -4111,14 +4064,14 @@ mod chat_deletion_tests {
         assert!(SqlChatSyncStore::newWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(), operit_store::RuntimeStorePaths::RuntimeStorePaths::default(), &operit_store::db::AppDatabase::AppDatabase::getDatabaseWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost(), operit_store::RuntimeStorePaths::RuntimeStorePaths::default()).await.unwrap()).await.unwrap().deleteChat("live-chat").await.unwrap());
         local.clearDeletedChatState("live-chat".into()).await.unwrap();
         core.applySynchronizedChatDeletion("live-chat".into()).await.unwrap();
-        assert!(local.currentChatIdFlow.value().is_none());
+        assert_eq!(local.currentChatIdFlow.value().as_deref(), Some("local-next"));
         assert_eq!(core.chatHistoryDelegate.currentChatIdFlow.value().as_deref(), Some("older-chat"));
         assert_eq!(core.chatHistoryDelegate.chatHistoryManager.currentChatIdFlow().unwrap().as_deref(), Some("older-chat"));
 
         assert!(SqlChatSyncStore::newWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(), operit_store::RuntimeStorePaths::RuntimeStorePaths::default(), &operit_store::db::AppDatabase::AppDatabase::getDatabaseWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost(), operit_store::RuntimeStorePaths::RuntimeStorePaths::default()).await.unwrap()).await.unwrap().deleteChat("local-next").await.unwrap());
         local.clearDeletedChatState("local-next".into()).await.unwrap();
         core.applySynchronizedChatDeletion("local-next".into()).await.unwrap();
-        assert!(local.currentChatIdFlow.value().is_none());
+        assert_eq!(local.currentChatIdFlow.value().as_deref(), Some("older-chat"));
         assert_eq!(core.chatHistoryDelegate.currentChatIdFlow.value().as_deref(), Some("older-chat"));
 
         // Removing the final chat leaves an empty selection in both runtimes.
@@ -4224,7 +4177,7 @@ mod chat_deletion_tests {
             let cancellationDatabase = database.clone();
             let settled = Arc::new(std::sync::atomic::AtomicBool::new(false));
             let observedSettlement = settled.clone();
-            let pending = core.messageProcessingDelegate.cancelMessage("route-chat".into(), move |result| async move {
+            let pending = core.messageProcessingDelegate.cancelMessage("route-chat".into(), move |_, result| async move {
                 assert!(processing.isChatProcessing("route-chat"));
                 // Dispatch another chat's hook before cancellation publishes its terminal state.
                 assert_eq!(processing.currentTurnToolInvocationCountByChatIdFlow().value()["route-chat"], 1);
@@ -4240,7 +4193,7 @@ mod chat_deletion_tests {
                 assert!(runtime.isCancelling);
                 assert_eq!(runtime.activeTurnId, 21);
             }
-            let duplicate = core.messageProcessingDelegate.cancelMessage("route-chat".into(), |_| async {
+            let duplicate = core.messageProcessingDelegate.cancelMessage("route-chat".into(), |_, _| async {
                 panic!("duplicate cancellation must not settle the active receipt")
             });
             assert!(duplicate.await.unwrap().is_none());
@@ -4271,7 +4224,7 @@ mod chat_deletion_tests {
         });
         let settled = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let observedSettlement = settled.clone();
-        let pending = core.messageProcessingDelegate.cancelMessage("route-chat".into(), move |result| async move {
+        let pending = core.messageProcessingDelegate.cancelMessage("route-chat".into(), move |_, result| async move {
             observedSettlement.store(true, std::sync::atomic::Ordering::SeqCst);
             result
         });

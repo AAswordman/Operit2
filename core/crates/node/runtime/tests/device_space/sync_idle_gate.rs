@@ -121,12 +121,11 @@ impl operit_link::CoreLinkSharedClient for GateTestApplicationClient {
                             )
                         })
                         .collect();
-                    let covered = args["clock"]["handoff"] == true && operations.len() <= limit;
                     let remaining = (args["clock"]["includeProgress"] == true && self.gateErrors().is_empty())
                         .then_some(operations.len());
                     let page = operations.into_iter().take(limit).collect::<Vec<_>>();
                     operit_link::toCoreValue(
-                        serde_json::json!({"operations":page, "remaining":remaining, "inventoryCovered":covered, "errors":self.gateErrors(), "failedDomains":if self.gateErrors().is_empty() { vec![] } else { vec!["plugin_storage"] }}),
+                        serde_json::json!({"operations":page, "remaining":remaining, "errors":self.gateErrors(), "failedDomains":if self.gateErrors().is_empty() { vec![] } else { vec!["plugin_storage"] }}),
                     )
                     .map_err(|error| error.to_string())
                 }
@@ -685,7 +684,7 @@ async fn partial_plugin_failure_keeps_healthy_replication_moving() {
     let markers = fullPassMarkers(&peers[1]);
     let exports = synchronizedMethodCount(&peers[1], "syncOperationsSince");
     let peer = routers[0].localNodeId();
-    let error = observer.synchronizeRequestedPeer(peer, 512, false).await.err().unwrap();
+    let error = observer.synchronizeRequestedPeer(peer, 512).await.err().unwrap();
     assert!(error.to_string().contains("plugin database is unavailable"));
     assert_eq!(synchronizedMethodCount(&peers[1], "syncOperationsSince"), exports,
         "a peer wakeup with unchanged inputs must not repeat the failing export");
@@ -695,7 +694,7 @@ async fn partial_plugin_failure_keeps_healthy_replication_moving() {
     access[0]
         .updateDeviceSpacePolicy("sync.partial.plugin".into(), "v2".into()).await
         .unwrap();
-    let error = observer.synchronizeRequestedPeer(routers[0].localNodeId(), 512, false).await.err().unwrap();
+    let error = observer.synchronizeRequestedPeer(routers[0].localNodeId(), 512).await.err().unwrap();
     assert!(error.to_string().contains("plugin database is unavailable"));
     assert_eq!(
         routers[1]
@@ -785,9 +784,10 @@ impl operit_link::CoreLinkSharedClient for CorrectionRaceApplication {
                 let initialization = self.fault == "stage";
                 let origin = format!("~init:{}", "1".repeat(64));
                 operit_link::toCoreValue(serde_json::json!({"errors":[],"operations":[{
-                    "opId":format!("{origin}:1"),"originDeviceId":origin,"sequence":1,"domain":"chat",
+                    "opId":format!("{origin}:1"),"originDeviceId":origin,"sequence":1,
+                    "domain":if initialization { "plugin_storage" } else { "chat" },
                     "entityType":if initialization { "initialization" } else { "message" },
-                    "entityId":operit_util::RuntimeStorageLayout::SQLITE_DATABASE_PATH,
+                    "entityId":self.snapshot.lock().unwrap().data.owner.path,
                     "operation":if initialization { "initialize" } else { "upsert" },
                     "semantics":"transaction","createdAt":1,"schemaVersion":1,
                     "payload":{"transactionBlob":{"contentHash":"2".repeat(64),"size":65536}}
@@ -815,6 +815,19 @@ impl operit_link::CoreLinkSharedClient for CorrectionRaceApplication {
             }
             "syncReadSnapshot" if self.fault == "storage" => {
                 Err(operit_link::CoreLinkError::internal("database is corrupt"))
+            }
+            "syncReadSnapshot" | "syncReadCoverage" if self.fault == "stage" => {
+                // V1 chats send sealed originals. Plugin SQL staging reads the receiver's frozen coverage on both peers.
+                use operit_store::RuntimeFileSyncStore::{FileCoverage, RuntimeFileSyncStore};
+                let files = RuntimeFileSyncStore::new(self.inner.storage.clone(), operit_util::RuntimeStorageLayout::RUNTIME_SYNC_DIR_PATH);
+                let base = self.authority.lock().unwrap().clone();
+                let owner = base.data.owner.clone();
+                let frozen = files.storeJsonBlob(base).await.unwrap();
+                let coverage = files.storeJsonBlob(FileCoverage {
+                    owner, covered: BTreeSet::new(), partitions: None, frozen: Some(frozen.clone()),
+                }).await.unwrap();
+                operit_link::toCoreValue(if request.methodName == "syncReadCoverage" { coverage } else { frozen })
+                    .map_err(|error| operit_link::CoreLinkError::internal(error.to_string()))
             }
             "syncReadSnapshot" | "syncReadCoverage" => {
                 // Both peers already hold this blob; only correction control flow is exercised here.
@@ -874,7 +887,8 @@ async fn snapshot_changes_finish_in_the_same_pass_and_storage_errors_do_not_retr
         let (mut routers, _access, peers, _) = gateMesh(&format!("sync-quiet-{fault}")).await;
         let snapshots = ["z", "a"].map(|node| {
             let mut data = Data::empty(Owner { backend: Backend::Sql,
-                path: operit_util::RuntimeStorageLayout::SQLITE_DATABASE_PATH.into(), format: 1, layout: 1 });
+                path: if fault == "stage" { "runtime/plugin_data/test.sqlite" } else { operit_util::RuntimeStorageLayout::SQLITE_DATABASE_PATH }.into(),
+                format: 1, layout: 1 });
             data.values.insert("record".into(), serde_json::json!({"columns":["value"],"rows":[[{"Text":if fault == "hydrate" {"same"} else {node}}]]}));
             if fault == "larger-older" {
                 if node == "a" { data.values.get_mut("record").unwrap()["rows"].as_array_mut().unwrap().push(serde_json::json!([{"Text":"phone-history"}])); }
@@ -1115,7 +1129,7 @@ async fn page_budget_keeps_unfinished_history_out_of_correction() {
     let peer = routers[0].localNodeId();
     let calls = |method| synchronizedMethodCount(&peers[1], method);
     let (clock, resume) = peers[1].pauseResponse("syncClock");
-    let (result, ()) = tokio::join!(worker.synchronizeRequestedPeer(peer.clone(), 1, false), async {
+    let (result, ()) = tokio::join!(worker.synchronizeRequestedPeer(peer.clone(), 1), async {
         clock.await.unwrap();
         for index in 0..65 {
             access[0].updateDeviceSpacePolicy(format!("page-{index}"), "written".into()).await.unwrap();
@@ -1126,72 +1140,9 @@ async fn page_budget_keeps_unfinished_history_out_of_correction() {
     assert_eq!(status["pending"], true);
     assert_eq!(calls("syncConsistency"), 0);
     assert_eq!(calls("syncRepairSnapshot"), 0);
-    worker.synchronizeRequestedPeer(peer, 1, false).await.unwrap();
+    worker.synchronizeRequestedPeer(peer, 1).await.unwrap();
     assert_eq!(calls("syncConsistency"), 1);
     assert_eq!(routers[1].networkControlStore.currentState().unwrap().policies["page-64"], "written");
-}
-
-/// A write after export belongs to the next pass, not the waiting route change.
-#[tokio::test]
-async fn handoff_releases_after_apply_and_leaves_verification_to_background() {
-    let _guard = routeTestGlobalLock().lock().await;
-    installTestRuntimeScheduler();
-    let (routers, access, peers, _) = gateMesh("handoff-boundary").await;
-    let worker = idleObserver(&routers[1]);
-    let peer = routers[0].localNodeId();
-    let calls = |method| synchronizedMethodCount(&peers[1], method);
-    let (clock, resume_clock) = peers[1].pauseResponse("syncClock");
-    let (result, ()) = tokio::join!(worker.synchronizeForHandoff(&peer), async {
-        clock.await.unwrap();
-        access[0].updateDeviceSpacePolicy("required".into(), "v1".into()).await.unwrap();
-        let (applied, resume_apply) = peers[1].pauseResponse("syncApplyOperations");
-        resume_clock.send(()).unwrap();
-        applied.await.unwrap();
-        access[0].updateDeviceSpacePolicy("later".into(), "v2".into()).await.unwrap();
-        resume_apply.send(()).unwrap();
-    });
-    result.unwrap();
-    let policies = || routers[1].networkControlStore.currentState().unwrap().policies;
-    assert_eq!(policies()["required"], "v1");
-    assert!(!policies().contains_key("later"));
-    assert_eq!(calls("syncClock"), 1);
-    assert_eq!(calls("syncConsistency"), 0);
-    worker.synchronizeOnce().await.unwrap();
-    assert_eq!(policies()["later"], "v2");
-    assert!(calls("syncConsistency") > 0);
-}
-
-/// A forwarded handoff must deliver every page and cannot acknowledge an application failure.
-#[tokio::test]
-async fn handoff_requires_complete_pages_and_successful_application() {
-    let _guard = routeTestGlobalLock().lock().await;
-    installTestRuntimeScheduler();
-    let (routers, access, peers, failure) = gateMesh("handoff-pages").await;
-    let worker = idleObserver(&routers[1]);
-    let peer = routers[0].localNodeId();
-    let (clock, resume) = peers[1].pauseResponse("syncClock");
-    let (result, ()) = tokio::join!(worker.synchronizeRequestedPeer(peer.clone(), 1, true), async {
-        clock.await.unwrap();
-        for key in ["first", "second", "third"] {
-            access[0].updateDeviceSpacePolicy(key.into(), "written".into()).await.unwrap();
-        }
-        resume.send(()).unwrap();
-    });
-    result.unwrap();
-    assert!(synchronizedMethodCount(&peers[1], "syncOperationsSince") >= 3);
-    assert_eq!(synchronizedMethodCount(&peers[1], "syncConsistency"), 0);
-    let policies = routers[1].networkControlStore.currentState().unwrap().policies;
-    for key in ["first", "second", "third"] {
-        assert_eq!(policies[key], "written");
-    }
-
-    let (exported, resume) = peers[1].pauseResponse("syncOperationsSince");
-    let (result, ()) = tokio::join!(worker.synchronizeForHandoff(&peer), async {
-        exported.await.unwrap();
-        failure.store(true, std::sync::atomic::Ordering::SeqCst);
-        resume.send(()).unwrap();
-    });
-    assert!(result.unwrap_err().contains("plugin database is unavailable"));
 }
 
 /// A full last page ends a confirmed background inventory even while each apply races another write.
@@ -1203,13 +1154,13 @@ async fn background_inventory_yields_without_sealing_an_unverified_idle_boundary
     let worker = idleObserver(&routers[1]);
     let peer = routers[0].localNodeId();
     worker.synchronizeOnce().await.unwrap();
-    let baseline = serde_json::to_value(worker.synchronizeRequestedPeer(peer.clone(), 1, false).await.unwrap()).unwrap();
+    let baseline = serde_json::to_value(worker.synchronizeRequestedPeer(peer.clone(), 1).await.unwrap()).unwrap();
     let calls = |method| synchronizedMethodCount(&peers[1], method);
     let before = (calls("syncClock"), calls("syncOperationsSince"), calls("syncConsistency"));
     access[0].updateDeviceSpacePolicy("wake".into(), "written".into()).await.unwrap();
     let (clock, resume_clock) = peers[1].pauseResponse("syncClock");
     let (result, ()) = tokio::time::timeout(Duration::from_secs(15), async {
-        tokio::join!(worker.synchronizeRequestedPeer(peer.clone(), 1, false), async {
+        tokio::join!(worker.synchronizeRequestedPeer(peer.clone(), 1), async {
             clock.await.unwrap();
             for index in 0..3 {
                 access[0].updateDeviceSpacePolicy(format!("inventory-{index}"), "written".into()).await.unwrap();

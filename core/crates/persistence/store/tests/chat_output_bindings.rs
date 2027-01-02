@@ -72,8 +72,9 @@ async fn draft(
 /// One process owns repository singletons; each scenario uses distinct chats.
 #[tokio::test]
 async fn output_bindings_survive_branches_promotion_deletion_and_workspace_changes() {
-    let root =
-        std::env::temp_dir().join(format!("operit-output-bindings-{}", uuid::Uuid::new_v4()));
+    // The process-wide history registry holds SQLite files open until this test binary exits.
+    let root = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("operit-output-bindings-{}", uuid::Uuid::new_v4()));
     let host = Arc::new(NativeRuntimeStorageHost::new(
         root.join("runtime"),
         root.join("workspaces"),
@@ -257,10 +258,10 @@ async fn output_bindings_survive_branches_promotion_deletion_and_workspace_chang
     )
     .unwrap();
     assert!(outputs.directory(&legacy_child.id).unwrap().is_none());
-    manager.deleteChatHistory(legacy_parent.id).await.unwrap();
+    manager.promoteChatToRoot(legacy_child.id.clone()).await.unwrap();
+    assert!(manager.deleteChatHistory(legacy_parent.id).await.unwrap());
     assert_eq!(
         manager.fileDirectoryForChat(&legacy_child.id).await.unwrap(),
         legacy_base
     );
-    std::fs::remove_dir_all(root).unwrap();
 }

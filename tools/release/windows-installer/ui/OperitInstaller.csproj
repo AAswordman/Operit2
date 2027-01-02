@@ -20,6 +20,5 @@
     <PackageReference Include="WixToolset.Dtf.CustomAction" Version="5.0.2" />
     <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
     <Content Include="EmbeddedUI.config" CopyToOutputDirectory="PreserveNewest" />
-    <Resource Include="../../../../apps/flutter/app/macos/Runner/Assets.xcassets/AppIcon.appiconset/app_icon_256.png" Link="Assets/Logo.png" />
   </ItemGroup>
 </Project>

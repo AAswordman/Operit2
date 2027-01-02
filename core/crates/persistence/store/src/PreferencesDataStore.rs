@@ -1,10 +1,12 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::future::Future;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Weak};
 
 use arc_swap::{ArcSwap, ArcSwapOption};
+use futures_util::FutureExt;
 use operit_host_api::AtomicCounter::AtomicU64;
 use operit_host_api::HostManager::defaultHostRuntimeTaskSchedulerHost;
 use operit_host_api::RuntimeStorageHost;
@@ -2116,8 +2118,8 @@ impl PreferencesDataStore {
     }
 
     /// A returned error may follow a durable file intent. Only interrupted work loses its cache.
-    pub(crate) async fn withTransaction<T>(&self, work: impl std::future::Future<Output = T>) -> T {
-        self.beginTransaction().await.run(work).await
+    pub(crate) fn withTransaction<'a, T: 'a>(&'a self, work: impl Future<Output = T> + 'a) -> impl Future<Output = T> + 'a {
+        self.beginTransaction().then(move |transaction| transaction.run(work))
     }
 
     /// Reserves the next file turn before handing owned work to the Host.
@@ -2147,14 +2149,12 @@ impl PreferencesDataStore {
     }
 
     /// Finishes an owned write phase while retaining the borrowing edit's file owner.
-    async fn finishOwned<T: Send + 'static>(
+    fn finishOwned<T: Send + 'static>(
         &self,
-        work: impl std::future::Future<Output = Result<T, PreferencesDataStoreError>> + Send + 'static,
-    ) -> Result<T, PreferencesDataStoreError> {
-        let owner = FILE_OWNER.with(Arc::clone);
-        storageFuture(self.storageHost.as_ref(), "preferences.finish", async move {
-            FILE_OWNER.scope(owner, work).await
-        }).await?
+        work: impl Future<Output = Result<T, PreferencesDataStoreError>> + Send + 'static,
+    ) -> impl Future<Output = Result<T, PreferencesDataStoreError>> + '_ {
+        let work = FILE_OWNER.scope(FILE_OWNER.with(Arc::clone), work);
+        storageFuture(self.storageHost.as_ref(), "preferences.finish", work).map(|result| result?)
     }
 
     /// Returns the current cached snapshot when this store has already loaded it.
@@ -2423,12 +2423,10 @@ impl PreferencesDataStore {
         F: FnOnce(&mut Preferences) -> Result<T, E>,
         E: From<PreferencesDataStoreError>,
     {
-        crate::SyncOperationStore::CommitNotices::new().scope(async {
-            let (result, _) = self.withTransaction(
-                self.editWithNotice::<NODE_LOCAL, _, _, _>(transform, recordSyncOperations, true),
-            ).await?;
-            Ok(result)
-        }).await
+        let notices = crate::SyncOperationStore::CommitNotices::new();
+        let edit = self.editWithNotice::<NODE_LOCAL, _, _, _>(transform, recordSyncOperations, true);
+        let (result, _) = notices.scope(self.withTransaction(edit)).await?;
+        Ok(result)
     }
 
     /// Runs the callback once while the caller owns the current file version.
@@ -3053,16 +3051,14 @@ impl PreferencesSyncedEntry {
     }
 
     /// Replays validated entries against an owner materialization snapshot.
-    pub(crate) async fn replay(entries: &[Self], preferences: &mut Preferences, compact: bool,
-        store: &PreferencesDataStore, replaced: Option<&mut BTreeSet<String>>) -> Result<BTreeSet<String>, PreferencesDataStoreError> {
-        let transactions = entries.iter().map(Self::transaction).collect::<Result<Vec<_>, _>>()?;
-        // Declarations carry an immutable, append-only contract even when their effective value was normalized.
-        let retired = if compact {
-            crate::Transaction::compaction::superseded(transactions.iter().filter(|transaction|
-                !transaction.id.starts_with("~import:") && transaction.edits.iter().all(|edit|
-                    !crate::PluginPreferenceSchema::reserved(edit.key()) && edit.key() != crate::PreferenceMerge::PLUGIN_MERGE_DECLARATION_KEY)))
-                .map_err(PreferencesDataStoreError::Message)?
-        } else { BTreeSet::new() };
+    pub(crate) async fn replay(entries: Vec<Self>, preferences: &mut Preferences,
+        effects: Option<&mut crate::Transaction::compaction::Footprints>, store: &PreferencesDataStore,
+        replaced: Option<&mut BTreeSet<String>>) -> Result<(), PreferencesDataStoreError> {
+        if entries.is_empty() { return Ok(()); }
+        let transactions = entries.into_iter().map(|entry| entry.transaction()).collect::<Result<Vec<_>, _>>()?;
+        if let Some(effects) = effects {
+            for tx in &transactions { effects.preference(tx).map_err(PreferencesDataStoreError::Message)?; }
+        }
         let mut data = preferences.view.take().ok_or_else(|| PreferencesDataStoreError::Message("Owner replay context is missing".into()))?;
         data.values = preferences.iterEntries()
             .filter(|(key, _)| *key != "__operit_preferences_schema_version")
@@ -3077,7 +3073,7 @@ impl PreferencesSyncedEntry {
         preferences.values = Arc::new(std::mem::take(&mut data.values).into_iter().collect());
         preferences.set(&PreferencesDataStore::schemaVersionKey(), data.owner.format);
         preferences.view = Some(data);
-        Ok(retired)
+        Ok(())
     }
 }
 
@@ -3095,10 +3091,6 @@ impl PreferencesDataStore {
             }
             Ok(())
         }).await
-    }
-    /// Converts incoming entries to the local schema for replay.
-    pub(crate) async fn migrateSyncedEntries(&self, version: u32, baseline: &Preferences, entries: &mut Vec<PreferencesSyncedEntry>) -> Result<(), PreferencesDataStoreError> {
-        crate::Transaction::preference::migrate_entries(self,version,baseline,entries).await
     }
 }
 

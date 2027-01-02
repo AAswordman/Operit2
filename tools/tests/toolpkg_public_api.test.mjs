@@ -226,7 +226,7 @@ test('manifest public_api names a self-contained client and the packer includes 
   const text = source('plugins/packages/buildin/workflow/' + manifest.public_api);
   const ast = ts.createSourceFile('api.ts', text, ts.ScriptTarget.Latest, true);
   assert.equal(ast.statements.some(node => ts.isImportDeclaration(node) || (ts.isExportDeclaration(node) && node.moduleSpecifier)), false);
-  assert.match(source('plugins/packages/buildin/workflow/web/scripts/pack.mjs'), /files\[manifest\.public_api\]/);
+  assert.match(source('plugins/packages/buildin/workflow/scripts/pack.mjs'), /files\[manifest\.public_api\]/);
 });
 
 /** Checks the copied client accepts valid calls and rejects invalid method/argument shapes. */

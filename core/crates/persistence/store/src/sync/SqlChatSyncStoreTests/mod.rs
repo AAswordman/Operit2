@@ -15,7 +15,7 @@ use operit_host_native_storage::NativeRuntimeStorageHost;
 pub(crate) static DATABASE_MUTEX: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// Gives each replica its own Host roots while all production paths remain virtual.
-fn testPaths(name: &str) -> RuntimeStorePaths {
+pub(crate) fn testPaths(name: &str) -> RuntimeStorePaths {
     let root = std::env::temp_dir().join(format!("operit2-sql-sync-{name}-{}", uuid::Uuid::new_v4()));
     fs::create_dir_all(&root).unwrap();
     let host = Arc::new(NativeRuntimeStorageHost::new(root.join("runtime"), root.join(WORKSPACE_DIR_PATH)));
@@ -335,6 +335,33 @@ async fn insertChatMessage(database: &AppDatabase, chatId: &str, timestamp: i64,
         ).await
         .unwrap();
     messageId
+}
+
+/// Handoff must isolate one chat and detect changed content at the same message timestamp.
+#[tokio::test]
+async fn handoff_chat_context_and_increments() {
+    let _guard = DATABASE_MUTEX.lock().await;
+    let (_, db, source) = openTestStore("handoff-source").await;
+    let id = "handoff";
+    for chat in [id, "handoff-other"] {
+        insertChatMessage(&db, chat, 100, "first").await;
+        source.recordMessageSnapshot(chat, 100).await.unwrap();
+    }
+    let expected = source.chatContextDigest(id.into()).await.unwrap().unwrap();
+    let plan = source.planChatIncrements(id, &SyncReceipt::default()).await.unwrap();
+    let (page, errors) = crate::SyncOperationStore::readPlannedSyncOperations(plan, 10, usize::MAX,
+        async |op| Ok(op)).await.unwrap();
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(page.len(), 1);
+    assert!(source.planChatIncrements(id, &source.receipt().await.unwrap()).await.unwrap().is_empty());
+    let (_, db, target) = openTestStore("handoff-target").await;
+    assert_eq!(target.chatContextDigest(id.into()).await.unwrap(), None);
+    assert!(target.applyChatIncrements("handoff-other", &page).await.is_err());
+    target.applyChatIncrements(id, &page).await.unwrap();
+    assert_eq!(target.chatContextDigest(id.into()).await.unwrap().as_ref(), Some(&expected));
+    updateMessagePart(&db, id, 100, "edited".into()).await;
+    assert_ne!(target.chatContextDigest(id.into()).await.unwrap().unwrap(), expected);
+    AppDatabase::closeDatabase();
 }
 
 /// Sparse, retired and legacy IDs must produce the same CAS evidence as a full snapshot.
@@ -766,6 +793,46 @@ async fn chat_deletion_during_snapshot_transfer_preserves_tombstones_and_usage()
     assert!(restarted.chatIsDeleted("deleted-chat").await.unwrap());
     assert_eq!(usage.getAllRequestRecords().await.unwrap(), vec![recorded]);
     assert_eq!(usage.getAllTokenUsageRecords().await.unwrap(), ledger);
+}
+
+/// A subtree deletion is all-or-nothing locally and reaches each descendant on a peer.
+#[tokio::test]
+async fn chat_deletion_cascades_only_down_the_selected_branch() {
+    let _guard = DATABASE_MUTEX.lock().await;
+    let (_, database, store) = openTestStore("delete-subtree").await;
+    let (_, replica, peer) = openTestStore("delete-subtree-peer").await;
+    for (id, parent) in [("root", None), ("branch", Some("root")), ("sibling", Some("root")),
+        ("child", Some("branch")), ("leaf", Some("child")), ("other", Some("branch"))] {
+        let mut row = chat(id);
+        row.parentChatId = parent.map(str::to_owned);
+        database.chatDao().insertChat(row).await.unwrap();
+        insertChatMessage(&database, id, 100, "history").await;
+        store.recordChatSnapshot(id).await.unwrap();
+    }
+    peer.applyOperations(&store.operationsSince(&SyncClock::empty(), &[], 100).await.unwrap()).await.unwrap();
+    let before = store.localClock().await.unwrap();
+    let ids = store.chatDeletionIds("branch").await.unwrap();
+    database.store().executeBatch("UPDATE chats SET locked=1 WHERE id='leaf'").await.unwrap();
+    assert!(!store.deleteChatTree(&ids).await.unwrap());
+    assert!(!store.deleteChat("branch").await.unwrap());
+    assert_eq!(store.localClock().await.unwrap(), before);
+    assert_eq!(database.chatDao().getTotalChatCount().await.unwrap(), 6);
+    database.store().executeBatch("UPDATE chats SET locked=0 WHERE id='leaf'").await.unwrap();
+    assert!(store.deleteChat("branch").await.unwrap());
+    let changes = store.operationsSince(&before, &[], 100).await.unwrap();
+    assert_eq!(changes.len(), 4);
+    peer.applyOperations(&changes).await.unwrap();
+    for (db, sync) in [(&database, &store), (&replica, &peer)] {
+        for id in ["branch", "child", "leaf", "other"] {
+            assert!(sync.chatIsDeleted(id).await.unwrap());
+            assert!(db.chatDao().getChatById(id).await.unwrap().is_none());
+            assert!(db.messageDao().getMessagesForChatAsc(id, 80).await.unwrap().is_empty());
+        }
+        for id in ["root", "sibling"] {
+            assert!(!sync.chatIsDeleted(id).await.unwrap());
+            assert_eq!(db.messageDao().getMessagesForChatAsc(id, 80).await.unwrap().len(), 1);
+        }
+    }
 }
 
 /// A failed journal insert rolls back the chat, its children and its deletion marker together.

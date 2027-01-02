@@ -22,6 +22,7 @@ class MarkdownFileScope extends InheritedWidget {
     required this.basePath,
     required this.nodeId,
     this.liveChatId,
+    this.messageTimestamp,
     required this.clients,
     required super.child,
   });
@@ -34,6 +35,7 @@ class MarkdownFileScope extends InheritedWidget {
     required Widget child,
     String? fallbackBasePath,
     String? liveChatId,
+    int? messageTimestamp,
   }) {
     final context = markdownFileContextForParts(parts);
     return MarkdownFileScope(
@@ -41,6 +43,7 @@ class MarkdownFileScope extends InheritedWidget {
       basePath: context.basePath ?? fallbackBasePath,
       nodeId: context.nodeId,
       liveChatId: context.nodeId == null ? liveChatId : null,
+      messageTimestamp: messageTimestamp,
       clients: clients,
       child: child,
     );
@@ -48,6 +51,7 @@ class MarkdownFileScope extends InheritedWidget {
   final String? basePath;
   final String? nodeId;
   final String? liveChatId;
+  final int? messageTimestamp;
   final GeneratedCoreProxyClients clients;
   static MarkdownFileScope? maybeOf(BuildContext context) =>
       context.dependOnInheritedWidgetOfExactType<MarkdownFileScope>();
@@ -56,5 +60,6 @@ class MarkdownFileScope extends InheritedWidget {
       basePath != oldWidget.basePath ||
       nodeId != oldWidget.nodeId ||
       liveChatId != oldWidget.liveChatId ||
+      messageTimestamp != oldWidget.messageTimestamp ||
       clients != oldWidget.clients;
 }

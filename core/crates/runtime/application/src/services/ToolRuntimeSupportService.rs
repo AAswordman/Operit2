@@ -867,6 +867,17 @@ impl ToolRuntimeSupport for RuntimeToolSupport {
         })
     }
 
+    /// Uses the same deletion and selection lifecycle as the native sidebar.
+    fn deleteMainChat<'a>(&'a self, chatId: &'a str) -> ToolRuntimeSupportFuture<'a, Result<bool, String>> {
+        Box::pin(async move {
+            let pending = {
+                let mut holder = operit_host_api::tracked_lock!("chatRuntimeHolder", self.chatRuntimeHolder);
+                holder.getCore(ChatRuntimeSlot::MAIN).deleteChatHistory(chatId.to_owned())
+            };
+            pending.await
+        })
+    }
+
     /// Creates a workspace conversation through its explicit source and creation-hook input.
     #[allow(non_snake_case)]
     fn createChatRuntime<'a>(

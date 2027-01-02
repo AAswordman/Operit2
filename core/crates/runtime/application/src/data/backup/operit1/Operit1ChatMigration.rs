@@ -29,7 +29,6 @@ fn readOperit1ChatMetadata(
     fileImportPlan: &SnapshotFileImportPlan,
     issues: &mut Vec<String>,
 ) -> Result<OperitChatArchive, String> {
-    requireOperit1ChatTables(connection)?;
     let fields = match schema {
         Operit1RoomSchemaVersion::V10 => "NULL, locked, 0",
         Operit1RoomSchemaVersion::V20 | Operit1RoomSchemaVersion::V21 => "characterGroupId, locked, pinned",
@@ -38,82 +37,56 @@ fn readOperit1ChatMetadata(
         currentWindowSize, "group", displayOrder, workspace, parentChatId, characterCardName, {fields}
         FROM chats ORDER BY displayOrder ASC, updatedAt DESC"#);
     let rows = connection.query(&sql, vec![]).map_err(|error| error.to_string())?;
-    let chatRows: Vec<_> = rows
-        .iter()
-        .map(|row| {
-            Ok(Operit1ChatRow {
-                id: sqliteRowString(row, 0, "chats.id")?,
+    let mut chats = Vec::with_capacity(rows.len());
+    let mut workspaces = Vec::new();
+    let mut pathToId = BTreeMap::<String, String>::new();
+    let timestamp = currentTimeMillis();
+    for row in &rows {
+        let chatId = match sqliteRowString(row, 0, "chats.id") {
+            Ok(id) => id,
+            Err(error) => { issues.push(format!("chats/metadata: {error}")); continue; }
+        };
+        let outcome = (|| -> Result<OperitArchivedChat, String> {
+            use operit_model::Workspace::Workspace;
+            let workspace = sqliteRowOptionalString(row, 9, "chats.workspace")?;
+            let mut chat = OperitArchivedChat {
+                id: chatId.clone(),
                 title: sqliteRowString(row, 1, "chats.title")?,
-                createdAt: sqliteRowI64(row, 2, "chats.createdAt")?,
-                updatedAt: sqliteRowI64(row, 3, "chats.updatedAt")?,
+                createdAt: epochMillisToLocalDateTimeString(sqliteRowI64(row, 2, "chats.createdAt")?)?,
+                updatedAt: epochMillisToLocalDateTimeString(sqliteRowI64(row, 3, "chats.updatedAt")?)?,
                 inputTokens: sqliteRowI64(row, 4, "chats.inputTokens")?,
                 outputTokens: sqliteRowI64(row, 5, "chats.outputTokens")?,
                 currentWindowSize: sqliteRowI64(row, 6, "chats.currentWindowSize")?,
                 group: sqliteRowOptionalString(row, 7, "chats.group")?,
                 displayOrder: sqliteRowI64(row, 8, "chats.displayOrder")?,
-                workspace: sqliteRowOptionalString(row, 9, "chats.workspace")?,
+                workspaceId: None,
                 parentChatId: sqliteRowOptionalString(row, 10, "chats.parentChatId")?,
-                characterCardName: sqliteRowOptionalString(row, 11, "chats.characterCardName")?,
-                characterGroupId: sqliteRowOptionalString(row, 12, "chats.characterGroupId")?,
+                pluginExtensions: BTreeMap::from([(
+                    super::CharacterPluginMigration::LEGACY_BINDING_NAMESPACE.into(),
+                    serde_json::json!({
+                        "characterCardName": sqliteRowOptionalString(row, 11, "chats.characterCardName")?,
+                        "characterGroupId": sqliteRowOptionalString(row, 12, "chats.characterGroupId")?,
+                    }),
+                )]),
                 locked: sqliteRowI64(row, 13, "chats.locked")? != 0,
                 pinned: sqliteRowI64(row, 14, "chats.pinned")? != 0,
-            })
-        })
-        .filter_map(|row: Result<Operit1ChatRow, String>| match row {
-            Ok(chat) => Some(chat),
-            Err(error) => { issues.push(format!("chats/metadata: {error}")); None }
-        }).collect();
-    let mut chats = Vec::with_capacity(chatRows.len());
-    let mut workspaces = Vec::new();
-    let mut pathToId = std::collections::BTreeMap::<String, String>::new();
-    let timestamp = currentTimeMillis();
-    for chat in chatRows {
-        let chatId = chat.id.clone();
-        let outcome = (|| -> Result<OperitArchivedChat, String> {
-            let path = rewriteOperit1ChatWorkspacePath(chat.workspace.as_deref(), fileImportPlan)
-                .map_err(|error| format!("Operit1 chat {} workspace: {error}", chat.id))?;
-            let workspaceId = match path {
-                None => None,
-                Some(path) => {
-                    let id = if let Some(id) = pathToId.get(&path) {
-                        id.clone()
-                    } else {
-                        let folderName = operit_model::Workspace::Workspace::folderNameFromPath(&path)?;
-                        let workspace = operit_model::Workspace::Workspace::fromSingleFolder(
-                            folderName.clone(),
-                            folderName,
-                            path.clone(),
-                            timestamp,
-                        );
-                        workspace.validate()?;
-                        let id = workspace.id.clone();
-                        pathToId.insert(path, id.clone());
-                        workspaces.push(workspace);
-                        id
-                    };
-                    Some(id)
-                }
-            };
-            Ok(OperitArchivedChat {
-                id: chat.id,
-                title: chat.title,
-                group: chat.group,
-                pluginExtensions: std::collections::BTreeMap::from([(
-                    crate::data::backup::CharacterPluginMigration::LEGACY_BINDING_NAMESPACE.to_string(),
-                    serde_json::json!({"characterCardName":chat.characterCardName,"characterGroupId":chat.characterGroupId}),
-                )]),
                 messages: Vec::new(),
-                createdAt: epochMillisToLocalDateTimeString(chat.createdAt)?,
-                updatedAt: epochMillisToLocalDateTimeString(chat.updatedAt)?,
-                inputTokens: chat.inputTokens,
-                outputTokens: chat.outputTokens,
-                currentWindowSize: chat.currentWindowSize,
-                displayOrder: chat.displayOrder,
-                workspaceId,
-                parentChatId: chat.parentChatId,
-                locked: chat.locked,
-                pinned: chat.pinned,
-            })
+            };
+            if let Some(path) = rewriteOperit1ChatWorkspacePath(workspace.as_deref(), fileImportPlan)? {
+                let entry = pathToId.entry(path);
+                chat.workspaceId = Some(match entry {
+                    std::collections::btree_map::Entry::Occupied(entry) => entry.get().clone(),
+                    std::collections::btree_map::Entry::Vacant(entry) => {
+                        let name = Workspace::folderNameFromPath(entry.key())?;
+                        let workspace = Workspace::fromSingleFolder(name.clone(), name, entry.key().clone(), timestamp);
+                        workspace.validate()?;
+                        let id = entry.insert(workspace.id.clone());
+                        workspaces.push(workspace);
+                        id.clone()
+                    }
+                });
+            }
+            Ok(chat)
         })();
         match outcome {
             Ok(chat) => chats.push(chat),
@@ -224,27 +197,6 @@ fn assignOperit1Timestamps<T>(messages: &mut [T], field: fn(&mut T) -> &mut i64)
         *field(message) = timestamp;
     }
     Ok(())
-}
-
-/// Preserves the complete legacy Room source row while target projection deliberately omits its domain bindings.
-#[derive(Clone, Debug)]
-#[allow(non_snake_case)]
-struct Operit1ChatRow {
-    id: String,
-    title: String,
-    createdAt: i64,
-    updatedAt: i64,
-    inputTokens: i64,
-    outputTokens: i64,
-    currentWindowSize: i64,
-    group: Option<String>,
-    displayOrder: i64,
-    workspace: Option<String>,
-    parentChatId: Option<String>,
-    characterCardName: Option<String>,
-    characterGroupId: Option<String>,
-    locked: bool,
-    pinned: bool,
 }
 
 #[allow(non_snake_case)]
@@ -453,44 +405,12 @@ fn parseOperit1ChatMessageDisplayMode(value: &str) -> Result<ChatMessageDisplayM
 }
 
 #[allow(non_snake_case)]
-/// Returns whether the opened SQLite database contains the named table.
-fn sqliteTableExists(
-    connection: &mut dyn RuntimeSqliteConnection,
-    tableName: &str,
-) -> Result<bool, String> {
-    let rows = connection
-        .query(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
-            vec![SqliteValue::Text(tableName.to_string())],
-        )
+/// Read both counts in one statement, letting SQLite validate the source tables.
+fn operit1ChatDatabaseCounts(connection: &mut dyn RuntimeSqliteConnection) -> Result<(i32, i32), String> {
+    let rows = connection.query("SELECT (SELECT COUNT(*) FROM chats), (SELECT COUNT(*) FROM messages)", vec![])
         .map_err(|error| error.to_string())?;
-    let row = rows
-        .first()
-        .ok_or_else(|| "SQLite table existence query returned no row".to_string())?;
-    Ok(sqliteRowI64(row, 0, "sqlite_master.exists")? != 0)
-}
-
-/// Returns chat and message counts from a complete Operit1 Room chat database.
-fn operit1ChatDatabaseCounts(
-    connection: &mut dyn RuntimeSqliteConnection,
-) -> Result<(i32, i32), String> {
-    requireOperit1ChatTables(connection)?;
-    Ok((
-        queryCount(connection, "SELECT COUNT(*) FROM chats")?,
-        queryCount(connection, "SELECT COUNT(*) FROM messages")?,
-    ))
-}
-
-/// Verifies the tables required by every supported Operit1 Room chat schema.
-fn requireOperit1ChatTables(connection: &mut dyn RuntimeSqliteConnection) -> Result<(), String> {
-    for tableName in ["chats", "messages"] {
-        if !sqliteTableExists(connection, tableName)? {
-            return Err(format!(
-                "Operit1 Room chat database is missing required table: {tableName}"
-            ));
-        }
-    }
-    Ok(())
+    let row = rows.first().ok_or("Missing Room chat counts")?;
+    Ok((sqliteRowI32(row, 0, "chats.count")?, sqliteRowI32(row, 1, "messages.count")?))
 }
 
 #[allow(non_snake_case)]

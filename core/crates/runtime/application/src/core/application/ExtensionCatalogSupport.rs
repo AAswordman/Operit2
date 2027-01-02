@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use operit_plugin_sdk::toolpkg::ToolPkgParser::ToolPkgSourceType;
 use operit_store::ExtensionStore;
+use operit_tools::tools::a2a::A2ARepository::A2ARepository;
 use operit_tools::tools::mcp_runtime::MCPLocalServer::MCPLocalServer;
 use operit_tools::tools::mcp_runtime::plugins::MCPBridge::MCPBridge;
 use operit_tools::tools::packTool::RuntimePackageManager::ToolPkgLoadIssue;
@@ -366,10 +367,10 @@ pub(super) async fn snapshot(tools: &AIToolHandler) -> Result<ExtensionCatalogSn
         });
     }
 
-    let repository = operit_tools::tools::a2a::A2ARepository::A2ARepository::new(tools.getContext())?;
-    let a2a_scopes = extension_scopes(tools, "a2a").await?;
-    for record in repository.records().await? {
-        let loaded = repository.config(&record.id).await;
+    let agents = A2ARepository::new(tools.getContext())?.records().await?;
+    let a2a_scopes = agents.iter().map(|record| (record.id.clone(), record.scope.clone())).collect();
+    for record in agents {
+        let loaded = A2ARepository::config_from_record(&record);
         let valid = loaded.is_ok();
         let config = loaded.unwrap_or_else(|_| serde_json::from_value(record.settings["agent"].clone()).unwrap_or_default());
         let marker = market_origins.get(&("a2a".into(), record.id.clone()));

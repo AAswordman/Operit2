@@ -30,6 +30,7 @@ class AndroidDocumentFileSystem(
     private val terminalDirectoryOpener: ((String) -> Unit)? = null,
     private val terminalPeerUid: ((String) -> Int)? = null,
     private val storageManager: StorageManager? = null,
+    private val pathRevealer: ((String) -> Unit)? = null,
 ) : AutoCloseable {
     constructor(context: Context) : this(
         ContentResolverDocumentTreeAccess(context), AndroidFileOpener(context)::share, AndroidFileOpener(context)::open,
@@ -39,6 +40,7 @@ class AndroidDocumentFileSystem(
             context.packageManager.getApplicationInfo(packageName, 0).uid
         },
         context.getSystemService(StorageManager::class.java),
+        { path -> OperitDocumentManagement.revealPath(context, path) },
     )
     private val prefix = "operit-resource:"
     private class Missing(message: String) : FileNotFoundException(message)
@@ -134,6 +136,11 @@ class AndroidDocumentFileSystem(
     fun execute(encoded: String): String = try {
         val request = JSONObject(encoded)
         val value: Any? = when (request.getString("operation")) {
+            "revealPath" -> {
+                val reveal = pathRevealer ?: throw UnsupportedOperationException("Directory browser is not installed")
+                reveal(request.getString("path"))
+                JSONObject.NULL
+            }
             "openTerminalDirectory" -> {
                 val opener = terminalDirectoryOpener
                     ?: throw UnsupportedOperationException("Terminal directory opener is not installed")
@@ -266,7 +273,7 @@ class AndroidDocumentFileSystem(
         }
         JSONObject().put("ok", true).put("value", value ?: JSONObject.NULL).toString()
     } catch (error: Exception) {
-        val presentation = runCatching { JSONObject(encoded).optString("operation") in setOf("openFile", "shareFile") }.getOrDefault(false)
+        val presentation = runCatching { JSONObject(encoded).optString("operation") in setOf("openFile", "shareFile", "revealPath") }.getOrDefault(false)
         val message = if (presentation) AndroidFileOpener.safeFailureMessage(error) else error.message
         JSONObject().put("ok", false).put("error", "${error.javaClass.simpleName}: $message").toString()
     }

@@ -7,6 +7,7 @@ import android.content.pm.PackageManager
 import android.database.Cursor
 import android.database.MatrixCursor
 import android.os.CancellationSignal
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.os.ParcelFileDescriptor
@@ -224,7 +225,7 @@ internal object AndroidDocumentLinks {
     }
 }
 
-/** Opens the system file manager directly at the independent private-data SAF root. */
+/** Opens validated directories in the system document manager. */
 internal object OperitDocumentManagement {
     /** Opens a validated private directory directly in the system document manager. */
     fun openDirectory(context: Context, directory: File) {
@@ -236,9 +237,28 @@ internal object OperitDocumentManagement {
             setDataAndType(uri, Document.MIME_TYPE_DIR)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
         }
+        launchDirectory(context, intent)
+    }
+
+    /** The external-storage provider is not ours: use the system browser's own access, never delegate grants. */
+    @Suppress("DEPRECATION")
+    fun revealPath(context: Context, path: String) {
+        val id = primaryDirectoryId(Environment.getExternalStorageDirectory(), path)
+        launchDirectory(context, sharedDirectoryIntent(id))
+    }
+
+    internal fun sharedDirectoryIntent(id: String): Intent {
+        val uri = DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", id)
+        return Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, Document.MIME_TYPE_DIR)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+    }
+
+    private fun launchDirectory(context: Context, intent: Intent) {
         val manager = checkNotNull(context.packageManager.queryIntentActivities(intent,
             PackageManager.MATCH_DEFAULT_ONLY or PackageManager.MATCH_SYSTEM_ONLY).firstOrNull()) {
-            "No system document manager can browse the terminal directory"
+            "No system document manager can browse this directory"
         }
         intent.setClassName(manager.activityInfo.packageName, manager.activityInfo.name)
         context.startActivity(intent)

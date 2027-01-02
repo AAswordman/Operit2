@@ -570,26 +570,12 @@ impl WorkspaceInventory {
         }).await?
     }
 
-    /// Captures only this chat's managed-file boundary. A global receipt also
-    /// contains device-owned records that a target must never replicate.
-    pub async fn fileReceipt(&self, roots: &[String]) -> Result<crate::SyncOperationStore::SyncReceipt, String> {
-        self.scanScope(ScanScope::Requested(&roots.iter().cloned().collect())).await?;
-        let operations = self.operations().operationsSinceWithBudget(
-            &crate::SyncOperationStore::SyncReceipt::default(), &[RUNTIME_FILE_SYNC_DOMAIN.into()],
-            usize::MAX, usize::MAX, |operation| WorkspaceFileSyncStore::owns(operation)
-                && managedDirectory(&operation.entityId).is_ok_and(|root| roots.contains(&root))).await
-            .map_err(|e|e.to_string())?;
-        let mut receipt = crate::SyncOperationStore::SyncReceipt::default();
-        for operation in operations { receipt.observe(&operation.originDeviceId, operation.sequence); }
-        Ok(receipt)
-    }
-
     /// Scans only the managed root; mounted VFS directories are not consulted.
     pub async fn scan(&self) -> Result<usize, String> {
         self.scanScope(ScanScope::All).await
     }
 
-    /// Finish discovery for just the roots used by a handoff or incoming operation.
+    /// Finish discovery for the requested roots before applying incoming operations.
     async fn scanScope(&self, scope: ScanScope<'_>) -> Result<usize, String> {
         self.withCommitNotices(async {
             let Some(mut scan) = self.prepareScan(scope).await? else { return Ok(0); };

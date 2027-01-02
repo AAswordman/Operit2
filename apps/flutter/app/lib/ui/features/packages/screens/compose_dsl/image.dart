@@ -44,7 +44,7 @@ class _ComposeStableImageState extends State<_ComposeStableImage> {
 
   /// Resolves only a changed source; VFS providers share the owning session key.
   void _resolveSource() {
-    _provider = resolveComposeDslImage(
+    _provider = resolveImageProvider(
       widget.source,
       readVfsBytes: widget.hostContext.readResourceBytes,
       // A changed playback identity must get a fresh stream/codec. A new

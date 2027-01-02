@@ -203,9 +203,7 @@ Dependency source rules:
   packages use the repository URL and commit recorded in `pubspec.yaml` and
   `pubspec.lock`.
 - Workflow JavaScript dependencies are pinned by `package.json` and resolved by
-  `plugins/packages/buildin/workflow/pnpm-lock.yaml`. The generated license
-  inventory is `resources/THIRD_PARTY_NOTICES.txt` and must be regenerated from
-  that lockfile, not edited by hand.
+  `plugins/packages/buildin/workflow/pnpm-lock.yaml`.
 - Native runtime source archives are declared by their fetch/build scripts with
   an upstream URL and SHA-256 value. The script and its checksum are the source
   of truth for the downloaded artifact.
@@ -285,7 +283,7 @@ From the workflow package directory:
 corepack pnpm --version
 corepack pnpm install --frozen-lockfile
 corepack pnpm run pack:toolpkg
-corepack pnpm run test:web
+corepack pnpm test
 ```
 
 `plugins/tools/sync_plugin_packages.py` invokes the package build through

@@ -1,23 +1,25 @@
 // ignore_for_file: file_names
 
+import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/painting.dart';
 import 'package:mime/mime.dart';
+import 'package:xml/xml_events.dart';
 
-import '../../../../core/bridge/PlatformCoreProxy.dart';
-import '../../../../core/bridge/ProxyCoreRuntimeBridge.dart';
-import '../../../../core/logging/ClientLogger.dart';
-import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
-import '../../../../core/runtime/RuntimeFileBytes.dart';
+import '../../core/bridge/PlatformCoreProxy.dart';
+import '../../core/bridge/ProxyCoreRuntimeBridge.dart';
+import '../../core/logging/ClientLogger.dart';
+import '../../core/proxy/generated/CoreProxyClients.g.dart';
 
 /// Shares immutable data-URI bytes so Flutter can reuse the same decoded image.
 /// The LRU bounds both entry count and retained source/byte memory. Mutable VFS
 /// and OS files keep their ordinary resolution and freshness behavior.
-class ComposeDslDataImageCache {
-  ComposeDslDataImageCache({
+class DataImageCache {
+  /// Sets limits on the number and size of retained data images.
+  DataImageCache({
     this.maximumEntries = 64,
     this.maximumBytes = 8 * 1024 * 1024,
   });
@@ -27,6 +29,7 @@ class ComposeDslDataImageCache {
   final _providers = <String, MemoryImage>{};
   int _retainedBytes = 0;
 
+  /// Reuses the provider for identical immutable data.
   MemoryImage resolve(String source) {
     final existing = _providers.remove(source);
     if (existing != null) {
@@ -49,14 +52,15 @@ class ComposeDslDataImageCache {
   }
 }
 
-final _dataImages = ComposeDslDataImageCache();
+final _dataImages = DataImageCache();
 
 /// Uses Flutter's bounded image cache to coalesce VFS reads and image decoding.
 /// The owner separates independent sessions/readers; changing a mutable image
 /// at the same path requires evict(), just like FileImage and NetworkImage.
 @immutable
-class ComposeDslVfsImage extends ImageProvider<ComposeDslVfsImage> {
-  const ComposeDslVfsImage({
+class VfsImageProvider extends ImageProvider<VfsImageProvider> {
+  /// Binds a path to the reader and cache owner for its session.
+  const VfsImageProvider({
     required this.path,
     required this.owner,
     required this.readBytes,
@@ -68,13 +72,15 @@ class ComposeDslVfsImage extends ImageProvider<ComposeDslVfsImage> {
   final Future<Uint8List> Function(String path) readBytes;
   final GeneratedCoreProxyClients clients;
 
+  /// Uses the path and owner as the Flutter image cache key.
   @override
-  Future<ComposeDslVfsImage> obtainKey(ImageConfiguration configuration) =>
+  Future<VfsImageProvider> obtainKey(ImageConfiguration configuration) =>
       SynchronousFuture(this);
 
+  /// Loads the image frames through the supplied VFS reader.
   @override
   ImageStreamCompleter loadImage(
-    ComposeDslVfsImage key,
+    VfsImageProvider key,
     ImageDecoderCallback decode,
   ) => MultiFrameImageStreamCompleter(
     codec: _load(decode),
@@ -85,11 +91,12 @@ class ComposeDslVfsImage extends ImageProvider<ComposeDslVfsImage> {
     ],
   );
 
+  /// Reads and decodes bytes, evicting the cache entry when loading fails.
   Future<ui.Codec> _load(ImageDecoderCallback decode) async {
     Uint8List? bytes;
     try {
       bytes = await readBytes(path);
-      if (bytes.isEmpty) throw StateError('DSL VFS image is empty: $path');
+      if (bytes.isEmpty) throw StateError('VFS image is empty: $path');
       final displayBytes = await readImageDisplayBytes(bytes, clients: clients);
       return await decode(await ui.ImmutableBuffer.fromUint8List(displayBytes));
     } catch (error, stackTrace) {
@@ -106,10 +113,12 @@ class ComposeDslVfsImage extends ImageProvider<ComposeDslVfsImage> {
     }
   }
 
+  /// Shares decoded images within the same owner and path.
   @override
   bool operator ==(Object other) =>
-      other is ComposeDslVfsImage && other.path == path && other.owner == owner;
+      other is VfsImageProvider && other.path == path && other.owner == owner;
 
+  /// Hashes the same fields used for cache key equality.
   @override
   int get hashCode => Object.hash(path, owner);
 }
@@ -139,14 +148,8 @@ Future<Uint8List> readImageDisplayBytes(
   return result.bytes;
 }
 
-/// Reads virtual files through the actual Core file service, never dart:io.
-Future<Uint8List> readComposeDslVfsBytes(
-  GeneratedCoreProxyClients clients,
-  String path,
-) => readRuntimeFileBytes(clients, path);
-
 /// Gives known VFS roots precedence even when wrapped in a file URI.
-String? composeDslVfsImagePath(String source) {
+String? vfsImagePath(String source) {
   final uri = Uri.tryParse(source);
   final explicitVfs = uri?.scheme == 'vfs' || uri?.scheme == 'operit-vfs';
   final qualified = RegExp(
@@ -179,8 +182,8 @@ String? composeDslVfsImagePath(String source) {
   return null;
 }
 
-/// Resolves VFS before native files. A VFS failure must not fall back to the OS.
-Future<ImageProvider> resolveComposeDslImage(
+/// Selects an image provider for a data URI, VFS path, native file, or URL.
+Future<ImageProvider> resolveImageProvider(
   String source, {
   required Future<Uint8List> Function(String path) readVfsBytes,
   Object? vfsOwner,
@@ -188,9 +191,9 @@ Future<ImageProvider> resolveComposeDslImage(
   // Data URIs cannot name a VFS file. Check their fixed scheme before the
   // generic URI parser scans a multi-megabyte avatar twice on every cache hit.
   if (source.startsWith('data:')) return _dataImages.resolve(source);
-  final vfs = composeDslVfsImagePath(source);
+  final vfs = vfsImagePath(source);
   if (vfs != null) {
-    return ComposeDslVfsImage(
+    return VfsImageProvider(
       path: vfs,
       owner: vfsOwner ?? readVfsBytes,
       readBytes: readVfsBytes,
@@ -203,4 +206,39 @@ Future<ImageProvider> resolveComposeDslImage(
     _ =>
       source.startsWith('/') ? FileImage(File(source)) : NetworkImage(source),
   };
+}
+
+/// Selects vector decoding from an explicit SVG MIME type or URI path.
+bool isSvgImageSource(String source) {
+  final uri = Uri.tryParse(source);
+  if (uri == null) return false;
+  if (uri.scheme == 'data') return uri.data?.mimeType == 'image/svg+xml';
+  return uri.path.toLowerCase().endsWith('.svg');
+}
+
+/// Recognizes extensionless SVG responses by their XML root element.
+bool isSvgImageBytes(Uint8List bytes) {
+  if (lookupMimeType('', headerBytes: bytes) != null) return false;
+  try {
+    for (final event in parseEvents(utf8.decode(bytes))) {
+      if (event is XmlStartElementEvent) return event.localName == 'svg';
+    }
+  } on FormatException {
+    return false;
+  }
+  return false;
+}
+
+/// Reuses immutable data-URI bytes across rebuilds within a bounded cache.
+/// Malformed input is reported as invalid data.
+Uint8List? dataImageBytes(String imageUrl) {
+  final trimmed = imageUrl.trim();
+  if (!trimmed.toLowerCase().startsWith('data:image/')) {
+    return null;
+  }
+  try {
+    return _dataImages.resolve(trimmed).bytes;
+  } on FormatException {
+    return null;
+  }
 }

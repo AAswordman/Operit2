@@ -51,6 +51,15 @@ impl VfsPath {
             None => Some(address),
         }
     }
+    /// Identifies a replicated file across peers or a device-owned file on its source node.
+    pub fn fileIdentity(node: &str, path: &str) -> Result<String, String> {
+        let path = PathMapper::fileIdentityPath(path)?;
+        if Self::managedStoragePath(&path).is_some() {
+            Ok(path)
+        } else {
+            Ok(Self::nodePath(node, &path))
+        }
+    }
     /// Converts a public address to a replicated storage path on this peer.
     pub fn managedStoragePath(path: &str) -> Option<String> {
         operit_host_contract::RuntimeStorageLayout::MANAGED_FILE_ROOTS.iter().find_map(|(vfs, storage)| {

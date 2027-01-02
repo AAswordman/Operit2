@@ -21,20 +21,18 @@ extension _ComposeInteractiveNodes on _ComposeProgramExecutorState {
         'Slider requires a value within valid bounds.',
       );
     }
-    final enabled = props['enabled'] != false;
-    return Slider(
+    final change = _actionId(props['onValueChange']);
+    final finish = _actionId(props['onValueChangeFinished']);
+    final enabled = _enabled() && change != null;
+    return _ComposeSlider(
+      key: ValueKey((min, max, divisions, enabled)),
       value: value,
       min: min,
       max: max,
       divisions: divisions,
       label: _string(props['label']),
-      onChanged: enabled
-          ? (value) => _invokeAction(_actionId(props['onValueChange']), value)
-          : null,
-      onChangeEnd: enabled && props['onValueChangeFinished'] != null
-          ? (value) =>
-                _invokeAction(_actionId(props['onValueChangeFinished']), value)
-          : null,
+      onChanged: enabled ? (value) => onAction(change, value) : null,
+      onChangeEnd: finish == null ? null : (value) => onAction(finish, value),
     );
   }
 
@@ -641,4 +639,89 @@ extension _ComposeInteractiveNodes on _ComposeProgramExecutorState {
       ),
     );
   }
+}
+
+/// Keeps the thumb responsive while the plugin renders a previous drag value.
+class _ComposeSlider extends StatefulWidget {
+  /// Binds one slider to its current action slots.
+  const _ComposeSlider({
+    super.key,
+    required this.value,
+    required this.min,
+    required this.max,
+    required this.divisions,
+    required this.label,
+    required this.onChanged,
+    required this.onChangeEnd,
+  });
+
+  final double value;
+  final double min;
+  final double max;
+  final int? divisions;
+  final String label;
+  final Future<Object?> Function(double)? onChanged;
+  final ValueChanged<double>? onChangeEnd;
+
+  /// Isolates pending changes to this mounted slider.
+  @override
+  State<_ComposeSlider> createState() => _ComposeSliderState();
+}
+
+class _ComposeSliderState extends State<_ComposeSlider> {
+  double? _preview;
+  double? _lastSent;
+  Future<Object?>? _pending;
+  bool _dragging = false;
+
+  /// Replaces unsent samples with the latest finger position.
+  void _change(double value) {
+    _dragging = true;
+    setState(() => _preview = value);
+    if (_pending == null) unawaited(_send(value));
+  }
+
+  /// Sends one preview per plugin round trip while the drag is active.
+  Future<void> _send(double value) async {
+    _lastSent = value;
+    final request = _pending = widget.onChanged!(value);
+    try {
+      await request;
+    } finally {
+      if (mounted && identical(_pending, request)) {
+        _pending = null;
+        if (!_dragging) {
+          setState(() => _preview = null);
+        } else if (_preview != value) {
+          unawaited(_send(_preview!));
+        }
+      }
+    }
+  }
+
+  /// Enqueues the exact release value before completion or a subsequent save.
+  void _finish(double value) {
+    if (_dragging) {
+      _dragging = false;
+      if (value != _lastSent) {
+        setState(() => _preview = value);
+        unawaited(_send(value));
+      } else if (_pending == null) {
+        setState(() => _preview = null);
+      }
+    }
+    widget.onChangeEnd?.call(value);
+  }
+
+  /// Uses the plugin's controlled value once the final action has settled.
+  @override
+  Widget build(BuildContext context) => Slider(
+    value: _preview ?? widget.value,
+    min: widget.min,
+    max: widget.max,
+    divisions: widget.divisions,
+    label: widget.label,
+    onChanged: widget.onChanged == null ? null : _change,
+    onChangeEnd: widget.onChanged == null ? null : _finish,
+  );
 }

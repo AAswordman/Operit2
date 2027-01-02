@@ -166,6 +166,30 @@ async fn token_counter_sync_does_not_retain_growing_replay_history() {
     let stores = hosts.each_ref().map(|host| (schema.stores[0].open)(host.clone(), path));
     let journals = hosts.each_ref().map(|host| SyncOperationStore::new(host.clone(), "runtime/sync"));
     let keys = ["token_input_test", "token_cached_input_test", "token_output_test"].map(stringPreferencesKey);
+    // Measure the transient peak with a live suffix, before the steady-state replication check.
+    let host = Arc::new(NativeRuntimeStorageHost::new(root.join("seal/runtime"), root.join("seal/workspaces")));
+    let store = (schema.stores[0].open)(host.clone(), path);
+    let mut cutoff = 0;
+    for round in 1..=256 {
+        store.edit(|values| {
+            for key in &keys { values.incrementInteger(key, 1).unwrap(); }
+        }).await.unwrap();
+        if round == 128 { cutoff = store.syncSnapshot().await.unwrap().data.revision.unwrap().createdAt; }
+    }
+    let checkpoint = Initialization::from_snapshot(snapshot(path, 0)).inline_operation("preferences", false).unwrap();
+    let (_, peak) = measured("preference_replay", async || {
+        applyOperations(host.clone(), &schema, &[], &[checkpoint], |_, _| true).await.unwrap()
+    }).await;
+    assert!(peak < 1024 * 1024, "preference replay used {peak} bytes");
+    let (sealed, peak) = measured("preference_retention", async || {
+        operit_store::PreferenceMerge::seal_expired_transactions(host, &schema, cutoff, &BTreeSet::new()).await.unwrap()
+    }).await;
+    assert_eq!(sealed, 1);
+    assert!(peak < 1024 * 1024, "preference retention used {peak} bytes");
+    let snapshot = store.syncSnapshot().await.unwrap();
+    assert_eq!(snapshot.data.additions.values().map(Vec::len).sum::<usize>(), 256 * keys.len());
+    drop(snapshot);
+    drop(store);
     let mut samples = Vec::new();
     let mut completed = 0;
     for target in [64, 256, 512] {

@@ -368,12 +368,17 @@ impl Journal {
         let result = (|| {
             let rows = tx.query("SELECT rowid FROM originals WHERE id=?1", vec![text(id)])?;
             let row = rows.first().ok_or_else(|| Error::Message(format!("Missing immutable original {id}")))?;
-            let reader = tx.openColumnReader("originals", "original", row.valueAt(0)?.asI64()?)?;
-            Ok(serde_json::from_reader(std::io::BufReader::with_capacity(64 * 1024, reader))?)
+            Self::read_original_at(tx.as_mut(), row.valueAt(0)?.asI64()?)
         })();
         // End the snapshot on both success and failure without asking the Host to persist a read.
         tx.rollback()?;
         result
+    }
+
+    /// Decode a single immutable body directly from the pinned SQLite snapshot.
+    pub(super) fn read_original_at(tx: &mut dyn RuntimeSqliteTransaction, row: i64) -> Result<SyncOperation, Error> {
+        let reader = tx.openColumnReader("originals", "original", row)?;
+        Ok(serde_json::from_reader(std::io::BufReader::with_capacity(64 * 1024, reader))?)
     }
 
     /// Seek by the immutable origin/sequence pair and keep every page in the same WAL snapshot.
@@ -402,21 +407,8 @@ impl Journal {
                     let operation = match row.values.pop() {
                         Some(SqliteValue::Text(body)) => serde_json::from_str(&body)?,
                         Some(SqliteValue::Null) => {
-                            let rowid = row.valueAt(2)?.asI64()?;
-                            let length = tx.columnSize("originals", "original", rowid)?;
-                            let mut body = Vec::with_capacity(length);
-                            while body.len() < length {
-                                let take = (length - body.len()).min(256 * 1024);
-                                let bytes = tx.readColumnRange("originals", "original", rowid, body.len(), take)?;
-                                if bytes.is_empty() || bytes.len() > take {
-                                    return Err(Error::Message("Invalid preference original range".into()));
-                                }
-                                body.extend_from_slice(&bytes);
-                                host.yieldStorageTurn().await?;
-                            }
-                            crate::RuntimeStorageHost::storageOperation(host, "decode preference original", move || {
-                                serde_json::from_slice::<SyncOperation>(&body)
-                            }).await??
+                            host.yieldStorageTurn().await?;
+                            Self::read_original_at(tx.as_mut(), row.valueAt(2)?.asI64()?)?
                         }
                         _ => return Err(Error::Message("Invalid preference original".into())),
                     };
@@ -428,18 +420,6 @@ impl Journal {
         }.await;
         tx.rollback()?;
         result
-    }
-
-    /// Reads archived preference identities and their business order from journal metadata.
-    pub(crate) fn preference_revisions(&mut self, path: &str) -> Result<Vec<(String, super::Revision)>, Error> {
-        self.0.query(
-            "SELECT id,business_time,origin,sequence FROM applied_originals WHERE target=?1 AND domain='preferences'",
-            vec![text(path)],
-        )?.iter().map(|row| Ok((row.valueAt(0)?.asString()?, super::Revision {
-            createdAt: row.valueAt(1)?.asI64()?,
-            originDeviceId: row.valueAt(2)?.asString()?,
-            sequence: row.valueAt(3)?.asI64()?,
-        }))).collect()
     }
 
     /// Small headers are enough for export planning; business payloads are read only after selection.

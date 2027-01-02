@@ -12,7 +12,8 @@ import '../../core/bridge/ProxyCoreRuntimeBridge.dart';
 import '../../core/host/RuntimeWindowCamera.dart';
 import '../../core/proxy/generated/CoreProxyClients.g.dart';
 import '../../data/preferences/UserPreferencesManager.dart';
-import '../features/packages/screens/ComposeDslImageSource.dart';
+import 'package:operit2/core/runtime/RuntimeFileBytes.dart';
+import 'package:operit2/ui/common/ImageSource.dart';
 import '../theme/OperitThemeAssets.dart';
 import 'MediaParticipantGrid.dart';
 
@@ -85,10 +86,10 @@ class _MediaStageState extends State<MediaStage> {
     final uri = widget.imageUri;
     _avatar = uri == null || uri.isEmpty
         ? null
-        : resolveComposeDslImage(
+        : resolveImageProvider(
             uri,
             vfsOwner: this,
-            readVfsBytes: (path) => readComposeDslVfsBytes(_clients, path),
+            readVfsBytes: (path) => readRuntimeFileBytes(_clients, path),
           );
   }
 

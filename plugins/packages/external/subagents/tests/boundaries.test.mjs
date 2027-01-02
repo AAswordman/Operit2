@@ -79,12 +79,12 @@ test("concurrency settings survive repository recreation", async () => {
   const { Repository } = runtime.load("./storage");
   const first = new Repository();
   assert.equal(await first.loadLimit(), 64);
-  await first.saveLimit(3);
-  assert.equal(await new Repository().loadLimit(), 3);
+  await first.saveLimit(1000);
+  assert.equal(await new Repository().loadLimit(), 1000);
   await first.saveSettings({defaultWaitMs: 10000, allowNested: false, expandPanel: true});
   assert.deepEqual(copy(await new Repository().loadSettings()), {defaultWaitMs: 10000, allowNested: false, expandPanel: true});
   await assert.rejects(first.saveLimit(0), /integer/);
-  assert.equal(await first.loadLimit(), 3);
+  assert.equal(await first.loadLimit(), 1000);
 });
 
 /** Loads the real tool exports and their actual IPC client while recording authenticated execution context. */
@@ -239,25 +239,27 @@ test("settings page commits behavior controls through the owner", async () => {
   wait.onValueChangeFinished(15); await flush();
   assert.equal((await h.manager.getSettings()).defaultWaitMs, 15000);
   const slider = ui.find(ui.render(), "subagents.limit-slider").props;
-  assert.deepEqual([slider.min, slider.max, slider.divisions], [1, 64, 63]);
-  slider.onValueChange(24);
-  assert.equal(nodes(ui.render(), "TextField")[0].props.value, "24");
+  assert.deepEqual([slider.min, slider.max, slider.divisions], [0, 3, undefined]);
+  for (const [position, expected] of [[0, "1"], [1, "10"], [1.5, "32"], [2, "100"], [3, "1000"]]) {
+    slider.onValueChange(position);
+    assert.equal(ui.find(ui.render(), "subagents.limit").props.value, expected);
+  }
   assert.equal((await h.manager.capacity()).limit, 64);
-  slider.onValueChangeFinished(24); await flush();
-  assert.equal((await h.manager.capacity()).limit, 24);
+  slider.onValueChangeFinished(slider.max); await flush();
+  assert.equal((await h.manager.capacity()).limit, 1000);
 
-  const input = nodes(ui.render(), "TextField")[0].props;
-  for (const invalid of ["", "0", "65", "1.5", "1e1"]) {
+  const input = ui.find(ui.render(), "subagents.limit").props;
+  for (const invalid of ["", "0", "1001", "1.5", "1e1"]) {
     input.onValueChange(invalid);
     await input.onSubmitted(invalid);
-    assert.equal(nodes(ui.render(), "Slider")[0].props.value, 24);
+    assert.equal(ui.find(ui.render(), "subagents.limit-slider").props.value, slider.max);
     assert.equal(nodes(ui.render(), "TextButton")[0].props.enabled, false);
   }
-  input.onValueChange("12");
-  assert.equal(nodes(ui.render(), "Slider")[0].props.value, 12);
-  assert.equal((await h.manager.capacity()).limit, 24);
-  await input.onSubmitted("12");
-  assert.equal((await h.manager.capacity()).limit, 12);
+  input.onValueChange("137");
+  assert.equal(ui.find(ui.render(), "subagents.limit-slider").props.value, Math.log10(137));
+  assert.equal((await h.manager.capacity()).limit, 1000);
+  await input.onSubmitted("137");
+  assert.equal((await h.manager.capacity()).limit, 137);
   nodes(ui.render(), "TextField")[0].props.onValueChange("32");
   await nodes(ui.render(), "TextButton")[0].props.onClick();
   assert.equal((await h.manager.capacity()).limit, 32);

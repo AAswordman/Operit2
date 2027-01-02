@@ -284,3 +284,21 @@ cd apps/flutter/app
 fvm flutter test --no-pub test/chat_priority_semantics_test.dart \
   --plain-name 'main action name follows its real branch'
 ```
+
+
+## 2027-01-02 同步 main：接受工作流原生界面迁移（PR #753）
+
+本轮基于原 PR HEAD `cce819aee46c2aa00efa76223dd663f3575a670e`，同步上游 `6e9fa97a39c8e6322ab9fdb8d9e4f319b1dfe7fb`，上游相对前次基线新增22个提交。继续更新原 `fix/talkback-followup` 分支，不重开 PR、不强推、不升级版本或构建号。
+
+仅有两处修改／删除冲突：`plugins/packages/buildin/workflow/web/app/WorkflowApp.tsx` 与 `web/components/WorkflowCanvas.tsx`。上游已将工作流完整替换为宿主 Compose DSL 原生界面，并删除 React 页面、浏览器入口及其构建依赖；本次接受这两份旧文件的删除，不把失去入口和依赖的旧网页重新带回，也不为保留旧网页专用修复而回退上游架构。旧网页的焦点陷阱和 ReactFlow 图标标签修复随对应实现退役，本轮没有将其冒称为新原生画布的无障碍验收。
+
+其余自动合并结果保留：上下文用量弹层的名称、Compose Rust契约与v201生成声明中的既有语义字段，以及此前其他读屏改动。工作流整目录与本次上游逐项Git对象一致，原生路由、节点表单、画布、草稿保存和运行实现没有额外修改。
+
+本轮实际检查：
+
+- 最小源码断言在解决前因旧网页残留而预期失败；解决后通过。逐项核对工作流整目录与上游一致，仅移除上述两个冲突文件；三份同时被双方修改的共享源码仅剥离既有PR语义增量后，均与本次上游逐字节一致。
+- `node plugins/packages/buildin/character_cards/node_modules/typescript/bin/tsc -p plugins/packages/buildin/workflow/tsconfig.json` 退出0，使用既有本地TypeScript依赖，未安装或升级依赖。
+- `node --test --test-timeout=15000 tools/tests/workflow_ui.test.mjs`：13项通过，失败0、跳过0，覆盖原生路由不携带浏览器文档、表单／节点／连线编辑、单次草稿保存、执行与日志，以及原生画布几何。测试中的“缺少触发节点”错误输出来自既有失败路径用例，不是测试失败。
+- 完整合并的 `git diff --cached --check` 通过。没有运行Flutter／Dart／Cargo检查、插件完整同步、APK构建或TalkBack／天坦真机验收；Node测试不等于设备端读屏验证。
+
+构建号口径：`tools/release/build_release.py` 仅在包含App的发布构建步骤成功返回后，将 `pubspec.yaml` 的构建号加一，作为下一次构建的值；现有Android CI读取该文件并传入 `--build-number`，不会每次推送自动加一。本次只处理PR冲突，保持上游版本与构建号。

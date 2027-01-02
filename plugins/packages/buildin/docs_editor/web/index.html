@@ -12,12 +12,18 @@
   <div id="tools" hidden>
     <div id="toolbar"></div>
     <div id="actions" class="office-actions">
+      <div id="people" hidden><i data-lucide="users-round"></i><span id="participants" aria-live="polite"></span></div>
       <span id="status" role="status" aria-live="polite"></span>
       <button type="button" id="quote" disabled><i data-lucide="message-square-quote"></i></button>
-      <button type="button" id="save" disabled><i data-lucide="save"></i></button>
+      <button type="button" id="save" aria-describedby="status" disabled><i data-lucide="save"></i></button>
     </div>
   </div>
   <div id="error" role="alert" hidden></div>
   <main id="editor" aria-label="Document"></main>
+  <div id="loading" role="status">
+    <div class="loading-sheet"><div></div><div></div><div></div></div>
+    <strong id="stage">Office</strong><progress id="progress" max="1"></progress><span id="amount"></span>
+  </div>
+  <output id="zoom-level" hidden></output>
 </body>
 </html>

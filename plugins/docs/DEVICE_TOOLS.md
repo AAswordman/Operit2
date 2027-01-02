@@ -35,6 +35,33 @@ as device tools. Edge firmware does not provide the generic Core tool service;
 its declared hardware actions use `Tools.device(nodeId).Edge` and
 `Tools.device(nodeId).Io`.
 
+## Calling the same Space plugin on another device
+
+A Space-installed ToolPkg can call its own async methods on a specific device.
+Define the class in the plugin main script on each device. `target` is the
+zero-based index of the argument containing the full node ID from `list_core_nodes`.
+
+```ts
+class DeviceInfo {
+  /** Reports the language of the selected device. */
+  @ToolPkg.route({ target: 0 })
+  static async language(_nodeId: string) {
+    return getLang();
+  }
+}
+
+const locale = await DeviceInfo.language(nodeId);
+```
+
+The call runs in the selected device's enabled main runtime under the authenticated
+package identity. The target needs `runtime.execute`. Arguments and results must
+be JSON-serializable. A failed device call rejects the promise. The method is
+private to the plugin and does not appear in the public tool catalog.
+
+Use `@ToolPkg.route({ binding: 0 })` when the argument identifies an existing
+Binding, such as a chat ID. Binding routes also support async generators and
+async input streams. Specify exactly one of `binding` and `target`.
+
 ## Plugin tools and discovery
 
 ```ts

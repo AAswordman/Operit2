@@ -1,8 +1,8 @@
-import type { DocumentZoom } from './editor';
+import type { DocumentZoom, ZoomFocus } from './editor';
 
 /** Routes document gestures to the editor's zoom without scaling the toolbar. */
 export function mountZoom(root: HTMLElement, zoom: DocumentZoom, captureTouch: boolean) {
-  const set = (percent: number, focus?: { x: number; y: number }) => {
+  const set = (percent: number, focus?: ZoomFocus) => {
     if (Number.isFinite(percent)) zoom.set(Math.min(300, Math.max(10, percent)), focus);
   };
 
@@ -12,21 +12,58 @@ export function mountZoom(root: HTMLElement, zoom: DocumentZoom, captureTouch: b
   let wheelZoom = zoom.get();
   let lastWheel = -Infinity;
   let frame: number | undefined;
-  let pending: { percent: number; focus?: { x: number; y: number } } | undefined;
+  let pending: { percent: number; focus?: ZoomFocus } | undefined;
 
-  /** Applies the latest accumulated gesture sample once per frame. */
+  const badge = document.querySelector<HTMLElement>('#zoom-level')!;
+  let preview: { element: HTMLElement; initial: number; bounds: DOMRect } | undefined;
+  let release: ReturnType<typeof setTimeout> | undefined;
+
+  /** Commits the last sample once, then returns hit testing to the real layout. */
   function flush() {
+    clearTimeout(release);
     if (frame !== undefined) cancelAnimationFrame(frame);
     frame = undefined;
+    if (preview) {
+      const style = preview.element.style;
+      style.removeProperty('scale');
+      style.removeProperty('transform-origin');
+      style.removeProperty('will-change');
+      preview = undefined;
+    }
+    badge.hidden = true;
     const sample = pending;
     pending = undefined;
     if (sample) set(sample.percent, sample.focus);
   }
 
-  /** Defers zoom work while preserving the latest gesture focus. */
+  /** Updates only the composited page during the gesture, leaving toolbars and pagination untouched. */
+  function paint() {
+    frame = undefined;
+    if (!pending || !preview) return;
+    preview.element.style.scale = String(pending.percent / preview.initial);
+    badge.textContent = `${Math.round(pending.percent)}%`;
+    badge.hidden = false;
+  }
+
+  /** Measures the gesture origin once and coalesces high-frequency input to animation frames. */
   function schedule(percent: number, focus?: { x: number; y: number }) {
-    pending = { percent, focus };
-    frame ??= requestAnimationFrame(flush);
+    if (!preview) {
+      const element = zoom.surface();
+      if (!element) return;
+      const rect = element.getBoundingClientRect();
+      const x = focus ? focus.x - rect.left : rect.width / 2;
+      const y = focus ? focus.y - rect.top : rect.height / 2;
+      preview = { element, initial: zoom.get(), bounds: rect };
+      element.style.transformOrigin = `${x}px ${y}px`;
+      element.style.willChange = 'scale';
+    }
+    // CSS transforms can move a scroll container during a pinch. Keep the pre-gesture coordinates.
+    pending = { percent: Math.min(300, Math.max(10, percent)), focus: focus && { ...focus, bounds: preview.bounds } };
+    frame ??= requestAnimationFrame(paint);
+    if (!touching && !gesturing) {
+      clearTimeout(release);
+      release = setTimeout(flush, 95);
+    }
   }
 
   if (captureTouch) {
@@ -98,7 +135,10 @@ export function mountZoom(root: HTMLElement, zoom: DocumentZoom, captureTouch: b
   }
 
   root.addEventListener('wheel', event => {
-    if (!(event.ctrlKey || event.metaKey)) return;
+    if (!(event.ctrlKey || event.metaKey)) {
+      if (pending && !gesturing && !touching) flush();
+      return;
+    }
     event.preventDefault();
     event.stopPropagation();
     if (gesturing || touching) return;

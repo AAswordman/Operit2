@@ -2,7 +2,8 @@
 
 import 'dart:async';
 import '../../../../core/compose/compose_program_buffer.dart' as compose_buffer;
-import 'ComposeDslImageSource.dart';
+import 'package:operit2/core/runtime/RuntimeFileBytes.dart';
+import 'package:operit2/ui/common/ImageSource.dart';
 import '../../../window/FloatingWindowScope.dart';
 import '../../../window/MediaStage.dart';
 import '../../../../core/application/PluginHotReload.dart';
@@ -1171,7 +1172,10 @@ class _ToolPkgUiLauncherScreenState extends State<ToolPkgUiLauncherScreen> {
             source: RouteEntrySource.script,
           );
         }
-        if (widget.dismissOnExternalNavigation &&
+        final openedTabFromDialog =
+            presentation != null && widget.dialogTitle != null;
+        if (mounted &&
+            (widget.dismissOnExternalNavigation || openedTabFromDialog) &&
             ModalRoute.of(context)?.isCurrent == true) {
           Navigator.of(context).pop();
           return;
@@ -1262,7 +1266,7 @@ class _ToolPkgUiLauncherScreenState extends State<ToolPkgUiLauncherScreen> {
       executionContextKey: executionContextKey,
       dispatchAction: (actionId, [payload]) =>
           _dispatchWebViewAction(routeGeneration, actionId, payload),
-      readFileBytes: (path) => readComposeDslVfsBytes(widget.clients, path),
+      readFileBytes: (path) => readRuntimeFileBytes(widget.clients, path),
       onActionResultDelivered: (result) =>
           _notifyActionResult(result, routeGeneration: routeGeneration),
       runtimeOptionsProvider: () => _runtimeOptions(

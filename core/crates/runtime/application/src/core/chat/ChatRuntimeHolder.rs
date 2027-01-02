@@ -265,6 +265,14 @@ impl ChatRuntimeHolder {
             .ok_or_else(|| "Chat runtime has no initialized main record manager".to_string())
     }
 
+    /// Borrows the registered runtime tool handler without opening a chat slot.
+    #[allow(non_snake_case)]
+    pub fn runtimeToolHandler(&self) -> &AIToolHandler {
+        &self.coreFactory.runtimeDependencies.as_ref()
+            .expect("Space services require installed runtime tool dependencies")
+            .toolHandler
+    }
+
     /// Returns the core for a slot, creating it from the factory when first used.
     #[allow(non_snake_case)]
     pub fn getCore(&mut self, slot: ChatRuntimeSlot) -> &mut ChatServiceCore {

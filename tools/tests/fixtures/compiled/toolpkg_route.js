@@ -39,6 +39,7 @@ let ExampleService = (() => {
     var _a;
     let _staticExtraInitializers = [];
     let _static_read_decorators;
+    let _static_echo_decorators;
     let _static_values_decorators;
     let _static_consume_decorators;
     return _a = class ExampleService {
@@ -47,6 +48,8 @@ let ExampleService = (() => {
                 this.count += amount;
                 return { chatId, count: this.count };
             }
+            /** Returns a value from an explicitly selected device independently of any chat. */
+            static async echo(value, node) { return { node, value }; }
             /** Emits values using standard async generator syntax. */
             static async *values(chatId, signal) {
                 if (!signal)
@@ -66,9 +69,11 @@ let ExampleService = (() => {
         (() => {
             const _metadata = typeof Symbol === "function" && Symbol.metadata ? Object.create(null) : void 0;
             _static_read_decorators = [ToolPkg.route({ binding: 0 })];
+            _static_echo_decorators = [ToolPkg.route({ target: 1 })];
             _static_values_decorators = [ToolPkg.route({ binding: 0 })];
             _static_consume_decorators = [ToolPkg.route({ binding: 0 })];
             __esDecorate(_a, null, _static_read_decorators, { kind: "method", name: "read", static: true, private: false, access: { has: obj => "read" in obj, get: obj => obj.read }, metadata: _metadata }, null, _staticExtraInitializers);
+            __esDecorate(_a, null, _static_echo_decorators, { kind: "method", name: "echo", static: true, private: false, access: { has: obj => "echo" in obj, get: obj => obj.echo }, metadata: _metadata }, null, _staticExtraInitializers);
             __esDecorate(_a, null, _static_values_decorators, { kind: "method", name: "values", static: true, private: false, access: { has: obj => "values" in obj, get: obj => obj.values }, metadata: _metadata }, null, _staticExtraInitializers);
             __esDecorate(_a, null, _static_consume_decorators, { kind: "method", name: "consume", static: true, private: false, access: { has: obj => "consume" in obj, get: obj => obj.consume }, metadata: _metadata }, null, _staticExtraInitializers);
             if (_metadata) Object.defineProperty(_a, Symbol.metadata, { enumerable: true, configurable: true, writable: true, value: _metadata });

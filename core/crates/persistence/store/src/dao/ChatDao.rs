@@ -4,7 +4,7 @@ use crate::sqliteParams;
 use crate::PluginExtensions::{decodePluginExtensions, encodePluginExtensions};
 use crate::PreferencesDataStore::StateFlow;
 use crate::SqliteStore::{
-    toSqliteValue, SqliteRow, SqliteRowGet, SqliteStore, SqliteStoreError, SqliteValue,
+    toSqliteValue, QueryScope, SqliteRow, SqliteRowGet, SqliteStore, SqliteStoreError, SqliteValue,
 };
 
 use operit_model::ChatEntity::ChatEntity;
@@ -43,7 +43,7 @@ impl ChatDao {
     pub async fn getMessageCountsByChatId(
         &self,
     ) -> Result<StateFlow<HashMap<String, i64>>, SqliteStoreError> {
-        self.store.observeQuery(async move |store| {
+        self.store.observeQuery(QueryScope::MessageCounts, async move |store| {
             ChatDao::new(store.clone()).getMessageCountsByChatIdDirectly().await
         }).await
     }
@@ -72,7 +72,7 @@ impl ChatDao {
 
     /// Observe only the binding column, distinguishing a deleted chat from an unbound one.
     pub async fn observeWorkspaceBinding(&self, chatId: String) -> Result<StateFlow<Option<Option<String>>>, SqliteStoreError> {
-        self.store.observeQuery(async move |store| {
+        self.store.observeQuery(QueryScope::Other, async move |store| {
             store.queryOne("SELECT workspaceId FROM chats WHERE id = ?1", sqliteParams![chatId]).await?
                 .map(|row| row.get(0)).transpose()
         }).await
@@ -331,7 +331,7 @@ impl ChatDao {
         sql: String,
         values: Vec<String>,
     ) -> Result<StateFlow<Vec<ChatEntity>>, SqliteStoreError> {
-        self.store.observeQuery(async move |store| ChatDao::new(store.clone()).selectChatsByValues(&sql, &values).await).await
+        self.store.observeQuery(QueryScope::Chats, async move |store| ChatDao::new(store.clone()).selectChatsByValues(&sql, &values).await).await
     }
 
     async fn selectChatsByValues(

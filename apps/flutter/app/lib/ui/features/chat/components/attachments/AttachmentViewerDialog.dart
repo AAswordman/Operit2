@@ -12,7 +12,7 @@ import 'package:operit2/core/bridge/ProxyCoreRuntimeBridge.dart';
 import 'package:operit2/core/proxy/generated/CoreProxyClients.g.dart';
 import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
-import '../../../packages/screens/ComposeDslImageSource.dart';
+import 'package:operit2/ui/common/ImageSource.dart';
 import '../style/input/common/ChatAttachmentImagePreview.dart';
 import '../workspace/file_preview/WorkspaceMediaPreviewWidgets.dart';
 import '../workspace/file_preview/WorkspaceMediaSource.dart';
@@ -47,7 +47,7 @@ class ChatAttachment {
   String? get fileLocation {
     final source = path ?? (mediaPoolType == null ? id : null);
     if (source == null || source.isEmpty) return null;
-    final vfs = composeDslVfsImagePath(source);
+    final vfs = vfsImagePath(source);
     if (vfs != null) {
       return nodeId != null && vfs.startsWith('/') ? '$nodeId:$vfs' : vfs;
     }
@@ -723,7 +723,7 @@ class _MediaPoolAttachmentPreview extends StatelessWidget {
       );
     }
     final path = attachment.path ?? attachment.id;
-    final address = composeDslVfsImagePath(path);
+    final address = vfsImagePath(path);
     if (address != null) {
       return WorkspaceMediaSource.open(
         address,

@@ -10,6 +10,9 @@ class ExampleService {
     this.count += amount;
     return { chatId, count: this.count };
   }
+  /** Returns a value from an explicitly selected device independently of any chat. */
+  @ToolPkg.route({ target: 1 })
+  static async echo(value: string, node: string) { return { node, value }; }
   /** Emits values using standard async generator syntax. */
   @ToolPkg.route({ binding: 0 })
   static async *values(chatId: string, signal?: AbortSignal): AsyncGenerator<string> {

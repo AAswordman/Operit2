@@ -149,16 +149,16 @@ const PAGE: usize = 512;
 #[cfg(feature = "full")]
 pub(crate) async fn read(store: &crate::SqliteStore::SqliteStore) -> Result<crate::SyncOperationStore::SyncReceipt, crate::SqliteStore::SqliteStoreError> {
     use crate::SyncOperationStore::SyncReceipt;
-    store.runConnection("sqlite.receipt", |connection| {
-        let mut tx = connection.beginReadTransaction()?;
+    store.readTransaction(|transaction| {
+        let tx = transaction.raw();
         let mut receipt = SyncReceipt::default();
         let mut observe = |key: &str, first, last| {
             if first == 0 { super::compaction::observe_id(&mut receipt, key); }
             else { receipt.observeRange(key, first, last); }
             Ok(())
         };
-        visit_ranges(tx.as_mut(), "_operit_receipt_ranges", &mut observe)?;
-        visit_ids(tx.as_mut(), "_operit_receipt_exceptions", "id,origin,sequence", |_, row| {
+        visit_ranges(tx, "_operit_receipt_ranges", &mut observe)?;
+        visit_ids(tx, "_operit_receipt_exceptions", "id,origin,sequence", |_, row| {
             let sequence = row.valueAt(2)?.asI64()?;
             observe(&row.valueAt(1)?.asString()?, sequence, sequence)
         })?;
@@ -166,8 +166,7 @@ pub(crate) async fn read(store: &crate::SqliteStore::SqliteStore) -> Result<crat
             let sequence = row.valueAt(1)?.asI64()?;
             observe(&row.valueAt(0)?.asString()?, sequence, sequence)?;
         }
-        super::compaction::visit_coverage(tx.as_mut(), observe)?;
-        tx.rollback()?;
+        super::compaction::visit_coverage(tx, observe)?;
         Ok(receipt)
     }).await
 }

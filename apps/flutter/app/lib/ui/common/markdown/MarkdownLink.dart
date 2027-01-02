@@ -9,7 +9,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../../../core/logging/ClientLogger.dart';
 import '../../../core/proxy/generated/CoreProxyClients.g.dart';
-import '../../features/packages/screens/ComposeDslImageSource.dart';
+import 'package:operit2/ui/common/ImageSource.dart';
 import '../../features/chat/components/workspace/file_preview/WorkspaceMediaSource.dart';
 import '../../main/components/SidebarMoreMenu.dart';
 import 'MarkdownFileScope.dart';
@@ -57,7 +57,7 @@ String? markdownFileLinkPath(String source) {
     return null;
   }
   // Node IDs can begin with a digit and therefore are not URI schemes.
-  final vfsPath = composeDslVfsImagePath(value);
+  final vfsPath = vfsImagePath(value);
   if (vfsPath != null && vfsPath.indexOf(':/') > 1) return vfsPath;
   final uri = Uri.tryParse(value);
   if (uri == null) return null;
@@ -76,7 +76,7 @@ String? markdownFileLinkPath(String source) {
     }
     // Retain the existing node-qualified VFS file tool route.
     if (uri.scheme != 'http' && uri.scheme != 'https') {
-      return composeDslVfsImagePath(value);
+      return vfsImagePath(value);
     }
   } on FormatException {
     return null;

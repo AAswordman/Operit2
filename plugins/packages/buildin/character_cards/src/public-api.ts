@@ -2,6 +2,7 @@ import type { MemoryQueryRequest, MemoryQueryResult, ChatConfigurationRequest, C
 import { parseDomainPayload, parseMemoryQueryRequest } from "./domain";
 import { MemoryTools } from "./runtime-tools/memory";
 import { dispatchDomain, getService } from "./service-runtime";
+import { getRepository } from "./repository-runtime";
 import { findChatBinding, chatSelection, readDraftBinding, commitDraftBinding, abortDraftBinding } from "./chat-storage";
 import { parseChatSelection, selectionForActive } from "./chat-bindings";
 import { resolveChatDisplay } from "./group-execution/display";
@@ -79,14 +80,19 @@ export async function chatConfigurationDraftAbortApi(event: ToolPkg.PublicApiEve
   await abortDraftBinding(event.payload.chatId); return { aborted: true };
 }
 
-/** Releases plugin-owned conversation state through the generic authenticated configuration lifecycle. */
-export async function chatConfigurationDeleteApi(event: ToolPkg.PublicApiEvent<{ chatId: string }>): Promise<{ deleted: true }> {
+/** Reports conversations with the same card or group without exposing the role to the host. */
+export async function chatConfigurationDeleteApi(event: ToolPkg.PublicApiEvent<{ chatId: string }>): Promise<{ deleted: true; relatedChatIds?: string[] }> {
   if (event.callerPackage !== "host") throw new Error("Configuration deletion requires the host caller");
   const input = parseDomainPayload("chat.configuration.binding.delete", event.payload);
-  if (await findChatBinding(input.chatId) === null) return { deleted: true };
+  const binding = await findChatBinding(input.chatId);
+  if (binding === null) return { deleted: true };
+  const relatedChatIds = parseChatSelection(binding.selection).kind === "model" ? []
+    : (await (await getRepository()).chatBindings.listChatBindings())
+      .filter(other => other.chatId !== input.chatId && other.selection === binding.selection)
+      .map(other => other.chatId);
   const result = await dispatchDomain("chat.configuration.binding.delete", input);
   if (result.chatId !== input.chatId || !result.deleted) throw new Error("Character binding deletion was not acknowledged");
-  return { deleted: true };
+  return relatedChatIds.length ? { deleted: true, relatedChatIds } : { deleted: true };
 }
 
 /** Looks up a persisted binding, allowing chats without an association. */

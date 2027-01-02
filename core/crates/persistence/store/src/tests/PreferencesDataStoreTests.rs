@@ -3004,6 +3004,7 @@ async fn constrained_failed_record_update_reloads_durable_values_for_all_live_ha
 async fn constrained_policy_replay_matches_full_replay_and_rejects_immutable_payload_conflicts() {
     use crate::NetworkControlStore::{NetworkControlStore, NetworkControlIdentityAssignment};
     let host = Arc::new(MemoryStorageHost { releasePreferencesCache: true, ..Default::default() });
+    CoreNodeIdentityStore::new(host.clone()).initialize().await.unwrap();
     let store = NetworkControlStore::newNodeLocal(host.clone()).unwrap();
     let initial = store.bootstrapCurrentSpace().await.unwrap();
     store.admitMember("peer".into()).await.unwrap();

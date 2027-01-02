@@ -59,7 +59,7 @@ impl DeviceToolRuntime for RemoteFiles {
                 "list_files" => tools.listFiles(&tool).await,
                 "file_exists" => tools.fileExists(&tool).await,
                 "file_info" => tools.fileInfo(&tool).await,
-                "read_file_binary" => tools.readFileBinary(&tool).await,
+                "read_file_binary" => tools.dispatchBinaryRead(&tool).await,
                 "write_file_binary" => tools.writeFileBinary(&tool).await,
                 "copy_file" => tools.copyFile(&tool).await,
                 "move_file" => tools.moveFile(&tool).await,
@@ -100,6 +100,8 @@ fn workspace_file_actions_use_the_generated_bridge_and_preserve_existing_data() 
         SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
     let output = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "workspace_file_actions_worker", "--ignored", "--nocapture"])
+        // The debug proxy and application share the LocalSet stack, as in workspace_binding_test.
+        .env("RUST_MIN_STACK", (32 * 1024 * 1024).to_string())
         .env("OPERIT_WORKSPACE_FILE_ACTIONS_ROOT", &root).output().unwrap();
     assert!(output.status.success(), "workspace worker failed:\n{}\n{}",
         String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
@@ -570,8 +572,34 @@ fn workspace_file_actions(root: std::path::PathBuf) -> std::pin::Pin<Box<dyn std
         // Access hints must stop at the selecting peer, including on remote reads.
         assert!(requests.lock().unwrap().last().unwrap().parameters.keys().all(|key|
             !operit_tools::files::RemoteFileGateway::FILE_ACCESS_HINTS.contains(&key.as_str())));
+        // The reader has no copy of the peer's pool. Only the thumbnail should cross the link.
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        let png = STANDARD.decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAAXNSR0IArs4c6QAAAARnQU1BAACxjwv8YQUAAAAJcEhZcwAADsMAAA7DAcdvqGQAAAANSURBVBhXY2Bg+P8fAAMCAf/Jsq3uAAAAAElFTkSuQmCC").unwrap();
+        std::fs::write(remote_project.join("frame.png"), &png).unwrap();
+        macro_rules! preview {
+            ($image:expr, $node:expr, $full:expr) => {{
+                Box::pin(CoreLinkSharedClient::call(&proxy, CoreCallRequest::new("preview", service, "readMessageImage",
+                    toCoreValue(json!({"imageId": $image, "path": "frame.png", "directory": mount_path,
+                        "sourceNode": $node, "liveChatId": null, "messageTimestamp": 42, "fullResolution": $full})).unwrap()))).await.result
+            }};
+        }
+        let thumbnail: operit_link::CoreBuffer = fromCoreValue(preview!("peer-image", "core-remote", false).unwrap()).unwrap();
+        assert!(thumbnail.0.starts_with(&[0xff, 0xd8]), "expected an opaque PNG to be encoded as a JPEG preview");
+        let inline: operit_link::CoreBuffer = fromCoreValue(preview!(None::<String>, "core-remote", false).unwrap()).unwrap();
+        assert_eq!(inline.0, thumbnail.0);
+        assert_eq!(requests.lock().unwrap().last().unwrap().parameters["image_thumbnail"], "true");
+        let original: operit_link::CoreBuffer = fromCoreValue(preview!(None::<String>, "core-remote", true).unwrap()).unwrap();
+        assert_eq!(original.0.as_ref(), png);
         let calls_before = requests.lock().unwrap().len();
         routes.0.lock().unwrap().nodes.iter_mut().find(|node| node.nodeId == "core-remote").unwrap().reachable = false;
+        for id in [None, Some("peer-image")] {
+            let cached: operit_link::CoreBuffer = fromCoreValue(preview!(id, "core-remote", false).unwrap()).unwrap();
+            assert_eq!(cached.0, thumbnail.0);
+        }
+        assert!(preview!("different-read", "core-remote", false).is_err());
+        assert!(preview!("peer-image", &local_node, false).is_err());
+        report!("clearFileCache", json!({}));
+        assert!(preview!("peer-image", "core-remote", false).is_err());
         assert!(read_range!(&media, 0, 1).is_err());
         assert!(file_action!("downloadWorkspaceFile", &media).is_err());
         let bytes: operit_link::CoreBuffer = fromCoreValue(read_bytes!(&received_remote, None::<String>, true, true).unwrap()).unwrap();

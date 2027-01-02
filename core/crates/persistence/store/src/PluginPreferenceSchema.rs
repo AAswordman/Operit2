@@ -106,50 +106,43 @@ pub(crate) async fn declare(store: &PreferencesDataStore, schema: StoragePrefere
 /// A peer can prepare an unopened plugin owner from the contract carried with its originals.
 pub(crate) fn contract<'a>(operations: impl IntoIterator<Item = &'a SyncOperation>)
     -> Result<Option<StoragePreferencesSchema>,Error> {
-    contract_with_initializations(operations, Default::default(), |_, _| {})
+    let mut contract = None;
+    for operation in operations.into_iter().filter(|op| op.domain == "preferences") {
+        observe(&mut contract, operation, None)?;
+    }
+    Ok(contract)
 }
 
-/// Resolves schema declarations and passes validated initializations to the caller for replay.
-pub(crate) fn contract_with_initializations<'a>(
-    operations: impl IntoIterator<Item = &'a SyncOperation>,
-    mut checkpoints: std::collections::BTreeMap<String, Initialization>,
-    mut on_initialization: impl FnMut(&'a SyncOperation, Initialization),
-) -> Result<Option<StoragePreferencesSchema>, Error> {
-    use crate::PreferencesDataStore::PreferencesSyncedEntry;
-    let mut result = None;
-    for operation in operations {
-        if operation.domain != "preferences" { continue; }
-        let mut found = None;
-        let initialization = match checkpoints.remove(&operation.opId) {
-            // The registry can outlive one delivery. Bind reuse to the exact canonical envelope,
-            // not just a caller-supplied ID. Archived originals still require full decoding.
-            Some(decoded) => {
-                if !Initialization::validate_identity(operation).map_err(failure)? {
-                    return Err(failure("Invalid initialization transaction identity"));
-                }
-                Some(decoded)
+/// Validate one original and fold its portable contract without retaining the JSON envelope.
+pub(crate) fn observe(contract: &mut Option<StoragePreferencesSchema>, operation: &SyncOperation,
+    cached: Option<Initialization>) -> Result<Option<Initialization>, Error> {
+    let initialization = match cached {
+        Some(decoded) => {
+            if !Initialization::validate_identity(operation).map_err(failure)? {
+                return Err(failure("Invalid initialization transaction identity"));
             }
-            None => Initialization::decode(operation).map_err(failure)?,
-        };
-        if let Some(initialization) = initialization {
-            found = initialization.data.values.get(KEY).cloned();
-            on_initialization(operation, initialization);
-        } else {
-            let mut entry = PreferencesSyncedEntry::fromOperation(operation)?;
-            if !entry.keys().contains(&KEY) { continue; }
-            entry.rewriteRootEntries(|key,value| {
-                if key == KEY { found = Some(value.cloned().ok_or_else(||failure("A migration contract cannot be deleted"))?); }
-                Ok(())
-            })?;
-            if found.is_none() { return Err(failure("Migration contracts require complete immutable records")); }
+            Some(decoded)
         }
-        if let Some(value) = found {
-            let schema: StoragePreferencesSchema = serde_json::from_value(value)?;
-            validate(&schema)?;
-            result = Some(match result.as_ref() { Some(existing) => combine(existing,&schema)?,None => schema });
-        }
+        None => Initialization::decode(operation).map_err(failure)?,
+    };
+    let mut found = None;
+    if let Some(init) = &initialization {
+        found = init.data.values.get(KEY).cloned();
+    } else {
+        let mut entry = crate::PreferencesDataStore::PreferencesSyncedEntry::fromOperation(operation)?;
+        if !entry.keys().contains(&KEY) { return Ok(None); }
+        entry.rewriteRootEntries(|key, value| {
+            if key == KEY { found = Some(value.cloned().ok_or_else(||failure("A migration contract cannot be deleted"))?); }
+            Ok(())
+        })?;
+        if found.is_none() { return Err(failure("Migration contracts require complete immutable records")); }
     }
-    Ok(result)
+    if let Some(value) = found {
+        let schema: StoragePreferencesSchema = serde_json::from_value(value)?;
+        validate(&schema)?;
+        *contract = Some(match contract.as_ref() { Some(existing) => combine(existing,&schema)?,None => schema });
+    }
+    Ok(initialization)
 }
 
 #[cfg(test)]

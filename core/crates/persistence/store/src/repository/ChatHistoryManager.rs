@@ -21,7 +21,7 @@ use crate::db::AppDatabase::{AppDatabase, AppDatabaseError};
 use crate::repository::WorkspacePreferenceStore::WorkspacePreferenceStore;
 use crate::sqliteParams;
 use crate::sync::SqlChatSyncStore::{ChatSyncPayload, SqlChatSyncStore, SqlChatSyncStoreError};
-use crate::SqliteStore::{SqliteRowGet, SqliteStore, SqliteStoreError, SqliteValue};
+use crate::SqliteStore::{MessageChange, SqliteRowGet, SqliteStore, SqliteStoreError, SqliteValue};
 use operit_model::ChatEntity::ChatEntity;
 use operit_model::ChatHistory::ChatHistory;
 use operit_model::ChatMessage::ChatMessage;
@@ -806,11 +806,22 @@ impl ChatHistoryManager {
     ) -> Result<String, String> {
         let chat = ChatEntity::create(title);
         self.writeMessageStream(&chat, false, read).await?;
+        self.finishChatImport().await;
         Ok(chat.id)
     }
 
-    /// Restore Room order and original chat metadata while streaming messages from a separate database.
+    /// Import a standalone conversation and refresh observers after its commit.
     pub async fn importArchivedChatStream(
+        &self, metadata: &OperitArchivedChat,
+        read: impl FnOnce(&mut dyn FnMut(OperitArchivedMessage) -> Result<(), String>) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let result = self.appendArchivedChatStream(metadata, read).await;
+        self.finishChatImport().await;
+        result
+    }
+
+    /// Stream one archive entry. The importer calls finishChatImport after all independent commits.
+    pub async fn appendArchivedChatStream(
         &self,
         metadata: &OperitArchivedChat,
         read: impl FnOnce(&mut dyn FnMut(OperitArchivedMessage) -> Result<(), String>) -> Result<(), String>,
@@ -819,21 +830,26 @@ impl ChatHistoryManager {
             return Err("Streamed import requires metadata without message bodies".into());
         }
         let chat = ChatEntity::fromChatHistory(&metadata.toChatHistory()?);
-        let exists = self.chatExists(chat.id.clone()).await.map_err(|error| error.to_string())?;
-        self.writeMessageStream(&chat, true, read).await?;
-        if !exists {
+        if self.writeMessageStream(&chat, true, read).await? {
             self.createBinding(&chat.id).await.map_err(|error| error.to_string())?;
         }
         Ok(())
     }
 
-    /// Flush full batches without retaining previous messages or rereading the completed chat.
+    /// Refresh the sidebar and grouped counts once for the completed import, including partial success.
+    pub async fn finishChatImport(&self) {
+        if let Err(error) = self.database.store().notifyInvalidated().await {
+            operit_util::AppLogger::AppLogger::e("ChatHistoryManager", &format!("Failed to refresh imported chats: {error}"));
+        }
+    }
+
+    /// Flush message batches and report whether the transaction created the chat.
     async fn writeMessageStream(
         &self,
         chat: &ChatEntity,
         restore: bool,
         read: impl FnOnce(&mut dyn FnMut(OperitArchivedMessage) -> Result<(), String>) -> Result<(), String>,
-    ) -> Result<(), String> {
+    ) -> Result<bool, String> {
         let binding = if restore { None } else { Some(self.bindingStore.prepareLocalCreation(&chat.id).await?) };
         self.syncStore.commitImportedChatMessageBatches(chat, restore, |writeBatch| {
             let mut batch = ChatSyncPayload::default();
@@ -1080,13 +1096,12 @@ impl ChatHistoryManager {
     async fn bindMessageFileContext(&self, chatId: &str, messageToPersist: &mut ChatMessage) -> ChatHistoryManagerResult<()> {
         let timestamp = messageToPersist.timestamp;
         let variantIndex = messageToPersist.selectedVariantIndex;
-        let oldParts = self.database.messagePartDao().getPartsForMessage(chatId, timestamp, variantIndex).await?;
-        let oldContext = oldParts.iter().find(|part| part.attributes.contains_key("file_base_path"));
-        let base = match oldContext.and_then(|p| p.attributes.get("file_base_path")) {
-            Some(path) => path.clone(),
-            None => self.fileDirectoryForChat(chatId).await?,
+        let oldContext = self.database.messagePartDao().fileContext(chatId, timestamp, variantIndex).await?;
+        let (base, node) = match oldContext {
+            Some(context) => context,
+            None => (self.fileDirectoryForChat(chatId).await?, None),
         };
-        let node = oldContext.and_then(|p| p.attributes.get("file_node_id")).cloned()
+        let node = node
             .or_else(|| crate::CoreNodeIdentityStore::CoreNodeIdentityStore::new(self.storageHost.clone()).identity().ok().map(|identity| identity.nodeId));
         for part in &mut messageToPersist.parts {
             if matches!(part.kind, operit_model::MessagePart::MessagePartKind::Markdown | operit_model::MessagePart::MessagePartKind::Thinking) {
@@ -1119,6 +1134,7 @@ impl ChatHistoryManager {
         let variantIndex = messageToPersist.selectedVariantIndex;
         self.bindMessageFileContext(chatId, &mut messageToPersist).await?;
         let updatedAt = currentTimeMillis();
+        let messageParts = std::mem::take(&mut messageToPersist.parts);
         let persisted = self.syncStore.mutateMessage(chatId, timestamp, |transaction| {
             let existing = transaction.queryOne(
                 "SELECT * FROM messages WHERE chatId = ?1 AND timestamp = ?2",
@@ -1154,9 +1170,15 @@ impl ChatHistoryManager {
                     return Err(SqliteStoreError::Message(format!("Message {chatId}:{timestamp} does not exist")));
                 }
             } else {
-                let orderIndex = existing.as_ref().map_or(0, |message| message.orderIndex);
-                let entity = MessageEntity::fromChatMessage(chatId.to_string(), messageToPersist.clone(), orderIndex, 0);
-                transaction.execute(insertMessageSql(false), insertMessageParams(&entity, false)?)?;
+                let mut entity = MessageEntity::fromChatMessage(chatId.to_string(), messageToPersist.clone(), 0, 0);
+                if let Some(saved) = &existing {
+                    entity.orderIndex = saved.orderIndex;
+                    entity.messageId = saved.messageId;
+                    entity.pluginExtensions = saved.pluginExtensions.clone();
+                }
+                if existing.as_ref() != Some(&entity) {
+                    transaction.execute(insertMessageSql(false), insertMessageParams(&entity, false)?)?;
+                }
                 // Ordinary upserts preserve plugin-owned data. Merge only the two editable
                 // prompt strings into the current switch row in this same sync transaction.
                 if let Some(mut live) = existing.as_ref().filter(|m| m.sender == "switch" && messageToPersist.sender == "switch")
@@ -1164,7 +1186,7 @@ impl ChatHistoryManager {
                 {
                     use operit_model::ChatMessage::{SWITCH_EXTENSION, ENVIRONMENT_EXTENSION};
                     for key in [SWITCH_EXTENSION, ENVIRONMENT_EXTENSION] {
-                        if let (Some(saved), Some(prompt)) = (live.get_mut(key), entity.pluginExtensions.get(key).and_then(|v| v.get("prompt")).and_then(|v| v.as_str())) {
+                        if let (Some(saved), Some(prompt)) = (live.get_mut(key), messageToPersist.pluginExtensions.get(key).and_then(|v| v.get("prompt")).and_then(|v| v.as_str())) {
                             if let Some(field) = saved.get_mut("prompt") { *field = prompt.into(); }
                         }
                     }
@@ -1186,20 +1208,23 @@ impl ChatHistoryManager {
                 };
                 SqlChatSyncStore::setExtensionInTransaction(transaction, &target, PRESENTATION_EXTENSION, None)?;
             }
-            MessagePartDao::replacePartsInTransaction(
-                transaction, chatId, timestamp, variantIndex,
-                messagePartEntities(chatId, timestamp, variantIndex, &messageToPersist.parts),
-            )?;
-            if existing.is_none() && messageToPersist.sender == "user" {
+            let parts = messagePartEntities(chatId, timestamp, variantIndex, &messageParts);
+            MessagePartDao::replacePartsInTransaction(transaction, chatId, timestamp, variantIndex, &parts)?;
+            let change = if existing.is_none() && messageToPersist.sender == "user" {
                 transaction.execute(
                     "UPDATE chats SET displayOrder = MIN(-?2, (SELECT MIN(displayOrder) FROM chats) - 1), updatedAt = ?2 WHERE id = ?1",
                     sqliteParams![chatId, updatedAt],
                 )?;
+                MessageChange::Inserted
             } else if existing.is_none() || messageToPersist.sender != "ai" || messageToPersist.completedAt > 0 || variantIndex > 0 {
                 transaction.execute("UPDATE chats SET updatedAt = ?2 WHERE id = ?1", sqliteParams![chatId, updatedAt])?;
-            }
-            Ok(Some(()))
+                if existing.is_none() { MessageChange::Inserted } else { MessageChange::ChatMetadata }
+            } else {
+                MessageChange::Content
+            };
+            Ok(Some(((), change, parts)))
         }).await?;
+        messageToPersist.parts = messageParts;
         Ok(persisted.map(|()| messageToPersist))
     }
 
@@ -1446,14 +1471,13 @@ impl ChatHistoryManager {
         chat.updatedAt = currentTimeMillis();
         self.bindMessageFileContext(&chatId, &mut message).await?;
         let timestamp = message.timestamp;
-        let parts = message.parts.clone();
+        let partEntities = messagePartEntities(&chatId, timestamp, 0, &message.parts);
         let messageEntity = MessageEntity::fromChatMessage(
             chatId.clone(),
             message,
             existingMessage.orderIndex,
             existingMessage.messageId,
         );
-        let partEntities = messagePartEntities(&chatId, timestamp, 0, &parts);
         Ok(self
             .syncStore
             .commitAssistantMessageSegment(chat, messageEntity, partEntities, currentWindowSize).await?)
@@ -1501,13 +1525,13 @@ impl ChatHistoryManager {
             let parts = messagePartEntities(&chatId, messageTimestamp, nextVariantIndex, &message.parts);
             let variant = MessageVariantEntity::fromChatMessage(chatId.clone(), messageTimestamp, nextVariantIndex, message, 0);
             transaction.execute(insertVariantSql(false), insertVariantParams(&variant, false)?)?;
-            MessagePartDao::replacePartsInTransaction(transaction, &chatId, messageTimestamp, nextVariantIndex, parts)?;
+            MessagePartDao::replacePartsInTransaction(transaction, &chatId, messageTimestamp, nextVariantIndex, &parts)?;
             transaction.execute(
                 "UPDATE messages SET selectedVariantIndex = ?3 WHERE chatId = ?1 AND timestamp = ?2",
                 sqliteParams![chatId, messageTimestamp, nextVariantIndex],
             )?;
             transaction.execute("UPDATE chats SET updatedAt = ?2 WHERE id = ?1", sqliteParams![chatId, updatedAt])?;
-            Ok(Some(nextVariantIndex))
+            Ok(Some((nextVariantIndex, MessageChange::ChatMetadata, parts)))
         }).await?.ok_or_else(|| ChatHistoryManagerError::IllegalState("Variant insertion was skipped".into()))?)
     }
 
@@ -1537,7 +1561,7 @@ impl ChatHistoryManager {
             if changed != 1 {
                 return Err(SqliteStoreError::Message(format!("Message {chatId}:{messageTimestamp} does not exist")));
             }
-            Ok(Some(()))
+            Ok(Some(((), MessageChange::Content, Vec::new())))
         }).await?;
         Ok(())
     }
@@ -1627,25 +1651,36 @@ impl ChatHistoryManager {
         Ok(self.syncStore.chatIsDeleted(chatId).await?)
     }
 
-    /// Returns whether chat deletion is currently allowed.
-    pub async fn canDeleteChatHistory(&self, chatId: String) -> ChatHistoryManagerResult<bool> {
-        match self.chatDao.getChatById(&chatId).await? {
-            Some(chat) => Ok(!chat.locked),
-            None => Ok(self.syncStore.chatIsDeleted(&chatId).await?),
-        }
+    /// Selects only terminal identities from the current import batch.
+    pub async fn deletedChatIds(&self, ids: &[&str]) -> ChatHistoryManagerResult<std::collections::BTreeSet<String>> {
+        Ok(self.syncStore.deletedChatIds(ids).await?)
     }
 
-    /// Deletes a chat when deletion policy allows it.
+    /// Resolves the complete deletion scope independently of sidebar visibility.
+    pub async fn chatDeletionIds(&self, chatId: &str) -> ChatHistoryManagerResult<Vec<String>> {
+        Ok(self.syncStore.chatDeletionIds(chatId).await?)
+    }
+
+    /// Checks the lock policy for the entire subtree before starting any cleanup.
+    pub async fn canDeleteChatHistory(&self, chatId: String) -> ChatHistoryManagerResult<bool> {
+        Ok(!self.chatDeletionIds(&chatId).await?.is_empty())
+    }
+
+    /// Deletes one conversation subtree and its associated routing state.
     pub async fn deleteChatHistory(&self, chatId: String) -> ChatHistoryManagerResult<bool> {
-        // Freeze child bindings before removing the row from which they inherit.
-        for child in self.chatDao.getAllChatsDirectly().await?.iter().filter(|chat| chat.parentChatId.as_deref() == Some(&chatId)) {
-            self.ensureOutputDirectory(&child.id).await?;
-        }
-        if !self.syncStore.deleteChat(&chatId).await? {
+        let ids = self.chatDeletionIds(&chatId).await?;
+        self.deleteChatTree(&ids).await
+    }
+
+    /// Releases only bindings and selection covered by a successful subtree commit.
+    pub async fn deleteChatTree(&self, ids: &[String]) -> ChatHistoryManagerResult<bool> {
+        if !self.syncStore.deleteChatTree(ids).await? {
             return Ok(false);
         }
-        self.deleteBinding(&chatId).await?;
-        if self.currentChatIdFlow()?.as_deref() == Some(chatId.as_str()) {
+        for id in ids {
+            self.deleteBinding(id).await?;
+        }
+        if self.currentChatIdFlow()?.is_some_and(|id| ids.contains(&id)) {
             self.clearCurrentChatId().await?;
         }
         Ok(true)

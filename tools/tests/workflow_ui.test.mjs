@@ -6,7 +6,6 @@ import vm from 'node:vm';
 import test from 'node:test';
 
 const base = new URL('../../plugins/packages/buildin/workflow/dist/', import.meta.url);
-const bridgeRoot = new URL('../../core/crates/plugin/sdk/src/toolpkg/', import.meta.url);
 
 /** Extracts the production embedded JavaScript bridge. */
 function embedded(name) { return readSdkScript(name); }
@@ -31,6 +30,8 @@ function loader(context) {
 function runtime() {
   const channels = new Map();
   const context = vm.createContext({
+    /** Supplies the language and host theme of the test route. */
+    getLang() { return 'zh-CN'; },
     console, module: { exports: {} },
     ToolPkg: { ipc: {
       /** Registers a runtime-owned service. */
@@ -38,7 +39,7 @@ function runtime() {
       /** Delivers messages through the same channel boundary as the host. */
       async call(name, request) {
         assert.ok(channels.has(name), 'Missing IPC channel: ' + name);
-        return channels.get(name)(request, {});
+        return channels.get(name)(request, {callerContextKey: 'workflow-ui'});
       },
     } },
     PluginConfig: {
@@ -50,13 +51,11 @@ function runtime() {
     getToolCatalog() { return { tools: [] }; },
   });
   const load = loader(context);
-  load(new URL('main.js', base));
+  const main = load(new URL('main.js', base));
   vm.runInContext(embedded('ToolPkgComposeDslBridge.rs'), context);
   const wrapper = wrapComposeScript('');
   vm.runInContext(wrapper, context);
-  context.module.exports = load(new URL('ui/screen.js', base));
-  composeStreamFixture(context).adapt();
-  return { context, load, channels };
+  return { context, load, channels, main };
 }
 
 /** Boots the public list tool with explicitly supplied persisted workflow data. */
@@ -116,8 +115,17 @@ function descendants(node) {
 /** Renders and dispatches callbacks using the actual SDK action registry. */
 async function screenDriver() {
   const runtimeValue = runtime();
-  const { context } = runtimeValue;
-  let frame = await context.__operit_render_compose_dsl({});
+  const { context, main } = runtimeValue;
+  let route;
+  context.ToolPkg.registerUiRoute = value => { route = value; };
+  for (const method of ['registerApi', 'registerNavigationEntry', 'registerHostEventHook', 'registerAppLifecycleHook', 'registerManifestExtension']) {
+    context.ToolPkg[method] = () => {};
+  }
+  main.registerToolPkg();
+  assert.equal(route.runtime, 'compose_dsl');
+  context.module.exports = { default: route.screen };
+  composeStreamFixture(context).adapt();
+  let frame = await context.__operit_render_compose_dsl({ theme: { brightness: 'light', colors: {} } });
   /** Runs one current-frame callback and retains its resulting tree. */
   async function invoke(action, payload) {
     assert.ok(action?.__actionId, 'Expected a registered action');
@@ -201,7 +209,7 @@ test('workflow:list rejects unsupported persisted versions without rewriting dat
   assert.deepEqual(structuredClone(database), before);
 });
 
-test('tool catalog request preserves runtime schemas for the web editor', async () => {
+test('tool catalog request preserves runtime schemas for the native editor', async () => {
   const { channels, context } = runtime();
   context.getToolCatalog = () => ({
     tools: [{
@@ -223,32 +231,14 @@ test('tool catalog request preserves runtime schemas for the web editor', async 
   assert.deepEqual(JSON.parse(JSON.stringify(snapshot.tools)), context.getToolCatalog().tools);
 });
 
-test('WebView interface decodes browser argument arrays through the production action bridge', async () => {
-  const { context, load, channels } = runtime();
-  let registered;
-  const commands = [];
-  /** Captures the structured action descriptor installed into the host WebView registry. */
-  context.__operitInvokeHostAsync = async (binding, args, decode) => decode(await binding("fixture", ...args));
-  context.__operitNativeComposeWebViewControllerCommandSuspend = async function(_owner, command) {
-      commands.push(command);
-      if (command.command === 'addJavascriptInterface') registered = command.payload.object;
-      return { success: true, data: null };
-  };
-  context.ToolPkg.readResource = async () => '/plugin/workflow.html';
-  context.module.exports = load(new URL('ui/web.js', base));
-  let frame = await context.__operit_render_compose_dsl({});
-  frame = await context.__operit_dispatch_compose_dsl_action({ actionId: frame.tree.props.onLoad.__actionId });
-  const web = descendants(frame.tree).find(node => node.type === 'WebView');
-  assert.ok(web, 'The UI must load as a WebView');
-  assert.ok(registered.request.__actionId);
-  frame = await context.__operit_dispatch_compose_dsl_action({ actionId: registered.request.__actionId,
-    payload: [{ action: 'create', name: 'Browser bridge', description: '' }] });
-  assert.equal(frame.actionResult.workflows[0].name, 'Browser bridge');
-  const id = frame.actionResult.workflows[0].id;
-  frame = await context.__operit_dispatch_compose_dsl_action({ actionId: registered.request.__actionId,
-    payload: [{ action: 'run', id, triggerId: null, extras: {} }] });
-  assert.equal(frame.actionResult.runs[0].status, 'FAILED');
-  assert.equal(channels.has('workflow.progress'), true, 'WebView must receive live workflow progress');
+test('registered route renders native controls and ships no browser document', async () => {
+  const ui = await screenDriver();
+  assert.equal(ui.find(node => node.type === 'WebView'), undefined);
+  assert.ok(ui.find(node => node.props.key === 'create'));
+  assert.equal(ui.channels.has('workflow.web'), false);
+  assert.equal(ui.channels.has('workflow.progress'), true);
+  const manifest = JSON.parse(readFileSync(new URL('../manifest.json', base)));
+  assert.equal(manifest.resources.some(item => item.mime === 'text/html'), false);
 });
 
 test('empty execution releases its lock while the UI cannot acknowledge progress', { timeout: 1500 }, async () => {
@@ -313,114 +303,103 @@ test('workflow cards regroup when the actual available width changes', async () 
   assert.ok(ui.find(node => node.props.key === 'workflow-row:1'));
 });
 
-test('empty workflow UI can reopen its menu and delete after execution fails', { timeout: 1500 }, async () => {
+/** Locates a currently mounted control by its stable key. */
+function keyed(ui, key) {
+  const found = ui.find(node => node.props.key === key);
+  assert.ok(found, 'Missing control: ' + key);
+  return found.props;
+}
+
+/** Sends the actual enabled click callback through the production bridge. */
+async function click(ui, key) {
+  const props = keyed(ui, key);
+  assert.notEqual(props.enabled, false, 'Disabled control: ' + key);
+  await ui.invoke(props.onClick);
+}
+
+test('blank workflow guards execution and remains deletable after returning to settings', async () => {
   const ui = await screenDriver();
-  const progress = [];
-  ui.context.ToolPkg.ipc.call = async (name, request) => {
-    if (name === 'workflow.progress') {
-      progress.push(request);
-      return new Promise(() => {});
-    }
-    return ui.channels.get(name)(request, { callerContextKey: 'ui:blocked' });
-  };
-  const service = ui.channels.get('workflow.service');
-  const created = await service({ action: 'create', name: 'Empty UI', description: '' }, {});
-  await ui.invoke(ui.tree().props.onLoad);
-  const card = ui.find(node => node.props.key === created.workflows[0].id);
-  await ui.invoke(card.props.modifier.__modifierOps.find(op => op.name === 'clickable').args[0]);
-  /** Selects an enabled editor action through the floating menu. */
-  async function menu(label) {
-    await ui.invoke(ui.find(node => node.props.key === 'workflow-menu').props.onClick);
-    const action = ui.find(node => node.props.key === label + ':fab');
-    assert.equal(action.props.enabled, true);
-    await ui.invoke(action.props.onClick);
-  }
-  await menu('触发工作流');
-  assert.ok(ui.find(node => node.props.text === '执行失败'));
-  await ui.channels.get('workflow.progress')({ ...progress[0], status: 'RUNNING', finishedAt: null });
-  await ui.invoke(ui.find(node => node.props.text === '确定' && node.props.onClick).props.onClick);
-  await menu('删除工作流');
-  const remove = ui.find(node => node.props.text === '删除' && node.props.onClick);
-  assert.equal(remove.props.enabled, true);
-  await ui.invoke(remove.props.onClick);
+  await click(ui, 'create');
+  await ui.invoke(keyed(ui, 'workflow-name').onValueChange, 'Blank');
+  await click(ui, 'apply-workflow');
+  assert.equal(keyed(ui, 'run').onClick, undefined);
+  await click(ui, 'settings');
+  await click(ui, 'delete-workflow');
+  await click(ui, 'confirm-delete');
   assert.ok(ui.find(node => node.props.text === '开始创建工作流'));
-  assert.equal((await service({ action: 'list' }, {})).workflows.length, 0);
+  assert.equal((await ui.channels.get('workflow.service')({ action: 'list' }, {})).workflows.length, 0);
 });
 
-test('real workflow screen creates a blank graph and saves only confirmed node drafts', async () => {
+test('native editor detaches drafts, moves nodes, connects branches and saves a single revision', async () => {
   const ui = await screenDriver();
-  /** Clicks a labeled control from the current frame. */
-  async function click(text) {
-    const node = ui.find(node => node.props.text === text && node.props.onClick);
-    assert.ok(node, 'Missing control: ' + text);
-    await ui.invoke(node.props.onClick);
-  }
-  /** Opens the speed dial and chooses an action. */
-  async function menu(label) {
-    await ui.invoke(ui.find(node => node.props.key === 'workflow-menu').props.onClick);
-    await ui.invoke(ui.find(node => node.props.key === label + ':fab').props.onClick);
-  }
-  await click('＋  新建工作流');
-  await ui.invoke(ui.find(node => node.props.key === 'create-name').props.onValueChange, 'Test workflow');
-  await ui.invoke(ui.find(node => node.props.key === 'create-description').props.onValueChange, 'Preserved description');
-  await click('创建');
+  /** Reads persisted data independently of the graph being edited. */
+  async function saved() { return (await ui.channels.get('workflow.service')({ action: 'list' }, {})).workflows[0]; }
+  /** Gets the latest recognizer after each frame. */
+  function gesture(name) { return keyed(ui, 'workflow-canvas').modifier.__modifierOps.find(op => op.name === name).args[0]; }
+  await click(ui, 'create');
+  await ui.invoke(keyed(ui, 'workflow-name').onValueChange, 'Test workflow');
+  await ui.invoke(keyed(ui, 'workflow-description').onValueChange, 'Preserved description');
+  await click(ui, 'apply-workflow');
+  await click(ui, 'first-trigger');
+  await click(ui, 'cancel');
   assert.ok(ui.find(node => node.props.text === '暂无节点'));
-  await menu('添加节点');
-  await click('取消');
-  let snapshot = await ui.channels.get('workflow.service')({ action: 'list' }, {});
-  assert.equal(snapshot.workflows[0].nodes.length, 0);
-  await menu('添加节点');
-  await click('添加');
-  snapshot = await ui.channels.get('workflow.service')({ action: 'list' }, {});
-  assert.equal(snapshot.workflows[0].nodes.length, 1);
-  assert.equal(snapshot.workflows[0].description, 'Preserved description');
-  const canvas = ui.find(node => node.props.key === 'workflow-canvas');
-  assert.ok(canvas);
-  await ui.invoke(canvas.props.onSizeChanged, { width: 800, height: 500 });
-  const measured = ui.find(node => node.props.key === 'workflow-canvas');
-  const tap = measured.props.modifier.__modifierOps.find(op => op.name === 'tapGestures');
-  assert.equal(tap.args[0].onTap, undefined);
-  await ui.invoke(tap.args[0].onLongPress, { x: 400, y: 250 });
-  assert.ok(ui.find(node => node.props.text === '↗  创建连接'));
-  await click('✎  编辑节点');
-  const nodeId = snapshot.workflows[0].nodes[0].id;
-  await ui.invoke(ui.find(node => node.props.key === nodeId + ':name').props.onValueChange, 'Discarded edit');
-  await click('取消');
-  snapshot = await ui.channels.get('workflow.service')({ action: 'list' }, {});
-  assert.equal(snapshot.workflows[0].nodes[0].name, '触发');
-  await menu('添加节点');
-  await ui.invoke(ui.find(node => node.props.key === 'node-type').props.onClick, 2);
-  await click('添加');
-  snapshot = await ui.channels.get('workflow.service')({ action: 'list' }, {});
-  assert.equal(snapshot.workflows[0].nodes.length, 2);
-  const initialCanvas = ui.find(node => node.props.key === 'workflow-canvas');
-  const movingCard = initialCanvas.props.commands.filter(command => command.type === 'RoundRect' && command.color === '#FFFFFF')[1];
-  /** Resolves the current drag callback after each state-changing render. */
-  function dragAction(name) {
-    return ui.find(node => node.props.key === 'workflow-canvas').props.modifier.__modifierOps.find(op => op.name === 'dragGestures').args[0][name];
-  }
-  await ui.invoke(dragAction('onDragStart'), { x: movingCard.x + movingCard.width / 2, y: movingCard.y + movingCard.height / 2 });
-  await ui.invoke(dragAction('onDrag'), { deltaX: 400, deltaY: 0 });
-  await ui.invoke(dragAction('onDragEnd'));
-  const graphCanvas = ui.find(node => node.props.key === 'workflow-canvas');
-  const cards = graphCanvas.props.commands.filter(command => command.type === 'RoundRect' && command.color === '#FFFFFF');
-  const firstCard = cards[0];
-  const gesture = graphCanvas.props.modifier.__modifierOps.find(op => op.name === 'tapGestures');
-  await ui.invoke(gesture.args[0].onLongPress, { x: firstCard.x + firstCard.width / 2, y: firstCard.y + firstCard.height / 2 });
-  await click('↗  创建连接');
-  const connect = ui.find(node => node.type === 'IconButton' && node.props.key === '连接到 条件');
-  assert.ok(connect);
-  await ui.invoke(connect.props.onClick);
-  snapshot = await ui.channels.get('workflow.service')({ action: 'list' }, {});
-  assert.equal(snapshot.workflows[0].connections.length, 1);
-  await click('关闭');
-  await ui.invoke(ui.find(node => node.props.key === '返回工作流列表').props.onClick);
-  const card = ui.find(node => node.props.key === snapshot.workflows[0].id);
-  await ui.invoke(card.props.modifier.__modifierOps.find(op => op.name === 'clickable').args[0]);
-  assert.ok(ui.find(node => node.props.key === 'workflow-canvas'));
+  await click(ui, 'first-trigger');
+  await click(ui, 'apply-node');
+  await ui.invoke(keyed(ui, 'workflow-canvas').onSizeChanged, { width: 800, height: 500 });
+  await ui.invoke(gesture('tapGestures').onDoubleTap, { x: 400, y: 250 });
+  await ui.invoke(ui.find(node => node.props.label === '节点名称').props.onValueChange, 'Discarded edit');
+  await click(ui, 'cancel');
+  await click(ui, 'add-node');
+  await click(ui, 'add:condition');
+  await click(ui, 'apply-node');
+  assert.equal((await saved()).nodes.length, 0);
+  await ui.invoke(gesture('dragGestures').onDragStart, { x: 520, y: 250 });
+  await ui.invoke(gesture('dragGestures').onDrag, { deltaX: 40, deltaY: 0 });
+  await ui.invoke(gesture('dragGestures').onDragEnd);
+  await ui.invoke(gesture('tapGestures').onTap, { x: 280, y: 250 });
+  await click(ui, 'connect-node');
+  await ui.invoke(ui.find(node => node.props.key?.startsWith('connect:')).props.onClick);
+  await click(ui, 'dismiss');
+  await ui.invoke(gesture('tapGestures').onTap, { x: 420, y: 250 });
+  await ui.invoke(keyed(ui, 'branch').onSelected, 3);
+  await click(ui, 'apply-edge');
+  await click(ui, 'back');
+  await click(ui, 'save-leave');
+  const graph = await saved();
+  assert.equal(graph.description, 'Preserved description');
+  assert.equal(graph.revision, 1);
+  assert.equal(graph.nodes[0].name, '触发');
+  assert.equal(graph.nodes[1].position.x - graph.nodes[0].position.x, 280);
+  assert.equal(graph.connections[0].condition, 'on_success');
+  await click(ui, graph.id);
+  assert.ok(keyed(ui, 'workflow-canvas'));
+  await ui.invoke(keyed(ui, 'workflow-canvas').onSizeChanged, { width: 800, height: 500 });
+  await ui.invoke(gesture('tapGestures').onTap, {x:260,y:250});
+  await click(ui, 'delete-node');
+  await click(ui, 'confirm-delete');
+  await click(ui, 'back');
+  await click(ui, 'discard');
+  assert.equal((await saved()).connections.length, 1);
 });
 
-test('graph fit, snapping and edge anchors match the Kotlin geometry', () => {
+test('Run saves the current form before background execution and exposes logs', async () => {
+  const ui = await screenDriver();
+  const service = ui.channels.get('workflow.service');
+  const created = await service({action:'create', name:'Run test', description:''}, {});
+  await ui.invoke(ui.tree().props.onLoad);
+  await click(ui, created.workflows[0].id);
+  await click(ui, 'first-trigger');
+  await click(ui, 'apply-node');
+  await click(ui, 'run');
+  await new Promise(resolve => setImmediate(resolve));
+  await click(ui, 'history');
+  const snapshot = await service({action:'list'}, {});
+  assert.equal(snapshot.workflows[0].revision, 1);
+  assert.equal(snapshot.runs[0].status, 'SUCCESS');
+  assert.ok(ui.find(node => node.props.text === '执行成功'));
+});
+
+test('graph fit, snapping and edge anchors use native card bounds', () => {
   const { load } = runtime();
   const { newWorkflow, newNode } = load(new URL('model.js', base));
   const { fitViewport, snapPosition, edgePoints } = load(new URL('ui/canvas.js', base));
@@ -428,9 +407,9 @@ test('graph fit, snapping and edge anchors match the Kotlin geometry', () => {
   graph.nodes = [newNode('trigger', 0, 0), newNode('condition', 0, 200)];
   assert.deepEqual(JSON.parse(JSON.stringify(snapPosition(63, -22))), { x: 80, y: -40 });
   const ends = edgePoints(...graph.nodes);
-  assert.deepEqual(JSON.parse(JSON.stringify(ends)), [{ x: 60, y: 80 }, { x: 60, y: 200 }]);
+  assert.deepEqual(JSON.parse(JSON.stringify(ends)), [{ x: 76, y: 80 }, { x: 76, y: 200 }]);
   const viewport = fitViewport(graph, { x: 0, y: 0, width: 800, height: 600, zoom: 1 });
-  assert.equal(viewport.x + 60 * viewport.zoom, 400);
+  assert.equal(viewport.x + 76 * viewport.zoom, 400);
   assert.equal(viewport.y + 140 * viewport.zoom, 300);
-  assert.ok(viewport.zoom >= 0.25 && viewport.zoom <= 3);
+  assert.ok(viewport.zoom >= 0.25 && viewport.zoom <= 1);
 });

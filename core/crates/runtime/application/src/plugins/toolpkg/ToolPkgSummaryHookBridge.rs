@@ -4,6 +4,7 @@ use std::sync::Arc;
 use serde_json::Value;
 
 use crate::plugins::toolpkg::ToolPkgHookBridgeSupport::{chat_hook_failure, ToolPkgBridgeRuntime};
+use super::ToolPkgHostEventHookBridge::report_prompt_hook_error;
 use crate::plugins::toolpkg::ToolPkgPreHookTimeout::ToolPkgPreHookTimeout;
 use operit_plugin_sdk::toolpkg::ToolPkgCommonPluginConstants::TOOLPKG_EVENT_SUMMARY_GENERATE;
 use operit_plugin_sdk::toolpkg::ToolPkgHooks::{
@@ -72,20 +73,18 @@ impl SummaryGenerateHook for SummaryGenerateBridge {
         "builtin.toolpkg.summary-generate-bridge"
     }
 
-    /// Runs summary handlers and propagates any notified before-stage failure.
+    /// Skips failed invocations while retaining strict summary mutation validation.
     fn on_event_async<'a>(
         &'a self,
         context: &'a SummaryHookContext,
     ) -> operit_providers::chat::hooks::SummaryHookRegistry::SummaryHookFuture<'a> {
         Box::pin(async move {
-            let snapshot = self
-                .hooks
-                .load().as_ref().clone();
+            let snapshot = self.hooks.load();
             let mut current = context.clone();
             let mut changed = false;
             let manager = self.runtime.package_manager();
             let budget = ToolPkgPreHookTimeout::forStage(&context.stage, &manager).await?;
-            for hook in snapshot {
+            for hook in snapshot.iter() {
                 ChainLogger::verbose_with_level(
                     PLUGIN_CHAIN,
                     "plugin.toolpkg.summary.run.start",
@@ -97,7 +96,7 @@ impl SummaryGenerateHook for SummaryGenerateBridge {
                     ],
                     operit_util::AppLogger::VERBOSE_LEVEL_3,
                 );
-                let result = ToolPkgPreHookTimeout::runHook(
+                let Ok(raw) = ToolPkgPreHookTimeout::runHook(
                     budget.as_ref(),
                     &manager,
                     &hook.containerPackageName,
@@ -109,36 +108,28 @@ impl SummaryGenerateHook for SummaryGenerateBridge {
                     summary_context_to_value(&current),
                 )
                 .await
-                .and_then(|raw| parse_summary_hook_result(&context.stage, decodeToolPkgHookResult(raw)))
-                .map_err(|error| chat_hook_failure(
-                    &manager, &hook.containerPackageName, &hook.hookId, &context.stage, error,
-                ))?;
+                .inspect_err(|error| report_prompt_hook_error(
+                    &self.runtime, TOOLPKG_EVENT_SUMMARY_GENERATE, &context.stage,
+                    &hook.containerPackageName, &hook.hookId, error,
+                )) else { continue };
+                let result = parse_summary_hook_result(&context.stage, decodeToolPkgHookResult(raw))
+                    .map_err(|error| chat_hook_failure(
+                        &manager, &hook.containerPackageName, &hook.hookId, &context.stage, error,
+                    ))?;
+                ChainLogger::verbose_with_level(
+                    PLUGIN_CHAIN,
+                    "plugin.toolpkg.summary.run.done",
+                    &[
+                        ("stage", context.stage.clone()),
+                        ("package", hook.containerPackageName.clone()),
+                        ("hookId", hook.hookId.clone()),
+                        ("changed", ChainLogger::boolField(result.is_some())),
+                    ],
+                    operit_util::AppLogger::VERBOSE_LEVEL_3,
+                );
                 if let Some(mutation) = result {
                     current = applySummaryHookMutation(current, mutation);
                     changed = true;
-                    ChainLogger::verbose_with_level(
-                        PLUGIN_CHAIN,
-                        "plugin.toolpkg.summary.run.done",
-                        &[
-                            ("stage", context.stage.clone()),
-                            ("package", hook.containerPackageName.clone()),
-                            ("hookId", hook.hookId.clone()),
-                            ("changed", ChainLogger::boolField(true)),
-                        ],
-                        operit_util::AppLogger::VERBOSE_LEVEL_3,
-                    );
-                } else {
-                    ChainLogger::verbose_with_level(
-                        PLUGIN_CHAIN,
-                        "plugin.toolpkg.summary.run.done",
-                        &[
-                            ("stage", context.stage.clone()),
-                            ("package", hook.containerPackageName.clone()),
-                            ("hookId", hook.hookId.clone()),
-                            ("changed", ChainLogger::boolField(false)),
-                        ],
-                        operit_util::AppLogger::VERBOSE_LEVEL_3,
-                    );
                 }
             }
             Ok(if changed {

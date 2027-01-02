@@ -91,7 +91,7 @@ impl MessagePartDao {
                 chatId,
                 messageTimestamp,
                 variantIndex,
-                parts,
+                &parts,
             )
         }).await
     }
@@ -102,30 +102,73 @@ impl MessagePartDao {
         chatId: &str,
         messageTimestamp: i64,
         variantIndex: i32,
-        parts: Vec<MessagePartEntity>,
+        parts: &[MessagePartEntity],
+    ) -> Result<(), SqliteStoreError> {
+        Self::writeRevision(transaction, chatId, messageTimestamp, variantIndex, &parts.iter().collect::<Vec<_>>())
+    }
+
+    /// Reconcile one revision by identity, freeing moved sequence slots before inserting their new owners.
+    pub(crate) fn writeRevision(
+        transaction: &mut SqliteTransaction<'_>, chatId: &str, messageTimestamp: i64,
+        variantIndex: i32, parts: &[&MessagePartEntity],
     ) -> Result<(), SqliteStoreError> {
         if parts.is_empty() {
             return Err(SqliteStoreError::Message(format!(
                 "Message {chatId}:{messageTimestamp} revision {variantIndex} requires at least one part"
             )));
         }
-        transaction.execute(
-            "DELETE FROM message_parts WHERE chatId = ?1 AND messageTimestamp = ?2 AND variantIndex = ?3",
+        let mut pending = std::collections::HashMap::with_capacity(parts.len());
+        for &part in parts {
+            if part.chatId != chatId || part.messageTimestamp != messageTimestamp || part.variantIndex != variantIndex
+                || pending.insert(part.partId.as_str(), part).is_some()
+            {
+                return Err(SqliteStoreError::Message(format!("Invalid or duplicate part {} in {chatId}:{messageTimestamp}:{variantIndex}", part.partId)));
+            }
+        }
+        let rows = transaction.queryRows(
+            &format!("{SELECT_PART_COLUMNS} WHERE chatId=?1 AND messageTimestamp=?2 AND variantIndex=?3"),
             sqliteParams![chatId, messageTimestamp, variantIndex],
         )?;
-        for part in parts {
-            transaction.execute(
-                r#"
-                INSERT INTO message_parts (
-                    chatId, messageTimestamp, variantIndex, partId, sequence, kind, content,
-                    toolCallId, toolName, attributesJson, argumentsJson, providerDataJson, incomplete
-                )
-                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
-                "#,
-                partParams(&part)?,
-            )?;
+        for row in &rows {
+            let old = mapMessagePartEntity(row)?;
+            if let Some(&part) = pending.get(old.partId.as_str()).filter(|part| part.sequence == old.sequence) {
+                pending.remove(old.partId.as_str());
+                if part != &old {
+                    transaction.execute(
+                        "UPDATE message_parts SET kind=?6,content=?7,toolCallId=?8,toolName=?9,attributesJson=?10,
+                            argumentsJson=?11,providerDataJson=?12,incomplete=?13
+                         WHERE chatId=?1 AND messageTimestamp=?2 AND variantIndex=?3 AND partId=?4 AND sequence=?5",
+                        partParams(part)?,
+                    )?;
+                }
+            } else {
+                transaction.execute(
+                    "DELETE FROM message_parts WHERE chatId=?1 AND messageTimestamp=?2 AND variantIndex=?3 AND partId=?4",
+                    sqliteParams![chatId, messageTimestamp, variantIndex, old.partId],
+                )?;
+            }
+        }
+        let inserts = parts.iter().filter(|part| pending.contains_key(part.partId.as_str())).collect::<Vec<_>>();
+        for batch in inserts.chunks(64) {
+            let mut params = Vec::with_capacity(batch.len() * 13);
+            for part in batch { params.extend(partParams(part)?); }
+            let values = vec!["(?,?,?,?,?,?,?,?,?,?,?,?,?)"; batch.len()].join(",");
+            transaction.execute(&format!("INSERT INTO message_parts (chatId,messageTimestamp,variantIndex,partId,sequence,kind,content,
+                toolCallId,toolName,attributesJson,argumentsJson,providerDataJson,incomplete) VALUES {values}"), params)?;
         }
         Ok(())
+    }
+
+    /// Read only the first saved file context without hydrating any message bodies.
+    pub(crate) async fn fileContext(
+        &self, chatId: &str, timestamp: i64, variant: i32,
+    ) -> Result<Option<(String, Option<String>)>, SqliteStoreError> {
+        self.store.queryOne(
+            "SELECT json_extract(attributesJson, '$.file_base_path'), json_extract(attributesJson, '$.file_node_id')
+             FROM message_parts WHERE chatId=?1 AND messageTimestamp=?2 AND variantIndex=?3
+               AND json_extract(attributesJson, '$.file_base_path') IS NOT NULL ORDER BY sequence LIMIT 1",
+            sqliteParams![chatId, timestamp, variant],
+        ).await?.map(|row| Ok((row.get(0)?, row.get(1)?))).transpose()
     }
 
     /// Copies all selected revision parts into a different chat identifier.

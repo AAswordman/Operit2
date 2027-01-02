@@ -2998,7 +2998,7 @@ pub struct SliderProps {
     pub label: Option<String>,
     /// Whether the slider accepts interaction.
     pub enabled: Option<bool>,
-    /// Receives each local value change.
+    /// Receives the latest drag value, coalescing intermediate positions while a change is pending.
     pub onValueChange: Arc<dyn Fn(f64) -> () + Send + Sync>,
     /// Receives the final drag value for durable settings writes.
     pub onValueChangeFinished: Option<Arc<dyn Fn(f64) -> () + Send + Sync>>,

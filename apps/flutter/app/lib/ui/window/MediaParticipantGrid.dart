@@ -5,7 +5,8 @@ import 'package:flutter/material.dart';
 
 import '../../core/bridge/ProxyCoreRuntimeBridge.dart';
 import '../../core/proxy/generated/CoreProxyClients.g.dart';
-import '../features/packages/screens/ComposeDslImageSource.dart';
+import 'package:operit2/core/runtime/RuntimeFileBytes.dart';
+import 'package:operit2/ui/common/ImageSource.dart';
 
 @immutable
 class MediaStageParticipant {
@@ -133,10 +134,10 @@ class _ParticipantTileState extends State<_ParticipantTile> {
     final uri = widget.participant.imageUri;
     _image = uri == null || uri.isEmpty
         ? null
-        : resolveComposeDslImage(
+        : resolveImageProvider(
             uri,
             vfsOwner: this,
-            readVfsBytes: (path) => readComposeDslVfsBytes(_clients, path),
+            readVfsBytes: (path) => readRuntimeFileBytes(_clients, path),
           );
   }
 

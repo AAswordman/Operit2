@@ -156,11 +156,11 @@ class _ChatContextStatsTopBarButtonState
 
   /// Keep the row in place across short gaps between consecutive files.
   Stream<core_proxy.WorkspaceSyncActivity?> _watchFileActivity() {
-    final source = widget.viewModel.clients.server.runtimeRemoteLinkService
-        .workspaceSyncActivityFlow();
+    final service = widget.viewModel.clients.server.runtimeRemoteLinkService;
     return Stream<core_proxy.WorkspaceSyncActivity?>.multi((events) {
       Timer? idle;
-      final subscription = source.listen(
+      // A remounted topology panel needs a fresh single-subscription Core watch.
+      final subscription = service.workspaceSyncActivityFlow().listen(
         (activity) {
           if (activity == null) {
             idle ??= Timer(const Duration(milliseconds: 800), () {
