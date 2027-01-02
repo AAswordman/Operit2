@@ -2354,11 +2354,9 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      final target = tester
-          .widgetList<ConversationDrawerItem>(
-            find.byType(ConversationDrawerItem),
-          )
-          .singleWhere((row) => row.history.id == second.id);
+      final target = tester.widget<ConversationDrawerItem>(
+        find.byKey(ValueKey('workspace-chat:${second.id}')),
+      );
       target.onMoveTo(first, ChatHistoryPlacement.after);
       await tester.pumpAndSettle();
       final request = bridge.calls.singleWhere(
