@@ -82,7 +82,7 @@ impl LocalInferenceHost for NativeLocalInferenceHost {
         model: &dyn FileSource,
         tokenizer: &dyn FileSource,
         texts: &[String],
-    ) -> HostResult<Vec<Vec<(usize, usize, String)>>> {
+    ) -> HostResult<Vec<LocalPrivacyDetection>> {
         privacy::detect(model, tokenizer, texts)
     }
     /// Executes speech through the configured platform backend.

@@ -3898,7 +3898,10 @@ dependencies = [
 name = "operit-host-local-inference"
 version = "0.1.0"
 dependencies = [
+ "arc-swap",
+ "bytemuck",
  "cmake",
+ "im",
  "operit-host-contract",
  "operit-local-models",
  "operit-util",

@@ -1,10 +1,12 @@
-use operit_host_contract::{FileSource, HostError, HostResult};
+use arc_swap::{ArcSwap, ArcSwapOption};
+use operit_host_contract::{FileSource, HostError, HostResult, LocalPrivacyDetection};
 use operit_local_models::{
     LocalModelCatalog::LocalModelCatalog, LocalModelManifest::LocalModelFile,
 };
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
-use tokenizers::{Tokenizer, TruncationParams};
+use std::sync::Arc;
+use tokenizers::{Encoding, Tokenizer, TruncationParams};
 use tract_onnx::pb::{tensor_proto::DataType, GraphProto, NodeProto, TensorProto};
 use tract_onnx::prelude::*;
 use tract_onnx::tract_core::internal::{bail, ensure, format_err};
@@ -30,18 +32,47 @@ const LABELS: [&str; 13] = [
 ];
 const CLASSES: usize = 1 + LABELS.len() * 2;
 
-/// Runs the pinned privacy classifier once per window on the caller's CPU worker.
+// 4,096 × 128 × 27 f32 scores occupy at most 54 MiB of tensor data.
+const MAX_WINDOWS: usize = 4096;
+type WindowKey = [u8; 32];
+
+#[derive(Clone, Default)]
+struct WindowCache {
+    logits: im::HashMap<WindowKey, Arc<Tensor>>,
+    order: im::Vector<WindowKey>,
+}
+
+struct Classifier {
+    model: TypedRunnableModel<TypedModel>,
+    tokenizer: Tokenizer,
+    windows: ArcSwap<WindowCache>,
+}
+
+/// Verifies both capabilities on every call, including calls with no input texts.
 pub(super) fn detect(
     model: &dyn FileSource,
     tokenizer: &dyn FileSource,
     texts: &[String],
-) -> HostResult<Vec<Vec<(usize, usize, String)>>> {
+) -> HostResult<Vec<LocalPrivacyDetection>> {
     let catalog = LocalModelCatalog::redaction();
     let [modelFile, tokenizerFile, ..] = catalog.files.as_slice() else {
         return Err(HostError::new("Privacy model catalog is incomplete"));
     };
     let model = readVerified(model, modelFile)?;
     let tokenizer = readVerified(tokenizer, tokenizerFile)?;
+    let classifier = verifiedClassifier(model, tokenizer)?;
+    texts
+        .iter()
+        .map(|text| detectText(&classifier, text))
+        .collect()
+}
+
+/// Publishes one plan and tokenizer for the catalog's pinned pair of SHA-256 digests.
+fn verifiedClassifier(model: Vec<u8>, tokenizer: Vec<u8>) -> HostResult<Arc<Classifier>> {
+    static CLASSIFIER: ArcSwapOption<Classifier> = ArcSwapOption::const_empty();
+    if let Some(classifier) = CLASSIFIER.load_full() {
+        return Ok(classifier);
+    }
     let mut tokenizer = Tokenizer::from_bytes(tokenizer)
         .map_err(|_| HostError::new("Invalid privacy tokenizer"))?;
     tokenizer
@@ -55,11 +86,14 @@ pub(super) fn detect(
     tokenizer.with_padding(None);
     let model = loadModel(model)
         .map_err(|error| HostError::new(format!("Cannot load privacy ONNX model: {error:#}")))?;
-
-    texts
-        .iter()
-        .map(|text| detectText(&model, &tokenizer, text))
-        .collect()
+    let classifier = Arc::new(Classifier {
+        model,
+        tokenizer,
+        windows: ArcSwap::default(),
+    });
+    // Concurrent cold starts use the same winner without waiting for another worker.
+    let previous = CLASSIFIER.compare_and_swap(&None::<Arc<Classifier>>, Some(classifier.clone()));
+    Ok(previous.as_ref().cloned().unwrap_or(classifier))
 }
 
 /// Reads and verifies the exact bytes that will be parsed for inference.
@@ -189,49 +223,93 @@ fn unpackWeight(
     })
 }
 
-/// Accumulates logits by original UTF-8 byte range before decoding the text's BIO spans.
-fn detectText(
-    model: &TypedRunnableModel<TypedModel>,
-    tokenizer: &Tokenizer,
-    text: &str,
-) -> HostResult<Vec<(usize, usize, String)>> {
-    let encoding = tokenizer
-        .encode(text, true)
-        .map_err(|_| HostError::new("Privacy tokenization failed"))?;
-    let mut votes = BTreeMap::<_, [f32; CLASSES]>::new();
-    for window in std::iter::once(&encoding).chain(encoding.get_overflowing()) {
-        if window.get_offsets().iter().all(|(start, end)| start == end) {
-            continue;
-        }
-        let inputs = [
-            window.get_ids(),
-            window.get_attention_mask(),
-            window.get_type_ids(),
-        ]
+/// Keys the three unpadded u32 sequences that uniquely determine the padded i64 tensors.
+fn windowKey(inputs: [&[u32]; 3]) -> WindowKey {
+    let mut hash = Sha256::new();
+    for values in inputs {
+        hash.update(values.len().to_le_bytes());
+        hash.update(bytemuck::cast_slice::<u32, u8>(values));
+    }
+    hash.finalize().into()
+}
+
+/// Shares the original f32 output tensor, independent of the source text and byte offsets.
+fn windowLogits(classifier: &Classifier, window: &Encoding) -> HostResult<Arc<Tensor>> {
+    let inputs = [
+        window.get_ids(),
+        window.get_attention_mask(),
+        window.get_type_ids(),
+    ];
+    let key = windowKey(inputs);
+    if let Some(logits) = classifier.windows.load().logits.get(&key) {
+        return Ok(logits.clone());
+    }
+    let inputs = inputs
         .into_iter()
         .map(windowTensor)
         .collect::<TractResult<TVec<_>>>()
         .map_err(|_| HostError::new("Invalid privacy model inputs"))?;
-        let outputs = model
-            .run(inputs)
-            .map_err(|_| HostError::new("Privacy ONNX inference failed"))?;
-        let [logits] = outputs.as_slice() else {
-            return Err(HostError::new("Unexpected privacy model outputs"));
-        };
-        if logits.shape() != [1, WINDOW, CLASSES] {
-            return Err(HostError::new("Unexpected privacy logits shape"));
+    let mut outputs = classifier
+        .model
+        .run(inputs)
+        .map_err(|_| HostError::new("Privacy ONNX inference failed"))?;
+    let [output] = outputs.as_slice() else {
+        return Err(HostError::new("Unexpected privacy model outputs"));
+    };
+    if output.shape() != [1, WINDOW, CLASSES] {
+        return Err(HostError::new("Unexpected privacy logits shape"));
+    }
+    let logits = outputs.pop().unwrap().into_arc_tensor();
+    // Persistent collections share untouched nodes. A racing insertion never repeats inference.
+    classifier.windows.rcu(|current| {
+        if current.logits.contains_key(&key) {
+            return current.clone();
         }
-        let logits = logits
+        let mut next = (**current).clone();
+        if next.order.len() == MAX_WINDOWS {
+            let oldest = next.order.pop_front().unwrap();
+            next.logits.remove(&oldest);
+        }
+        next.order.push_back(key);
+        next.logits.insert(key, logits.clone());
+        Arc::new(next)
+    });
+    Ok(logits)
+}
+
+/// Accumulates overlapping predictions using the current text's UTF-8 byte ranges.
+fn detectText(classifier: &Classifier, text: &str) -> HostResult<LocalPrivacyDetection> {
+    let encoding = classifier
+        .tokenizer
+        .encode(text, true)
+        .map_err(|_| HostError::new("Privacy tokenization failed"))?;
+    let mut votes = BTreeMap::<_, [f32; CLASSES]>::new();
+    let mut decoder = SpanDecoder::default();
+    let mut tokens = 0;
+    for window in std::iter::once(&encoding).chain(encoding.get_overflowing()) {
+        let Some(&first) = window
+            .get_offsets()
+            .iter()
+            .find(|(start, end)| start != end)
+        else {
+            continue;
+        };
+        // WordPiece windows advance in source order. Keep the overlap and the active BIO span.
+        let overlap = votes.split_off(&first);
+        decoder.consume(std::mem::replace(&mut votes, overlap));
+        let logits = windowLogits(classifier, window)?;
+        let scores = logits
             .as_slice::<f32>()
             .map_err(|_| HostError::new("Invalid privacy logits type"))?;
         for (&(start, end), scores) in window
             .get_offsets()
             .iter()
-            .zip(logits.chunks_exact(CLASSES))
+            .zip(scores.chunks_exact(CLASSES))
         {
             if start == end {
                 continue;
             }
+            tokens += 1;
             if start > end || !text.is_char_boundary(start) || !text.is_char_boundary(end) {
                 return Err(HostError::new("Invalid privacy token byte offsets"));
             }
@@ -248,7 +326,13 @@ fn detectText(
             }
         }
     }
-    Ok(decodeSpans(votes))
+    decoder.consume(votes);
+    decoder.finishSpan();
+    // Each overflow repeats STRIDE text tokens. Special tokens have empty offsets.
+    Ok(LocalPrivacyDetection {
+        tokens: (tokens - STRIDE * encoding.get_overflowing().len()) as u64,
+        spans: decoder.spans,
+    })
 }
 
 /// Builds a right-padded int64 input with round-eight's pad ID and type ID of zero.
@@ -261,31 +345,40 @@ fn windowTensor(values: &[u32]) -> TractResult<TValue> {
     Ok(Tensor::from_shape(&[1, WINDOW], &padded)?.into())
 }
 
-/// Decodes sorted token votes, starting a span on B or on I without a matching active label.
-fn decodeSpans(votes: BTreeMap<(usize, usize), [f32; CLASSES]>) -> Vec<(usize, usize, String)> {
-    let mut spans = Vec::new();
-    let mut active: Option<(usize, usize, &str)> = None;
-    for ((start, end), scores) in votes {
-        let best = (1..CLASSES).fold(0, |best, i| if scores[i] > scores[best] { i } else { best });
-        if best != 0 {
+#[derive(Default)]
+struct SpanDecoder {
+    spans: Vec<(usize, usize, String)>,
+    active: Option<(usize, usize, &'static str)>,
+}
+
+impl SpanDecoder {
+    /// Decodes finalized votes, starting a span on B or on I without a matching active label.
+    fn consume(&mut self, votes: BTreeMap<(usize, usize), [f32; CLASSES]>) {
+        for ((start, end), scores) in votes {
+            let best =
+                (1..CLASSES).fold(0, |best, i| if scores[i] > scores[best] { i } else { best });
+            if best == 0 {
+                self.finishSpan();
+                continue;
+            }
             let label = LABELS[(best - 1) / 2];
             if best % 2 == 0 {
-                if let Some((_, activeEnd, activeLabel)) = &mut active {
+                if let Some((_, activeEnd, activeLabel)) = &mut self.active {
                     if *activeLabel == label {
                         *activeEnd = end;
                         continue;
                     }
                 }
             }
-            if let Some((start, end, label)) = active.replace((start, end, label)) {
-                spans.push((start, end, label.to_owned()));
-            }
-        } else if let Some((start, end, label)) = active.take() {
-            spans.push((start, end, label.to_owned()));
+            self.finishSpan();
+            self.active = Some((start, end, label));
         }
     }
-    if let Some((start, end, label)) = active {
-        spans.push((start, end, label.to_owned()));
+
+    /// Emits the active span once its final token has been decoded.
+    fn finishSpan(&mut self) {
+        if let Some((start, end, label)) = self.active.take() {
+            self.spans.push((start, end, label.to_owned()));
+        }
     }
-    spans
 }

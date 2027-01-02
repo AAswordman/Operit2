@@ -287,15 +287,43 @@ impl ChatConfigurationResult {
     }
 }
 
-/// Runs one request's texts through the local detector and returns UTF-8 byte ranges.
-pub type ProviderPrivacyDetector = Box<dyn FnOnce(Vec<String>) -> ProviderRuntimeSupportFuture<
-    'static, Result<Vec<Vec<(usize, usize, String)>>, String>
-> + Send>;
+/// Runs a batch of independent fields on a local inference worker.
+pub type ProviderPrivacyDetector = Box<dyn Fn(Vec<String>, tokio::sync::SemaphorePermit<'static>) -> ProviderRuntimeSupportFuture<
+    'static, Result<Vec<operit_host_api::LocalPrivacyDetection>, String>
+> + Send + Sync>;
+
+pub use crate::chat::llmprovider::PrivacyCache;
+
+/// Describes one placeholder without exposing its original value to storage.
+pub struct PrivacyPreview {
+    pub label: String,
+    pub preview: String,
+    pub token: String,
+    pub count: u32,
+}
+
+/// Records input size and local processing time without retaining any original text.
+#[derive(Default)]
+pub struct PrivacyActivity {
+    pub input_tokens: u64,
+    pub elapsed_micros: Option<u64>,
+    pub total: u32,
+    pub items: Vec<PrivacyPreview>,
+}
+
+/// Couples the current installation with its runtime cache and send-only activity sink.
+pub struct ProviderPrivacySession {
+    pub cache: Arc<PrivacyCache>,
+    pub revision: String,
+    pub detect: ProviderPrivacyDetector,
+    pub elapsed_micros: Box<dyn FnOnce() -> Option<u64> + Send>,
+    pub record: Box<dyn FnOnce(PrivacyActivity) -> ProviderRuntimeSupportFuture<'static, ()> + Send>,
+}
 
 /// Supplies runtime-owned data and plugin operations to provider code.
 pub trait ProviderRuntimeSupport: Send + Sync {
     /// Captures the device's privacy preference at request time, including for cached providers.
-    fn privacyDetector(&self) -> Result<Option<ProviderPrivacyDetector>, String> {
+    fn privacyDetector(&self) -> Result<Option<ProviderPrivacySession>, String> {
         Ok(None)
     }
 

@@ -3661,15 +3661,22 @@ pub struct LocalTtsInferenceHostResponse {
     pub outputFormat: String,
 }
 
+/// Text tokens before masking and detected UTF-8 ranges for a single input field.
+#[derive(Debug, Default)]
+pub struct LocalPrivacyDetection {
+    pub tokens: u64,
+    pub spans: Vec<(usize, usize, String)>,
+}
+
 #[async_trait]
 pub trait LocalInferenceHost: Send + Sync {
-    /// Returns UTF-8 byte ranges and labels for each input, on the local inference worker.
+    /// Returns one detection per input, including fields with no matches.
     fn detectLocalPrivacy(
         &self,
         _model: &dyn FileSource,
         _tokenizer: &dyn FileSource,
         _texts: &[String],
-    ) -> HostResult<Vec<Vec<(usize, usize, String)>>> {
+    ) -> HostResult<Vec<LocalPrivacyDetection>> {
         Err(HostError::new("Privacy inference is unavailable on this host"))
     }
 

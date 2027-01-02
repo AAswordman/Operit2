@@ -13,6 +13,9 @@ native-llm = ["dep:cmake"]
 cmake = { version = "0.1", optional = true }
 
 [dependencies]
+arc-swap = "1.9.5"
+bytemuck = "1"
+im = "15.1"
 operit-host-contract = { path = "../../../core/crates/foundation/host-contract" }
 operit-local-models = { path = "../../../core/crates/provider/local-model", default-features = false }
 operit-util = { path = "../../../core/crates/foundation/util" }

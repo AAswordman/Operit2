@@ -4,6 +4,9 @@ pub mod AIService;
 pub mod ProviderResponse;
 #[path = "PrivacyRedaction.rs"]
 mod PrivacyRedaction;
+#[path = "PrivacyCache.rs"]
+mod privacy_cache;
+pub use privacy_cache::PrivacyCache;
 #[path = "ProviderUsageNormalizer.rs"]
 pub mod ProviderUsageNormalizer;
 #[path = "AIServiceFactory.rs"]

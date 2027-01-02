@@ -39,6 +39,68 @@ use serde::{Deserialize, Serialize};
 mod file_import;
 use file_import::LocalModelFileImport;
 
+/// One distinct value as it appeared in a masked request, with a non-reversible hint.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocalRedactionItem {
+    pub label: String,
+    pub preview: String,
+    pub token: String,
+    pub count: u32,
+}
+
+/// One accepted provider request, including repeated values from its chat history.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocalRedactionRecord {
+    pub timeMs: i64,
+    pub total: u32,
+    pub items: Vec<LocalRedactionItem>,
+    pub inputTokens: Option<u64>,
+    pub elapsedMicros: Option<u64>,
+}
+
+/// Keeps recent masked records in the device-owned model tree, separate from settings and sync.
+async fn redactionHistory(storage: &dyn RuntimeStorageHost, append: Option<LocalRedactionRecord>) -> Result<Vec<LocalRedactionRecord>, String> {
+    use operit_util::RuntimeStorageLayout::RUNTIME_LOCAL_MODELS_DIR_PATH;
+    static WRITER: Mutex<()> = Mutex::const_new(());
+    let _guard = WRITER.lock().await;
+    let path = format!("{RUNTIME_LOCAL_MODELS_DIR_PATH}/redaction-history.json");
+    let mut records: Vec<LocalRedactionRecord> = if storage.exists(&path).map_err(errorString)? {
+        serde_json::from_slice(&storage.readBytes(&path).map_err(errorString)?).map_err(errorString)?
+    } else {
+        Vec::new()
+    };
+    let previous = records.len();
+    let writing = append.is_some();
+    if let Some(record) = append { records.insert(0, record); }
+    retainRecentRedactions(&mut records, currentTimeMillis());
+    if writing || previous != records.len() {
+        let bytes = serde_json::to_vec(&records).map_err(errorString)?;
+        storage.writeBytesAtomically(&path, &bytes).map_err(errorString)?;
+    }
+    Ok(records)
+}
+
+/// Prunes expired records on both reads and writes and caps the size of the local ledger.
+fn retainRecentRedactions(records: &mut Vec<LocalRedactionRecord>, now: i64) {
+    records.retain(|record| record.timeMs > now - 86_400_000 && record.timeMs <= now);
+    records.truncate(100);
+}
+
+/// Accepts only already masked hints and the exact placeholders sent to the provider.
+pub(super) async fn recordRedaction(storage: &dyn RuntimeStorageHost, activity: operit_providers::PrivacyActivity) -> Result<(), String> {
+    let items = activity.items.into_iter().map(|item| LocalRedactionItem {
+        label: item.label, preview: item.preview, token: item.token, count: item.count,
+    }).collect();
+    let record = LocalRedactionRecord {
+        timeMs: currentTimeMillis(),
+        total: activity.total,
+        items,
+        inputTokens: Some(activity.input_tokens),
+        elapsedMicros: activity.elapsed_micros,
+    };
+    redactionHistory(storage, Some(record)).await.map(|_| ())
+}
+
 /// Device-local status independent of the currently selected chat model.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LocalRedactionSettings {
@@ -210,6 +272,11 @@ impl LocalModelService {
     /// Returns the shared local model and engine registry snapshot.
     pub fn getRegistry(&self) -> Result<LocalModelRegistrySnapshot, String> {
         self.registryStore()?.read().map_err(errorString)
+    }
+
+    /// Lists recent requests checked on this device, including those without matches.
+    pub async fn getRedactionHistory(&self) -> Result<Vec<LocalRedactionRecord>, String> {
+        redactionHistory(self.runtimeStorageHost.as_ref(), None).await
     }
 
     /// Reads the switch and the pinned model installation on this Core.
@@ -1086,6 +1153,20 @@ fn modelInstallProgressCallback(
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU64, Ordering};
+
+    /// Verifies the rolling activity window and the device record limit.
+    #[test]
+    fn privacy_redaction_keeps_only_the_last_day() {
+        let now = 100_000_000;
+        let mut records: Vec<_> = [now, now - 86_399_999, now - 86_400_000, now + 1].into_iter()
+            .map(|timeMs| LocalRedactionRecord { timeMs, total: 1, items: vec![], inputTokens: None, elapsedMicros: None }).collect();
+        retainRecentRedactions(&mut records, now);
+        assert_eq!(records.iter().map(|r| r.timeMs).collect::<Vec<_>>(), [now, now - 86_399_999]);
+        records.resize(101, records[1].clone());
+        retainRecentRedactions(&mut records, now);
+        assert_eq!(records.len(), 100);
+        assert_eq!(records[0].timeMs, now);
+    }
 
     static TEST_OPERATION_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 

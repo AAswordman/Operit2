@@ -13,6 +13,7 @@ use operit_providers::runtime_support::{
     ChatConfigurationDisplayResult, ChatConfigurationPurpose, ChatConfigurationRequest, ChatConfigurationResult,
     ChatDisplayIdentity, ChatDisplayParticipant, ChatParticipantProfile, ChatToolAccess, ProviderFunctionModelBinding,
     ProviderMessageTiming, ProviderPackageInfo, ProviderRuntimeContext, ProviderRuntimeSupport,
+    PrivacyCache, ProviderPrivacySession,
     ProviderRuntimeSupportFuture, ProviderToolPkgAiProviderRegistration, ProviderToolPkgAuthContext,
 };
 use operit_tools::tools::AIToolHandler::AIToolHandler;
@@ -45,6 +46,7 @@ impl ProviderRuntimeSupportService {
         let context = ProviderRuntimeContext::new(Arc::new(RuntimeProviderSupport {
             tool_handler,
             tool_pkg_provider_auth,
+            privacy_cache: Arc::default(),
             storage_host,
         }));
         CURRENT_PROVIDER_RUNTIME_CONTEXT.store(Some(Arc::new(context.clone())));
@@ -505,6 +507,7 @@ fn requireChatId(chatId: &str) -> Result<(), String> {
 
 /// Bridges provider-owned interfaces to runtime-owned managers and registries.
 struct RuntimeProviderSupport {
+    privacy_cache: Arc<PrivacyCache>,
     tool_handler: AIToolHandler,
     tool_pkg_provider_auth: ToolPkgProviderAuthService,
     /// The owning application runtime's storage host; provider preference
@@ -522,6 +525,7 @@ impl RuntimeProviderSupport {
         Self {
             tool_handler,
             tool_pkg_provider_auth,
+            privacy_cache: Arc::default(),
             storage_host,
         }
     }
@@ -554,7 +558,7 @@ impl RuntimeProviderSupport {
 
 impl ProviderRuntimeSupport for RuntimeProviderSupport {
     /// Resolves the pinned local model without routing any original text to another device.
-    fn privacyDetector(&self) -> Result<Option<operit_providers::runtime_support::ProviderPrivacyDetector>, String> {
+    fn privacyDetector(&self) -> Result<Option<ProviderPrivacySession>, String> {
         use operit_local_models::LocalInference::LocalModelSelection;
         use operit_local_models::LocalModelCatalog::LocalModelCatalog;
         use operit_local_models::LocalModelManifest::LocalModelKind;
@@ -567,26 +571,57 @@ impl ProviderRuntimeSupport for RuntimeProviderSupport {
         if !registry.redactionEnabled {
             return Ok(None);
         }
+        let context = self.tool_handler.getContext();
+        let scheduler = context.hostRuntimeTaskSchedulerHost.clone().ok_or("Local inference requires a task scheduler")?;
+        let clock = scheduler.clone();
+        let started = clock.performanceMicros().ok();
         let manifest = LocalModelCatalog::redaction();
         let selection = LocalModelSelection { modelId: manifest.id, version: manifest.version };
-        let runtime = LocalModelProvider::forRuntimeStorage(storage).map_err(|e| e.to_string())?
+        let runtime = LocalModelProvider::forRuntimeStorage(storage.clone()).map_err(|e| e.to_string())?
             .resolve(&selection, LocalModelKind::Redaction).map_err(|e| e.to_string())?;
-        let context = self.tool_handler.getContext();
         let vfs = context.vfs()?;
-        let model = vfs.file(&VfsPath::joinVfsPath(&runtime.modelDirectory, &manifest.files[0].relativePath)?)?;
-        let tokenizer = vfs.file(&VfsPath::joinVfsPath(&runtime.modelDirectory, &manifest.files[1].relativePath)?)?;
+        let artifact = |index: usize| {
+            let file = &manifest.files[index];
+            let path = VfsPath::joinVfsPath(&runtime.modelDirectory, &file.relativePath)?;
+            let info = vfs.fileInfo(&path)?;
+            if !info.exists || info.size != file.byteSize as i64 {
+                return Err(format!("Missing or invalid privacy artifact: {}", file.relativePath));
+            }
+            Ok((vfs.file(&path)?, info.lastModified))
+        };
+        let (model, modelTime) = artifact(0)?;
+        let (tokenizer, tokenizerTime) = artifact(1)?;
+        let revision = format!("{}:{}:{modelTime:?}:{tokenizerTime:?}", runtime.model.registryKey(), runtime.model.installedAtMs);
         let host = context.localInferenceHost.clone().ok_or("The local privacy engine is unavailable")?;
-        let scheduler = context.hostRuntimeTaskSchedulerHost.clone().ok_or("Local inference requires a task scheduler")?;
-        Ok(Some(Box::new(move |texts| Box::pin(async move {
-            let (tx, rx) = tokio::sync::oneshot::channel();
-            scheduler.scheduleHostRuntimeTask("local-privacy", Box::new(move || {
-                if !tx.is_closed() {
-                    let result = host.detectLocalPrivacy(&model, &tokenizer, &texts).map_err(|e| e.to_string());
-                    let _ = tx.send(result);
+        Ok(Some(ProviderPrivacySession {
+            elapsed_micros: Box::new(move || clock.performanceMicros().ok()?.checked_sub(started?)),
+            cache: self.privacy_cache.clone(),
+            revision,
+            detect: Box::new(move |texts, permit| {
+                let host = host.clone();
+                let scheduler = scheduler.clone();
+                let model = model.clone();
+                let tokenizer = tokenizer.clone();
+                Box::pin(async move {
+                    let (tx, rx) = tokio::sync::oneshot::channel();
+                    scheduler.scheduleHostRuntimeTask("local-privacy", Box::new(move || {
+                        // A cancelled request must not free its slot while the CPU task is still running.
+                        let _permit = permit;
+                        if !tx.is_closed() {
+                            let result = host.detectLocalPrivacy(&model, &tokenizer, &texts).map_err(|e| e.to_string());
+                            let _ = tx.send(result);
+                        }
+                    })).map_err(|e| e.to_string())?;
+                    rx.await.map_err(|e| e.to_string())?
+                })
+            }),
+            record: Box::new(move |activity| Box::pin(async move {
+                if super::LocalModelService::recordRedaction(storage.as_ref(), activity).await.is_err() {
+                    // The provider already accepted the masked request. Never retry a send for an audit error.
+                    operit_util::AppLogger::AppLogger::e("Privacy", "Cannot save redaction activity");
                 }
-            })).map_err(|e| e.to_string())?;
-            rx.await.map_err(|e| e.to_string())?
-        }))))
+            })),
+        }))
     }
 
     /// Records request usage in this provider runtime's own ledger.

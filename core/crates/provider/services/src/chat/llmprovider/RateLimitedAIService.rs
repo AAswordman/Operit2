@@ -1,6 +1,6 @@
 use super::AIService::InputEstimate;
 use super::PrivacyRedaction;
-use crate::runtime_support::{ProviderPrivacyDetector, ProviderRuntimeSupport};
+use crate::runtime_support::{ProviderPrivacySession, ProviderRuntimeSupport};
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -26,7 +26,7 @@ impl RateLimitedAIService {
     }
 
     /// Acquires a request-local detector before the provider sees any history.
-    fn privacyDetector(&self) -> Result<Option<ProviderPrivacyDetector>, AiServiceError> {
+    fn privacyDetector(&self) -> Result<Option<ProviderPrivacySession>, AiServiceError> {
         self.runtime.as_ref().map(|runtime| runtime.privacyDetector()).transpose()
             .map(Option::flatten).map_err(AiServiceError::RequestFailed)
     }
@@ -121,7 +121,7 @@ impl AIService for RateLimitedAIService {
     async fn estimate_input(&self, request: &SendMessageRequest) -> Result<InputEstimate, AiServiceError> {
         if let Some(detector) = self.privacyDetector()? {
             let mut masked = request.clone();
-            PrivacyRedaction::mask(&mut masked, detector).await?;
+            PrivacyRedaction::mask(&mut masked, &detector.cache, &detector.revision, detector.detect).await?;
             return self.delegate.estimate_input(&masked).await;
         }
         self.delegate.estimate_input(request).await

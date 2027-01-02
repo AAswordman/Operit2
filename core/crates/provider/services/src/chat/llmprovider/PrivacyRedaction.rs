@@ -10,21 +10,9 @@ use regex::Regex;
 use serde_json::Value;
 
 use super::AIService::{AIService, AiServiceError, SendMessageRequest};
-use crate::runtime_support::ProviderPrivacyDetector;
-
-// Anchored values complement the neural spans. Never cut an overlapping detection short.
-static FIELDS: LazyLock<Vec<(&str, Regex)>> = LazyLock::new(|| {
-    [
-        ("EMAIL", r"(?i)([a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,})"),
-        ("PHONE", r"((?:\+?86[ -]?)?1[3-9][0-9][ -]?[0-9]{4}[ -]?[0-9]{4})"),
-        ("ID", r"([1-9][0-9]{5}(?:19|20)[0-9]{9}[0-9Xx])"),
-        ("ID", r"(?i)(?:身份证号?|证件号码?|护照号|保单号|订单号|学号|工号|运单号|车架号|就诊卡号|病历号|社保卡号|passport number|employee[_ ]id)[是为：:= \t]*([a-z0-9][a-z0-9_-]{4,29})"),
-        ("ACCOUNT", r"(?:银行卡号?|银行账号|收款账户|信用卡|水电户号|缴费户号)[是为：:= \t]*([0-9](?:[ -]?[0-9]){8,22})"),
-        ("SECRET", r#"(?i)(?:api[_-]?key|password|passwd|access[_-]?token|secret|token|密码|口令|验证码|取件码|提取码)["']?[ \t]*(?:[:：=]|是|为)[ \t]*["']?([^\s"',;，。；}\]]+)"#),
-        ("SECRET", r"(?i)\bBearer[ \t]+([a-z0-9._~+/=-]+)"),
-        ("SECRET", r#"(?i)(?:setItem|putString|setHeader)\s*\(\s*["'][\w.-]*(?:token|password|api[_-]?key|secret)["']\s*,\s*["']([^"'\r\n]+)["']"#),
-    ].into_iter().map(|(label, pattern)| (label, Regex::new(pattern).expect("valid privacy pattern"))).collect()
-});
+use crate::runtime_support::{
+    PrivacyActivity, PrivacyCache, PrivacyPreview, ProviderPrivacyDetector, ProviderPrivacySession,
+};
 
 /// Collects actual string values while preserving tool call keys, numbers and protocol IDs.
 fn arguments<'a>(arg: &'a mut ToolArgumentValue, fields: &mut Vec<&'a mut String>) {
@@ -61,11 +49,60 @@ fn metadata<'a>(value: &'a mut Value, fields: &mut Vec<&'a mut String>) {
 
 /// Stores only replacements belonging to this one outgoing request.
 #[derive(Default)]
-pub(super) struct Replacements(BTreeMap<String, String>);
+pub(super) struct Replacements {
+    values: BTreeMap<String, String>,
+    activity: PrivacyActivity,
+}
+
+/// Limits previews to recognizable hints and never exposes secret or unknown strings.
+fn preview(label: &str, original: &str) -> String {
+    let mut chars = original.chars();
+    match label {
+        "PHONE" if chars.clone().count() >= 10 => {
+            let prefix: String = chars.by_ref().take(3).collect();
+            let suffix: String = chars
+                .rev()
+                .take(4)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect();
+            format!("{prefix}••••{suffix}")
+        }
+        "ID" | "ACCOUNT" if chars.clone().count() >= 8 => {
+            let suffix: String = chars
+                .rev()
+                .take(4)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect();
+            format!("••••{suffix}")
+        }
+        "EMAIL" => {
+            if let Some((user, domain)) = original.split_once('@') {
+                if user.chars().count() > 1 && domain.chars().count() > 1 {
+                    return format!(
+                        "{}•••@{}•••",
+                        user.chars().next().unwrap(),
+                        domain.chars().next().unwrap()
+                    );
+                }
+            }
+            "•••@•••".into()
+        }
+        "PER" | "USER" | "LOC" | "ORG" if chars.clone().count() >= 2 => {
+            format!("{}••", chars.next().unwrap())
+        }
+        _ => "••••••".into(),
+    }
+}
 
 /// Masks only the outgoing copy, before any vendor or plugin serializer can see the history.
 pub(super) async fn mask(
     request: &mut SendMessageRequest,
+    cache: &PrivacyCache,
+    revision: &str,
     detect: ProviderPrivacyDetector,
 ) -> Result<Replacements, AiServiceError> {
     let mut fields = Vec::new();
@@ -83,47 +120,46 @@ pub(super) async fn mask(
     if fields.is_empty() {
         return Ok(reverse);
     }
-    let texts = fields.iter().map(|text| text.to_string()).collect();
-    let detections = detect(texts).await.map_err(AiServiceError::RequestFailed)?;
-    if detections.len() != fields.len() {
-        return Err(AiServiceError::RequestFailed(
-            "Incomplete local privacy results".into(),
-        ));
-    }
+    let detections = cache
+        .resolve(&fields, revision, detect)
+        .await
+        .map_err(AiServiceError::RequestFailed)?;
     let nonce = uuid::Uuid::new_v4().simple().to_string();
     let nonce = &nonce[..12];
     let mut tokens = HashMap::new();
-    for (text, mut spans) in fields.into_iter().zip(detections) {
-        for (label, pattern) in FIELDS.iter() {
-            for hit in pattern.captures_iter(text) {
-                let value = hit.get(1).expect("value capture");
-                spans.push((value.start(), value.end(), label.to_string()));
-            }
-        }
+    for (text, detection) in fields.into_iter().zip(detections) {
+        // Count every input occurrence, including duplicate fields and cache hits.
+        reverse.activity.input_tokens += detection.tokens;
+        let spans = &detection.spans;
         if spans.is_empty() {
             continue;
         }
-        spans.sort_unstable_by_key(|span| (span.0, span.1));
-        let mut spans = spans.into_iter().peekable();
-        let mut masked = String::new();
+        let mut masked = String::with_capacity(text.len());
         let mut cursor = 0;
-        while let Some((start, mut end, label)) = spans.next() {
-            while let Some((_, next, _)) = spans.next_if(|s| s.0 < end) {
-                end = end.max(next);
-            }
+        for &(start, end, ref label) in spans.iter() {
             let original = text
                 .get(start..end)
                 .filter(|s| !s.is_empty())
                 .ok_or_else(|| {
                     AiServiceError::RequestFailed("Invalid local privacy range".into())
                 })?;
-            let token = tokens.entry(original.to_owned()).or_insert_with(|| {
-                let token = format!("⟦{label}_{nonce}_{}⟧", reverse.0.len() + 1);
-                reverse.0.insert(token.clone(), original.to_owned());
-                token
+            let index = *tokens.entry(original.to_owned()).or_insert_with(|| {
+                let index = reverse.activity.items.len();
+                let token = format!("⟦{label}_{nonce}_{}⟧", index + 1);
+                reverse.values.insert(token.clone(), original.to_owned());
+                reverse.activity.items.push(PrivacyPreview {
+                    label: label.clone(),
+                    preview: preview(label, original),
+                    token,
+                    count: 0,
+                });
+                index
             });
+            let item = &mut reverse.activity.items[index];
+            item.count += 1;
+            reverse.activity.total += 1;
             masked.push_str(&text[cursor..start]);
-            masked.push_str(token);
+            masked.push_str(&item.token);
             cursor = end;
         }
         masked.push_str(&text[cursor..]);
@@ -136,20 +172,30 @@ pub(super) async fn mask(
 pub(super) async fn send(
     delegate: &mut dyn AIService,
     mut request: SendMessageRequest,
-    detect: ProviderPrivacyDetector,
+    session: ProviderPrivacySession,
 ) -> Result<Box<dyn AiResponseStream>, AiServiceError> {
-    let replacements = mask(&mut request, detect).await?;
+    let mut replacements = mask(
+        &mut request,
+        &session.cache,
+        &session.revision,
+        session.detect,
+    )
+    .await?;
+    let mut activity = std::mem::take(&mut replacements.activity);
+    activity.elapsed_micros = (session.elapsed_micros)();
     let source = delegate.send_message(request).await?;
-    if replacements.0.is_empty() {
-        return Ok(source);
-    }
+    // Keep the latest distinct values from long histories, counting all occurrences.
+    activity.items.drain(..activity.items.len().saturating_sub(32));
+    let record = (session.record)(activity);
     Ok(Box::new(RestoredResponse {
+        record: Some(record),
         source,
         replacements,
     }))
 }
 
 struct RestoredResponse {
+    record: Option<crate::runtime_support::ProviderRuntimeSupportFuture<'static, ()>>,
     source: Box<dyn AiResponseStream>,
     replacements: Replacements,
 }
@@ -164,7 +210,7 @@ impl Replacements {
         }
         *text = TOKEN
             .replace_all(text, |m: &regex::Captures| {
-                self.0
+                self.values
                     .get(&m[0])
                     .cloned()
                     .unwrap_or_else(|| m[0].to_string())
@@ -177,7 +223,7 @@ impl Replacements {
         let start = text.rfind('⟦')?;
         let suffix = &text[start..];
         let (key, _) = self
-            .0
+            .values
             .range::<str, _>((
                 std::ops::Bound::Included(suffix),
                 std::ops::Bound::Unbounded,
@@ -211,6 +257,13 @@ impl Stream for RestoredResponse {
     /// Preserves response order and restores decoder state on provider retries.
     fn collect<'a>(&'a mut self, emit: &'a mut dyn FnMut(Event)) -> CollectFuture<'a> {
         Box::pin(async move {
+            // Only collected, accepted requests count, even when a provider retries its stream.
+            if let Some(record) = self.record.take() {
+                record.await;
+            }
+            if self.replacements.values.is_empty() {
+                return self.source.collect(emit).await;
+            }
             let mut pending: Option<(Channel, String)> = None;
             let mut checkpoints = HashMap::new();
             let replacements = &self.replacements;
@@ -292,6 +345,7 @@ impl AiResponseStream for RestoredResponse {
 mod tests {
     use super::super::AIService::{collect_response_text, response_stream_from_events};
     use super::*;
+    use operit_host_api::LocalPrivacyDetection;
     use operit_model::PromptTurn::{PromptTurn, PromptTurnKind};
 
     /// Checks overlapping detections, repeated values, semantic parts and split-token retries.
@@ -308,16 +362,21 @@ mod tests {
             ..Default::default()
         };
         let original = request.clone();
-        let detector: ProviderPrivacyDetector = Box::new(|texts| {
+        let detector: ProviderPrivacyDetector = Box::new(|texts, _| {
             Box::pin(async move {
                 assert_eq!(texts, ["找林沐，电话13800001234", "林沐"]);
                 Ok(vec![
-                    vec![(3, 9, "PER".into()), (18, 22, "PHONE".into())],
-                    vec![(0, 6, "PER".into())],
+                    LocalPrivacyDetection {
+                        tokens: 10,
+                        spans: vec![(3, 9, "PER".into()), (18, 22, "PHONE".into())],
+                    },
+                    LocalPrivacyDetection { tokens: 2, spans: vec![(0, 6, "PER".into())] },
                 ])
             })
         });
-        let replacements = mask(&mut request, detector).await.unwrap();
+        let replacements = mask(&mut request, &PrivacyCache::default(), "round8", detector)
+            .await
+            .unwrap();
         let name = &request.chat_history[1].parts[0].content;
         let text = &request.chat_history[0].content;
         assert!(text.starts_with(&format!("找{name}，电话⟦PHONE_")));
@@ -329,6 +388,7 @@ mod tests {
         ];
         events.extend(text.chars().map(|c| Event::text(c.to_string())));
         let stream = RestoredResponse {
+            record: None,
             source: response_stream_from_events(events),
             replacements,
         };
@@ -336,6 +396,143 @@ mod tests {
             collect_response_text(Box::new(stream)).await.unwrap(),
             original.chat_history[0].content
         );
+    }
+
+    /// A cached estimate must not reuse tokens or hide changes, duplicates or new secrets.
+    #[tokio::test]
+    async fn privacy_redaction_reuses_spans_and_records_only_the_accepted_send() {
+        struct Echo;
+        #[async_trait::async_trait]
+        impl AIService for Echo {
+            /// Returns the masked field so the caller can exercise normal restoration.
+            async fn send_provider_message(
+                &mut self,
+                request: SendMessageRequest,
+            ) -> Result<Box<dyn AiResponseStream>, AiServiceError> {
+                let masked = &request.chat_history[0].content;
+                assert!(!masked.contains("13800001234"));
+                assert_eq!(masked, &request.chat_history[1].content);
+                assert!(!request.chat_history[3].content.contains("only-in-request"));
+                Ok(response_stream_from_events(vec![Event::text(
+                    masked.clone(),
+                )]))
+            }
+        }
+        let cache = std::sync::Arc::new(PrivacyCache::default());
+        let mut request = SendMessageRequest {
+            chat_history: ["电话13800001234", "电话13800001234", "ordinary"]
+                .iter()
+                .map(|s| PromptTurn::new(PromptTurnKind::USER, *s))
+                .collect(),
+            ..Default::default()
+        };
+        let mut estimate = request.clone();
+        mask(
+            &mut estimate,
+            &cache,
+            "v1",
+            Box::new(|texts, _| {
+                Box::pin(async move {
+                    assert_eq!(texts, ["电话13800001234", "ordinary"]);
+                    Ok(vec![
+                        LocalPrivacyDetection { tokens: 5, spans: vec![] },
+                        LocalPrivacyDetection { tokens: 1, spans: vec![] },
+                    ])
+                })
+            }),
+        )
+        .await
+        .unwrap();
+        mask(
+            &mut request.clone(),
+            &cache,
+            "v1",
+            Box::new(|_, _| panic!("warm hit")),
+        )
+        .await
+        .unwrap();
+        request.chat_history.push(PromptTurn::new(
+            PromptTurnKind::USER,
+            "password=only-in-request",
+        ));
+        let (tx, mut rx) = tokio::sync::oneshot::channel();
+        let session = ProviderPrivacySession {
+            cache: cache.clone(),
+            revision: "v1".into(),
+            detect: Box::new(|texts, _| {
+                Box::pin(async move {
+                    assert_eq!(texts, ["password=only-in-request"]);
+                    Ok(vec![LocalPrivacyDetection { tokens: 7, spans: vec![] }])
+                })
+            }),
+            elapsed_micros: Box::new(|| Some(1250)),
+            record: Box::new(move |activity| {
+                Box::pin(async move {
+                    assert_eq!(activity.input_tokens, 18);
+                    assert_eq!(activity.elapsed_micros, Some(1250));
+                    assert_eq!(activity.total, 3);
+                    let items = activity.items;
+                    assert_eq!(items.len(), 2);
+                    assert_eq!(items[0].preview, "138••••1234");
+                    assert_eq!(items[0].count, 2);
+                    assert!(!estimate.chat_history[0].content.contains(&items[0].token));
+                    assert_eq!(items[1].label, "SECRET");
+                    assert_eq!(items[1].preview, "••••••");
+                    tx.send(()).unwrap();
+                })
+            }),
+        };
+        let stream = send(&mut Echo, request.clone(), session).await.unwrap();
+        assert_eq!(
+            collect_response_text(stream).await.unwrap(),
+            "电话13800001234"
+        );
+        rx.try_recv().unwrap();
+        assert!(mask(
+            &mut request,
+            &cache,
+            "v2",
+            Box::new(|_, _| Box::pin(async { Ok(vec![]) }))
+        )
+        .await
+        .is_err());
+    }
+
+    /// A clean request still contributes a measurement and preserves the response.
+    #[tokio::test]
+    async fn privacy_redaction_records_clean_requests() {
+        struct Clean;
+        #[async_trait::async_trait]
+        impl AIService for Clean {
+            /// Returns the original text unchanged.
+            async fn send_provider_message(
+                &mut self,
+                request: SendMessageRequest,
+            ) -> Result<Box<dyn AiResponseStream>, AiServiceError> {
+                Ok(response_stream_from_events(vec![Event::text(request.chat_history[0].content.clone())]))
+            }
+        }
+        let request = SendMessageRequest {
+            chat_history: vec![PromptTurn::new(PromptTurnKind::USER, "hello")],
+            ..Default::default()
+        };
+        let (tx, mut rx) = tokio::sync::oneshot::channel();
+        let session = ProviderPrivacySession {
+            cache: Default::default(),
+            revision: "v1".into(),
+            detect: Box::new(|_, _| Box::pin(async {
+                Ok(vec![LocalPrivacyDetection { tokens: 1, spans: vec![] }])
+            })),
+            elapsed_micros: Box::new(|| Some(320)),
+            record: Box::new(move |activity| Box::pin(async move {
+                assert_eq!(activity.total, 0);
+                assert!(activity.items.is_empty());
+                tx.send((activity.input_tokens, activity.elapsed_micros)).unwrap();
+            })),
+        };
+        let stream = send(&mut Clean, request, session).await.unwrap();
+        assert_eq!(collect_response_text(stream).await.unwrap(), "hello");
+        assert_eq!(rx.try_recv().unwrap(), (1, Some(320)));
     }
 
     /// A failed detector must stop the request before invoking the provider.
@@ -350,7 +547,13 @@ mod tests {
         let result = send(
             &mut Unreachable,
             request,
-            Box::new(|_| Box::pin(async { Err("model missing".into()) })),
+            ProviderPrivacySession {
+                cache: Default::default(),
+                revision: "round8".into(),
+                detect: Box::new(|_, _| Box::pin(async { Err("model missing".into()) })),
+                elapsed_micros: Box::new(|| panic!("failed detection")),
+                record: Box::new(|_| panic!("failed detection cannot create activity")),
+            },
         )
         .await;
         assert!(

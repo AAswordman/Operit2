@@ -62,26 +62,29 @@ fn round8_detects_privacy() {
         filler.repeat(4)
     );
     let short = "联系人张三。";
-    let spans = host
+    let detections = host
         .detectLocalPrivacy(
             &model,
             &tokenizer,
-            &[short.into(), String::new(), text.clone()],
+            &[short.into(), String::new(), text.clone(), short.repeat(30)],
         )
         .unwrap();
-    assert_eq!(spans.len(), 3);
+    assert_eq!(detections.len(), 4);
+    assert_eq!(detections[3].tokens, 180);
+    assert_eq!(detections[0].tokens, 6);
+    assert_eq!(detections[1].tokens, 0);
     assert_eq!(
-        spans[0],
+        detections[0].spans,
         [("联系人".len(), "联系人张三".len(), "PER".into())]
     );
-    assert!(spans[1].is_empty());
+    assert!(detections[1].spans.is_empty());
     for (entity, label) in [("张三", "PER"), ("alice@example.com", "EMAIL")] {
         let start = text.find(entity).unwrap();
         let expected = (start, start + entity.len(), label.into());
         assert!(
-            spans[2].contains(&expected),
+            detections[2].spans.contains(&expected),
             "Missing {expected:?} in {:?}",
-            spans[2]
+            detections[2].spans
         );
     }
 
