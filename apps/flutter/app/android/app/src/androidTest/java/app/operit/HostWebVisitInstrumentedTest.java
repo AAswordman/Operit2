@@ -51,6 +51,19 @@ public class HostWebVisitInstrumentedTest {
     }
   }
 
+  /** A hung third-party subresource must not fail a visit whose body is already readable. */
+  @Test public void deliversReadableBodyWhileSubresourceHangs() throws Exception {
+    try (HungSubresource hung = new HungSubresource();
+        HttpPage page = new HttpPage(200, "<title>Partial</title><body>Readable body"
+            + "<script src=\"" + hung.url() + "\"></script></body>")) {
+      JSONObject response = new JSONObject(host.execute(context, new JSONObject(request("unused", page.url())).toString()));
+      assertTrue(response.toString(), response.getBoolean("success"));
+      JSONObject result = response.getJSONObject("result");
+      assertEquals("Readable body", result.getString("content"));
+      assertTrue("degraded delivery must be marked partial", result.getBoolean("partial"));
+    }
+  }
+
   /** Keeps failed HTTP responses from becoming successful extracted text. */
   @Test public void returnsHttpFailure() throws Exception {
     try (HttpPage page = new HttpPage(403, "<body>Forbidden</body>")) {
