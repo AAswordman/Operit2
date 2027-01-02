@@ -60,6 +60,12 @@ reserved sequence floor before allocating any new transaction IDs.
 extensions, MCP configuration, caches, logs, exports, and the SQLite database
 path. Workspace directories are rooted at `workspaces/` beside `runtime/`.
 
+Workspace scanning retains prior inventory and pending local synchronization
+intent for inaccessible files. Identical access warnings are emitted at most
+once per minute per path while retained in the bounded, runtime-local diagnostic
+history. New paths and changed errors remain visible; retries and recovery after
+permissions change are unaffected.
+
 ## ObjectBox Synchronization
 
 `ObjectBoxStore.rs` owns both entity persistence and typed sync replay. Register

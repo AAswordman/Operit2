@@ -515,6 +515,7 @@ struct CountingHost {
     directoryListings: std::sync::Mutex<Vec<String>>,
     removeBeforeMetadata: std::sync::Mutex<Option<String>>,
     deniedReads: std::sync::Mutex<std::collections::BTreeSet<String>>,
+    deniedReadAttempts: AtomicUsize,
     deniedExists: std::sync::Mutex<std::collections::BTreeSet<String>>,
     deniedListings: std::sync::Mutex<std::collections::BTreeSet<String>>,
 }
@@ -541,6 +542,7 @@ impl RuntimeStorageHost for CountingHost {
     }
     fn readBytesRange(&self, path: &str, offset: u64, length: usize) -> HostResult<Vec<u8>> {
         if self.deniedReads.lock().unwrap().contains(path) {
+            self.deniedReadAttempts.fetch_add(1, Ordering::SeqCst);
             return Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied).into());
         }
         if path.starts_with("workspaces/") && offset == 0 { self.workspaceReads.fetch_add(1, Ordering::SeqCst); }
@@ -617,7 +619,7 @@ impl CountedNode {
     /// Reuses the native node fixture while instrumenting only workspace content reads.
     fn new() -> Self {
         let node = Node::new();
-        let host = Arc::new(CountingHost { inner: node.host.clone(), workspaceReads: AtomicUsize::new(0), subscriptionReads: AtomicUsize::new(0), subscriptionChecks: AtomicUsize::new(0), policyChecks: AtomicUsize::new(0), ignoreChecks: AtomicUsize::new(0), inventoryWrites: AtomicUsize::new(0), failInventoryAt: AtomicUsize::new(0), failFlush: Default::default(), batchFlushes: AtomicUsize::new(0), directoryListings: Default::default(), removeBeforeMetadata: Default::default(), deniedReads: Default::default(), deniedExists: Default::default(), deniedListings: Default::default() });
+        let host = Arc::new(CountingHost { inner: node.host.clone(), workspaceReads: AtomicUsize::new(0), subscriptionReads: AtomicUsize::new(0), subscriptionChecks: AtomicUsize::new(0), policyChecks: AtomicUsize::new(0), ignoreChecks: AtomicUsize::new(0), inventoryWrites: AtomicUsize::new(0), failInventoryAt: AtomicUsize::new(0), failFlush: Default::default(), batchFlushes: AtomicUsize::new(0), directoryListings: Default::default(), removeBeforeMetadata: Default::default(), deniedReads: Default::default(), deniedReadAttempts: AtomicUsize::new(0), deniedExists: Default::default(), deniedListings: Default::default() });
         let journal = SyncOperationStore::new(host.clone(), SYNC);
         Self { host, _node: node, _journal: journal }
     }
@@ -701,6 +703,66 @@ async fn permission_denials_skip_sources_without_publishing_deletions() {
         assert!(!operations.iter().any(|operation| operation.operation == "delete"));
         let inventory: serde_json::Value = serde_json::from_slice(&node.host.readBytes("runtime/sync/workspace_inventory.json").unwrap()).unwrap();
         assert!(inventory["files"].get(path).is_some());
+    }
+}
+
+/// Repeated access failures retain local intent and retry without flooding warning logs.
+#[tokio::test]
+async fn repeated_permission_denial_warnings_are_bounded_without_skipping_retries() {
+    use operit_util::AppLogger::AppLogger;
+    let node = CountedNode::new();
+    let root = format!("workspaces/denied-{}", uuid::Uuid::new_v4());
+    let paths: Vec<String> = (0..17).map(|index| format!("{root}/{index}.txt")).collect();
+    for path in &paths { node.host.writeBytes(path, b"old").unwrap(); }
+    node.workspace().inventory().await.scan().await.unwrap();
+    let original = node._node.ops().await;
+    let before = original.len();
+    node.workspace().inventory().await.trackPaths(&paths, || {
+        for path in &paths { node.host.writeBytes(path, b"new content").map_err(|e| e.to_string())?; }
+        Ok(())
+    }).await.unwrap();
+    node.host.deniedReads.lock().unwrap().extend(paths.iter().cloned());
+    for _ in 0..3 {
+        // New store handles share the same host/root diagnostic history.
+        node.workspace().inventory().await.scan().await.unwrap();
+    }
+    assert_eq!(node.host.deniedReadAttempts.load(Ordering::SeqCst), paths.len() * 3);
+    let warnings = || AppLogger::entries().into_iter().filter(|entry| {
+        entry.tag == "WorkspaceFileSyncStore" && entry.message.contains(&root)
+            && entry.message.starts_with("Skipping inaccessible workspace path ")
+    }).count();
+    assert_eq!(warnings(), paths.len(), "one warning per unavailable path inside the interval");
+    let retained = node._node.ops().await;
+    assert_eq!(retained.len(), before, "an access failure is not a deletion");
+    let files = RuntimeFileSyncStore::new(node._node.host.clone(), SYNC);
+    for path in &paths {
+        let operation = retained.iter().find(|operation| &operation.entityId == path).unwrap();
+        assert_eq!(operation.operation, "upsert");
+        let original_operation = original.iter().find(|operation| &operation.entityId == path).unwrap();
+        assert_eq!(operation.sequence, original_operation.sequence);
+        assert_eq!(RuntimeFileSyncStore::requiredBlob(operation).unwrap(), RuntimeFileSyncStore::requiredBlob(original_operation).unwrap());
+    }
+    assert!(node.host.exists("runtime/sync/workspace_dirty.json").unwrap());
+
+    let new_path = format!("{root}/newly-denied.txt");
+    node.workspace().inventory().await.trackPaths(&[&new_path], || {
+        node.host.writeBytes(&new_path, b"new file").map_err(|e| e.to_string())
+    }).await.unwrap();
+    node.host.deniedReads.lock().unwrap().insert(new_path.clone());
+    node.workspace().inventory().await.scan().await.unwrap();
+    assert_eq!(warnings(), paths.len() + 1, "a new inaccessible path is still reported");
+
+    node.host.deniedReads.lock().unwrap().clear();
+    node.workspace().inventory().await.scan().await.unwrap();
+    assert!(!node.host.exists("runtime/sync/workspace_dirty.json").unwrap());
+    let operations = node._node.ops().await;
+    assert_eq!(operations.len(), before + 1);
+    assert!(!operations.iter().any(|operation| operation.operation == "delete"));
+    for path in paths.iter().chain(std::iter::once(&new_path)) {
+        let operation = operations.iter().find(|operation| &operation.entityId == path).unwrap();
+        let reference = RuntimeFileSyncStore::requiredBlob(operation).unwrap().unwrap();
+        let expected: &[u8] = if path == &new_path { b"new file" } else { b"new content" };
+        assert_eq!(files.readBlob(&reference).await.unwrap(), expected);
     }
 }
 
