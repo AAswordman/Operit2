@@ -235,6 +235,8 @@ export interface CharacterRepositoryOwner extends Pick<
   | "readUser"
   | "readUserPath"
 > {
+  /** Reads exact character identities from one native preference snapshot, in input order. */
+  getCharacters(ids: readonly string[]): Promise<Card[]>;
   /** Reads the configuration directory without loading memory bodies or job relations. */
   readConfigurationSnapshot(): Promise<import("./model").Snapshot>;
   /** Reads role presentation records without loading unrelated memory relations. */

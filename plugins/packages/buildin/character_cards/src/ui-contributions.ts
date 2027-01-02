@@ -10,7 +10,7 @@ import { findChatBinding, bindingsForChats, chatSelection } from "./chat-storage
 import { chatUiRoutes } from "./definition";
 import { characterModelBinding, characterModelBindingMode } from "./model-binding";
 import type { ChatModelBinding } from "./api";
-import type { ChatConfigurationService } from "./domain";
+import type { CharacterCardsService } from "./service-runtime";
 import { uiRequest } from "./ui-controls";
 import { createChatInput } from "./chat-lifecycle";
 import { traceCharacterLoad } from "./diagnostics";
@@ -21,7 +21,7 @@ import { groupAvatarUri } from "./group-avatar-image";
 export interface ModelSelection { participants: { id: string; name: string; binding: ChatModelBinding; followsGlobal: boolean }[] }
 
 /** Projects the same model binding rules used for actual requests from an explicit selection. */
-export async function modelSelection(selection: string, service: Pick<ChatConfigurationService, "getCharacter" | "getGroup">, global: ChatModelBinding): Promise<ModelSelection> {
+export async function modelSelection(selection: string, service: Pick<CharacterCardsService, "getCharacters" | "getGroup">, global: ChatModelBinding): Promise<ModelSelection> {
   const selected = parseChatSelection(selection);
   if (selected.kind === "model") return { participants: [{ id: "model:chat", name: text("modelOnly"), binding: { ...global }, followsGlobal: true }] };
   let ids: string[];
@@ -38,9 +38,11 @@ export async function modelSelection(selection: string, service: Pick<ChatConfig
     );
     if (new Set(ids).size !== ids.length) throw new Error("群组包含重复成员");
   }
+  const cards = await service.getCharacters(ids);
+  if (cards.length !== ids.length) throw new Error("角色读取返回了不同数量的角色");
   const participants: ModelSelection["participants"] = [];
-  for (const id of ids) {
-    const card = await service.getCharacter(id);
+  for (const [index, id] of ids.entries()) {
+    const card = cards[index];
     if (card.id !== id) throw new Error("角色读取返回了不同的标识：" + id);
     participants.push({ id, name: card.name, binding: characterModelBinding(card, global), followsGlobal: characterModelBindingMode(card.chatModelBindingMode) === "FOLLOW_GLOBAL" });
   }
