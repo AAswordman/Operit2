@@ -1952,6 +1952,23 @@ impl ChatServiceCore {
         }
     }
 
+    /// Swaps the two sidebar branches and notifies every chat whose workspace changed.
+    pub fn swapChatPositions(
+        &mut self,
+        chatId: String,
+        targetId: String,
+    ) -> impl std::future::Future<Output = Result<(), String>> + 'static {
+        let history = self.chatHistoryDelegate.clone_for_core();
+        async move {
+            let rebound = history.chatHistoryManager.swapChatPositions(&chatId, &targetId).await
+                .map_err(|error| error.to_string())?;
+            for id in rebound {
+                history.notifyChatWorkspaceChanged(&id).await;
+            }
+            Ok(())
+        }
+    }
+
     /// Reorders only real chat identifiers; all plugin grouping stays outside Core.
     pub fn updateChatOrder(
         &mut self,

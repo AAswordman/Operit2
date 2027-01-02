@@ -364,6 +364,13 @@ async fn idle_cycles_probe_clocks_without_repeating_full_exchanges() {
         progress.value().is_empty(),
         "small completed exchanges remain silent"
     );
+    // A disconnected carrier cannot preserve the previous verification boundary.
+    let checks = synchronizedMethodCount(&peers[1], "syncConsistency");
+    peers[1].active.lock().unwrap().remove(&routers[0].localNodeId());
+    observer.synchronizeOnce().await.unwrap();
+    peers[1].link(&routers[0]);
+    observer.synchronizeOnce().await.unwrap();
+    assert_eq!(synchronizedMethodCount(&peers[1], "syncConsistency"), checks + 1);
 }
 
 /// Admitted peers exchange and verify contents without a separate receipt protocol.
@@ -759,6 +766,14 @@ struct CorrectionRaceApplication {
 impl operit_link::CoreLinkSharedClient for CorrectionRaceApplication {
     async fn call(&self, request: operit_link::CoreCallRequest) -> operit_link::CoreCallResponse {
         let result = match request.methodName.as_str() {
+            "syncClock" if self.fault == "streaming" => {
+                operit_link::toCoreValue(serde_json::json!({
+                    "ranges": self.inner.gateClock().unwrap().ranges,
+                    "stateSummary": format!("digest:{}", self.inner.gateSummary().await.unwrap()),
+                    "pending": 0, "errors": [], "pendingBlobs": [],
+                    "streamingCheckpoint": self.faultPending.load(std::sync::atomic::Ordering::SeqCst),
+                })).map_err(|error| operit_link::CoreLinkError::internal(error.to_string()))
+            }
             "syncClock" if self.fault == "metadata-relay" => {
                 operit_link::toCoreValue(serde_json::json!({
                     "ranges": self.inner.gateClock().unwrap().ranges,
@@ -777,7 +792,11 @@ impl operit_link::CoreLinkSharedClient for CorrectionRaceApplication {
                 let content = operit_store::sync::SqlChatSyncStore::SqlChatSyncStore::snapshotContentSummary(&snapshot).unwrap();
                 let manifest = snapshot.manifest_with_content(content).unwrap();
                 let pending = self.fault == "pending" && self.faultPending.load(std::sync::atomic::Ordering::SeqCst);
-                operit_link::toCoreValue(serde_json::json!({"manifests":[manifest],"pendingOwners":if pending {vec![snapshot.data.owner.path.clone()]} else {vec![]},"errors":[],"boundary":operit_store::Transaction::digest(&self.inner.gateClock().unwrap()).unwrap()}))
+                let mut receipt = self.inner.gateClock().unwrap();
+                if self.fault == "streaming" && self.faultPending.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                    receipt.observe("stream:sql", 1);
+                }
+                operit_link::toCoreValue(serde_json::json!({"manifests":[manifest],"pendingOwners":if pending {vec![snapshot.data.owner.path.clone()]} else {vec![]},"errors":[],"boundary":operit_store::Transaction::digest(&receipt).unwrap()}))
                     .map_err(|error| operit_link::CoreLinkError::internal(error.to_string()))
             }
             "syncOperationsSince" if matches!(self.fault, "stage" | "missing-blob") && self.snapshot.lock().unwrap().node == "a" => {
@@ -997,8 +1016,8 @@ async fn metadata_differences_and_new_incremental_writes_never_start_a_full_tran
     use operit_store::Transaction::{Backend, Data, Owner, Revision, Snapshot};
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
-    for scenario in ["metadata", "local-row-ids", "new-write"] {
-        let (mut routers, _access, peers, _) = gateMesh(&format!("sync-no-full-{scenario}")).await;
+    for scenario in ["metadata", "local-row-ids", "new-write", "streaming"] {
+        let (mut routers, access, peers, _) = gateMesh(&format!("sync-no-full-{scenario}")).await;
         let snapshots = ["z", "a"].map(|node| {
             let mut data = Data::empty(Owner { backend: Backend::Sql,
                 path: operit_util::RuntimeStorageLayout::SQLITE_DATABASE_PATH.into(), format: 1, layout: 1 });
@@ -1020,7 +1039,7 @@ async fn metadata_differences_and_new_incremental_writes_never_start_a_full_tran
                 storage: router.localCore.runtimeStorageHost(),
                     pendingFailure: Arc::new(std::sync::atomic::AtomicBool::new(false)) },
                 snapshot: snapshots[index].clone(),
-                fault: if scenario == "new-write" { "new-write" } else { "" },
+                fault: if scenario == "streaming" && index == 0 { "streaming" } else if scenario == "new-write" { "new-write" } else { "" },
                 reports: std::sync::atomic::AtomicUsize::new(0),
                 authority: Arc::new(StdMutex::new(snapshots[0].lock().unwrap().clone())), faultPending: std::sync::atomic::AtomicBool::new(true),
             }));
@@ -1028,7 +1047,25 @@ async fn metadata_differences_and_new_incremental_writes_never_start_a_full_tran
         peers[1].link(&routers[0]);
         peers[0].link(&routers[1]);
         let observer = idleObserver(&routers[1]);
-        observer.synchronizeOnce().await.unwrap();
+        if scenario == "streaming" {
+            let requester = idleObserver(&routers[0]);
+            let peer = routers[0].localNodeId();
+            requester.synchronizeOnce().await.unwrap();
+            let markers = peers.iter().map(|p| fullPassMarkers(p)).sum::<usize>();
+            let status = serde_json::to_value(observer.synchronizeRequestedPeer(peer.clone(), 1).await.unwrap()).unwrap();
+            assert_eq!(status["pending"], true);
+            assert!(status["local"].is_null() && status["remote"].is_null());
+            requester.synchronizeOnce().await.unwrap();
+            observer.synchronizeOnce().await.unwrap();
+            assert_eq!(peers.iter().map(|p| fullPassMarkers(p)).sum::<usize>(), markers);
+            access[0].updateDeviceSpacePolicy("after-stream".into(), "saved".into()).await.unwrap();
+            requester.synchronizeOnce().await.unwrap();
+            let status = serde_json::to_value(observer.synchronizeRequestedPeer(peer, 1).await.unwrap()).unwrap();
+            assert_eq!(status["pending"], false);
+            assert_eq!(routers[1].networkControlStore.currentState().unwrap().policies["after-stream"], "saved");
+        } else {
+            observer.synchronizeOnce().await.unwrap();
+        }
         for method in ["syncReadSnapshot", "syncReadCoverage", "syncRepairSnapshot"] {
             assert_eq!(synchronizedMethodCount(&peers[1], method), 0, "{scenario}: {method}");
         }

@@ -249,14 +249,16 @@ Widget _withModifier(
         if (combinedMotion && name == 'transformgestures') break;
         if (combinedMotion && name == 'draggestures') {
           final transformArgs = transformOp['args'] as List<Object?>;
-          current = _ComposeGestureRegion(
-            kind: 'motiongestures',
-            options: <String, Object?>{
-              ..._stringMap(args.firstOrNull),
-              ..._stringMap(transformArgs.firstOrNull),
-            },
-            onAction: onAction,
-            child: current,
+          current = DrawerGestureExclusion(
+            child: _ComposeGestureRegion(
+              kind: 'motiongestures',
+              options: <String, Object?>{
+                ..._stringMap(args.firstOrNull),
+                ..._stringMap(transformArgs.firstOrNull),
+              },
+              onAction: onAction,
+              child: current,
+            ),
           );
           break;
         }

@@ -15,7 +15,8 @@ export interface Editor {
   script?(code: string, invoke: (operation: () => unknown) => unknown): Promise<unknown>;
   snapshot(): Promise<Bytes>;
 }
-export type ZoomFocus = { x: number; y: number; bounds: DOMRect };
+export type Point = { x: number; y: number };
+export type ZoomFocus = Point & { origin: Point; bounds: DOMRect };
 export interface DocumentZoom {
   surface(): HTMLElement | null;
   get(): number;

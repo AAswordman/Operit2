@@ -231,7 +231,7 @@ async function bootstrap(mount: Mount) {
     saveBytes: data => saveBytes(() => Promise.resolve(data)) });
   if (room?.unsaved) changed();
   await room?.ready(editor);
-  if (editor.zoom) mountZoom(document.querySelector('#editor')!, editor.zoom, info.format !== 'pdf');
+  if (editor.zoom) mountZoom(document.querySelector('#editor')!, editor.zoom, info.format);
   window.OfficeEditor = {
     submit(key, command) {
       if (running || saving) return false;

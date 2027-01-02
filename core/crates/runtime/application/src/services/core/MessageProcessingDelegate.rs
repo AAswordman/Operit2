@@ -2436,7 +2436,7 @@ impl MessageProcessingDelegate {
                                     if persistMessageProcessingDelegate.isCurrentChatTurn(&persistChatId, persistTurnId) {
                                         let mut streamingMessage = (*persistAiMessage.load_full()).clone();
                                         streamingMessage.parts = snapshot.to_vec();
-                                        history.addMessageToChat(streamingMessage, Some(persistChatId.clone())).await;
+                                        history.storeChatMessage(&persistChatId, streamingMessage, true).await;
                                     }
                                 }
                             }

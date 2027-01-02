@@ -887,13 +887,14 @@ impl SqlChatSyncStore {
     /// Allocates the final identity and records the payload in the same transaction as the mutation.
     fn recordLocalPayload(
         transaction: &mut SqliteTransaction<'_>, mut operation: SyncOperation, payload: ChatSyncPayload,
-    ) -> Result<(), SqliteStoreError> {
+    ) -> Result<SyncOperation, SqliteStoreError> {
         for chatId in payloadChatIds(&payload) { requireLiveChatId(transaction, chatId)?; }
         operation.originDeviceId = localOrigin(transaction, &operation.originDeviceId)?;
         operation.sequence = nextLocalSequence(transaction, &operation.originDeviceId)?;
         operation.opId = format!("{}:{}", operation.originDeviceId, operation.sequence);
         insertOperation(transaction, &operation, payload)?;
-        observeOperation(transaction, &operation)
+        observeOperation(transaction, &operation)?;
+        Ok(operation)
     }
 
     /// Invalidates chat readers before publishing the committed synchronization change.
@@ -925,6 +926,19 @@ impl SqlChatSyncStore {
         }).await?)
     }
 
+    /// Allocate each message its own revision inside the business transaction.
+    pub(crate) fn recordMessageWrite(&self, transaction: &mut SqliteTransaction<'_>, chatId: &str, timestamp: i64,
+        parts: Vec<MessagePartEntity>) -> Result<SyncOperation, SqliteStoreError> {
+        let operation = self.localOperation("message", &format!("{chatId}:{timestamp}"), "upsert", SyncOperationSemantics::EntityState).map_err(|e| SqliteStoreError::Message(e.to_string()))?;
+        let payload = extension_transactions::snapshotWithRevision(transaction, chatId, Some(timestamp), parts)?;
+        Self::recordLocalPayload(transaction, operation, payload)
+    }
+
+    /// Publish checkpoint progress only after SQLite successfully committed the batch.
+    pub(crate) fn recordStreamCheckpoint(&self, operation: SyncOperation) {
+        self.syncOperationStore.recordStreamCheckpoint(operation);
+    }
+
     /// Skips both persistence and sync recording when the caller's transaction-local guard rejects a write.
     pub(crate) async fn mutateMessage<T, F>(
         &self,
@@ -935,11 +949,9 @@ impl SqlChatSyncStore {
     where
         F: FnOnce(&mut SqliteTransaction<'_>) -> Result<Option<(T, MessageChange, Vec<MessagePartEntity>)>, SqliteStoreError>,
     {
-        let operation = self.localOperation("message", &format!("{chatId}:{timestamp}"), "upsert", SyncOperationSemantics::EntityState)?;
         let result = self.store.transaction(|transaction| {
             let Some((result, change, parts)) = action(transaction)? else { return Ok(None); };
-            let payload = extension_transactions::snapshotWithRevision(transaction, chatId, Some(timestamp), parts)?;
-            Self::recordLocalPayload(transaction, operation, payload)?;
+            self.recordMessageWrite(transaction, chatId, timestamp, parts)?;
             Ok(Some((result, change)))
         }).await?;
         if let Some((value, change)) = result {

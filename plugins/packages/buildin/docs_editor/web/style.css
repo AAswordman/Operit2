@@ -56,6 +56,7 @@ body[data-format="docx"] #editor {
   scrollbar-width: thin;
   scrollbar-color: var(--border) var(--canvas);
   touch-action: pan-x pan-y;
+  overscroll-behavior: contain;
   background: var(--canvas);
 }
 

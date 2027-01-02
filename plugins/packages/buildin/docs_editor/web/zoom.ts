@@ -1,7 +1,7 @@
-import type { DocumentZoom, ZoomFocus } from './editor';
+import type { DocumentZoom, Point, ZoomFocus } from './editor';
 
 /** Routes document gestures to the editor's zoom without scaling the toolbar. */
-export function mountZoom(root: HTMLElement, zoom: DocumentZoom, captureTouch: boolean) {
+export function mountZoom(root: HTMLElement, zoom: DocumentZoom, format: string) {
   const set = (percent: number, focus?: ZoomFocus) => {
     if (Number.isFinite(percent)) zoom.set(Math.min(300, Math.max(10, percent)), focus);
   };
@@ -15,7 +15,7 @@ export function mountZoom(root: HTMLElement, zoom: DocumentZoom, captureTouch: b
   let pending: { percent: number; focus?: ZoomFocus } | undefined;
 
   const badge = document.querySelector<HTMLElement>('#zoom-level')!;
-  let preview: { element: HTMLElement; initial: number; bounds: DOMRect } | undefined;
+  let preview: { element: HTMLElement; initial: number; bounds: DOMRect; origin: Point } | undefined;
   let release: ReturnType<typeof setTimeout> | undefined;
 
   /** Commits the last sample once, then returns hit testing to the real layout. */
@@ -26,6 +26,7 @@ export function mountZoom(root: HTMLElement, zoom: DocumentZoom, captureTouch: b
     if (preview) {
       const style = preview.element.style;
       style.removeProperty('scale');
+      style.removeProperty('translate');
       style.removeProperty('transform-origin');
       style.removeProperty('will-change');
       preview = undefined;
@@ -40,25 +41,32 @@ export function mountZoom(root: HTMLElement, zoom: DocumentZoom, captureTouch: b
   function paint() {
     frame = undefined;
     if (!pending || !preview) return;
-    preview.element.style.scale = String(pending.percent / preview.initial);
-    badge.textContent = `${Math.round(pending.percent)}%`;
+    const { element, initial, origin } = preview;
+    const { percent, focus } = pending;
+    element.style.scale = String(percent / initial);
+    if (focus) element.style.translate = `${focus.x - origin.x}px ${focus.y - origin.y}px`;
+    const label = `${Math.round(percent)}%`;
+    if (badge.textContent !== label) badge.textContent = label;
     badge.hidden = false;
   }
 
-  /** Measures the gesture origin once and coalesces high-frequency input to animation frames. */
-  function schedule(percent: number, focus?: { x: number; y: number }) {
-    if (!preview) {
-      const element = zoom.surface();
-      if (!element) return;
-      const rect = element.getBoundingClientRect();
-      const x = focus ? focus.x - rect.left : rect.width / 2;
-      const y = focus ? focus.y - rect.top : rect.height / 2;
-      preview = { element, initial: zoom.get(), bounds: rect };
-      element.style.transformOrigin = `${x}px ${y}px`;
-      element.style.willChange = 'scale';
-    }
-    // CSS transforms can move a scroll container during a pinch. Keep the pre-gesture coordinates.
-    pending = { percent: Math.min(300, Math.max(10, percent)), focus: focus && { ...focus, bounds: preview.bounds } };
+  /** Measure and promote the page only once, before the first pinch movement. */
+  function begin(focus?: Point) {
+    const element = zoom.surface();
+    if (!element) return;
+    const bounds = element.getBoundingClientRect();
+    const origin = focus ?? { x: bounds.left + bounds.width / 2, y: bounds.top + bounds.height / 2 };
+    preview = { element, initial: zoom.get(), bounds, origin };
+    element.style.transformOrigin = `${origin.x - bounds.left}px ${origin.y - bounds.top}px`;
+    element.style.willChange = 'transform';
+  }
+
+  /** Coalesce samples without reading layout or calling the editor during a pinch. */
+  function schedule(percent: number, focus?: Point) {
+    if (!preview) begin(focus);
+    if (!preview) return;
+    const { bounds, origin } = preview;
+    pending = { percent: Math.min(300, Math.max(10, percent)), focus: focus && { ...focus, origin, bounds } };
     frame ??= requestAnimationFrame(paint);
     if (!touching && !gesturing) {
       clearTimeout(release);
@@ -66,32 +74,46 @@ export function mountZoom(root: HTMLElement, zoom: DocumentZoom, captureTouch: b
     }
   }
 
-  if (captureTouch) {
+  if (format !== 'pdf') {
     let startDistance = 0;
-    let startZoom = 100;
-    const touchPointers = new Map<number, { target: EventTarget; primary: boolean }>();
+    const capture = { passive: false, capture: true };
 
-    /** Clears the gesture, committing its last sample only on release. */
+    /** Measure both fingers in viewport coordinates, independent of scroll and page scale. */
+    function sample([first, second]: TouchList) {
+      return {
+        distance: Math.hypot(second.clientX - first.clientX, second.clientY - first.clientY),
+        center: { x: (first.clientX + second.clientX) / 2, y: (first.clientY + second.clientY) / 2 },
+      };
+    }
+
+    /** Only an active pinch needs to block the browser's native scrolling. */
+    function move(event: TouchEvent) {
+      if (!preview || event.touches.length !== 2) return;
+      if (event.cancelable) event.preventDefault();
+      event.stopPropagation();
+      const { distance, center } = sample(event.touches);
+      schedule(preview.initial * distance / startDistance, center);
+    }
+
+    /** Release the move listener before returning control to single-finger scrolling. */
     function finishPinch(commit: boolean) {
+      root.removeEventListener('touchmove', move, true);
       if (!commit) pending = undefined;
       flush();
       touching = false;
     }
 
-    /** Measures touch separation in screen coordinates regardless of document scroll. */
-    function distance(touches: TouchList) {
-      const [first, second] = Array.from(touches);
-      return Math.hypot(second.clientX - first.clientX, second.clientY - first.clientY);
-    }
-
-    const capture = { passive: false, capture: true };
-    root.addEventListener('pointerdown', event => {
-      if (event.pointerType === 'touch') {
-        touchPointers.set(event.pointerId, { target: event.composedPath()[0], primary: event.isPrimary });
+    // Slide objects can already own a drag when the second finger lands.
+    const slidePointers = new Map<number, { target: EventTarget; primary: boolean }>();
+    if (format === 'pptx') {
+      root.addEventListener('pointerdown', event => {
+        if (event.pointerType === 'touch') {
+          slidePointers.set(event.pointerId, { target: event.composedPath()[0], primary: event.isPrimary });
+        }
+      }, true);
+      for (const type of ['pointerup', 'pointercancel'] as const) {
+        root.addEventListener(type, event => slidePointers.delete(event.pointerId), true);
       }
-    }, true);
-    for (const type of ['pointerup', 'pointercancel'] as const) {
-      root.addEventListener(type, event => touchPointers.delete(event.pointerId), true);
     }
     root.addEventListener('touchstart', event => {
       if (touching) {
@@ -102,28 +124,22 @@ export function mountZoom(root: HTMLElement, zoom: DocumentZoom, captureTouch: b
       }
       if (event.touches.length !== 2 || !Array.from(event.touches).every(touch =>
         touch.target instanceof Node && root.contains(touch.target))) return;
-      startDistance = distance(event.touches);
-      if (startDistance === 0) return;
+      const { distance, center } = sample(event.touches);
+      if (!distance) return;
       flush();
-      startZoom = zoom.get();
+      begin(center);
+      if (!preview) return;
+      startDistance = distance;
       touching = true;
       lastWheel = -Infinity;
       event.preventDefault();
       event.stopPropagation();
-      for (const [pointerId, pointer] of touchPointers) {
+      root.addEventListener('touchmove', move, capture);
+      for (const [pointerId, pointer] of slidePointers) {
         pointer.target.dispatchEvent(new PointerEvent('pointercancel', {
           bubbles: true, composed: true, pointerId, pointerType: 'touch', isPrimary: pointer.primary,
         }));
       }
-    }, capture);
-    root.addEventListener('touchmove', event => {
-      if (!touching) return;
-      event.preventDefault();
-      event.stopPropagation();
-      if (event.touches.length !== 2) return;
-      const [first, second] = Array.from(event.touches);
-      schedule(startZoom * distance(event.touches) / startDistance,
-        { x: (first.clientX + second.clientX) / 2, y: (first.clientY + second.clientY) / 2 });
     }, capture);
     root.addEventListener('touchend', event => {
       if (!touching) return;
@@ -131,7 +147,7 @@ export function mountZoom(root: HTMLElement, zoom: DocumentZoom, captureTouch: b
       event.stopPropagation();
       if (event.touches.length < 2) finishPinch(true);
     }, capture);
-    root.addEventListener('touchcancel', () => finishPinch(false), capture);
+    root.addEventListener('touchcancel', () => { if (touching) finishPinch(false); }, capture);
   }
 
   root.addEventListener('wheel', event => {

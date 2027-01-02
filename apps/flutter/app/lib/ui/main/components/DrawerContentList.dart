@@ -17,7 +17,9 @@ class _DrawerHistoryIndex {
   _DrawerHistoryIndex(this.histories);
 
   final List<core_proxy.ChatHistoryListItem> histories;
-  late final parents = {for (final chat in histories) chat.id: chat.parentChatId};
+  late final parents = {
+    for (final chat in histories) chat.id: chat.parentChatId,
+  };
   late final byWorkspace = _groupByWorkspace();
   late final recent = _sortByActivity();
 
@@ -142,29 +144,57 @@ extension _LazyWorkspaceContent on _DrawerContentState {
         childCount: rows.length,
         findChildIndexCallback: (key) =>
             key is ValueKey<String> ? indices[key.value] : null,
-        addAutomaticKeepAlives: false,
+        addAutomaticKeepAlives: true,
       ),
     );
   }
 
-  /// Keeps collapsed and empty workspaces available as drop destinations.
-  Widget _workspaceDropTarget(_WorkspaceSection section, Widget header) {
-    final id = section.workspaceId;
-    if (id == null || !section.canCreate) return header;
+  /// Exposes the same preview, hover expansion and root placement for all directory headers.
+  Widget _directoryDropTarget(
+    _WorkspaceSection section,
+    Widget header, {
+    _NativeWorkspaceGroup? group,
+  }) {
+    final key = group == null ? section.key : 'group:${group.key}';
+
+    /// Rejects unavailable headings and unchanged root placements.
+    bool accepts(core_proxy.ChatHistoryListItem chat) =>
+        section.canCreate &&
+        !_groupMutationPending &&
+        (_workspaceKey(chat) != section.key ||
+            chat.parentChatId != null ||
+            (section.workspaceId == null &&
+                _normalizedGroupName(chat) != group?.name));
+
     return DragTarget<core_proxy.ChatHistoryListItem>(
-      onWillAcceptWithDetails: (details) =>
-          !_groupMutationPending &&
-          (_workspaceKey(details.data) != section.key ||
-              details.data.parentChatId != null),
-      onAcceptWithDetails: (details) => unawaited(
-        _moveConversationBranch(details.data, workspaceId: id, group: null),
-      ),
+      onWillAcceptWithDetails: (details) => accepts(details.data),
+      onMove: (details) {
+        if (!accepts(details.data) || !_isCollapsed(key)) return;
+        _conversationDrag.hover(key, () {
+          if (mounted &&
+              _isCollapsed(key) &&
+              _searchController.text.trim().isEmpty) {
+            unawaited(_toggleSection(key));
+          }
+        });
+      },
+      onLeave: (_) => _conversationDrag.leave(key),
+      onAcceptWithDetails: (details) {
+        if (!accepts(details.data)) return;
+        unawaited(
+          _moveConversationBranch(
+            details.data,
+            workspaceId: section.workspaceId,
+            group: group?.name,
+          ),
+        );
+      },
       builder: (context, candidates, rejected) => DecoratedBox(
         decoration: BoxDecoration(
           borderRadius: BorderRadius.circular(8),
           color: candidates.isEmpty
               ? null
-              : widget.appearance.statusAvailableColor.withValues(alpha: 0.15),
+              : Theme.of(context).colorScheme.primary.withValues(alpha: 0.18),
         ),
         child: header,
       ),
@@ -182,7 +212,7 @@ extension _LazyWorkspaceContent on _DrawerContentState {
       'header:${section.key}',
       () => Padding(
         padding: EdgeInsets.only(top: topPadding),
-        child: _workspaceDropTarget(
+        child: _directoryDropTarget(
           section,
           _WorkspaceHeader(
             key: ValueKey('workspace-header:${section.key}'),
@@ -267,34 +297,30 @@ extension _LazyWorkspaceContent on _DrawerContentState {
         'group:${group.key}',
         () => Padding(
           padding: EdgeInsets.only(top: top),
-          child: _GroupSectionHeader(
-            key: ValueKey('workspace-group:${group.key}'),
+          child: _directoryDropTarget(
+            section,
+            _GroupSectionHeader(
+              key: ValueKey('workspace-group:${group.key}'),
+              group: group,
+              pinned: _pinnedDirectories.contains(group.directory),
+              expanded: open,
+              compact: widget.conversationsOnly,
+              appearance: widget.appearance,
+              canCreate: section.canCreate,
+              onToggleExpanded: () => _toggleSection('group:${group.key}'),
+              onCreateChat: () => unawaited(
+                _runGroupMutation(
+                  () => _createGroupedConversation(section, group.name),
+                ),
+              ),
+              onCreateGroup: () => unawaited(_createWorkspaceGroup(section)),
+              onRename: () => unawaited(_renameWorkspaceGroup(section, group)),
+              onTogglePinned: () =>
+                  unawaited(_toggleDirectoryPinned(group.directory)),
+              onDissolve: () =>
+                  unawaited(_dissolveWorkspaceGroup(section, group)),
+            ),
             group: group,
-            pinned: _pinnedDirectories.contains(group.directory),
-            expanded: open,
-            compact: widget.conversationsOnly,
-            appearance: widget.appearance,
-            canCreate: section.canCreate,
-            onToggleExpanded: () => _toggleSection('group:${group.key}'),
-            onCreateChat: () => unawaited(
-              _runGroupMutation(
-                () => _createGroupedConversation(section, group.name),
-              ),
-            ),
-            onCreateGroup: () => unawaited(_createWorkspaceGroup(section)),
-            onRename: () => unawaited(_renameWorkspaceGroup(section, group)),
-            onTogglePinned: () =>
-                unawaited(_toggleDirectoryPinned(group.directory)),
-            onDissolve: () =>
-                unawaited(_dissolveWorkspaceGroup(section, group)),
-            canAcceptDrop: (chat) => _workspaceKey(chat) == section.key,
-            onMoveToGroup: (chat) => unawaited(
-              _moveConversationBranch(
-                chat,
-                workspaceId: section.workspaceId,
-                group: group.name,
-              ),
-            ),
           ),
         ),
       );

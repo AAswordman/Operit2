@@ -9,6 +9,38 @@ const imageEntry = /^word\/media\/[^/]+$/;
 const headerEntry = /^word\/(header|footer)\d+\.xml$/;
 const w = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
 
+/** Deliver a touch to SuperDoc only once it is a tap. Its pointerdown captures the pointer and focuses the hidden IME. */
+function mountTouchEditing(viewport: HTMLElement) {
+  let tap: PointerEvent | undefined;
+  viewport.addEventListener('pointerdown', event => {
+    if (event.pointerType !== 'touch' || !event.isTrusted) return;
+    event.stopImmediatePropagation();
+    event.preventDefault();
+    tap = event.isPrimary ? event : undefined;
+  }, true);
+  /** A drag remains a drag even when the finger returns to the starting position. */
+  function moved(event: PointerEvent, start: PointerEvent) {
+    return Math.hypot(event.clientX - start.clientX, event.clientY - start.clientY) > 8;
+  }
+  viewport.addEventListener('pointermove', event => {
+    if (event.pointerType !== 'touch') return;
+    event.stopImmediatePropagation();
+    if (tap && moved(event, tap)) tap = undefined;
+  }, true);
+  viewport.addEventListener('pointercancel', () => { tap = undefined; }, true);
+  viewport.addEventListener('pointerup', event => {
+    if (event.pointerType !== 'touch') return;
+    const start = tap;
+    tap = undefined;
+    if (!start || start.pointerId !== event.pointerId || moved(event, start)) {
+      event.stopImmediatePropagation();
+      return;
+    }
+    // The pointer is still active during pointerup, so the editor can complete its normal down/up pair.
+    start.target!.dispatchEvent(new PointerEvent('pointerdown', start));
+  }, true);
+}
+
 /** Mounts the paginated Word editor and exposes view and editing controls. */
 export async function mountDocx(options: EditorOptions): Promise<Editor> {
   options.toolbar.parentElement!.hidden = false;
@@ -75,9 +107,8 @@ export async function mountDocx(options: EditorOptions): Promise<Editor> {
   const presentation = body.presentationEditor!;
   presentation.on('layoutUpdated', assistant.refresh);
   presentation.on('zoomChange', assistant.refresh);
-  const selectionOverlay = presentation.overlayElement!;
   const viewport = options.root.querySelector<HTMLElement>('.presentation-editor__viewport')!;
-  let anchor: { point: { x: number; y: number }; x: number; y: number } | undefined;
+  mountTouchEditing(viewport);
 
   /** Places SuperDoc's editor-relative page coordinates inside the centered viewport. */
   function markedRects() {
@@ -88,42 +119,38 @@ export async function mountDocx(options: EditorOptions): Promise<Editor> {
     }));
   }
 
-  /** Restores the document coordinate under the gesture at the current zoom. */
-  function restoreAnchor() {
-    if (!anchor) return;
-    const bounds = viewport.getBoundingClientRect();
-    options.root.scrollLeft += bounds.left + anchor.x * presentation.zoom - anchor.point.x;
-    options.root.scrollTop += bounds.top + anchor.y * presentation.zoom - anchor.point.y;
-  }
+  let settleFrame: number | undefined;
 
-  const selectionPaint = new MutationObserver(restoreAnchor);
-
-  /** Gives viewport control back to the next non-zoom input. */
+  /** Stops correcting the zoom point as soon as another gesture takes ownership. */
   function clearAnchor() {
-    anchor = undefined;
-    selectionPaint.disconnect();
+    if (settleFrame !== undefined) cancelAnimationFrame(settleFrame);
+    settleFrame = undefined;
   }
-
   for (const event of ['pointerdown', 'keydown', 'wheel']) {
     document.addEventListener(event, clearAnchor, { capture: true, passive: true });
   }
 
-  /** Keeps the point under the gesture stationary as the page scales. */
+  /** Keep the original document point under the moving pinch center while SuperDoc updates its caret. */
   function setZoom(percent: number, focus?: ZoomFocus) {
-    if (percent === instance.getZoom()) return;
-    if (focus) {
-      const { bounds } = focus;
-      anchor = {
-        point: focus,
-        x: (focus.x - bounds.left) / presentation.zoom,
-        y: (focus.y - bounds.top) / presentation.zoom,
-      };
-      selectionPaint.observe(selectionOverlay, { childList: true, subtree: true });
-    } else {
-      clearAnchor();
+    clearAnchor();
+    const previous = presentation.zoom;
+    if (percent !== instance.getZoom()) instance.setZoom(percent);
+    if (!focus) return;
+    const { x, y, origin, bounds } = focus;
+    const pageX = (origin.x - bounds.left) / previous;
+    const pageY = (origin.y - bounds.top) / previous;
+    /** Correct the layout once after zoom, then once after the editor's scheduled selection scroll. */
+    function restore() {
+      const rect = viewport.getBoundingClientRect();
+      options.root.scrollBy(pageX * presentation.zoom + rect.left - x, pageY * presentation.zoom + rect.top - y);
     }
-    instance.setZoom(percent);
-    queueMicrotask(restoreAnchor);
+    queueMicrotask(() => {
+      restore();
+      settleFrame = requestAnimationFrame(() => {
+        settleFrame = undefined;
+        restore();
+      });
+    });
   }
 
   /** Restores automatic width fitting and releases the previous zoom anchor. */

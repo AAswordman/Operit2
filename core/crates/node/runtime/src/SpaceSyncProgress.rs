@@ -498,6 +498,10 @@ impl SyncProgressTracker {
         // Fast successful exchanges have no observable lifecycle at all.
         self.update(|sessions| {
             if let Some(session) = sessions.iter_mut().rev().find(|session| session.progress.peerNodeId == peer) {
+                // A moving boundary alone must not leave a short initial check visible between turns.
+                if pending && session.progress.pendingRecords == 0 && session.progress.error.is_none() && !session.progress.hasSubstantialWork() {
+                    session.visible = false;
+                }
                 session.visible |= error.is_some() && (retryAt.is_none() || session.progress.hasSubstantialWork());
             }
             sessions.retain(|session| {

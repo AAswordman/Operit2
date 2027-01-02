@@ -227,6 +227,7 @@ impl<'a> Registry<'a> {
     }
 
     pub async fn prepare(&self) -> Vec<String> {
+        if self.owners.is_empty() { return Vec::new(); }
         let skipped = match self.skipped().await { Ok(skipped) => skipped, Err(error) => return vec![error] };
         let mut errors = Vec::new();
         for owner in self.owners.values().filter(|owner| !skipped.contains_key(&owner.path)) {
@@ -455,7 +456,19 @@ impl<'a> Registry<'a> {
             inventory.as_deref_mut().map(|(ids,_)| ids)).await.map_err(|e| e.to_string())?;
         let mut errors = self.prepare().await;
         for source in &self.sources {
-            match source.export.run(receipt, domains, limit).await { Ok((page, failures)) => { operations.extend(page); errors.extend(failures); }, Err(error) => errors.push(error) }
+            match source.export.run(receipt, domains, limit).await {
+                Ok((page, failures)) => {
+                    // A short plan already lists every candidate before the shared byte budget.
+                    let complete = failures.is_empty() && page.len() < limit;
+                    if complete {
+                        if let Some((ids, _)) = inventory.as_deref_mut() { ids.extend(page.iter().map(|op| op.id.clone())); }
+                    }
+                    operations.extend(page);
+                    errors.extend(failures);
+                    if complete { continue; }
+                }
+                Err(error) => errors.push(error),
+            }
             if let Some((ids,failures)) = inventory.as_deref_mut() {
                 match source.inventory.run(receipt,domains).await {
                     Ok((more,errors)) => { ids.extend(more); failures.extend(errors); },

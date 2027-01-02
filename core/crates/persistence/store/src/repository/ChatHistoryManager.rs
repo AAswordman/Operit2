@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Weak};
 
 use arc_swap::ArcSwapOption;
+use tokio::sync::{mpsc, oneshot, OnceCell};
 
 use crate::CoreNodeBindingStore::CoreNodeBindingStore;
 use crate::PreferencesDataStore::{
@@ -280,6 +281,9 @@ async fn deleteMessageVariantRevision(
     Ok(())
 }
 
+type Checkpoint = (String, ChatMessage, oneshot::Sender<ChatHistoryManagerResult<MessageChange>>);
+type CheckpointSender = mpsc::UnboundedSender<Checkpoint>;
+
 /// Repository for chats, messages, variants, branches, and sync recording.
 #[derive(Clone)]
 pub struct ChatHistoryManager {
@@ -289,6 +293,7 @@ pub struct ChatHistoryManager {
     messageDao: MessageDao,
     messageVariantDao: MessageVariantDao,
     syncStore: SqlChatSyncStore,
+    checkpoints: Arc<OnceCell<CheckpointSender>>,
     bindingStore: CoreNodeBindingStore,
     chatHistoriesFlow: StateFlow<Vec<ChatHistory>>,
     currentChatIdDataStore: CoreNodeStateStore,
@@ -446,6 +451,7 @@ impl ChatHistoryManager {
             messageDao,
             messageVariantDao,
             syncStore,
+            checkpoints: Default::default(),
             bindingStore,
             chatHistoriesFlow,
             currentChatIdDataStore,
@@ -1126,107 +1132,118 @@ impl ChatHistoryManager {
         mut messageToPersist: ChatMessage,
         expectedHistory: Option<&[ChatMessage]>,
     ) -> ChatHistoryManagerResult<Option<ChatMessage>> {
-        if messageToPersist.selectedVariantIndex < 0 {
-            return Err(ChatHistoryManagerError::IllegalArgument(
-                "Variant index must be nonnegative".to_string(),
-            ));
-        }
-        let timestamp = messageToPersist.timestamp;
-        let variantIndex = messageToPersist.selectedVariantIndex;
-        self.bindMessageFileContext(chatId, &mut messageToPersist).await?;
-        let updatedAt = currentTimeMillis();
-        let messageParts = std::mem::take(&mut messageToPersist.parts);
-        let persisted = self.syncStore.mutateMessage(chatId, timestamp, |transaction| {
-            let existing = transaction.queryOne(
-                "SELECT * FROM messages WHERE chatId = ?1 AND timestamp = ?2",
-                sqliteParams![chatId, timestamp],
-            )?.as_ref().map(mapMessageEntity).transpose()?;
-            if let Some(expected) = expectedHistory {
-                let snapshot = MessageDao::getSnapshotInTransaction(
-                    transaction, chatId, RUNTIME_CHAT_MESSAGES_SQL, sqliteParams![chatId],
-                )?;
-                let current = self.hydrateMessages(snapshot.messages, snapshot.variants, snapshot.parts)
-                    .map_err(|error| SqliteStoreError::Message(error.to_string()))?
-                    .into_iter()
-                    .filter(|message| message.displayMode != operit_model::ChatMessageDisplayMode::ChatMessageDisplayMode::HIDDEN_PLACEHOLDER)
-                    .collect::<Vec<_>>();
-                if !summarySnapshotStillCurrent(expected, &current) || existing.is_some() {
-                    return Ok(None);
-                }
-            }
-            if variantIndex > 0 {
-                transaction.queryOne(
-                    "SELECT variantId FROM message_variants WHERE chatId = ?1 AND messageTimestamp = ?2 AND variantIndex = ?3",
-                    sqliteParams![chatId, timestamp, variantIndex],
-                )?.ok_or_else(|| SqliteStoreError::Message(format!("Variant {variantIndex} does not exist for message {chatId}:{timestamp}")))?;
-                let variant = MessageVariantEntity::fromChatMessage(
-                    chatId.to_string(), timestamp, variantIndex, messageToPersist.clone(), 0,
-                );
-                transaction.execute(insertVariantSql(false), insertVariantParams(&variant, false)?)?;
-                let changed = transaction.execute(
-                    "UPDATE messages SET selectedVariantIndex = ?3 WHERE chatId = ?1 AND timestamp = ?2",
-                    sqliteParams![chatId, timestamp, variantIndex],
-                )?;
-                if changed != 1 {
-                    return Err(SqliteStoreError::Message(format!("Message {chatId}:{timestamp} does not exist")));
-                }
-            } else {
-                let mut entity = MessageEntity::fromChatMessage(chatId.to_string(), messageToPersist.clone(), 0, 0);
-                if let Some(saved) = &existing {
-                    entity.orderIndex = saved.orderIndex;
-                    entity.messageId = saved.messageId;
-                    entity.pluginExtensions = saved.pluginExtensions.clone();
-                }
-                if existing.as_ref() != Some(&entity) {
-                    transaction.execute(insertMessageSql(false), insertMessageParams(&entity, false)?)?;
-                }
-                // Ordinary upserts preserve plugin-owned data. Merge only the two editable
-                // prompt strings into the current switch row in this same sync transaction.
-                if let Some(mut live) = existing.as_ref().filter(|m| m.sender == "switch" && messageToPersist.sender == "switch")
-                    .map(|m| m.pluginExtensions.clone())
-                {
-                    use operit_model::ChatMessage::{SWITCH_EXTENSION, ENVIRONMENT_EXTENSION};
-                    for key in [SWITCH_EXTENSION, ENVIRONMENT_EXTENSION] {
-                        if let (Some(saved), Some(prompt)) = (live.get_mut(key), messageToPersist.pluginExtensions.get(key).and_then(|v| v.get("prompt")).and_then(|v| v.as_str())) {
-                            if let Some(field) = saved.get_mut("prompt") { *field = prompt.into(); }
-                        }
-                    }
-                    if existing.as_ref().is_some_and(|m| m.pluginExtensions != live) {
-                        transaction.execute("UPDATE messages SET pluginExtensions = ?3 WHERE chatId = ?1 AND timestamp = ?2",
-                            sqliteParams![chatId, timestamp, crate::PluginExtensions::encodePluginExtensions(&live)?])?;
-                    }
-                }
-            }
-            // A saved presentation describes only the parts of its own revision.
-            if messageToPersist.sender == "ai"
-                && !messageToPersist.pluginExtensions.contains_key(PRESENTATION_EXTENSION)
-                && existing.as_ref().is_some_and(|row| {
-                    variantIndex > 0 || row.pluginExtensions.contains_key(PRESENTATION_EXTENSION)
-                })
-            {
-                let target = PluginExtensionTarget::Message {
-                    chatId: chatId.into(), messageTimestamp: timestamp, variantIndex,
-                };
-                SqlChatSyncStore::setExtensionInTransaction(transaction, &target, PRESENTATION_EXTENSION, None)?;
-            }
-            let parts = messagePartEntities(chatId, timestamp, variantIndex, &messageParts);
-            MessagePartDao::replacePartsInTransaction(transaction, chatId, timestamp, variantIndex, &parts)?;
-            let change = if existing.is_none() && messageToPersist.sender == "user" {
-                transaction.execute(
-                    "UPDATE chats SET displayOrder = MIN(-?2, (SELECT MIN(displayOrder) FROM chats) - 1), updatedAt = ?2 WHERE id = ?1",
-                    sqliteParams![chatId, updatedAt],
-                )?;
-                MessageChange::Inserted
-            } else if existing.is_none() || messageToPersist.sender != "ai" || messageToPersist.completedAt > 0 || variantIndex > 0 {
-                transaction.execute("UPDATE chats SET updatedAt = ?2 WHERE id = ?1", sqliteParams![chatId, updatedAt])?;
-                if existing.is_none() { MessageChange::Inserted } else { MessageChange::ChatMetadata }
-            } else {
-                MessageChange::Content
-            };
-            Ok(Some(((), change, parts)))
+        self.prepareMessage(chatId, &mut messageToPersist).await?;
+        let persisted = self.syncStore.mutateMessage(chatId, messageToPersist.timestamp, |tx| {
+            self.writeMessage(tx, chatId, &mut messageToPersist, expectedHistory)
         }).await?;
-        messageToPersist.parts = messageParts;
         Ok(persisted.map(|()| messageToPersist))
+    }
+
+    /// Resolve the file context outside the SQLite writer.
+    async fn prepareMessage(&self, chatId: &str, message: &mut ChatMessage) -> ChatHistoryManagerResult<()> {
+        if message.selectedVariantIndex < 0 {
+            return Err(ChatHistoryManagerError::IllegalArgument("Variant index must be nonnegative".into()));
+        }
+        self.bindMessageFileContext(chatId, message).await
+    }
+
+    /// Apply the same guarded row and part changes to ordinary saves and streaming checkpoints.
+    fn writeMessage(&self, transaction: &mut crate::SqliteStore::SqliteTransaction<'_>, chatId: &str,
+        message: &mut ChatMessage, expectedHistory: Option<&[ChatMessage]>,
+    ) -> Result<Option<((), MessageChange, Vec<MessagePartEntity>)>, SqliteStoreError> {
+        let timestamp = message.timestamp;
+        let variantIndex = message.selectedVariantIndex;
+        let updatedAt = currentTimeMillis();
+        let messageParts = std::mem::take(&mut message.parts);
+        let messageToPersist = &*message;
+        let existing = transaction.queryOne(
+            "SELECT * FROM messages WHERE chatId = ?1 AND timestamp = ?2",
+            sqliteParams![chatId, timestamp],
+        )?.as_ref().map(mapMessageEntity).transpose()?;
+        if let Some(expected) = expectedHistory {
+            let snapshot = MessageDao::getSnapshotInTransaction(
+                transaction, chatId, RUNTIME_CHAT_MESSAGES_SQL, sqliteParams![chatId],
+            )?;
+            let current = self.hydrateMessages(snapshot.messages, snapshot.variants, snapshot.parts)
+                .map_err(|error| SqliteStoreError::Message(error.to_string()))?
+                .into_iter()
+                .filter(|message| message.displayMode != operit_model::ChatMessageDisplayMode::ChatMessageDisplayMode::HIDDEN_PLACEHOLDER)
+                .collect::<Vec<_>>();
+            if !summarySnapshotStillCurrent(expected, &current) || existing.is_some() {
+                return Ok(None);
+            }
+        }
+        if variantIndex > 0 {
+            transaction.queryOne(
+                "SELECT variantId FROM message_variants WHERE chatId = ?1 AND messageTimestamp = ?2 AND variantIndex = ?3",
+                sqliteParams![chatId, timestamp, variantIndex],
+            )?.ok_or_else(|| SqliteStoreError::Message(format!("Variant {variantIndex} does not exist for message {chatId}:{timestamp}")))?;
+            let variant = MessageVariantEntity::fromChatMessage(
+                chatId.to_string(), timestamp, variantIndex, messageToPersist.clone(), 0,
+            );
+            transaction.execute(insertVariantSql(false), insertVariantParams(&variant, false)?)?;
+            let changed = transaction.execute(
+                "UPDATE messages SET selectedVariantIndex = ?3 WHERE chatId = ?1 AND timestamp = ?2",
+                sqliteParams![chatId, timestamp, variantIndex],
+            )?;
+            if changed != 1 {
+                return Err(SqliteStoreError::Message(format!("Message {chatId}:{timestamp} does not exist")));
+            }
+        } else {
+            let mut entity = MessageEntity::fromChatMessage(chatId.to_string(), messageToPersist.clone(), 0, 0);
+            if let Some(saved) = &existing {
+                entity.orderIndex = saved.orderIndex;
+                entity.messageId = saved.messageId;
+                entity.pluginExtensions = saved.pluginExtensions.clone();
+            }
+            if existing.as_ref() != Some(&entity) {
+                transaction.execute(insertMessageSql(false), insertMessageParams(&entity, false)?)?;
+            }
+            // Ordinary upserts preserve plugin-owned data. Merge only the two editable
+            // prompt strings into the current switch row in this same sync transaction.
+            if let Some(mut live) = existing.as_ref().filter(|m| m.sender == "switch" && messageToPersist.sender == "switch")
+                .map(|m| m.pluginExtensions.clone())
+            {
+                use operit_model::ChatMessage::{SWITCH_EXTENSION, ENVIRONMENT_EXTENSION};
+                for key in [SWITCH_EXTENSION, ENVIRONMENT_EXTENSION] {
+                    if let (Some(saved), Some(prompt)) = (live.get_mut(key), messageToPersist.pluginExtensions.get(key).and_then(|v| v.get("prompt")).and_then(|v| v.as_str())) {
+                        if let Some(field) = saved.get_mut("prompt") { *field = prompt.into(); }
+                    }
+                }
+                if existing.as_ref().is_some_and(|m| m.pluginExtensions != live) {
+                    transaction.execute("UPDATE messages SET pluginExtensions = ?3 WHERE chatId = ?1 AND timestamp = ?2",
+                        sqliteParams![chatId, timestamp, crate::PluginExtensions::encodePluginExtensions(&live)?])?;
+                }
+            }
+        }
+        // A saved presentation describes only the parts of its own revision.
+        if messageToPersist.sender == "ai"
+            && !messageToPersist.pluginExtensions.contains_key(PRESENTATION_EXTENSION)
+            && existing.as_ref().is_some_and(|row| {
+                variantIndex > 0 || row.pluginExtensions.contains_key(PRESENTATION_EXTENSION)
+            })
+        {
+            let target = PluginExtensionTarget::Message {
+                chatId: chatId.into(), messageTimestamp: timestamp, variantIndex,
+            };
+            SqlChatSyncStore::setExtensionInTransaction(transaction, &target, PRESENTATION_EXTENSION, None)?;
+        }
+        let parts = messagePartEntities(chatId, timestamp, variantIndex, &messageParts);
+        MessagePartDao::replacePartsInTransaction(transaction, chatId, timestamp, variantIndex, &parts)?;
+        let change = if existing.is_none() && messageToPersist.sender == "user" {
+            transaction.execute(
+                "UPDATE chats SET displayOrder = MIN(-?2, (SELECT MIN(displayOrder) FROM chats) - 1), updatedAt = ?2 WHERE id = ?1",
+                sqliteParams![chatId, updatedAt],
+            )?;
+            MessageChange::Inserted
+        } else if existing.is_none() || messageToPersist.sender != "ai" || messageToPersist.completedAt > 0 || variantIndex > 0 {
+            transaction.execute("UPDATE chats SET updatedAt = ?2 WHERE id = ?1", sqliteParams![chatId, updatedAt])?;
+            if existing.is_none() { MessageChange::Inserted } else { MessageChange::ChatMetadata }
+        } else {
+            MessageChange::Content
+        };
+        message.parts = messageParts;
+        Ok(Some(((), change, parts)))
     }
 
     /// Resolves an anchored message timestamp against the current stored neighbors.
@@ -1363,9 +1380,37 @@ impl ChatHistoryManager {
         chatIds: Vec<String>,
         moved: Option<&ChatHistoryListItem>,
     ) -> ChatHistoryManagerResult<Vec<String>> {
+        let rows = self.chatDao.getAllChatsDirectly().await?;
+        self.applyChatOrder(rows, chatIds, moved.as_slice()).await
+    }
+
+    /// Exchanges both slots from the same persisted snapshot, keeping each branch intact.
+    pub async fn swapChatPositions(&self, chatId: &str, targetId: &str) -> ChatHistoryManagerResult<Vec<String>> {
         use ChatHistoryManagerError::IllegalArgument;
-        let mut chats: HashMap<_, _> = self.chatDao.getAllChatsDirectly().await?.into_iter()
-            .map(|chat| (chat.id.clone(), chat)).collect();
+        if chatId == targetId {
+            return Err(IllegalArgument("Cannot swap a chat with itself".into()));
+        }
+        let rows = self.chatDao.getAllChatsDirectly().await?;
+        let index = |id: &str| rows.iter().position(|chat| chat.id == id)
+            .ok_or_else(|| IllegalArgument(format!("Chat does not exist: {id}")));
+        let (from, to) = (index(chatId)?, index(targetId)?);
+        let mut ids: Vec<_> = rows.iter().map(|chat| chat.id.clone()).collect();
+        ids.swap(from, to);
+        let mut first = ChatHistoryListItem::fromChatHistory(&rows[from].toChatHistory(Vec::new()));
+        let mut second = ChatHistoryListItem::fromChatHistory(&rows[to].toChatHistory(Vec::new()));
+        std::mem::swap(&mut first.id, &mut second.id);
+        self.applyChatOrder(rows, ids, &[&first, &second]).await
+    }
+
+    /// Validates destinations against the original tree before changing either branch.
+    async fn applyChatOrder(
+        &self,
+        rows: Vec<ChatEntity>,
+        chatIds: Vec<String>,
+        placements: &[&ChatHistoryListItem],
+    ) -> ChatHistoryManagerResult<Vec<String>> {
+        use ChatHistoryManagerError::IllegalArgument;
+        let mut chats: HashMap<_, _> = rows.into_iter().map(|chat| (chat.id.clone(), chat)).collect();
         let mut dirty = HashSet::new();
         let mut seen = HashSet::new();
         for (index, id) in chatIds.iter().enumerate() {
@@ -1380,7 +1425,7 @@ impl ChatHistoryManager {
             }
         }
         let mut rebound = Vec::new();
-        if let Some(item) = moved {
+        for &item in placements {
             if !seen.contains(&item.id) {
                 return Err(IllegalArgument("Moved chat is absent from the order".into()));
             }
@@ -1397,8 +1442,9 @@ impl ChatHistoryManager {
                 }
                 ancestor = parent.and_then(|chat| chat.parentChatId.as_ref());
             }
-            let current = &chats[&item.id];
-            let old_workspace = current.workspaceId.clone();
+        }
+        for &item in placements {
+            let old_workspace = chats[&item.id].workspaceId.clone();
             if old_workspace != item.workspaceId {
                 if let Some(id) = &item.workspaceId {
                     self.workspaceStore.getById(id).await?
@@ -1425,9 +1471,10 @@ impl ChatHistoryManager {
                 chat.parentChatId = item.parentChatId.clone();
             }
             chat.group = item.group.clone();
+            chat.pinned = item.pinned;
             dirty.insert(item.id.clone());
         }
-        self.chatDao.updateChats(dirty.iter().map(|id| chats.remove(id).unwrap()).collect()).await?;
+        self.chatDao.updateChatPlacements(dirty.iter().map(|id| chats.remove(id).unwrap()).collect()).await?;
         for id in dirty {
             self.recordChatMetadata(&id).await?;
         }
@@ -1488,6 +1535,87 @@ impl ChatHistoryManager {
         self.touchChatMetadata(&chatId).await?;
         self.recordMessageSnapshot(&chatId, messageTimestamp).await?;
         Ok(())
+    }
+
+    /// Start a single consumer per manager. Its private copy must not keep its own sender alive.
+    async fn checkpointSender(&self) -> ChatHistoryManagerResult<&CheckpointSender> {
+        self.checkpoints.get_or_try_init(|| async {
+            let (sender, pending) = mpsc::unbounded_channel();
+            let worker = Self { checkpoints: Default::default(), ..self.clone() };
+            operit_host_api::HostManager::defaultHostRuntimeTaskSchedulerHost().scheduleHostRuntimeAsyncTask(
+                "chat-stream-checkpoints", Box::new(move || Box::pin(worker.receiveCheckpoints(pending))),
+            ).map_err(SqliteStoreError::from)?;
+            Ok(sender)
+        }).await
+    }
+
+    /// Include drafts arriving during the first lookup, then close the batch before further I/O.
+    async fn receiveCheckpoints(self, mut pending: mpsc::UnboundedReceiver<Checkpoint>) {
+        while let Some(first) = pending.recv().await {
+            let mut batch = Vec::new();
+            self.prepareCheckpoint(first, &mut batch).await;
+            for _ in 0..pending.len() {
+                let Ok(next) = pending.try_recv() else { break; };
+                self.prepareCheckpoint(next, &mut batch).await;
+            }
+            if !batch.is_empty() { self.commitCheckpoints(batch).await; }
+        }
+    }
+
+    /// Resolve file context before reserving the writer and report preparation errors individually.
+    async fn prepareCheckpoint(&self, (chat, mut draft, reply): Checkpoint, batch: &mut Vec<Checkpoint>) {
+        if reply.is_closed() { return; }
+        match self.prepareMessage(&chat, &mut draft).await {
+            Ok(()) => batch.push((chat, draft, reply)),
+            Err(error) => { let _ = reply.send(Err(error)); }
+        }
+    }
+
+    /// Enqueue without waiting for a previous batch's file context lookup or SQLite write.
+    pub async fn saveStreamingCheckpoint(&self, chatId: &str, message: ChatMessage) -> ChatHistoryManagerResult<()> {
+        let (reply, result) = oneshot::channel();
+        self.checkpointSender().await?.send((chatId.into(), message, reply))
+            .map_err(|e| ChatHistoryManagerError::IllegalState(e.to_string()))?;
+        let change = result.await.map_err(|e| ChatHistoryManagerError::IllegalState(e.to_string()))??;
+        Ok(self.database.store().notifyChanges(Some(change)).await?)
+    }
+
+    /// Share one WAL commit, preserving a separate savepoint and acknowledgment for each draft.
+    async fn commitCheckpoints(&self, batch: Vec<Checkpoint>) {
+        let manager = self.clone();
+        let (drafts, replies): (Vec<_>, Vec<_>) = batch.into_iter()
+            .map(|(chat, draft, reply)| ((chat, draft), reply)).unzip();
+        let replies = Arc::new(replies);
+        let live = replies.clone();
+        let commit = self.database.store().runTransaction(move |tx| {
+            let mut outcomes = Vec::with_capacity(drafts.len());
+            for ((chat, mut draft), reply) in drafts.into_iter().zip(live.iter()) {
+                if reply.is_closed() { outcomes.push(None); continue; }
+                tx.execute("SAVEPOINT draft", vec![])?;
+                let outcome = manager.writeMessage(tx, &chat, &mut draft, None).and_then(|written| {
+                    let (_, change, parts) = written.ok_or_else(|| SqliteStoreError::Message("Checkpoint skipped".into()))?;
+                    Ok((change, manager.syncStore.recordMessageWrite(tx, &chat, draft.timestamp, parts)?))
+                });
+                if outcome.is_err() { tx.execute("ROLLBACK TO draft", vec![])?; }
+                tx.execute("RELEASE draft", vec![])?;
+                outcomes.push(Some(outcome));
+            }
+            Ok(outcomes)
+        }).await;
+        let replies = Arc::into_inner(replies).expect("completed transaction releases the checkpoint replies");
+        match commit {
+            Ok(outcomes) => for (reply, outcome) in replies.into_iter().zip(outcomes) {
+                if let Some(outcome) = outcome {
+                    let _ = reply.send(outcome.map(|(change, operation)| {
+                        self.syncStore.recordStreamCheckpoint(operation);
+                        change
+                    }).map_err(Into::into));
+                }
+            },
+            Err(error) => for reply in replies {
+                let _ = reply.send(Err(ChatHistoryManagerError::IllegalState(error.to_string())));
+            },
+        }
     }
 
     /// Updates message content and selected variant metadata.

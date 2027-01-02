@@ -30,6 +30,7 @@ import '../../window/OperitWindowPlatform.dart';
 import 'CollapsedDrawerContent.dart';
 import 'DrawerConversationState.dart';
 import 'ChatHistoryTree.dart';
+import 'ConversationDrag.dart';
 import '../../common/components/M3LoadingIndicator.dart';
 import 'DrawerContentDialogs.dart';
 import 'NavigationDrawerAppearance.dart';
@@ -91,7 +92,10 @@ class DrawerContent extends StatefulWidget {
 class _DrawerContentState extends State<DrawerContent> {
   static const int _previewLimit = 4;
   static const int _previewStep = 10;
-  late _DrawerHistoryIndex _historyIndex = _DrawerHistoryIndex(widget.histories);
+  late _DrawerHistoryIndex _historyIndex = _DrawerHistoryIndex(
+    widget.histories,
+  );
+  final _conversationDrag = ConversationDragController();
   final ScrollController _historyScrollController = ScrollController();
   final TextEditingController _searchController = TextEditingController();
   Set<String> _collapsedSections = const {};
@@ -127,7 +131,8 @@ class _DrawerContentState extends State<DrawerContent> {
     super.initState();
     _repliesSubscription = ChatReplyReceipts(_clients).watch().listen(
       (replies) => setState(() => _unreadChatIds = replies.keys.toSet()),
-      onError: (Object error) => debugPrint('Failed to watch chat replies: $error'),
+      onError: (Object error) =>
+          debugPrint('Failed to watch chat replies: $error'),
     );
     _searchController.addListener(_onSearchChanged);
     unawaited(_loadWorkspaces());
@@ -173,7 +178,9 @@ class _DrawerContentState extends State<DrawerContent> {
   }
 
   /// Checks the immutable snapshots without allocating two full history strings.
-  bool _workspaceMembershipChanged(List<core_proxy.ChatHistoryListItem> before) {
+  bool _workspaceMembershipChanged(
+    List<core_proxy.ChatHistoryListItem> before,
+  ) {
     final after = widget.histories;
     if (before.length != after.length) return true;
     for (var i = 0; i < after.length; i++) {
@@ -213,6 +220,7 @@ class _DrawerContentState extends State<DrawerContent> {
     _searchController.removeListener(_onSearchChanged);
     _repliesSubscription.cancel();
     _searchController.dispose();
+    _conversationDrag.stop();
     _historyScrollController.dispose();
     super.dispose();
   }
@@ -388,12 +396,13 @@ class _DrawerContentState extends State<DrawerContent> {
   );
 
   /// Provides the group destination even before the first unbound chat exists.
-  _WorkspaceSection _unboundSection({ChatHistoryTree? tree}) => _WorkspaceSection(
-    tree: tree,
-    key: 'workspace:unbound',
-    label: context.l10n.uiDrawerContentWorkspaceLabel,
-    canCreate: true,
-  );
+  _WorkspaceSection _unboundSection({ChatHistoryTree? tree}) =>
+      _WorkspaceSection(
+        tree: tree,
+        key: 'workspace:unbound',
+        label: context.l10n.uiDrawerContentWorkspaceLabel,
+        canCreate: true,
+      );
 
   /// Creates in an explicit workspace or inherits the selected native location.
   Future<void> _createConversation({
@@ -493,8 +502,8 @@ class _DrawerContentState extends State<DrawerContent> {
   Future<void> _showConversationActionDialog(
     core_proxy.ChatHistoryListItem history,
   ) async {
-    final canMoveUp = _canMoveConversationRelative(history, -1);
-    final canMoveDown = _canMoveConversationRelative(history, 1);
+    final canMoveUp = _neighbor(history, -1) != null;
+    final canMoveDown = _neighbor(history, 1) != null;
     final action = await showDialog<ConversationAction>(
       context: context,
       useRootNavigator: true,
@@ -875,29 +884,45 @@ class _DrawerContentState extends State<DrawerContent> {
     }
   });
 
-  /// Limits native reordering to conversations within the same workspace.
-  bool _canMoveConversationRelative(
-    core_proxy.ChatHistoryListItem history,
+  /// Uses the displayed sibling list so other projects, groups and descendants do not count as neighbors.
+  core_proxy.ChatHistoryListItem? _neighbor(
+    core_proxy.ChatHistoryListItem chat,
     int delta,
   ) {
-    final index = widget.histories.indexWhere((item) => item.id == history.id);
-    final target = index + delta;
-    return index >= 0 &&
-        target >= 0 &&
-        target < widget.histories.length &&
-        _workspaceKey(history) == _workspaceKey(widget.histories[target]);
+    final tree = _historyIndex.byWorkspace[chat.workspaceId];
+    if (tree == null) return null;
+    final children = tree.children[chat.parentChatId];
+    final siblings = children ?? tree.roots;
+    final index = siblings.indexWhere((row) => row.id == chat.id);
+    if (index < 0) return null;
+    for (var i = index + delta; i >= 0 && i < siblings.length; i += delta) {
+      final row = siblings[i];
+      if (children == null &&
+          chat.workspaceId == null &&
+          _normalizedGroupName(row) != _normalizedGroupName(chat)) {
+        continue;
+      }
+      return row.pinned == chat.pinned ? row : null;
+    }
+    return null;
   }
 
-  /// Moves a native workspace row without reading a role or plugin selection field.
+  /// Applies menu moves within the same pin partition as a one-slot insertion.
   Future<void> _moveConversationRelative(
     core_proxy.ChatHistoryListItem history,
     int delta,
   ) async {
-    if (!_canMoveConversationRelative(history, delta)) return;
-    final index = widget.histories.indexWhere((item) => item.id == history.id);
-    final reordered = List<core_proxy.ChatHistoryListItem>.of(widget.histories);
-    reordered.insert(index + delta, reordered.removeAt(index));
-    await _runGroupMutation(() => _saveOrder(reordered, history));
+    final target = _neighbor(history, delta);
+    if (target == null) return;
+    await _moveConversationBranch(
+      history,
+      workspaceId: target.workspaceId,
+      group: target.group,
+      target: target,
+      placement: delta < 0
+          ? ChatHistoryPlacement.before
+          : ChatHistoryPlacement.after,
+    );
   }
 
   /// Keeps a branch cycle check in sync with the rendered parent paths.
@@ -912,6 +937,61 @@ class _DrawerContentState extends State<DrawerContent> {
     return false;
   }
 
+  /// Rejects ancestor swaps and insertions that leave the row in its current position.
+  bool _blocksPlacement(
+    core_proxy.ChatHistoryListItem moved,
+    core_proxy.ChatHistoryListItem target,
+    ChatHistoryPlacement placement,
+  ) => switch (placement) {
+    ChatHistoryPlacement.swap => _isChatBranchMember(moved.id, target.id),
+    ChatHistoryPlacement.before => _neighbor(target, -1)?.id == moved.id,
+    ChatHistoryPlacement.after => _neighbor(target, 1)?.id == moved.id,
+    ChatHistoryPlacement.child => false,
+  };
+
+  /// Confirms both destinations when a swap changes pins or project bindings.
+  Future<void> _swapConversations(
+    core_proxy.ChatHistoryListItem moved,
+    core_proxy.ChatHistoryListItem target,
+  ) async {
+    final project = moved.workspaceId != target.workspaceId;
+    final pins = moved.pinned != target.pinned;
+    if (project || pins) {
+      final l = context.l10n;
+
+      /// Shows the conversation name beside its new workspace and pin state.
+      String destination(
+        core_proxy.ChatHistoryListItem chat,
+        core_proxy.ChatHistoryListItem slot,
+      ) =>
+          '${chat.title} → ${[if (project) _workspaceLabel(slot), if (pins) slot.pinned ? l.pin : l.unpin].join(' · ')}';
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: Text(l.drawerDropSwap),
+          content: Text(
+            '${destination(moved, target)}\n\n${destination(target, moved)}',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: Text(l.cancel),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: Text(l.onboardingConfirm),
+            ),
+          ],
+        ),
+      );
+      if (!mounted || confirmed != true) return;
+    }
+    await _chatCoreProxy.swapChatPositions(
+      chatId: moved.id,
+      targetId: target.id,
+    );
+  }
+
   /// Keep the original row in the order so Core can distinguish a placement
   /// change from a plain reorder without replacing unrelated metadata.
   Future<void> _moveConversationBranch(
@@ -922,49 +1002,67 @@ class _DrawerContentState extends State<DrawerContent> {
     ChatHistoryPlacement? placement,
   }) {
     return _runGroupMutation(() async {
+      if (target != null && placement == ChatHistoryPlacement.swap) {
+        await _swapConversations(moved, target);
+        return;
+      }
       final reordered = List.of(widget.histories);
       final from = reordered.indexWhere((chat) => chat.id == moved.id);
       if (from < 0) return;
       final original = reordered.removeAt(from);
       var index = from;
+      var pinned = original.pinned;
       String? parentId;
       if (target != null) {
         index = reordered.indexWhere((chat) => chat.id == target.id);
         if (index < 0) return;
         if (placement == ChatHistoryPlacement.child) {
           parentId = target.id;
-          final first = reordered.indexWhere((chat) =>
-              chat.parentChatId == target.id && chat.workspaceId == workspaceId);
+          final first = reordered.indexWhere(
+            (chat) =>
+                chat.parentChatId == target.id &&
+                chat.workspaceId == workspaceId &&
+                chat.pinned == pinned,
+          );
           index = first < 0 ? index + 1 : first;
         } else {
+          pinned = target.pinned;
           if (placement == ChatHistoryPlacement.after) index++;
-          if (reordered.any((chat) =>
-              chat.id == target.parentChatId && chat.workspaceId == workspaceId)) {
+          if (reordered.any(
+            (chat) =>
+                chat.id == target.parentChatId &&
+                chat.workspaceId == workspaceId,
+          )) {
             parentId = target.parentChatId;
           }
         }
       }
+      if (index == from &&
+          parentId == original.parentChatId &&
+          original.group == group &&
+          original.workspaceId == workspaceId &&
+          original.pinned == pinned) {
+        return;
+      }
       reordered.insert(index, original);
       final updated = core_proxy.ChatHistoryListItem.fromJson({
         ...original.toJson(),
+        'pinned': pinned,
         'parentChatId': parentId,
         'workspaceId': workspaceId,
         'group': group,
       });
-      await _saveOrder(reordered, updated);
-      if (mounted && placement == ChatHistoryPlacement.child && target != null) {
+      await _chatCoreProxy.updateChatOrder(
+        reorderedHistories: reordered,
+        movedItem: updated,
+      );
+      if (mounted &&
+          placement == ChatHistoryPlacement.child &&
+          target != null) {
         setState(() => _expandedChatBranches.add(target.id));
       }
     });
   }
-
-  Future<void> _saveOrder(
-    List<core_proxy.ChatHistoryListItem> reordered,
-    core_proxy.ChatHistoryListItem moved,
-  ) => _chatCoreProxy.updateChatOrder(
-    reorderedHistories: reordered,
-    movedItem: moved,
-  );
 
   bool get _isChatRouteSelected =>
       widget.selectedRouteId ==
@@ -981,7 +1079,8 @@ class _DrawerContentState extends State<DrawerContent> {
     history: history,
     title: history.title,
     selected: _isChatRouteSelected && widget.currentChatId == history.id,
-    isRunning: widget.activeStreamingChatIds.contains(history.id) &&
+    isRunning:
+        widget.activeStreamingChatIds.contains(history.id) &&
         !widget.attention.containsKey(history.id),
     attention: widget.attention[history.id],
     unread: _unreadChatIds.contains(history.id),
@@ -1038,21 +1137,27 @@ class _DrawerContentState extends State<DrawerContent> {
         if (mounted) setState(() => _errorMessage = error.toString());
       }),
     ),
+    drag: _conversationDrag,
+    blocksPlacement: (moved, placement) =>
+        _blocksPlacement(moved, history, placement),
     onMoveTo: (moved, placement) {
       if (recent) return;
-      unawaited(_moveConversationBranch(
-        moved,
-        workspaceId: history.workspaceId,
-        group: history.group,
-        target: history,
-        placement: placement,
-      ));
+      unawaited(
+        _moveConversationBranch(
+          moved,
+          workspaceId: history.workspaceId,
+          group: history.group,
+          target: history,
+          placement: placement,
+        ),
+      );
     },
     canAcceptDrop: (moved) =>
         !recent &&
         !_groupMutationPending &&
         !_isChatBranchMember(history.id, moved.id) &&
-        (_workspaceKey(moved) == _workspaceKey(history) ||
+        (history.workspaceId == null ||
+            _workspaceKey(moved) == _workspaceKey(history) ||
             _workspaces.any(
               (workspace) => workspace.id.trim() == history.workspaceId?.trim(),
             )),
@@ -1660,11 +1765,7 @@ class _HistoryLimitButton extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           children: [
             Flexible(
-              child: Text(
-                label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
+              child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
             ),
             const SizedBox(width: 3),
             Icon(icon, size: 14),

@@ -525,6 +525,8 @@ Android 的 `activity_*` 仍表达 Activity 事实；跨平台产品行为应使
 | `chat_sidebar_tabs`、`chat_input_menu`、`chat_input_menu_sections`、`chat_message_after` | 聊天侧栏标签、输入菜单、菜单分区、消息下方 | 嵌入式页面，先注册本包的 Compose DSL 路由，只传 `route`，不传 `action` |
 | `workspace`、`workspace_file`、`workspace_home` | 工作区标签、文件打开方式、工作区首页 | 同上。`workspace_file` 还要传 `params.extensions`，如 `["md", "txt"]`，非空、小写、无前导点且不重复 |
 
+`workspace_file` 的 `params.weight` 为整数，数值越大越靠前。默认打开和“打开方式”菜单共用这个排序。内置专用预览的权重为 200，普通插件为 100，文本编辑器为 0。例如，文档编辑插件设置 `weight: 300` 后会排在内置预览前，用户仍可手动选择预览。相同权重的插件按原有 `order` 排序。
+
 先用 `registerUiRoute` 声明页面，再用 `registerNavigationEntry` 将同一个路由挂到 `workspace`。页面内调用 `await ctx.navigate(route, args)` 将请求排入导航队列。再次打开同一工作区路由会聚焦已有标签并更新 `input`，页面用 `ctx.useState("input", {})` 读取参数。宿主提供的 `workspacePath` 和 `chatId` 单独传递。
 
 ##### 聊天界面与消息

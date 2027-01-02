@@ -118,7 +118,7 @@ Future<void> _dragWithKind(WidgetTester tester, PointerDeviceKind kind) async {
 }
 
 void main() {
-  test('drop zones use the right two thirds for nesting', () {
+  test('full-width edges insert and the middle splits swap from nesting', () {
     const size = Size(100, 40);
     expect(
       resolveChatHistoryDrop(const Offset(20, 5), size),
@@ -129,12 +129,20 @@ void main() {
       ChatHistoryPlacement.after,
     );
     expect(
-      resolveChatHistoryDrop(const Offset(50, 35), size),
+      resolveChatHistoryDrop(const Offset(95, 35), size),
+      ChatHistoryPlacement.after,
+    );
+    expect(
+      resolveChatHistoryDrop(const Offset(50, 20), size),
+      ChatHistoryPlacement.swap,
+    );
+    expect(
+      resolveChatHistoryDrop(const Offset(85, 20), size),
       ChatHistoryPlacement.child,
     );
   });
 
-  testWidgets('nested row drops into the right two thirds as a child', (
+  testWidgets('nested row drops into the middle right as a child', (
     tester,
   ) async {
     ChatHistoryPlacement? placement;

@@ -321,6 +321,64 @@ void main() {
       expect(pluginTab.pluginPresentation, same(matches.first));
       expect(pluginTab.fileOpener!.identity, matches.first.identity);
       session.dispose();
+
+      // The editor outranks the preview without removing any opening method.
+      final editor = entry('owner', 'editor', 100, ['docx', 'pdf', 'pptx']);
+      (editor.params as Map)['weight'] = 300;
+      bridge.fileEntries = [
+        entry('other', 'review', 1, ['docx', 'pdf', 'pptx']),
+        editor,
+      ];
+      bridge.fileRoutes = [route('owner'), route('other')];
+      const path = '/files/Report.DOCX';
+      final editors = await PluginWorkspacePresentation.forFile(
+        clients: GeneratedCoreProxyClients(bridge),
+        path: path,
+        relativePath: 'Report.DOCX',
+        language: 'en',
+        chatId: 'chat-a',
+      );
+      for (final file in [path, 'slides.pptx', 'report.pdf']) {
+        final choices = WorkspaceFileOpener.forFile(file, editors, 32);
+        expect(choices.map((choice) => choice.weight), [300, 200, 100, -100]);
+        expect(choices.first.plugin!.fileOpenerId, 'editor');
+        expect(choices[1].kind, workspacePreviewKindForPath(file));
+        expect(choices[2].plugin!.fileOpenerId, 'review');
+      }
+      bridge.fileEntries = [
+        core.ToolPkgNavigationEntry.fromJson({
+          ...editor.toJson(),
+          'surface': 'workspace',
+        }),
+      ];
+      final picked = (await PluginWorkspacePresentation.fromNavigation(
+        clients: GeneratedCoreProxyClients(bridge),
+        sourceOwnerPackageName: 'owner',
+        routeId: 'owner:route',
+        args: const {'workspaceTabId': '["chat-a","/files/Report.DOCX"]'},
+        language: 'en',
+      ))!;
+      final workspace = WorkspaceSession();
+
+      /// Opens the file from the tree using the same registered editor.
+      Future<void> openFromTree() => workspace.openFile(
+        inspect: () async => WorkspaceFileAccess(32),
+        path: path,
+        relativePath: 'Report.DOCX',
+        readText: (_) async => throw StateError('Unexpected text read'),
+        resolveOpeners: () async => editors,
+      );
+      await openFromTree();
+      final original = workspace.tabs.last;
+      expect(original.pluginPresentation!.fileOpenerId, 'editor');
+      workspace.openPluginPage(picked);
+      expect(workspace.tabs.last, same(original));
+      workspace.tabs.removeLast();
+      workspace.openPluginPage(picked);
+      await openFromTree();
+      expect(workspace.tabs.length, 2);
+      expect(workspace.tabs.last.pluginPresentation, same(picked));
+      workspace.dispose();
     },
   );
 

@@ -69,12 +69,15 @@ class WorkspaceSession extends ChangeNotifier {
     required Future<String> Function(String path) readText,
     Future<List<PluginWorkspacePresentation>> Function()? resolveOpeners,
   }) async {
-    bool activate() {
+    /// Activates an existing file tab or the same editor opened from a picker.
+    bool activate([PluginWorkspacePresentation? editor]) {
       for (final pane in [tabs, secondaryTabs]) {
         final index = pane.indexWhere(
           (tab) =>
-              tab.kind == WorkspaceTabKind.filePreview &&
-              tab.absolutePath == path,
+              (tab.kind == WorkspaceTabKind.filePreview &&
+                  tab.absolutePath == path) ||
+              (tab.kind == WorkspaceTabKind.plugin &&
+                  editor?.matchesTab(tab.pluginPresentation) == true),
         );
         if (index < 0) continue;
         if (identical(pane, tabs)) {
@@ -103,7 +106,7 @@ class WorkspaceSession extends ChangeNotifier {
         ? WorkspaceTextDocument(await readText(relativePath))
         : null;
     // A second request may have opened this file while its contents loaded.
-    if (activate()) return;
+    if (activate(selectedOpener.plugin)) return;
     tabs.add(
       WorkspaceTab(
         kind: WorkspaceTabKind.filePreview,
@@ -145,17 +148,19 @@ class WorkspaceSession extends ChangeNotifier {
       identityToken: presentation.identity,
     );
     final secondaryIndex = secondaryTabs.indexWhere(
-      (item) => item.pluginPresentation?.identity == presentation.identity,
+      (item) => presentation.matchesTab(item.pluginPresentation),
     );
     if (secondaryIndex >= 0) {
-      secondaryTabs[secondaryIndex] = tab;
+      if (secondaryTabs[secondaryIndex].kind == WorkspaceTabKind.plugin) {
+        secondaryTabs[secondaryIndex] = tab;
+      }
       secondarySelectedIndex = secondaryIndex;
     } else {
       final index = tabs.indexWhere(
-        (item) => item.pluginPresentation?.identity == presentation.identity,
+        (item) => presentation.matchesTab(item.pluginPresentation),
       );
       if (index >= 0) {
-        tabs[index] = tab;
+        if (tabs[index].kind == WorkspaceTabKind.plugin) tabs[index] = tab;
         selectedIndex = index;
       } else {
         tabs.add(tab);

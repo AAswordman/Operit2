@@ -229,6 +229,20 @@ impl ChatDao {
         ).await
     }
 
+    /// Commits the affected sidebar slots together without overwriting concurrent message metadata.
+    pub async fn updateChatPlacements(&self, chats: Vec<ChatEntity>) -> Result<(), SqliteStoreError> {
+        self.store.transaction(|transaction| {
+            for chat in chats {
+                transaction.execute(
+                    r#"UPDATE chats SET displayOrder = ?2, workspaceId = ?3, parentChatId = ?4, pinned = ?5, "group" = ?6 WHERE id = ?1"#,
+                    sqliteParams![chat.id, chat.displayOrder, chat.workspaceId, chat.parentChatId, chat.pinned, chat.group],
+                )?;
+            }
+            Ok(())
+        }).await?;
+        self.store.notifyInvalidated().await
+    }
+
     /// Updates host-owned metadata without replacing any plugin extension namespace.
     pub async fn updateChats(&self, chats: Vec<ChatEntity>) -> Result<(), SqliteStoreError> {
         self.store.transaction(|transaction| {

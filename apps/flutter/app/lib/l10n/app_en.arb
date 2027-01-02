@@ -7659,6 +7659,7 @@
   "folderPickerFolderName": "Folder name",
   "folderPickerEnterValidFolderName": "Enter a valid folder name",
   "drawerUnreadReply": "Unread reply",
+  "drawerDropSwap": "Swap positions",
   "drawerDragConversation": "Drag conversation",
   "workspaceUserscriptUnnamed": "Untitled script",
   "hostPermissionWindowsAdminTitle": "Administrator privileges",

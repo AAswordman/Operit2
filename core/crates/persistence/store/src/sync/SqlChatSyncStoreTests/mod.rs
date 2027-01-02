@@ -1478,6 +1478,37 @@ async fn migrates_version_25_execution_generation_columns() {
     AppDatabase::closeDatabase();
 }
 
+/// Checkpoints stay durable and exportable without reopening the gate before a normal write.
+#[tokio::test]
+async fn streaming_checkpoints_coalesce_only_the_scheduling_digest() {
+    let _guard = DATABASE_MUTEX.lock().await;
+    let (_, db, store) = openTestStore("stream-probe").await;
+    let log = &store.syncOperationStore;
+    let probe = || async { log.synchronizationProbe(Ok(store.localClock().await.unwrap())).await.unwrap() };
+    insertChatMessage(&db, "chat", 100, "").await;
+    store.recordMessageSnapshot("chat", 100).await.unwrap();
+    let (initial, active) = probe().await;
+    assert!(!active);
+    let previous = store.receipt().await.unwrap();
+    for text in ["one", "two"] {
+        let operation = store.store.transaction(|tx| {
+            let parts = vec![messagePart("chat", 100, text)];
+            MessagePartDao::replacePartsInTransaction(tx, "chat", 100, 0, &parts)?;
+            store.recordMessageWrite(tx, "chat", 100, parts)
+        }).await.unwrap();
+        store.recordStreamCheckpoint(operation);
+        assert_eq!(probe().await, (initial.clone(), true));
+        let sequence = store.localClock().await.unwrap().sequenceFor(&log.sqlOrigin());
+        assert!(store.receipt().await.unwrap().containsSequence(&log.sqlOrigin(), sequence));
+        let page = store.operationsSince(&previous, &[], 10).await.unwrap();
+        assert_eq!(exportedPayload(&page[0]).partRows[0].content, text);
+    }
+    store.recordMessageSnapshot("chat", 100).await.unwrap();
+    let (finalDigest, active) = probe().await;
+    assert!(!active);
+    assert_ne!(finalDigest, initial);
+}
+
 #[tokio::test]
 async fn record_message_snapshots_are_merged_into_final_stream_state() {
     let _guard = DATABASE_MUTEX.lock().await;

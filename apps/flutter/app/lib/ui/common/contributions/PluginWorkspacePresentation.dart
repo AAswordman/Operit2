@@ -22,6 +22,7 @@ class PluginWorkspacePresentation {
     required this.title,
     this.fileOpenerId,
     this.maxBytes,
+    this.fileOpenerWeight,
   });
 
   final GeneratedCoreProxyClients clients;
@@ -39,7 +40,17 @@ class PluginWorkspacePresentation {
   final String? fileOpenerId;
   final int? maxBytes;
 
-  /// Reuses the same route instance across both workspace panes.
+  /// Ranks a file application alongside the built-in readers.
+  final int? fileOpenerWeight;
+
+  /// Matches a file and picker tab independently of the selected opening method.
+  bool matchesTab(PluginWorkspacePresentation? other) =>
+      other != null &&
+      route.containerPackageName == other.route.containerPackageName &&
+      route.routeId == other.route.routeId &&
+      tabId == other.tabId;
+
+  /// Keeps separate menu entries distinct even when they share a route.
   String get identity => jsonEncode([
     route.containerPackageName,
     route.routeId,
@@ -70,6 +81,8 @@ class PluginWorkspacePresentation {
               params['extensions'] is! List) {
             return false;
           }
+          final weight = params['weight'];
+          if (weight != null && weight is! int) return false;
           final limit = params['maxBytes'];
           if (limit != null && (limit is! int || limit < 0)) return false;
           return (params['extensions'] as List).whereType<String>().any(
@@ -104,6 +117,7 @@ class PluginWorkspacePresentation {
         containerPackageName: entry.containerPackageName,
       );
       if (plugin == null) continue;
+      final params = entry.params as Map;
       result.add(
         PluginWorkspacePresentation._(
           clients: clients,
@@ -117,10 +131,11 @@ class PluginWorkspacePresentation {
           },
           hostState: const {},
           icon: entry.icon,
-          tabId: path,
+          tabId: jsonEncode([chatId, path]),
+          fileOpenerWeight: params['weight'] as int?,
           title: entry.title,
           fileOpenerId: entry.entryId,
-          maxBytes: (entry.params as Map)['maxBytes'] as int?,
+          maxBytes: params['maxBytes'] as int?,
         ),
       );
     }

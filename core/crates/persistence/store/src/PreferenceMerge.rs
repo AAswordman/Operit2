@@ -283,6 +283,7 @@ where F: Fn(&str, &str) -> bool + Copy {
             // Retry pending work and explicitly supplied history; prepare only requested files.
             let replay = history.iter().map(|op| registry.target(op)).collect::<Result<BTreeSet<_>, _>>()?;
             let skipped = registry.skipped().await?;
+            let headers = registry.journal.readJournalTask(|reader| reader.preference_headers()).await.map_err(|e| e.to_string())?;
             let requested = registry.owners.keys().chain(replay.iter()).collect::<BTreeSet<_>>();
             for path in requested {
                 if report.outcomes.contains_key(path) || skipped.contains_key(path) { continue; }
@@ -297,7 +298,7 @@ where F: Fn(&str, &str) -> bool + Copy {
                     }
                 }
                 if !replay.contains(path) && !storage.exists(path).map_err(|e|e.to_string())? { continue; }
-                if replay.contains(path) || !store.isSyncPrepared().await.map_err(|e|e.to_string())? {
+                if replay.contains(path) || headers.get(path).map(|h| h.0) != Some(i64::from(store.syncSchemaVersion().await.map_err(|e|e.to_string())?)) {
                     report.outcomes.insert(path.clone(), owner.apply.run(&[], &report.aliases).await.map_err(|e|e.to_string()));
                 }
             }
@@ -383,6 +384,8 @@ where F: Fn(&str,&str)->bool + Copy + 'a {
     }
     let journal = registry.journal.clone();
     let routes = registry.routes.clone();
+    let log = registry.journal.clone();
+    let headers = Rc::new(Deferred::new(async move || log.readJournalTask(|reader| reader.preference_headers()).await.map_err(|e|e.to_string())));
     let history = Rc::new(Deferred::new(async move || {
         let mut grouped = BTreeMap::<String, Vec<SyncOperation>>::new();
         for operation in journal.preferenceMergeHistory().await.map_err(|error| error.to_string())? {
@@ -437,6 +440,7 @@ where F: Fn(&str,&str)->bool + Copy + 'a {
         let (preparation, validation, application, projection, snapshot, manifest, repair) =
             (prepared.clone(), prepared.clone(), prepared.clone(), prepared.clone(), prepared.clone(), prepared.clone(), prepared);
         let projectionPath = path.clone();
+        let ownerHeaders = headers.clone();
         // Validation and application of a prefix share one decoded checkpoint per identity.
         let validated = Rc::new(std::cell::RefCell::new(BTreeMap::new()));
         let checkpoints = validated.clone();
@@ -475,7 +479,38 @@ where F: Fn(&str,&str)->bool + Copy + 'a {
                 }) as Box<dyn Project + 'a>
             }),
             snapshot: Some(Box::new(async move || snapshot.get().await.0.syncSnapshot().await.map_err(|e|e.to_string()))),
-            manifest: Some(Box::new(async move || manifest.get().await.0.syncSnapshot().await.map_err(|e|e.to_string())?.manifest())),
+            manifest: Some(Box::new(async move || {
+                let (store, ready) = manifest.get().await;
+                let version = ready.as_ref().map_err(|e|e.to_string())?;
+                let headers = ownerHeaders.get().await.as_ref().map_err(Clone::clone)?;
+                let path = &store.storagePath;
+                // A file can be replaced outside the owner, including with the same timestamp.
+                let Some(&header) = headers.get(path).filter(|h| h.0 == i64::from(*version)) else {
+                    return store.syncSnapshot().await.map_err(|e|e.to_string())?.manifest();
+                };
+                let host = store.storageHost.clone();
+                let file = path.clone();
+                let bytes = crate::RuntimeStorageHost::storageOperation(store.storageHost.as_ref(), "preferences.fingerprint", move || {
+                    use sha2::{Digest, Sha256};
+                    Ok::<Option<[u8; 32]>, operit_host_api::HostError>(if host.exists(&file)? {
+                        Some(Sha256::digest(host.readBytes(&file)?).into())
+                    } else { None })
+                }).await.map_err(|e|e.to_string())?.map_err(|e|e.to_string())?;
+                let cache = &store.syncOperationStore.as_ref().ok_or("Missing preference journal")?.sharedState.preferenceManifests;
+                if let Some((_, _, saved)) = cache.load().get(path).filter(|entry| entry.0 == header && entry.1 == bytes) {
+                    return Ok(saved.clone());
+                }
+                let snapshot = store.syncSnapshot().await.map_err(|e|e.to_string())?;
+                let value = snapshot.manifest()?;
+                if !value.damaged && snapshot.generation == header.1 as u64 {
+                    cache.rcu(|old| {
+                        let mut next = (**old).clone();
+                        next.insert(path.clone(), (header, bytes, value.clone()));
+                        next
+                    });
+                }
+                Ok(value)
+            })),
             definition: None,
             coverage: Box::new(async move || crate::Transaction::preference::coverage(&coverage).await.map_err(|e|e.to_string())),
             content_summary: crate::Transaction::Snapshot::content_summary,

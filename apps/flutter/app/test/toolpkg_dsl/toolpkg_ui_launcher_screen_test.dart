@@ -5,6 +5,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'package:operit2/data/preferences/UserPreferencesManager.dart';
 import 'package:operit2/ui/theme/OperitTheme.dart';
+import 'package:operit2/ui/common/interactions/DrawerGestureExclusion.dart';
 import 'package:operit2/ui/common/markdown/XmlRenderPluginRegistry.dart';
 import 'package:operit2/ui/features/chat/components/style/bubble/BubbleAiMessageComposable.dart';
 
@@ -1348,6 +1349,12 @@ void main() {
       final origin =
           tester.getTopLeft(find.byType(CustomPaint).last) +
           const Offset(70, 70);
+      expect(
+        tester.hitTestOnBinding(origin).path.any(
+          (entry) => DrawerGestureExclusion.containsTarget(entry.target),
+        ),
+        isTrue,
+      );
       final first = await tester.startGesture(origin, pointer: 1);
       await first.moveBy(const Offset(35, 0));
       await tester.pump();

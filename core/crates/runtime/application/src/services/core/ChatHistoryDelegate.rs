@@ -26,7 +26,6 @@ use operit_store::SyncOperationStore::SyncClock;
 use operit_store::repository::ChatHistoryManager::{anchoredMessageTimestamp, ChatHistoryManager};
 use operit_model::AiResponseStream::SharedAiResponseStream;
 use operit_vfs::VfsPath;
-use operit_util::AppLogger::AppLogger;
 use operit_util::ChainLogger::{self, MESSAGE_STORE_CHAIN};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -97,46 +96,6 @@ fn chatAfterDeletion(
         let updated = chat.updatedAt.parse::<i64>().expect("Chat timestamps are epoch milliseconds");
         (!direct, !sibling, !sameOwner, !sameGroup, !sameWorkspace, timestamp.abs_diff(updated), std::cmp::Reverse(updated))
     }).map(|chat| chat.id.clone())
-}
-
-/// Builds a compact message summary for chat-flow diagnostics.
-fn chat_message_trace_summary(message: &ChatMessage) -> String {
-    format!(
-        "sender={} timestamp={} parts={} displayChars={} streamSet={} completedAt={}",
-        message.sender,
-        message.timestamp,
-        message.parts.len(),
-        message.displayText().chars().count(),
-        message.contentStream.is_some(),
-        message.completedAt
-    )
-}
-
-/// Counts messages that still carry live embedded streams.
-fn chat_flow_stream_count(messages: &[ChatMessage]) -> usize {
-    messages
-        .iter()
-        .filter(|message| message.contentStream.is_some())
-        .count()
-}
-
-/// Builds one compact snapshot summary for a chat-flow window.
-fn chat_flow_trace_summary(messages: &[ChatMessage]) -> String {
-    let first = messages
-        .first()
-        .map(chat_message_trace_summary)
-        .unwrap_or_else(|| "none".to_string());
-    let last = messages
-        .last()
-        .map(chat_message_trace_summary)
-        .unwrap_or_else(|| "none".to_string());
-    format!(
-        "count={} streamMessages={} first={} last={}",
-        messages.len(),
-        chat_flow_stream_count(messages),
-        first,
-        last
-    )
 }
 
 /// Preserves unaffected live stream projections while applying a persistence snapshot.
@@ -382,14 +341,6 @@ impl ChatHistoryDelegate {
         }
         let messages =
             self.collectNewestDisplayPages(chatId.clone(), None).await.expect("Chat history must load");
-        AppLogger::trace(
-            "ChatFlowTrace",
-            &format!(
-                "flow.create chatId={} {}",
-                chatId,
-                chat_flow_trace_summary(&messages)
-            ),
-        );
         let flow = mutableStateFlow(messages);
         let flow = snapshotEntry(&self.chatMessageFlowsByChatId, chatId, || flow);
         flow
@@ -543,31 +494,11 @@ impl ChatHistoryDelegate {
 
     /// Publishes one message replacement to an already opened chat-scoped flow.
     pub fn publishChatMessage(&self, chatId: &str, message: ChatMessage) {
-        let messageSummary = chat_message_trace_summary(&message);
-        let flow = self
-            .chatMessageFlowsByChatId
-            .load()
-            .get(chatId)
-            .cloned();
-        let Some(flow) = flow else {
-            AppLogger::trace(
-                "ChatFlowTrace",
-                &format!(
-                    "publish.skipped_no_flow chatId={} {}",
-                    chatId, messageSummary
-                ),
-            );
-            return;
-        };
-        let beforeMessages = flow.value();
-        let beforeSummary = chat_flow_trace_summary(&beforeMessages);
-        let mut messages = beforeMessages;
-        let action = if let Some(index) = messages
-            .iter()
-            .position(|existing| existing.timestamp == message.timestamp)
+        let Some(flow) = self.chatMessageFlowsByChatId.load().get(chatId).cloned() else { return; };
+        let mut messages = flow.value();
+        if let Some(index) = messages.iter().position(|existing| existing.timestamp == message.timestamp)
         {
             messages[index] = message;
-            "replace"
         } else {
             let current = self.currentChatIdFlow.value().as_deref() == Some(chatId);
             let scoped = self.openedDisplayWindowState(chatId);
@@ -592,30 +523,8 @@ impl ChatHistoryDelegate {
                     scoped.update(|state| state.hasOlderDisplayHistory = true);
                 }
             }
-            "insert"
-        };
-        AppLogger::trace(
-            "ChatFlowTrace",
-            &format!(
-                "publish chatId={} action={} count={} streamMessages={} {}",
-                chatId,
-                action,
-                messages.len(),
-                chat_flow_stream_count(&messages),
-                messageSummary
-            ),
-        );
+        }
         flow.set_value(messages);
-        AppLogger::trace(
-            "ChatFlowTrace",
-            &format!(
-                "publish.done chatId={} action={} before={} after={}",
-                chatId,
-                action,
-                beforeSummary,
-                chat_flow_trace_summary(&flow.value())
-            ),
-        );
     }
 
     /// Returns a storage-safe copy of a chat message without a live stream handle.
@@ -667,20 +576,8 @@ impl ChatHistoryDelegate {
         let Some(flow) = flow else {
             return;
         };
-        let mut retain = retain;
-        let beforeMessages = flow.value();
-        let beforeSummary = chat_flow_trace_summary(&beforeMessages);
-        let mut messages = beforeMessages;
-        messages.retain(|message| retain(message));
-        AppLogger::trace(
-            "ChatFlowTrace",
-            &format!(
-                "retain chatId={} before={} after={}",
-                chatId,
-                beforeSummary,
-                chat_flow_trace_summary(&messages)
-            ),
-        );
+        let mut messages = flow.value();
+        messages.retain(retain);
         flow.set_value(messages);
     }
 
@@ -692,20 +589,7 @@ impl ChatHistoryDelegate {
             .get(chatId)
             .cloned();
         if let Some(flow) = flow {
-            let beforeMessages = flow.value();
-            AppLogger::trace(
-                "ChatFlowTrace",
-                &format!(
-                    "clear chatId={} before={}",
-                    chatId,
-                    chat_flow_trace_summary(&beforeMessages)
-                ),
-            );
             flow.set_value(Vec::new());
-            AppLogger::trace(
-                "ChatFlowTrace",
-                &format!("clear.done chatId={} after=count=0", chatId),
-            );
         }
     }
 
@@ -772,14 +656,6 @@ impl ChatHistoryDelegate {
     /// Clears active chat messages and resets display-window state in memory.
     pub fn clearCurrentChatHistoryInMemory(&mut self) {
         if let Some(chatId) = self.currentChatIdFlow.value() {
-            let beforeSummary = self
-                .openedChatMessageFlowSnapshot(&chatId)
-                .map(|messages| chat_flow_trace_summary(&messages))
-                .unwrap_or_else(|| "none".to_string());
-            AppLogger::trace(
-                "ChatFlowTrace",
-                &format!("clear_current chatId={} snapshot={}", chatId, beforeSummary),
-            );
             self.clearChatFlow(&chatId);
         }
         self.currentChatWindow.reset();
@@ -787,11 +663,6 @@ impl ChatHistoryDelegate {
         self.hasNewerDisplayHistory = false;
         self.isLoadingDisplayWindow = false;
         self.emitDisplayWindowState();
-        AppLogger::v_with_level(
-            "ChatFlowTrace",
-            "clear_current.done",
-            operit_util::AppLogger::VERBOSE_LEVEL_5,
-        );
     }
 
     #[allow(non_snake_case)]
@@ -806,30 +677,8 @@ impl ChatHistoryDelegate {
             hasOlderPersistedHistory = Some(true);
         }
         if let Some(chatId) = self.currentChatIdFlow.value() {
-            let flow = self.mutableChatMessageFlowForChat(chatId.clone()).await;
-            let beforeMessages = flow.value();
-            let beforeSummary = chat_flow_trace_summary(&beforeMessages);
-            let incomingSummary = chat_flow_trace_summary(&messages);
-            AppLogger::trace(
-                "ChatFlowTrace",
-                &format!(
-                    "set_current chatId={} before={} incoming={} hasOlder={} hasNewer={}",
-                    chatId,
-                    beforeSummary,
-                    incomingSummary,
-                    hasOlderPersistedHistory.unwrap_or(false),
-                    hasNewerPersistedHistory.unwrap_or(false)
-                ),
-            );
+            let flow = self.mutableChatMessageFlowForChat(chatId).await;
             flow.set_value(messages);
-            AppLogger::trace(
-                "ChatFlowTrace",
-                &format!(
-                    "set_current.done chatId={} after={}",
-                    chatId,
-                    chat_flow_trace_summary(&flow.value())
-                ),
-            );
         }
         if let Some(value) = hasOlderPersistedHistory {
             self.currentChatWindow.hasOlderDisplayHistory = value;
@@ -922,11 +771,9 @@ impl ChatHistoryDelegate {
         let previousMessages = self
             .openedChatMessageFlowSnapshot(&chatId)
             .unwrap_or_default();
-        let currentSummary = chat_flow_trace_summary(&previousMessages);
         let mut messages =
             self.collectNewestDisplayPages(chatId.clone(), None).await.expect("Chat history must load");
         preserveLiveMessageStreams(&previousMessages, &mut messages, None);
-        let loadedSummary = chat_flow_trace_summary(&messages);
         let hasOlder = if let Some(message) = messages.first() {
                 self.chatHistoryManager
                     .hasMessagesBefore(chatId.clone(), message.timestamp).await
@@ -937,13 +784,6 @@ impl ChatHistoryDelegate {
                     .hasMessagesAfter(chatId.clone(), message.timestamp).await
                     .expect("ChatHistoryManager.hasMessagesAfter must succeed")
             } else { false };
-        AppLogger::trace(
-            "ChatFlowTrace",
-            &format!(
-                "load_latest chatId={} current={} loaded={} hasOlder={} hasNewer={}",
-                chatId, currentSummary, loadedSummary, hasOlder, hasNewer
-            ),
-        );
         self.setCurrentChatMessagesInMemory(messages.clone(), Some(hasOlder), Some(hasNewer)).await;
         messages
     }
@@ -963,7 +803,6 @@ impl ChatHistoryDelegate {
         let previousMessages = self
             .openedChatMessageFlowSnapshot(&chatId)
             .unwrap_or_default();
-        let currentSummary = chat_flow_trace_summary(&previousMessages);
         let displayEndTimestamp = previousMessages
             .last()
             .filter(|_| self.displayWindowStateFlow.value().hasNewerDisplayHistory)
@@ -975,7 +814,6 @@ impl ChatHistoryDelegate {
             &mut messages,
             invalidatedMessageTimestamp,
         );
-        let loadedSummary = chat_flow_trace_summary(&messages);
         let hasOlder = if let Some(message) = messages.first() {
                 self.chatHistoryManager
                     .hasMessagesBefore(chatId.clone(), message.timestamp).await
@@ -986,13 +824,6 @@ impl ChatHistoryDelegate {
                     .hasMessagesAfter(chatId.clone(), message.timestamp).await
                     .expect("ChatHistoryManager.hasMessagesAfter must succeed")
             } else { false };
-        AppLogger::trace(
-            "ChatFlowTrace",
-            &format!(
-                "reload_display chatId={} current={} loaded={} hasOlder={} hasNewer={}",
-                chatId, currentSummary, loadedSummary, hasOlder, hasNewer
-            ),
-        );
         self.applyCurrentChatDisplayWindowWithFlags(chatId, messages, hasOlder, hasNewer).await
     }
 
@@ -1163,17 +994,6 @@ impl ChatHistoryDelegate {
             .chatHistoryManager
             .hasMessagesAfter(chatId.clone(), endTimestamp).await
             .expect("ChatHistoryManager.hasMessagesAfter must succeed");
-        AppLogger::trace(
-            "ChatFlowTrace",
-            &format!(
-                "reveal_locator chatId={} target={} loaded={} hasOlder={} hasNewer={}",
-                chatId,
-                targetTimestamp,
-                chat_flow_trace_summary(&revealedMessages),
-                hasOlder,
-                hasNewer
-            ),
-        );
         self.isLoadingDisplayWindow = false;
         self.currentChatWindow.isLoadingDisplayWindow = false;
         self.applyCurrentChatDisplayWindowWithFlags(chatId, revealedMessages, hasOlder, hasNewer).await;
@@ -1217,14 +1037,6 @@ impl ChatHistoryDelegate {
                     .timestamp,
             ).await
             .expect("ChatHistoryManager.hasMessagesAfter must succeed");
-        AppLogger::trace(
-            "ChatFlowTrace",
-            &format!(
-                "load_older chatId={} merged={}",
-                chatId,
-                chat_flow_trace_summary(&messages)
-            ),
-        );
         self.applyCurrentChatDisplayWindowWithFlags(chatId, messages, hasOlder, hasNewer).await;
         true
     }
@@ -1264,14 +1076,6 @@ impl ChatHistoryDelegate {
                     .timestamp,
             ).await
             .expect("ChatHistoryManager.hasMessagesAfter must succeed");
-        AppLogger::trace(
-            "ChatFlowTrace",
-            &format!(
-                "load_newer chatId={} merged={}",
-                chatId,
-                chat_flow_trace_summary(&messages)
-            ),
-        );
         self.applyCurrentChatDisplayWindowWithFlags(chatId, messages, hasOlder, hasNewer).await;
         true
     }
@@ -1323,10 +1127,8 @@ impl ChatHistoryDelegate {
         let previousMessages = self
             .openedChatMessageFlowSnapshot(&chatId)
             .unwrap_or_default();
-        let currentSummary = chat_flow_trace_summary(&previousMessages);
         let mut messages = self.collectNewestDisplayPages(chatId.clone(), None).await?;
         preserveLiveMessageStreams(&previousMessages, &mut messages, None);
-        let loadedSummary = chat_flow_trace_summary(&messages);
         let hasOlder = if let Some(message) = messages.first() {
             self.chatHistoryManager
                     .hasMessagesBefore(chatId.clone(), message.timestamp).await.map_err(|error| error.to_string())?
@@ -1352,13 +1154,6 @@ impl ChatHistoryDelegate {
         self.hasOlderDisplayHistory = hasOlder;
         self.hasNewerDisplayHistory = false;
         self.isLoadingDisplayWindow = false;
-        AppLogger::trace(
-            "ChatFlowTrace",
-            &format!(
-                "load_chat.start chatId={} current={} loaded={} allowAddMessage=false",
-                chatId, currentSummary, loadedSummary
-            ),
-        );
         self.selectedChatMetadata.store(Some(Arc::new(ChatHistoryListItem::fromChatHistory(&selected))));
         self.currentChatIdFlow.set_value(Some(chatId.clone()));
         self.setCurrentChatMessagesInMemory(messages, Some(hasOlder), Some(false)).await;
@@ -1368,10 +1163,6 @@ impl ChatHistoryDelegate {
         self.isInitialized = true;
         self.sharedInitialized.store(true, std::sync::atomic::Ordering::Release);
         self.dispatchChatViewEvent(ChatViewEvent::ViewOpened, &chatId).await;
-        AppLogger::trace(
-            "ChatFlowTrace",
-            &format!("load_chat.done chatId={} hasOlder={}", chatId, hasOlder),
-        );
         Ok(())
     }
 
@@ -1417,19 +1208,10 @@ impl ChatHistoryDelegate {
         let Some(flow) = flow else {
             return;
         };
-        let beforeSummary = chat_flow_trace_summary(&flow.value());
         let previousMessages = flow.value();
         let mut messages =
             self.collectNewestDisplayPages(chatId.clone(), None).await.expect("Chat history must load");
         preserveLiveMessageStreams(&previousMessages, &mut messages, None);
-        let loadedSummary = chat_flow_trace_summary(&messages);
-        AppLogger::trace(
-            "ChatFlowTrace",
-            &format!(
-                "sync_refresh chatId={} before={} loaded={}",
-                chatId, beforeSummary, loadedSummary
-            ),
-        );
         flow.set_value(messages);
     }
 
@@ -2271,195 +2053,29 @@ impl ChatHistoryDelegate {
         let Some(targetChatId) = chatIdOverride.or_else(|| self.currentChatIdFlow.value()) else {
             return;
         };
-        let messageSender = message.sender.clone();
-        let messageTimestamp = message.timestamp;
-        let messageChars = ChainLogger::lenField(&message.displayText());
-        let isCurrentChat = self.currentChatIdFlow.value().as_ref() == Some(&targetChatId);
-        let currentSummary = self
-            .openedChatMessageFlowSnapshot(&targetChatId)
-            .map(|messages| chat_flow_trace_summary(&messages))
-            .unwrap_or_else(|| "none".to_string());
-        AppLogger::trace_detail(
-            "ChatFlowTrace",
-            &format!(
-                "add.start chatId={} current={} sender={} timestamp={} chars={} currentChat={}",
-                targetChatId,
-                currentSummary,
-                messageSender,
-                messageTimestamp,
-                messageChars,
-                isCurrentChat
-            ),
-        );
+        self.storeChatMessage(&targetChatId, message, false).await;
+    }
+
+    /// Publish every checkpoint locally while keeping the stream handle out of storage.
+    pub(crate) async fn storeChatMessage(&mut self, chatId: &str, message: ChatMessage, checkpoint: bool) {
+        let current = self.currentChatIdFlow.value().as_deref() == Some(chatId);
         if message.isVariantPreview {
-            if isCurrentChat {
-                self.publishChatMessage(&targetChatId, message);
-                ChainLogger::verbose_with_level(
-                    MESSAGE_STORE_CHAIN,
-                    "message.store.preview.memory",
-                    &[
-                        ("chatId", targetChatId.clone()),
-                        ("sender", messageSender),
-                        ("timestamp", messageTimestamp.to_string()),
-                        ("messageChars", messageChars),
-                    ],
-                    operit_util::AppLogger::VERBOSE_LEVEL_6,
-                );
-            }
+            if current { self.publishChatMessage(chatId, message); }
             return;
         }
-
-        if isCurrentChat && !self.sharedAllowAddMessage.load(std::sync::atomic::Ordering::Acquire) {
-            let persistedMessage = Self::persistentChatMessage(message.clone());
-            self.chatHistoryManager
-                .updateMessage(targetChatId.clone(), persistedMessage.clone()).await
-                .expect("ChatHistoryManager.updateMessage must succeed");
-            self.dispatchMessagePersisted(&targetChatId, &persistedMessage);
-            self.publishChatMessage(&targetChatId, message);
-            ChainLogger::verbose_with_level(
-                MESSAGE_STORE_CHAIN,
-                "message.store.hidden.update",
-                &[
-                    ("chatId", targetChatId.clone()),
-                    ("sender", messageSender),
-                    ("timestamp", messageTimestamp.to_string()),
-                    ("messageChars", messageChars),
-                ],
-                operit_util::AppLogger::VERBOSE_LEVEL_6,
-            );
-            AppLogger::trace_detail(
-                "ChatFlowTrace",
-                &format!(
-                    "add.hidden_update.done chatId={} current={}",
-                    targetChatId,
-                    self.openedChatMessageFlowSnapshot(&targetChatId)
-                        .map(|messages| chat_flow_trace_summary(&messages))
-                        .unwrap_or_else(|| "none".to_string())
-                ),
-            );
-            return;
-        }
-
-        if !isCurrentChat {
-            let persistedMessage = Self::persistentChatMessage(message.clone());
-            self.chatHistoryManager
-                .updateMessage(targetChatId.clone(), persistedMessage.clone()).await
-                .expect("ChatHistoryManager.updateMessage must succeed");
-            self.dispatchMessagePersisted(&targetChatId, &persistedMessage);
-            self.publishChatMessage(&targetChatId, message);
-            ChainLogger::verbose_with_level(
-                MESSAGE_STORE_CHAIN,
-                "message.store.background.update",
-                &[
-                    ("chatId", targetChatId.clone()),
-                    ("sender", messageSender),
-                    ("timestamp", messageTimestamp.to_string()),
-                    ("messageChars", messageChars),
-                ],
-                operit_util::AppLogger::VERBOSE_LEVEL_6,
-            );
-            AppLogger::trace_detail(
-                "ChatFlowTrace",
-                &format!(
-                    "add.background.done chatId={} current={}",
-                    targetChatId,
-                    self.openedChatMessageFlowSnapshot(&targetChatId)
-                        .map(|messages| chat_flow_trace_summary(&messages))
-                        .unwrap_or_else(|| "none".to_string())
-                ),
-            );
-            return;
-        }
-
-        let didUpdateVisibleMessage = self
-            .chatMessagesSnapshotForChat(targetChatId.clone()).await
-            .iter()
-            .any(|existing| existing.timestamp == message.timestamp);
-        let isVisibleNewMessage =
-            !didUpdateVisibleMessage && !self.displayWindowStateFlow.value().hasNewerDisplayHistory;
-
-        if didUpdateVisibleMessage {
-            let persistedMessage = Self::persistentChatMessage(message.clone());
-            self.chatHistoryManager
-                .updateMessage(targetChatId.clone(), persistedMessage.clone()).await
-                .expect("ChatHistoryManager.updateMessage must succeed");
-            self.dispatchMessagePersisted(&targetChatId, &persistedMessage);
-            ChainLogger::verbose_with_level(
-                MESSAGE_STORE_CHAIN,
-                "message.store.visible.update",
-                &[
-                    ("chatId", targetChatId.clone()),
-                    ("sender", messageSender),
-                    ("timestamp", messageTimestamp.to_string()),
-                    ("messageChars", messageChars),
-                ],
-                operit_util::AppLogger::VERBOSE_LEVEL_6,
-            );
-            AppLogger::trace_detail(
-                "ChatFlowTrace",
-                &format!(
-                    "add.visible_update chatId={} current={}",
-                    targetChatId,
-                    self.openedChatMessageFlowSnapshot(&targetChatId)
-                        .map(|messages| chat_flow_trace_summary(&messages))
-                        .unwrap_or_else(|| "none".to_string())
-                ),
-            );
-        } else if isVisibleNewMessage {
-            let persistedMessage = Self::persistentChatMessage(message.clone());
-            self.chatHistoryManager
-                .addMessage(targetChatId.clone(), persistedMessage.clone()).await
-                .expect("ChatHistoryManager.addMessage must succeed");
-            self.dispatchMessagePersisted(&targetChatId, &persistedMessage);
-            ChainLogger::verbose(
-                MESSAGE_STORE_CHAIN,
-                "message.store.visible.insert",
-                &[
-                    ("chatId", targetChatId.clone()),
-                    ("sender", messageSender),
-                    ("timestamp", messageTimestamp.to_string()),
-                    ("messageChars", messageChars),
-                ],
-            );
-            AppLogger::trace(
-                "ChatFlowTrace",
-                &format!(
-                    "add.visible_insert chatId={} current={}",
-                    targetChatId,
-                    self.openedChatMessageFlowSnapshot(&targetChatId)
-                        .map(|messages| chat_flow_trace_summary(&messages))
-                        .unwrap_or_else(|| "none".to_string())
-                ),
-            );
+        let isVisibleNewMessage = current && self.sharedAllowAddMessage.load(std::sync::atomic::Ordering::Acquire)
+            && !self.chatMessagesSnapshotForChat(chatId.to_owned()).await.iter().any(|m| m.timestamp == message.timestamp)
+            && !self.displayWindowStateFlow.value().hasNewerDisplayHistory;
+        let persisted = Self::persistentChatMessage(message.clone());
+        if checkpoint {
+            self.chatHistoryManager.saveStreamingCheckpoint(chatId, persisted.clone()).await
+                .expect("ChatHistoryManager.saveStreamingCheckpoint must succeed");
         } else {
-            let persistedMessage = Self::persistentChatMessage(message.clone());
-            self.chatHistoryManager
-                .updateMessage(targetChatId.clone(), persistedMessage.clone()).await
+            self.chatHistoryManager.updateMessage(chatId.to_owned(), persisted.clone()).await
                 .expect("ChatHistoryManager.updateMessage must succeed");
-            self.dispatchMessagePersisted(&targetChatId, &persistedMessage);
-            ChainLogger::verbose_with_level(
-                MESSAGE_STORE_CHAIN,
-                "message.store.window.update",
-                &[
-                    ("chatId", targetChatId.clone()),
-                    ("sender", messageSender),
-                    ("timestamp", messageTimestamp.to_string()),
-                    ("messageChars", messageChars),
-                ],
-                operit_util::AppLogger::VERBOSE_LEVEL_6,
-            );
-            AppLogger::trace_detail(
-                "ChatFlowTrace",
-                &format!(
-                    "add.window_update chatId={} current={}",
-                    targetChatId,
-                    self.openedChatMessageFlowSnapshot(&targetChatId)
-                        .map(|messages| chat_flow_trace_summary(&messages))
-                        .unwrap_or_else(|| "none".to_string())
-                ),
-            );
         }
-        self.publishChatMessage(&targetChatId, message);
+        self.dispatchMessagePersisted(chatId, &persisted);
+        self.publishChatMessage(chatId, message);
         if isVisibleNewMessage {
             self.hasOlderDisplayHistory = self.displayWindowStateFlow.value().hasOlderDisplayHistory;
             self.currentChatWindow.hasOlderDisplayHistory = self.hasOlderDisplayHistory;
@@ -2510,15 +2126,6 @@ impl ChatHistoryDelegate {
         message: ChatMessage,
         currentWindowSize: Option<i64>,
     ) -> Result<SyncClock, String> {
-        AppLogger::trace(
-            "ChatFlowTrace",
-            &format!(
-                "commit_assistant.start chatId={} windowSizeSet={} {}",
-                chatId,
-                currentWindowSize.is_some(),
-                chat_message_trace_summary(&message)
-            ),
-        );
         let clock = self
             .chatHistoryManager
             .commitAssistantMessageSegment(chatId.clone(), message.clone(), currentWindowSize).await
@@ -2529,31 +2136,9 @@ impl ChatHistoryDelegate {
             .map_err(|error| error.to_string())?;
         persistedMessage.contentStream = message.contentStream.clone();
         self.dispatchMessagePersisted(&chatId, &persistedMessage);
-        self.publishChatMessage(&chatId, persistedMessage.clone());
-        AppLogger::trace(
-            "ChatFlowTrace",
-            &format!(
-                "commit_assistant.done chatId={} clockEntries={} current={}",
-                chatId,
-                clock.sequences.len(),
-                self.openedChatMessageFlowSnapshot(&chatId)
-                    .map(|messages| chat_flow_trace_summary(&messages))
-                    .unwrap_or_else(|| "none".to_string())
-            ),
-        );
-        AppLogger::trace(
-            "ChatFlowTrace",
-            &format!(
-                "commit_assistant.persisted chatId={} {}",
-                chatId,
-                chat_message_trace_summary(&message)
-            ),
-        );
+        self.publishChatMessage(&chatId, persistedMessage);
         Ok(clock)
     }
-
-    #[allow(non_snake_case)]
-
 
     #[allow(non_snake_case)]
     /// Removes messages from an explicit chat starting at an optional timestamp.
@@ -2593,7 +2178,7 @@ impl ChatHistoryDelegate {
     }
 
     /// A plain reorder repeats the original item. Only explicit placement changes
-    /// on the moved row may alter native ancestry, workspace or group.
+    /// on the moved row may alter native ancestry, workspace, group or pinned state.
     pub async fn updateChatOrder(
         &mut self,
         reorderedHistories: Vec<ChatHistoryListItem>,
@@ -2602,7 +2187,8 @@ impl ChatHistoryDelegate {
         let original = reorderedHistories.iter().find(|item| item.id == movedItem.id)
             .ok_or_else(|| "Moved chat is absent from the reordered canonical chat IDs".to_string())?;
         let changed = original.parentChatId != movedItem.parentChatId
-            || original.workspaceId != movedItem.workspaceId || original.group != movedItem.group;
+            || original.workspaceId != movedItem.workspaceId || original.group != movedItem.group
+            || original.pinned != movedItem.pinned;
         let ids = reorderedHistories.into_iter().map(|item| item.id).collect();
         let rebound = self.chatHistoryManager
             .updateChatOrderWithMove(ids, changed.then_some(&movedItem)).await

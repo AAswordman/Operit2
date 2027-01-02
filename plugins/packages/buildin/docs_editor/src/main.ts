@@ -71,7 +71,7 @@ export function registerToolPkg(): boolean {
   ToolPkg.registerSystemPromptComposeHook({ id: "office-tabs", function: officePrompt });
   ToolPkg.registerToolLifecycleHook({ id: "office-tab-writes", function: protectOfficeTab });
   ToolPkg.registerUiRoute({ id: "editor", route, screen, runtime: "compose_dsl", keepAlive: true, title });
-  ToolPkg.registerNavigationEntry({ id: "office_files", surface: "workspace_file", route, title, icon: "Description", order: 100, params: { extensions: Object.keys(mimeTypes), maxBytes } });
+  ToolPkg.registerNavigationEntry({ id: "office_files", surface: "workspace_file", route, title, icon: "Description", order: 100, params: { extensions: Object.keys(mimeTypes), maxBytes, weight: 300 } });
   ToolPkg.registerNavigationEntry({ id: "office_toolbox", surface: "toolbox", route, title, icon: "Description", order: 100 });
   ToolPkg.registerNavigationEntry({ id: "office_open", surface: "chat_attachments", route, title, icon: "Description", order: 100 });
   ToolPkg.registerNavigationEntry({ id: "office_document", surface: "workspace", route, title, icon: "Description", order: 100 });

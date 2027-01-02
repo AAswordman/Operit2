@@ -59,6 +59,7 @@ pub(crate) struct PeerSyncStatus {
     local: Option<String>,
     remote: Option<String>,
     pending: bool,
+    streamWait: Option<(String, String)>,
     progress: Option<SpaceSyncProgress>,
 }
 
@@ -86,6 +87,8 @@ struct PeerSyncGate {
     initializations: BTreeMap<String, consistency::InitializationTransfer>,
     /// Offers and direct pulls share the receiver's data-stream budget for this peer.
     downloadSlots: Option<Arc<Semaphore>>,
+    /// A new authenticated route requires a fresh verified exchange even if both probes match.
+    carrier: Option<(String, u32)>,
     /// Summarized remote clock observed at the last completed full pass.
     lastRemoteClockSummary: Option<String>,
     /// Local summary captured before the last verified empty-export boundary.
@@ -96,6 +99,8 @@ struct PeerSyncGate {
     nextFullSyncAllowedAt: i64,
     /// Unfinished delivery and new writes can schedule another turn.
     pendingWork: bool,
+    /// Defer a moving stream until either probe changes. Never use these inputs as receipts.
+    streamWait: Option<(String, String)>,
     /// Inputs of the current or failed pass, separate from the verified clocks.
     attemptedState: Option<(String, String)>,
     /// The failure remains visible until a new pass succeeds.
@@ -124,6 +129,15 @@ impl TransferProgress {
 }
 
 impl PeerSyncGate {
+    /// Drop connection-scoped trust while retaining unfinished transfers and their cursors.
+    fn disconnect(&mut self) {
+        self.carrier = None;
+        self.lastRemoteClockSummary = None;
+        self.lastLocalStateSummary = None;
+        self.streamWait = None;
+    }
+
+    /// Admit a retry only after its transport backoff.
     fn backoffElapsed(&self, now: i64) -> bool {
         if self.consecutiveFailures == 0 {
             return true;
@@ -364,6 +378,11 @@ impl SpacePersistenceSyncService {
     /// Stops this CoreNode's persistence synchronizer and detaches its mutation listener.
     pub fn stop(&self) -> Result<(), String> {
         self.state.active.store(None);
+        self.state.peerGates.rcu(|gates| {
+            let mut next = (**gates).clone();
+            for gate in next.values_mut() { gate.disconnect(); }
+            next
+        });
         self.state.progress.clear();
         Ok(())
     }
@@ -602,6 +621,9 @@ impl SpacePersistenceSyncService {
                 Err(error) => { errors.push(format!("Peer {targetNodeId} reachability: {error}")); continue; }
             };
             if !reachable {
+                if self.state.peerGates.load().get(&targetNodeId).is_some_and(|gate| gate.carrier.is_some()) {
+                    self.updateGate(&targetNodeId, PeerSyncGate::disconnect);
+                }
                 self.state.progress.disconnected(&targetNodeId);
                 continue;
             }
@@ -719,7 +741,9 @@ impl SpacePersistenceSyncService {
         let execution = self.updateGate(&targetNodeId, |gate| gate.execution.clone());
         let requestedAt = currentTimeMillis();
         let _guard = execution.lock().await;
-        if !force && !self.peerPassRequired(
+        if force {
+            self.connectionGate(&targetNodeId)?;
+        } else if !self.peerPassRequired(
             &targetNodeId, &self.localStateSummary().await?, &mut BTreeMap::new()).await? {
             return Ok(());
         }
@@ -829,6 +853,7 @@ impl SpacePersistenceSyncService {
                 gate.lastLocalStateSummary = status.remote.clone();
                 gate.lastRemoteClockSummary = status.local.clone();
                 gate.pendingWork = status.pending;
+                gate.streamWait = status.streamWait.as_ref().map(|(remote, local)| (local.clone(), remote.clone()));
             });
             return self.storageReplicationAllowed(targetNodeId);
         }
@@ -956,6 +981,25 @@ impl SpacePersistenceSyncService {
         self.peerPassRequired(peer, localStateSummary, cycleDecisions).await
     }
 
+    /// Bind both explicit passes and background probes to the current authenticated route.
+    fn connectionGate(&self, targetNodeId: &str) -> Result<PeerSyncGate, String> {
+        let mut gate = self.state.peerGates.load().get(targetNodeId).cloned().unwrap_or_default();
+        if gate.backoffElapsed(currentTimeMillis()) {
+            if let Some(route) = self.state.nodeRouter.nodeRoutePlan(targetNodeId)? {
+                let hop = route.firstHop();
+                let generation = self.state.nodeRouter.nodeServices()?.peers().watchGeneration(hop).map_err(|e|e.to_string())?;
+                if !gate.carrier.as_ref().is_some_and(|(id, current)| id == hop && *current == generation) {
+                    gate = self.updateGate(targetNodeId, |gate| {
+                        gate.disconnect();
+                        gate.carrier = Some((hop.into(), generation));
+                        gate.clone()
+                    });
+                }
+            }
+        }
+        Ok(gate)
+    }
+
     /// Decides once per cycle whether this cycle must run a full synchronization
     /// pass with one peer, probing its clock when no cheaper signal decides.
     async fn peerPassRequired(
@@ -967,11 +1011,11 @@ impl SpacePersistenceSyncService {
         if let Some(decision) = cycleDecisions.get(targetNodeId) {
             return Ok(*decision);
         }
-        let gate = self.state.peerGates.load().get(targetNodeId).cloned().unwrap_or_default();
+        let gate = self.connectionGate(targetNodeId)?;
         let mut reasons = Vec::new();
         let decision = if !gate.backoffElapsed(currentTimeMillis()) {
             false
-        } else if gate.pendingWork {
+        } else if gate.pendingWork && gate.streamWait.is_none() {
             reasons.push("pending_work");
             true
         } else if gate.consecutiveFailures > 0 && gate.correctionError.is_none() {
@@ -988,7 +1032,9 @@ impl SpacePersistenceSyncService {
             match probe {
                 Ok(summary) => {
                     let inputs = (localStateSummary.to_owned(), summary);
-                    if gate.correctionError.is_some() {
+                    if let Some(wait) = &gate.streamWait {
+                        if wait != &inputs { reasons.push("stream_inputs_changed"); }
+                    } else if gate.correctionError.is_some() {
                         if gate.attemptedState.as_ref().is_some_and(|previous| previous != &inputs) {
                             reasons.push("failed_inputs_changed");
                         }
@@ -1045,7 +1091,7 @@ impl SpacePersistenceSyncService {
     async fn recordPeerPassCompleted(&self, targetNodeId: &str, businessReplication: bool) -> Result<(), String> {
         self.updateGate(targetNodeId, |gate| {
             if !businessReplication || !gate.pendingWork { gate.initializations.clear(); }
-            if !businessReplication { gate.lastLocalStateSummary = None; gate.lastRemoteClockSummary = None; }
+            if !businessReplication { gate.disconnect(); }
             gate.consecutiveFailures = 0;
             gate.nextFullSyncAllowedAt = 0;
             gate.correctionError = None;
@@ -1066,7 +1112,7 @@ impl SpacePersistenceSyncService {
         if gate.consecutiveFailures > 0 { return Err(CoreLinkError::new("PEER_SYNC_NETWORK_FAILED", "Peer synchronization is waiting for connection")); }
         if let Some(error) = &gate.correctionError { return Err(CoreLinkError::new("PEER_SYNC_CORRECTION_FAILED", error.clone())); }
         Ok(PeerSyncStatus { local: gate.lastLocalStateSummary.clone(), remote: gate.lastRemoteClockSummary.clone(), pending: gate.pendingWork,
-            progress: self.peerProgress(&target) })
+            streamWait: gate.streamWait.clone(), progress: self.peerProgress(&target) })
     }
 
     /// Records one failed full pass and arms the exponential retry backoff.
@@ -1083,6 +1129,7 @@ impl SpacePersistenceSyncService {
         if network { self.recordPeerPassFailed(target); return; }
         self.updateGate(target, |gate| {
             gate.correctionError = Some(error.to_owned());
+            gate.streamWait = None;
             gate.pendingWork = false;
             gate.consecutiveFailures = 0;
             gate.nextFullSyncAllowedAt = 0;
@@ -1120,7 +1167,7 @@ impl SpacePersistenceSyncService {
     }
 
     /// Capture both durable clocks together; only these can become a gate baseline.
-    async fn exchangeClocks(&self, peer: &str) -> Result<(Value, Value), String> {
+    async fn exchangeClocks(&self, peer: &str) -> Result<((Value, Value), (String, String)), String> {
         self.state.progress.checked(peer, SpaceSyncStage::Checking);
         self.state.progress.stage(peer, SpaceSyncStage::Receipts);
         let (remote, local) = tokio::join!(
@@ -1136,7 +1183,7 @@ impl SpacePersistenceSyncService {
         let inputs = (clockStateSummary(&pair.0)?, clockStateSummary(&pair.1)?);
         self.updateGate(peer, |gate| gate.attemptedState = Some(inputs.clone()));
         self.state.progress.checked(peer, SpaceSyncStage::Receipts);
-        Ok(pair)
+        Ok((pair, inputs))
     }
 
     /// Request the pending bodies advertised by both peers.
@@ -1162,6 +1209,8 @@ impl SpacePersistenceSyncService {
         let mut cleanClocks = false;
         let mut pages = 0;
         let mut drained = false;
+        let mut firstInputs = None;
+        let mut streamWait = None;
         loop {
             let mut cursor = None;
             let mut prefetched = None;
@@ -1175,9 +1224,15 @@ impl SpacePersistenceSyncService {
                     let (local, remote) = match cursor.take() {
                         Some(pair) => pair,
                         None => {
-                            let pair = self.exchangeClocks(targetNodeId).await?;
+                            let (pair, inputs) = self.exchangeClocks(targetNodeId).await?;
                             cleanClocks = pair.0["errors"] == json!([]) && pair.1["errors"] == json!([]);
                             pendingBodies = self.syncPendingBodies(targetNodeId, &pair.0, &pair.1).await?;
+                            // A normal edit after the first inventory must still reopen the gate.
+                            if pages == 1 { firstInputs = Some(inputs.clone()); }
+                            streamWait = (firstInputs.as_ref() == Some(&inputs) && !pendingBodies && cleanClocks
+                                && pair.0["pending"] == 0 && pair.1["pending"] == 0
+                                && (pair.0["streamingCheckpoint"] == true || pair.1["streamingCheckpoint"] == true))
+                                .then_some(inputs);
                             boundary = Some(pair.clone());
                             pair
                         }
@@ -1304,7 +1359,8 @@ impl SpacePersistenceSyncService {
                 match exchange {
                     Ok(PageStep::Continue) if pages < MAX_SYNC_PAGES_PER_PASS => continue,
                     Ok(PageStep::Verify) => break,
-                    Ok(_) => return self.deferSynchronization(targetNodeId),
+                    Ok(PageStep::Pending) => return self.deferSynchronization(targetNodeId, streamWait),
+                    Ok(PageStep::Continue) => return self.deferSynchronization(targetNodeId, None),
                     Err(error) => {
                         // Neither a cursor nor an incomplete transfer provides a repair boundary.
                         let abort = SYNC_FAILURE.try_with(|failure| {
@@ -1324,7 +1380,7 @@ impl SpacePersistenceSyncService {
             self.state.progress.stage(targetNodeId, SpaceSyncStage::Verifying);
             let outcome = self.synchronizeConsistency(targetNodeId, (&local, &remote), &mut failed).await?;
             if outcome.canDefer(force, cleanClocks && failed.is_empty()) {
-                return self.deferSynchronization(targetNodeId);
+                return self.deferSynchronization(targetNodeId, streamWait);
             }
             if outcome != consistency::Consistency::Complete {
                 if pages >= MAX_SYNC_PAGES_PER_PASS {
@@ -1337,6 +1393,7 @@ impl SpacePersistenceSyncService {
             let remoteSummary = clockStateSummary(&remote)?;
             self.updateGate(targetNodeId, |gate| {
                 gate.pendingWork = pendingBodies;
+                gate.streamWait = None;
                 gate.lastLocalStateSummary = Some(localSummary.clone());
                 gate.lastRemoteClockSummary = Some(remoteSummary.clone());
             });
@@ -1344,11 +1401,14 @@ impl SpacePersistenceSyncService {
         }
     }
 
-    /// Schedule another pass without advancing verified summaries.
-    fn deferSynchronization(&self, targetNodeId: &str) -> Result<bool, String> {
+    /// Keep unfinished work pending without scheduling a tight loop on live checkpoints.
+    fn deferSynchronization(&self, targetNodeId: &str, streamWait: Option<(String, String)>) -> Result<bool, String> {
         if !self.storageReplicationAllowed(targetNodeId)? { return Ok(false); }
-        self.updateGate(targetNodeId, |gate| gate.pendingWork = true);
-        if self.state.active.load().is_some() { self.scheduleSynchronization("pending_work")?; }
+        self.updateGate(targetNodeId, |gate| {
+            gate.pendingWork = true;
+            gate.streamWait = streamWait.clone();
+        });
+        if streamWait.is_none() { self.scheduleSynchronization("pending_work")?; }
         Ok(true)
     }
 

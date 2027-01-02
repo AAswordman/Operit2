@@ -4,14 +4,15 @@ import 'dart:ui' show Offset, Size;
 
 import '../../../core/proxy/generated/CoreProxyModels.g.dart' as core;
 
-enum ChatHistoryPlacement { before, after, child }
+enum ChatHistoryPlacement { before, after, swap, child }
 
-/// Reserves the right two thirds for nesting and splits the rest into reorder halves.
+/// Uses the full top and bottom edges for insertion, reserving the middle for explicit actions.
 ChatHistoryPlacement resolveChatHistoryDrop(Offset point, Size size) {
-  if (point.dx >= size.width / 3) return ChatHistoryPlacement.child;
-  return point.dy >= size.height / 2
-      ? ChatHistoryPlacement.after
-      : ChatHistoryPlacement.before;
+  if (point.dy < size.height / 4) return ChatHistoryPlacement.before;
+  if (point.dy >= size.height * 3 / 4) return ChatHistoryPlacement.after;
+  return point.dx < size.width * 2 / 3
+      ? ChatHistoryPlacement.swap
+      : ChatHistoryPlacement.child;
 }
 
 /// Projects native parent relationships into ordered branches, including surviving orphan roots.

@@ -264,8 +264,6 @@ class _GroupSectionHeader extends StatefulWidget {
     required this.onRename,
     required this.onTogglePinned,
     required this.onDissolve,
-    required this.canAcceptDrop,
-    required this.onMoveToGroup,
   });
 
   final _NativeWorkspaceGroup group;
@@ -280,8 +278,6 @@ class _GroupSectionHeader extends StatefulWidget {
   final VoidCallback onRename;
   final VoidCallback onTogglePinned;
   final VoidCallback onDissolve;
-  final bool Function(core_proxy.ChatHistoryListItem) canAcceptDrop;
-  final ValueChanged<core_proxy.ChatHistoryListItem> onMoveToGroup;
 
   @override
   State<_GroupSectionHeader> createState() => _GroupSectionHeaderState();
@@ -313,153 +309,127 @@ class _GroupSectionHeaderState extends State<_GroupSectionHeader> {
     final touchPlatform =
         platform == TargetPlatform.android || platform == TargetPlatform.iOS;
     final showActions = _hovered || _menuOpen || touchPlatform;
-    return DragTarget<core_proxy.ChatHistoryListItem>(
-      onWillAcceptWithDetails: (details) => widget.canAcceptDrop(details.data),
-      onAcceptWithDetails: (details) => widget.onMoveToGroup(details.data),
-      builder: (context, candidateData, rejectedData) {
-        return MouseRegion(
-          onEnter: (_) => setState(() => _hovered = true),
-          onExit: (_) => setState(() => _hovered = false),
-          child: Padding(
-            padding: EdgeInsetsDirectional.only(
-              start: 14,
-              end: 12,
-              top: widget.compact ? 0 : 2,
-              bottom: widget.compact ? 0 : (widget.expanded ? 2 : 0),
-            ),
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(8),
-                border: candidateData.isEmpty
-                    ? null
-                    : Border.all(
-                        color: appearance.statusAvailableColor.withValues(
-                          alpha: 0.55,
-                        ),
-                      ),
+    return MouseRegion(
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: Padding(
+        padding: EdgeInsetsDirectional.only(
+          start: 14,
+          end: 12,
+          top: widget.compact ? 0 : 2,
+          bottom: widget.compact ? 0 : (widget.expanded ? 2 : 0),
+        ),
+        child: ThemeSidebarButtonSurface(
+          appearance: appearance,
+          color: Colors.transparent,
+          borderRadius: BorderRadius.circular(8),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(8),
+            onTap: widget.onToggleExpanded,
+            child: Padding(
+              padding: EdgeInsetsDirectional.fromSTEB(
+                8,
+                widget.compact ? 2 : 4,
+                6,
+                widget.compact ? 2 : 4,
               ),
-              child: ThemeSidebarButtonSurface(
-                appearance: appearance,
-                color: Colors.transparent,
-                borderRadius: BorderRadius.circular(8),
-                child: InkWell(
-                  borderRadius: BorderRadius.circular(8),
-                  onTap: widget.onToggleExpanded,
-                  child: Padding(
-                    padding: EdgeInsetsDirectional.fromSTEB(
-                      8,
-                      widget.compact ? 2 : 4,
-                      6,
-                      widget.compact ? 2 : 4,
-                    ),
-                    child: Row(
-                      children: <Widget>[
-                        Icon(
-                          Icons.folder_outlined,
-                          size: widget.compact ? 13 : 14,
-                          color: appearance.itemColor.withValues(
-                            alpha: widget.compact ? 0.7 : 0.76,
-                          ),
-                        ),
-                        SizedBox(width: widget.compact ? 7.5 : 7),
-                        Expanded(
-                          child: Text(
-                            widget.group.label,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: Theme.of(context).textTheme.bodySmall
-                                ?.copyWith(
-                                  color: appearance.titleColor.withValues(
-                                    alpha: widget.compact ? 0.8 : 0.86,
-                                  ),
-                                  fontSize: widget.compact ? 11.5 : null,
-                                  fontWeight: OperitFontWeight.medium,
-                                ),
-                          ),
-                        ),
-                        if (widget.pinned) ...<Widget>[
-                          const SizedBox(width: 4),
-                          Icon(
-                            Icons.push_pin_rounded,
-                            size: 12,
-                            color: appearance.itemColor.withValues(alpha: 0.65),
-                          ),
-                        ],
-                        const SizedBox(width: 2),
-                        AnimatedOpacity(
-                          duration: const Duration(milliseconds: 140),
-                          opacity: showActions ? 1 : 0,
-                          child: IgnorePointer(
-                            ignoring: !showActions,
-                            child: SidebarMoreMenuButton<_GroupQuickAction>(
-                              compact: true,
-                              tooltip:
-                                  context.l10n.uiDrawerContentGroupsTooltip,
-                              color: appearance.itemColor.withValues(
-                                alpha: 0.78,
-                              ),
-                              onMenuOpenChanged: (open) {
-                                if (mounted) setState(() => _menuOpen = open);
-                              },
-                              onSelected: _select,
-                              actions: <SidebarMenuAction<_GroupQuickAction>>[
-                                SidebarMenuAction(
-                                  value: _GroupQuickAction.createChat,
-                                  icon: Icons.add_comment_outlined,
-                                  label:
-                                      context.l10n.uiSlashCommandCatalogTitle,
-                                  enabled: widget.canCreate,
-                                ),
-                                SidebarMenuAction(
-                                  value: _GroupQuickAction.createGroup,
-                                  icon: Icons.create_new_folder_outlined,
-                                  label: context.l10n.uiDrawerContentLabel,
-                                  enabled: widget.canCreate,
-                                ),
-                                if (widget.group.name != null)
-                                  SidebarMenuAction(
-                                    value: _GroupQuickAction.rename,
-                                    icon: Icons.edit_outlined,
-                                    label: context.l10n.workspaceFileRename,
-                                  ),
-                                SidebarMenuAction(
-                                  value: _GroupQuickAction.togglePinned,
-                                  icon: widget.pinned
-                                      ? Icons.push_pin_outlined
-                                      : Icons.push_pin_rounded,
-                                  label: widget.pinned
-                                      ? context.l10n.unpin
-                                      : context.l10n.pin,
-                                ),
-                                if (widget.group.name != null)
-                                  SidebarMenuAction(
-                                    value: _GroupQuickAction.dissolve,
-                                    icon: Icons.folder_off_outlined,
-                                    label:
-                                        context.l10n.uiDrawerContentGroupsLabel,
-                                    dividerBefore: true,
-                                  ),
-                              ],
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 2),
-                        Icon(
-                          widget.expanded
-                              ? Icons.expand_less
-                              : Icons.expand_more,
-                          size: 17,
-                          color: appearance.itemColor.withValues(alpha: 0.62),
-                        ),
-                      ],
+              child: Row(
+                children: <Widget>[
+                  Icon(
+                    Icons.folder_outlined,
+                    size: widget.compact ? 13 : 14,
+                    color: appearance.itemColor.withValues(
+                      alpha: widget.compact ? 0.7 : 0.76,
                     ),
                   ),
-                ),
+                  SizedBox(width: widget.compact ? 7.5 : 7),
+                  Expanded(
+                    child: Text(
+                      widget.group.label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        color: appearance.titleColor.withValues(
+                          alpha: widget.compact ? 0.8 : 0.86,
+                        ),
+                        fontSize: widget.compact ? 11.5 : null,
+                        fontWeight: OperitFontWeight.medium,
+                      ),
+                    ),
+                  ),
+                  if (widget.pinned) ...<Widget>[
+                    const SizedBox(width: 4),
+                    Icon(
+                      Icons.push_pin_rounded,
+                      size: 12,
+                      color: appearance.itemColor.withValues(alpha: 0.65),
+                    ),
+                  ],
+                  const SizedBox(width: 2),
+                  AnimatedOpacity(
+                    duration: const Duration(milliseconds: 140),
+                    opacity: showActions ? 1 : 0,
+                    child: IgnorePointer(
+                      ignoring: !showActions,
+                      child: SidebarMoreMenuButton<_GroupQuickAction>(
+                        compact: true,
+                        tooltip: context.l10n.uiDrawerContentGroupsTooltip,
+                        color: appearance.itemColor.withValues(alpha: 0.78),
+                        onMenuOpenChanged: (open) {
+                          if (mounted) setState(() => _menuOpen = open);
+                        },
+                        onSelected: _select,
+                        actions: <SidebarMenuAction<_GroupQuickAction>>[
+                          SidebarMenuAction(
+                            value: _GroupQuickAction.createChat,
+                            icon: Icons.add_comment_outlined,
+                            label: context.l10n.uiSlashCommandCatalogTitle,
+                            enabled: widget.canCreate,
+                          ),
+                          SidebarMenuAction(
+                            value: _GroupQuickAction.createGroup,
+                            icon: Icons.create_new_folder_outlined,
+                            label: context.l10n.uiDrawerContentLabel,
+                            enabled: widget.canCreate,
+                          ),
+                          if (widget.group.name != null)
+                            SidebarMenuAction(
+                              value: _GroupQuickAction.rename,
+                              icon: Icons.edit_outlined,
+                              label: context.l10n.workspaceFileRename,
+                            ),
+                          SidebarMenuAction(
+                            value: _GroupQuickAction.togglePinned,
+                            icon: widget.pinned
+                                ? Icons.push_pin_outlined
+                                : Icons.push_pin_rounded,
+                            label: widget.pinned
+                                ? context.l10n.unpin
+                                : context.l10n.pin,
+                          ),
+                          if (widget.group.name != null)
+                            SidebarMenuAction(
+                              value: _GroupQuickAction.dissolve,
+                              icon: Icons.folder_off_outlined,
+                              label: context.l10n.uiDrawerContentGroupsLabel,
+                              dividerBefore: true,
+                            ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 2),
+                  Icon(
+                    widget.expanded ? Icons.expand_less : Icons.expand_more,
+                    size: 17,
+                    color: appearance.itemColor.withValues(alpha: 0.62),
+                  ),
+                ],
               ),
             ),
           ),
-        );
-      },
+        ),
+      ),
     );
   }
 }

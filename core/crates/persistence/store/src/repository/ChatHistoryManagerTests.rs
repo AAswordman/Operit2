@@ -61,6 +61,34 @@ async fn message_edits_write_only_changed_parts_and_refresh_affected_queries() {
     assert_eq!(peer.messagePartDao().getPartsForMessage("recent", 123, 0).await.unwrap(), live);
 }
 
+/// Concurrent drafts share a commit while an invalid message rolls back independently.
+#[tokio::test]
+async fn concurrent_checkpoints_isolate_failed_revisions() {
+    let _guard = DATABASE_MUTEX.lock().await;
+    operit_host_api::HostManager::setDefaultHostRuntimeTaskSchedulerHost(Arc::new(
+        operit_host_native_scheduler::NativeHostRuntimeTaskSchedulerHost::new()));
+    let (manager, db) = chatOrderFixture("draft-batch").await;
+    let draft = ChatMessage::new_with_markdown_timestamp("ai".into(), "stream".into(), 123);
+    let (cancelled, response) = oneshot::channel();
+    drop(response);
+    manager.checkpointSender().await.unwrap().send(("older".into(), draft.clone(), cancelled)).unwrap();
+    let mut invalid = draft.clone();
+    invalid.parts.push(invalid.parts[0].clone());
+    let (first, failed, last) = tokio::join!(
+        manager.saveStreamingCheckpoint("recent", draft.clone()),
+        manager.saveStreamingCheckpoint("older", invalid),
+        manager.saveStreamingCheckpoint("pinned", draft),
+    );
+    first.unwrap();
+    assert!(failed.is_err());
+    last.unwrap();
+    assert!(db.messageDao().getMessageByTimestamp("older", 123).await.unwrap().is_none());
+    let page = manager.syncStore.operationsSince(&crate::SyncOperationStore::SyncClock::empty(), &[], 10).await.unwrap();
+    assert_eq!(page.len(), 2);
+    assert!(page.iter().any(|op| op.entityId == "recent:123"));
+    assert!(page.iter().any(|op| op.entityId == "pinned:123"));
+}
+
 /// Metadata saves and namespace edits must never republish unrelated message bodies.
 #[tokio::test]
 async fn memory_regression_metadata_keeps_history_out_of_sync() {
@@ -789,6 +817,59 @@ async fn empty_chat_cleanup_respects_workspace_protection_and_all_message_sender
         manager.addMessage(id.into(), ChatMessage::new_with_markdown_timestamp("ai".into(), "opening".into(), 100)).await.unwrap();
     }
     assert!(manager.emptyChatDraftIds(None).await.unwrap().is_empty());
+}
+
+/// Checks pinned insertions, non-adjacent swaps and rejected ancestor swaps against SQLite.
+#[tokio::test]
+async fn sidebar_branch_drop_exchanges_slots_and_pin_state() {
+    let _guard = DATABASE_MUTEX.lock().await;
+    let (manager, database) = chatOrderFixture("sidebar-swap").await;
+    let entity = async |id: &str| database.chatDao().getChatById(id).await.unwrap().unwrap();
+    let mut item = ChatHistoryListItem::fromChatHistory(&entity("older").await.toChatHistory(Vec::new()));
+    item.pinned = true;
+    let order = ["older", "pinned", "recent"];
+    manager.updateChatOrderWithMove(order.map(str::to_string).to_vec(), Some(&item)).await.unwrap();
+    assert_eq!(sidebarChatIds(&manager).await, order);
+    manager.swapChatPositions("older", "pinned").await.unwrap();
+    assert_eq!(sidebarChatIds(&manager).await, ["pinned", "older", "recent"]);
+    manager.swapChatPositions("pinned", "recent").await.unwrap();
+    assert_eq!(sidebarChatIds(&manager).await, ["recent", "older", "pinned"]);
+    assert!(!entity("pinned").await.pinned);
+    assert!(entity("recent").await.pinned);
+    let mut child = entity("older").await;
+    child.parentChatId = Some("recent".into());
+    database.chatDao().updateChats(vec![child]).await.unwrap();
+    assert!(manager.swapChatPositions("older", "recent").await.is_err());
+    assert_eq!(entity("older").await.parentChatId.as_deref(), Some("recent"));
+    assert_eq!(sidebarChatIds(&manager).await, ["recent", "older", "pinned"]);
+}
+
+/// Exchanges complete branches across workspaces without swapping chat content.
+#[tokio::test]
+async fn sidebar_branch_drop_swaps_workspace_branches() {
+    let _guard = DATABASE_MUTEX.lock().await;
+    crate::PreferencesDataStore::installPreferenceObserverTestHost();
+    let (manager, database) = chatOrderFixture("sidebar-workspace-swap").await;
+    let workspace = manager.createWorkspace("Project".into(), vec![WorkspaceFolder {
+        name: "project".into(), path: "/operitapp/workspaces/project".into(),
+    }]).await.unwrap();
+    let entity = async |id: &str| database.chatDao().getChatById(id).await.unwrap().unwrap();
+    let mut parent = entity("pinned").await;
+    parent.workspaceId = Some(workspace.id.clone());
+    let mut child = entity("older").await;
+    child.parentChatId = Some("pinned".into());
+    child.workspaceId = parent.workspaceId.clone();
+    let mut target = entity("recent").await;
+    target.group = Some("Folder".into());
+    database.chatDao().updateChats(vec![parent, child, target]).await.unwrap();
+    let mut moved = manager.swapChatPositions("pinned", "recent").await.unwrap();
+    moved.sort();
+    assert_eq!(moved, ["older", "pinned", "recent"]);
+    assert_eq!(entity("recent").await.workspaceId, Some(workspace.id));
+    assert_eq!(entity("pinned").await.group.as_deref(), Some("Folder"));
+    assert_eq!(entity("older").await.parentChatId.as_deref(), Some("pinned"));
+    assert!(entity("older").await.workspaceId.is_none());
+    assert_eq!(entity("pinned").await.title, "pinned");
 }
 
 /// A nested row can change levels without losing descendants or creating cycles.

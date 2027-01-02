@@ -104,6 +104,7 @@ test('bundled Office tool metadata and registered resources', async () => {
   await registry({ kind: 'unregister', id: info.id }, { callerContextKey: 'editor' });
   assert.equal(await tryTool('write_file', info.path), undefined);
   assert.deepEqual(navigation.map(entry => entry.surface), ['workspace_file', 'toolbox', 'chat_attachments', 'workspace']);
+  assert.equal(navigation[0].params.weight, 300);
   assert.equal(navigation[0].params.maxBytes, 256 * 1024 * 1024);
   assert.deepEqual([...navigation[0].params.extensions], ['docx', 'pptx', 'pdf']);
 });
@@ -577,6 +578,15 @@ async function testTouchZoom(page, format) {
   const touch = (type, touchPoints) => session.send('Input.dispatchTouchEvent', { type, touchPoints });
   try {
     await session.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
+    if (format === 'docx') {
+      await page.evaluate(() => {
+        document.activeElement.blur();
+        window.editFocusCount = 0;
+        document.addEventListener('focusin', event => {
+          if (event.target.isContentEditable) window.editFocusCount++;
+        }, true);
+      });
+    }
     const initial = await percent();
     const before = format === 'docx' ? await paper.boundingBox() : null;
     await touch('touchStart', [left(30)]);
@@ -588,6 +598,7 @@ async function testTouchZoom(page, format) {
     const enlarged = await percent();
     assert.ok(enlarged > initial, `${format} zooms in response to touch (${initial} → ${enlarged})`);
     if (before) {
+      assert.equal(await page.evaluate(() => window.editFocusCount), 0, 'pinch never focuses the Word input');
       const after = await paper.boundingBox();
       const scale = after.width / before.width;
       const drift = {
@@ -602,6 +613,23 @@ async function testTouchZoom(page, format) {
     await touch('touchMove', [left(30), right(30)]);
     await touch('touchEnd', []);
     assert.ok(await percent() < enlarged, `${format} can pinch back out`);
+    if (format === 'docx' && viewport.width < 500) {
+      await surface.evaluate(root => { root.scrollTop = 0; });
+      const text = page.locator('.superdoc-page').getByText(paragraph, { exact: true }).first();
+      await text.scrollIntoViewIfNeeded();
+      const box = await text.boundingBox();
+      const point = { id: 1, x: box.x + box.width / 2, y: box.y + box.height / 2 };
+      const top = await surface.evaluate(root => root.scrollTop);
+      await touch('touchStart', [point]);
+      for (const dy of [5, 24, 42]) await touch('touchMove', [{ ...point, y: point.y - dy }]);
+      await touch('touchEnd', []);
+      await page.waitForFunction(top => document.getElementById('editor').scrollTop > top, top, { timeout: 2000 });
+      assert.equal(await page.evaluate(() => window.editFocusCount), 0, 'scroll never focuses the Word input');
+      await surface.evaluate(root => { root.scrollTop = 0; });
+      await touch('touchStart', [point]);
+      await touch('touchEnd', []);
+      assert.ok(await page.evaluate(() => document.activeElement.isContentEditable), 'a deliberate tap enables editing');
+    }
   } finally {
     await session.send('Emulation.setTouchEmulationEnabled', { enabled: false });
     await session.detach();

@@ -801,9 +801,18 @@ async fn file_sync_excludes_database_and_sidecars_but_keeps_ordinary_files() {
 #[tokio::test]
 async fn recreated_database_does_not_reuse_old_sync_operation_ids() {
     let f = Fixture::new("first");
+    let index = PluginStorage::SyncIndex::subscribe(&(f.host.clone() as Arc<dyn operit_host_api::RuntimeSqliteHost>));
     let handle = f.open("objects").await;
+    // The first receipt migrates the coverage index before the idle baseline is captured.
+    assert!(PluginStorage::receipt(f.host.clone()).await.unwrap().1.is_empty());
+    let probe = || PluginStorage::SyncIndex::probe(f.host.clone());
+    let empty = probe().await.unwrap();
     f.call(json!({"op":"commit","handle":handle,"mutations":[put("key",json!(1))]})).await
         .unwrap();
+    let written = probe().await.unwrap();
+    assert_ne!(empty, written);
+    let before = PluginStorage::receipt(f.host.clone()).await.unwrap().0;
+    assert_eq!(written, probe().await.unwrap());
     let previous = f.export().await[0].opId.clone();
     f.call(json!({"op":"close","handle":handle})).await.unwrap();
     PluginStorage::unregisterDatabase(f.host.clone(), &f.path).await.unwrap();
@@ -814,8 +823,11 @@ async fn recreated_database_does_not_reuse_old_sync_operation_ids() {
     let handle = f.open("objects").await;
     f.call(json!({"op":"commit","handle":handle,"mutations":[put("key",json!(2))]})).await
         .unwrap();
+    assert_ne!(written, probe().await.unwrap());
+    assert_ne!(PluginStorage::receipt(f.host.clone()).await.unwrap().0, before);
     assert_ne!(f.export().await[0].opId, previous);
     assert_eq!(f.export().await[0].sequence, 1);
+    drop(index);
     f.dispose();
 }
 
@@ -2274,6 +2286,7 @@ async fn incremental_object_merge_bookkeeping_does_not_require_a_full_snapshot()
 #[tokio::test]
 async fn merge_alias_chain_depth_is_not_business_content() {
     let fixture = Fixture::new("alias-closure");
+    let index = PluginStorage::SyncIndex::subscribe(&(fixture.host.clone() as Arc<dyn operit_host_api::RuntimeSqliteHost>));
     let _handle = open_object_merge_fixture(&fixture).await;
     let store = SqliteStore::openWithHost(fixture.host.clone(), &fixture.path).unwrap();
     let text = |value: &str| operit_host_api::SqliteValue::Text(value.to_owned());
@@ -2324,6 +2337,7 @@ async fn merge_alias_chain_depth_is_not_business_content() {
         assert_ne!(ambiguous("v", "a", "b").await, ambiguous("v", "c", "d").await);
         assert_ne!(ambiguous("v", "a", "b").await, ambiguous("w", "a", "b").await);
     }
+    drop(index);
     drop(store); fixture.dispose();
 }
 
@@ -2422,12 +2436,18 @@ async fn transaction_retention_plugin_initialization_keeps_local_keys() {
 async fn initialization_export_waits_for_history_the_peer_cannot_rebuild() {
     use operit_store::SyncOperationStore::SyncReceipt;
     let source = Fixture::new("init-source");
+    let index = PluginStorage::SyncIndex::subscribe(&(source.host.clone() as Arc<dyn operit_host_api::RuntimeSqliteHost>));
     let handle = source.open("objects").await;
     for key in ["a","b"] {
         source.call(json!({"op":"commit","handle":handle,"mutations":[put(key,json!(1))]})).await.unwrap();
     }
     let records = source.export().await;
     assert_eq!(records.len(),2);
+    let mut sparse = SyncReceipt::default();
+    sparse.observe(&records[1].originDeviceId, records[1].sequence);
+    let complete = PluginStorage::receipt(source.host.clone()).await.unwrap().0;
+    assert!(PluginStorage::operationsSince(source.host.clone(), &complete, &[], 10).await.unwrap().is_empty());
+    assert_eq!(PluginStorage::operationsSince(source.host.clone(), &sparse, &[], 10).await.unwrap(), records[..1]);
     let seal = async |f:&Fixture| {
         let snapshot = PluginStorage::syncSnapshot(f.host.clone(), &f.path, f.device).await.unwrap();
         assert!(f.repair(f, &snapshot.token().unwrap(), &snapshot).await.unwrap());
@@ -2480,6 +2500,7 @@ async fn initialization_export_waits_for_history_the_peer_cannot_rebuild() {
     seal(&other).await;
     assert!(export(&other,&receipt(&receiver).await).await.is_empty());
     assert!(export(&receiver,&receipt(&other).await).await.is_empty());
+    drop(index);
     drop(correction);
     for f in [source,peer,receiver,other] { f.dispose(); }
 }

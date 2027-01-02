@@ -636,14 +636,34 @@ struct LegacyImport {
     needs_encryption: bool,
 }
 
+/// Only consecutive live checkpoints can share a scheduling boundary.
+#[cfg(feature = "full")]
+struct StreamCheckpoints {
+    origin: String,
+    before: i64,
+    last: i64,
+    updatedAt: i64,
+}
+
+#[cfg(feature = "full")]
+impl StreamCheckpoints {
+    /// Release an interrupted stream on the next ordinary probe.
+    fn active(&self, now: i64) -> bool {
+        (0..5_000).contains(&now.saturating_sub(self.updatedAt))
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct SyncOperationStoreSharedState {
+    #[cfg(feature = "full")]
+    checkpoints: arc_swap::ArcSwapOption<StreamCheckpoints>,
     #[cfg(feature = "full")]
     pub(crate) bindings: arc_swap::ArcSwapOption<BTreeMap<String, Arc<crate::CoreNodeBindingStore::CoreNodeBindingCommit>>>,
     #[cfg(feature = "full")]
     lastBlobCollection: [arc_swap::ArcSwapOption<i64>; 2],
     #[cfg(feature = "full")]
     chatMaintenance: arc_swap::ArcSwapOption<crate::SqliteStore::ChatMaintenance>,
+    pub(crate) preferenceManifests: arc_swap::ArcSwap<BTreeMap<String, ((i64, i64), Option<[u8; 32]>, crate::Transaction::Manifest)>>,
     clock: arc_swap::ArcSwapOption<SyncClock>,
     // A local author holds clockWrite through journal publication and the clock update.
     // Journal initialization owns the legacy generation until its import is committed.
@@ -1266,6 +1286,32 @@ impl SyncOperationStore {
     /// Fingerprints authored changes without publishing outboxes or reading business contents.
     #[cfg(feature = "full")]
     pub async fn synchronizationSummary(&self, sql: Result<SyncClock, String>) -> Result<String, SyncOperationStoreError> {
+        Ok(self.synchronizationProbe(sql).await?.0)
+    }
+
+    /// Remember only committed checkpoints. A gap includes every intervening normal edit.
+    #[cfg(feature = "full")]
+    pub(crate) fn recordStreamCheckpoint(&self, operation: SyncOperation) {
+        let SyncOperation { originDeviceId: origin, sequence: last, createdAt: updatedAt, .. } = operation;
+        let previous = self.sharedState.checkpoints.load();
+        let before = match previous.as_ref() {
+            Some(run) if run.origin == origin && run.last == last - 1 && run.active(updatedAt) => run.before,
+            _ => last - 1,
+        };
+        self.sharedState.checkpoints.store(Some(Arc::new(StreamCheckpoints { origin, before, last, updatedAt })));
+    }
+
+    /// Coalesce the live SQL tail only in the scheduling digest. Receipts always use durable ranges.
+    #[cfg(feature = "full")]
+    pub async fn synchronizationProbe(&self, mut sql: Result<SyncClock, String>) -> Result<(String, bool), SyncOperationStoreError> {
+        let mut streaming = false;
+        if let (Ok(sql), Some(run)) = (&mut sql, self.sharedState.checkpoints.load_full()) {
+            if sql.sequenceFor(&run.origin) == run.last && run.active(currentTimeMillis()?) {
+                streaming = true;
+                if run.before == 0 { sql.sequences.remove(&run.origin); }
+                else { sql.setSequence(&run.origin, run.before); }
+            }
+        }
         let mut clock = self.currentLocalClock()?;
         if let Ok(sql) = &sql {
             for (origin, sequence) in &sql.sequences {
@@ -1283,6 +1329,7 @@ impl SyncOperationStore {
             crate::DevicePreferencesStore::devicePreferencesMutationRevision(),
             files.subscribedRoots().map_err(SyncOperationStoreError::Message)?,
             files.materializedFilesRevisionFlow().value()))
+            .map(|digest| (digest, streaming))
             .map_err(SyncOperationStoreError::Message)
     }
 

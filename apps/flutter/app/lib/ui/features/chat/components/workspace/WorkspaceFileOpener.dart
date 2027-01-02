@@ -72,8 +72,8 @@ class WorkspaceFileOpener {
     null: 100,
   };
 
-  /// Ranks dedicated built-ins and plugin applications above generic text editing.
-  int get weight => _weights[kind]!;
+  /// Uses the declared file weight for both automatic opening and menu order.
+  int get weight => plugin?.fileOpenerWeight ?? _weights[kind]!;
 
   /// Provides stable selection identity across catalog refreshes.
   String get identity => plugin?.identity ?? 'builtin:${kind!.name}';

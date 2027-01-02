@@ -662,6 +662,13 @@ impl Journal {
             .first().map(|row| Ok(row.valueAt(0)?.asI64()?)).transpose()
     }
 
+    /// Read all prepared file headers on one WAL snapshot without opening their histories.
+    pub(crate) fn preference_headers(&mut self) -> Result<BTreeMap<String, (i64, i64)>, Error> {
+        self.0.query("SELECT path,json_extract(state,'$.current.data.owner.format'),json_extract(state,'$.current.generation')
+            FROM transaction_owners JOIN preference_state_layout USING(path)", vec![])?.iter()
+            .map(|row| Ok((row.valueAt(0)?.asString()?, (row.valueAt(1)?.asI64()?, row.valueAt(2)?.asI64()?)))).collect()
+    }
+
     /// Identifies a legacy owner whose baseline may still need publication.
     pub(crate) fn has_legacy_preference_owner(&mut self, path: &str) -> Result<bool, Error> {
         Ok(!self.0.query("SELECT 1 FROM transaction_owners WHERE path=?1

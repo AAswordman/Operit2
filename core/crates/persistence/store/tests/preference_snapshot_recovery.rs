@@ -181,11 +181,12 @@ async fn malformed_preferences_are_force_corrected_with_raw_file_cas() {
     let f = Fixture::new().await; let store = f.store();
     let source = store.syncSnapshot().await.unwrap();
     let file = operit_store::Transaction::preference::file_snapshot(&store, &source.token().unwrap()).await.unwrap();
+    let schema = PreferenceMergeSchema::default();
+    let registry = PreferenceMerge::registry(f.host.clone(), &schema, [], |_,_|true).await.unwrap();
+    assert!(registry.manifests().await.unwrap().0.iter().any(|m| m.owner == source.data.owner && !m.damaged));
     f.host.native.writeBytes(&f.path, b"{broken").unwrap();
     let capture = store.syncSnapshot().await.unwrap();
     assert!(capture.manifest().unwrap().damaged);
-    let schema = PreferenceMergeSchema::default();
-    let registry = PreferenceMerge::registry(f.host.clone(), &schema, [], |_,_|true).await.unwrap();
     assert!(registry.manifests().await.unwrap().0.iter().any(|manifest|manifest.owner == source.data.owner && manifest.damaged));
     f.host.native.writeBytes(&f.path, b"{changed").unwrap();
     assert!(!registry.repair_file(&source.data.owner, &capture.token().unwrap(), &source, Some(&file), None).await.unwrap());

@@ -23,6 +23,7 @@ import 'package:operit2/ui/main/components/DrawerContentDialogs.dart'
     show WorkspaceSettingsDialog;
 import 'package:operit2/ui/main/components/DrawerConversationState.dart';
 import 'package:operit2/ui/main/components/ChatHistoryTree.dart';
+import 'package:operit2/ui/main/components/ConversationDrag.dart';
 import 'package:operit2/ui/main/components/NavigationDrawerAppearance.dart';
 import 'package:operit2/ui/theme/OperitTheme.dart';
 import 'package:operit2/ui/main/layout/SidebarDockPreferences.dart';
@@ -74,7 +75,8 @@ void main() {
       final gesture = await tester.startGesture(tester.getCenter(handle));
       await gesture.moveBy(const Offset(0, 24));
       await tester.pump();
-      await gesture.moveTo(tester.getCenter(find.byKey(ValueKey(target))));
+      final rect = tester.getRect(find.byKey(ValueKey(target)));
+      await gesture.moveTo(Offset(rect.left + rect.width * 0.82, rect.center.dy));
       await tester.pump();
       await gesture.up();
       await _pumpSidebar(tester);
@@ -91,6 +93,79 @@ void main() {
       });
     });
   }
+
+  testWidgets('drop marker follows the pointer and swaps nonadjacent pinned rows', (tester) async {
+    final bridge = _DrawerBridge();
+    await _pumpDrawer(tester, bridge, [
+      for (var i = 0; i < 3; i++) _history('设计笔记', i, pinned: true),
+    ], conversationsOnly: true, viewportSize: const Size(320, 640));
+    final handle = find.descendant(
+      of: find.byKey(const ValueKey('workspace-chat:设计笔记-0')),
+      matching: find.byType(Draggable<core.ChatHistoryListItem>),
+    );
+    final gesture = await tester.startGesture(tester.getCenter(handle));
+    await gesture.moveBy(const Offset(0, 24));
+    await tester.pump();
+    final rect = tester.getRect(find.byKey(const ValueKey('workspace-chat:设计笔记-2')));
+    for (final (placement, x, y) in [
+      (ChatHistoryPlacement.before, 0.8, 0.1),
+      (ChatHistoryPlacement.after, 0.8, 0.9),
+      (ChatHistoryPlacement.child, 0.8, 0.5),
+      (ChatHistoryPlacement.swap, 0.4, 0.5),
+    ]) {
+      await gesture.moveTo(rect.topLeft + Offset(x * rect.width, y * rect.height));
+      await tester.pump();
+      final marker = tester.widget<ConversationDropMarker>(find.byType(ConversationDropMarker));
+      expect(marker.placement, placement);
+      expect(marker.blocked, isFalse);
+      expect(find.byKey(const ValueKey('conversation-drag-guide')), findsNothing);
+    }
+    await gesture.up();
+    await _pumpSidebar(tester);
+    expect(find.byKey(const ValueKey('conversation-drag-guide')), findsNothing);
+    expect(find.byType(ConversationDropMarker), findsNothing);
+    final call = bridge.calls.singleWhere((call) => call.methodName == 'swapChatPositions');
+    expect(call.args, {'chatId': '设计笔记-0', 'targetId': '设计笔记-2'});
+  });
+
+  testWidgets('drop marker distinguishes pin insertion, unchanged order and cross-pin swap', (tester) async {
+    final bridge = _DrawerBridge();
+    await _pumpDrawer(tester, bridge, [
+      _history('A', 0, pinned: true), _history('A', 1), _history('A', 2),
+    ], viewportSize: const Size(360, 700));
+    final handle = find.descendant(
+      of: find.byKey(const ValueKey('workspace-chat:A-2')),
+      matching: find.byType(Draggable<core.ChatHistoryListItem>),
+    );
+    final pinned = tester.getRect(find.byKey(const ValueKey('workspace-chat:A-0')));
+    final prior = tester.getRect(find.byKey(const ValueKey('workspace-chat:A-1')));
+    final gesture = await tester.startGesture(tester.getCenter(handle));
+    await gesture.moveBy(const Offset(0, -20));
+    await tester.pump();
+    await gesture.moveTo(prior.bottomCenter - const Offset(0, 2));
+    await tester.pump();
+    expect(find.byIcon(Icons.block), findsOneWidget);
+    await gesture.moveTo(pinned.center);
+    await tester.pump();
+    expect(find.byIcon(Icons.swap_vert), findsOneWidget);
+    await gesture.up();
+    await _pumpSidebar(tester);
+    expect(find.byType(AlertDialog), findsOneWidget);
+    await tester.tap(find.text('取消'));
+    await _pumpSidebar(tester);
+    expect(bridge.calls.where((c) => c.methodName == 'swapChatPositions'), isEmpty);
+    final insert = await tester.startGesture(tester.getCenter(handle));
+    await insert.moveBy(const Offset(0, -22));
+    await tester.pump();
+    await insert.moveTo(pinned.topCenter + const Offset(0, 2));
+    await tester.pump();
+    expect(find.byIcon(Icons.vertical_align_top), findsOneWidget);
+    await insert.up();
+    await _pumpSidebar(tester);
+    final args = bridge.calls.singleWhere((call) => call.methodName == 'updateChatOrder').args as Map;
+    expect((args['movedItem'] as Map)['pinned'], isTrue);
+    expect((args['reorderedHistories'] as List).map((row) => row['id']), ['A-2', 'A-0', 'A-1']);
+  });
 
   for (final desktop in [false, true]) {
     testWidgets(
@@ -2322,6 +2397,7 @@ class _DrawerBridge extends OperitRuntimeBridge {
         return encodeCoreLink({'Ok': 'created-workspace'});
       case 'updateChatOrderAndGroup' ||
           'updateChatOrder' ||
+          'swapChatPositions' ||
           'updateChatGroups' ||
           'updateChatPinned' ||
           'updateChatLocked' ||

@@ -20,6 +20,7 @@ import '../screens/ScreenRouteRegistry.dart';
 import '../../common/components/SwipeActions.dart';
 import 'DrawerConversationState.dart';
 import 'ChatHistoryTree.dart';
+import 'ConversationDrag.dart';
 import 'NavigationDrawerAppearance.dart';
 import 'SidebarMoreMenu.dart';
 import 'SidebarChatCreation.dart';
@@ -433,6 +434,8 @@ class ConversationDrawerItem extends StatefulWidget {
     required this.onLongPress,
     required this.onMoveTo,
     required this.canAcceptDrop,
+    this.drag,
+    this.blocksPlacement,
     required this.canDetach,
     required this.onDetach,
     this.onSearchMessages,
@@ -464,8 +467,12 @@ class ConversationDrawerItem extends StatefulWidget {
   final void Function(
     core_proxy.ChatHistoryListItem moved,
     ChatHistoryPlacement placement,
-  ) onMoveTo;
+  )
+  onMoveTo;
   final bool Function(core_proxy.ChatHistoryListItem) canAcceptDrop;
+  final ConversationDragController? drag;
+  final bool Function(core_proxy.ChatHistoryListItem, ChatHistoryPlacement)?
+  blocksPlacement;
   final bool canDetach;
   final VoidCallback onDetach;
   final Widget? childToggle;
@@ -477,7 +484,51 @@ class ConversationDrawerItem extends StatefulWidget {
 }
 
 class _ConversationDrawerItemState extends State<ConversationDrawerItem>
-    with SingleTickerProviderStateMixin {
+    with SingleTickerProviderStateMixin, AutomaticKeepAliveClientMixin {
+  final _dragPoint = ValueNotifier(Offset.zero);
+  bool _dragging = false;
+  ChatHistoryPlacement? _placement;
+  bool _blocked = false;
+
+  /// Retains the source until pointer release even when edge scrolling recycles rows.
+  @override
+  bool get wantKeepAlive => _dragging;
+
+  /// Resolves the current pointer on both hover and release, including after scrolling.
+  ChatHistoryPlacement? _placementAt(Offset position) {
+    final box = context.findRenderObject()! as RenderBox;
+    final point = box.globalToLocal(position);
+    if (!box.size.contains(point)) return null;
+    return resolveChatHistoryDrop(point, box.size);
+  }
+
+  /// Checks the same placement rules for preview and release.
+  bool _blocksDrop(
+    core_proxy.ChatHistoryListItem moved,
+    ChatHistoryPlacement placement,
+  ) =>
+      !widget.canAcceptDrop(moved) ||
+      widget.blocksPlacement?.call(moved, placement) == true;
+
+  /// Tracks the active subregion without rebuilding for every pointer pixel.
+  void _previewDrop(DragTargetDetails<core_proxy.ChatHistoryListItem> details) {
+    if (details.data.id == widget.history.id) return;
+    final placement = _placementAt(details.offset);
+    if (placement == null || placement == _placement) return;
+    setState(() {
+      _placement = placement;
+      _blocked = _blocksDrop(details.data, placement);
+    });
+  }
+
+  /// Clears the target marker on leave or release.
+  void _clearPreview() {
+    if (_placement == null) return;
+    setState(() {
+      _placement = null;
+    });
+  }
+
   late final AnimationController _marqueeController;
 
   @override
@@ -507,6 +558,7 @@ class _ConversationDrawerItemState extends State<ConversationDrawerItem>
 
   @override
   void dispose() {
+    _dragPoint.dispose();
     _marqueeController.dispose();
     super.dispose();
   }
@@ -516,6 +568,7 @@ class _ConversationDrawerItemState extends State<ConversationDrawerItem>
 
   @override
   Widget build(BuildContext context) {
+    super.build(context);
     final workspaceStyle = widget.workspaceStyle;
     final selected = widget.selected;
     final appearance = widget.appearance;
@@ -530,18 +583,18 @@ class _ConversationDrawerItemState extends State<ConversationDrawerItem>
     return DragTarget<core_proxy.ChatHistoryListItem>(
       onWillAcceptWithDetails: (details) =>
           details.data.id != history.id && widget.canAcceptDrop(details.data),
+      onMove: _previewDrop,
+      onLeave: (_) => _clearPreview(),
       onAcceptWithDetails: (details) {
-        final box = context.findRenderObject()! as RenderBox;
-        widget.onMoveTo(
-          details.data,
-          resolveChatHistoryDrop(
-            box.globalToLocal(details.offset),
-            box.size,
-          ),
-        );
+        final placement = _placementAt(details.offset);
+        _clearPreview();
+        if (placement == null || _blocksDrop(details.data, placement)) {
+          return;
+        }
+        widget.onMoveTo(details.data, placement);
       },
       builder: (context, candidateData, rejectedData) {
-        return MouseRegion(
+        final row = MouseRegion(
           onEnter: (_) => setState(() => _hovered = true),
           onExit: (_) => setState(() => _hovered = false),
           child: ThemeConversationRow(
@@ -554,7 +607,7 @@ class _ConversationDrawerItemState extends State<ConversationDrawerItem>
             metadata: widget.childToggle,
             pinned: history.pinned,
             locked: history.locked,
-            dragHovering: candidateData.isNotEmpty,
+            dragHovering: false,
             showActions: showActions,
             onTap: widget.onClick,
             onLongPress: widget.onLongPress,
@@ -578,8 +631,24 @@ class _ConversationDrawerItemState extends State<ConversationDrawerItem>
             ),
             leading: Draggable<core_proxy.ChatHistoryListItem>(
               data: history,
-              dragAnchorStrategy: pointerDragAnchorStrategy,
+              dragAnchorStrategy: (_, _, position) {
+                _dragPoint.value = position;
+                return Offset.zero;
+              },
+              maxSimultaneousDrags: 1,
+              onDragStarted: () {
+                _dragging = true;
+                updateKeepAlive();
+                widget.drag?.start(context);
+              },
+              onDragUpdate: (details) {
+                _dragPoint.value = details.globalPosition;
+                widget.drag?.update(details);
+              },
               onDragEnd: (details) {
+                _dragging = false;
+                updateKeepAlive();
+                widget.drag?.stop();
                 if (details.wasAccepted) return;
                 final offset = details.offset;
                 final outsideWindow =
@@ -589,14 +658,30 @@ class _ConversationDrawerItemState extends State<ConversationDrawerItem>
                     offset.dy > windowSize.height;
                 if (widget.canDetach && outsideWindow) widget.onDetach();
               },
-              feedback: Material(
-                color: Colors.transparent,
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 280),
-                  child: _DraggingConversationItem(
-                    history: history,
-                    title: widget.title,
-                    appearance: appearance,
+              feedback: ValueListenableBuilder<Offset>(
+                valueListenable: _dragPoint,
+                builder: (context, point, child) {
+                  final above = point.dy >= 75;
+                  return FractionalTranslation(
+                    translation: Offset(
+                      -(point.dx / windowSize.width).clamp(0.0, 1.0),
+                      above ? -1 : 0,
+                    ),
+                    child: Transform.translate(
+                      offset: Offset(0, above ? -24 : 24),
+                      child: child,
+                    ),
+                  );
+                },
+                child: Material(
+                  color: Colors.transparent,
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 210),
+                    child: _DraggingConversationItem(
+                      history: history,
+                      title: widget.title,
+                      appearance: appearance,
+                    ),
                   ),
                 ),
               ),
@@ -623,31 +708,35 @@ class _ConversationDrawerItemState extends State<ConversationDrawerItem>
                   ),
                 ),
               ),
-              child: SizedBox(
-                width: 18,
-                height: 28,
-                child: ColoredBox(
-                  color: Colors.transparent,
-                  child: Align(
-                    alignment: AlignmentDirectional.centerStart,
-                    child: AnimatedOpacity(
-                      duration: const Duration(milliseconds: 140),
-                      opacity: widget.isRunning || widget.unread || widget.attention != null
-                          ? 1.0
-                          : active
-                          ? 0.72
-                          : selected
-                          ? 0.36
-                          : 0.30,
-                      child: _ConversationStatusHandle(
-                        isRunning: widget.isRunning,
-                        unread: widget.unread,
-                        attention: widget.attention,
-                        animation: _marqueeController,
-                        selected: selected,
-                        hovered: active,
-                        appearance: appearance,
-                        compact: workspaceStyle,
+              child: MouseRegion(
+                cursor: SystemMouseCursors.grab,
+                child: SizedBox(
+                  width: 18,
+                  height: 28,
+                  child: ColoredBox(
+                    color: Colors.transparent,
+                    child: Align(
+                      alignment: AlignmentDirectional.centerStart,
+                      child: AnimatedOpacity(
+                        duration: const Duration(milliseconds: 140),
+                        opacity:
+                            active ||
+                                selected ||
+                                widget.isRunning ||
+                                widget.unread ||
+                                widget.attention != null
+                            ? 1.0
+                            : 0.92,
+                        child: _ConversationStatusHandle(
+                          isRunning: widget.isRunning,
+                          unread: widget.unread,
+                          attention: widget.attention,
+                          animation: _marqueeController,
+                          selected: selected,
+                          hovered: active,
+                          appearance: appearance,
+                          compact: workspaceStyle,
+                        ),
                       ),
                     ),
                   ),
@@ -671,6 +760,19 @@ class _ConversationDrawerItemState extends State<ConversationDrawerItem>
               },
             ),
           ),
+        );
+        return Stack(
+          children: [
+            row,
+            if (_placement != null &&
+                (candidateData.isNotEmpty || rejectedData.isNotEmpty))
+              Positioned.fill(
+                child: ConversationDropMarker(
+                  placement: _placement!,
+                  blocked: _blocked,
+                ),
+              ),
+          ],
         );
       },
     );
@@ -1030,7 +1132,8 @@ class _ConversationStatusHandle extends StatelessWidget {
       tooltip: switch (attention) {
         DrawerAttention.failed => context.l10n.failed,
         DrawerAttention.approval => context.l10n.toolApprovalTitle,
-        null when isRunning => context.l10n.uiTopBarCapsuleModelsExecutionActivityLabel5,
+        null when isRunning =>
+          context.l10n.uiTopBarCapsuleModelsExecutionActivityLabel5,
         null when unread => context.l10n.drawerUnreadReply,
         null => context.l10n.drawerDragConversation,
       },

@@ -35,6 +35,7 @@ import '../../../theme/OperitGlassSurface.dart';
 import '../../../main/components/NavigationDrawerAppearance.dart';
 import '../../../common/components/M3LoadingIndicator.dart';
 import '../../../common/icons/MaterialIconNameResolver.dart';
+import '../../../common/interactions/DrawerGestureExclusion.dart';
 import '../../../common/markdown/StreamMarkdownRenderer.dart';
 import '../../../main/navigation/AppNavigationModels.dart';
 import '../../chat/screens/AIChatScreen.dart';

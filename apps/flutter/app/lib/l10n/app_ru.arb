@@ -6202,6 +6202,7 @@
   "folderPickerFolderName": "Имя папки",
   "folderPickerEnterValidFolderName": "Введите корректное имя папки",
   "drawerUnreadReply": "Непрочитанный ответ",
+  "drawerDropSwap": "Поменять местами",
   "drawerDragConversation": "Перетащить чат",
   "workspaceUserscriptUnnamed": "Скрипт без названия",
   "hostPermissionWindowsAdminTitle": "Права администратора",

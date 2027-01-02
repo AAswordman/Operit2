@@ -11,7 +11,7 @@ pub use operit_link::core_route_embedded_stream_open_args;
 use operit_store::PreferencesDataStore::{Flow, FlowCancellation, StateFlow};
 use operit_util::stream::ReverseStream::{ReverseStream, ReverseStreamSender};
 use operit_util::stream::Stream::Stream;
-use operit_util::AppLogger::{AppLogger, VERBOSE_LEVEL_5, VERBOSE_LEVEL_6};
+use operit_util::AppLogger::AppLogger;
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap};
@@ -536,38 +536,9 @@ where
             ));
         }
     };
-    AppLogger::trace(
-        "CoreRouteStream",
-        &format!(
-            "state_flow.initial_event requestId={} target={} property={} kind={:?} value={} summary={}",
-            first
-                .requestId
-                .as_ref()
-                .map(|requestId| requestId.0.as_str())
-                .unwrap_or("<none>"),
-            first.target,
-            first.propertyName,
-            first.kind,
-            core_value_shape(&first.value),
-            core_value_trace_summary(&first.value)
-        ),
-    );
-    AppLogger::trace(
-        "CoreRouteStream",
-        &format!(
-            "state_flow.first requestId={} target={} property={} kind={:?} value={} summary={}",
-            first
-                .requestId
-                .as_ref()
-                .map(|requestId| requestId.0.as_str())
-                .unwrap_or("<none>"),
-            first.target,
-            first.propertyName,
-            first.kind,
-            core_value_shape(&first.value),
-            core_value_trace_summary(&first.value)
-        ),
-    );
+    AppLogger::trace("CoreRouteStream", &format!(
+        "state_flow.first target={} property={} kind={:?}", first.target, first.propertyName, first.kind
+    ));
     if first.kind == CoreEventKind::Completed {
         AppLogger::e("CoreRouteStream", "state_flow.completed_before_snapshot");
         return Err(CoreLinkError::new(
@@ -606,7 +577,6 @@ where
                 Box::pin(async move {
                     let _cancel_hook = cancel_hook;
                     let mut previous_value = Some(initial_value);
-                    let mut event_count = 0_u64;
                     loop {
                         let event = tokio::select! {
                             biased;
@@ -614,27 +584,7 @@ where
                             event = stream.recv() => event,
                         };
                         let Some(event) = event else { break; };
-                        event_count += 1;
-                        let completed = event.kind == CoreEventKind::Completed;
-                        AppLogger::v_with_level(
-                            "CoreRouteStream",
-                            &format!(
-                                "state_flow.event requestId={} target={} property={} kind={:?} value={} count={} summary={}",
-                                event
-                                    .requestId
-                                    .as_ref()
-                                    .map(|requestId| requestId.0.as_str())
-                                    .unwrap_or("<none>"),
-                                event.target,
-                                event.propertyName,
-                                event.kind,
-                                core_value_shape(&event.value),
-                                event_count,
-                                core_value_trace_summary(&event.value)
-                            ),
-                            VERBOSE_LEVEL_6,
-                        );
-                        if completed {
+                        if event.kind == CoreEventKind::Completed {
                             break;
                         }
                         let value = if event.kind == CoreEventKind::Delta {
@@ -1043,20 +993,6 @@ fn core_route_embedded_stream_source(
                                                 );
                                             }
                                             let completed = event.kind == CoreEventKind::Completed;
-                                            AppLogger::v_with_level(
-                                                "CoreRouteStream",
-                                                &format!(
-                                                    "embedded.watch.event requestId={} streamId={} eventProperty={} kind={:?} value={} count={} summary={}",
-                                                    request_id.0,
-                                                    stream_id,
-                                                    event.propertyName,
-                                                    event.kind,
-                                                    core_value_shape(&event.value),
-                                                    event_count,
-                                                    core_value_trace_summary(&event.value)
-                                                ),
-                                                VERBOSE_LEVEL_6,
-                                            );
                                             if sender.send(event).is_err() {
                                                 AppLogger::trace(
                                                     "CoreRouteStream",
@@ -1099,138 +1035,6 @@ fn core_route_embedded_stream_source(
             .map_err(|error| CoreLinkError::internal(error.to_string()))?;
         Ok(receiver)
     })
-}
-
-/// Returns the coarse shape of one Core value for protocol trace logs.
-fn core_value_shape(value: &CoreValue) -> &'static str {
-    match value {
-        CoreValue::Null => "null",
-        CoreValue::Bool(_) => "bool",
-        CoreValue::Signed(_) => "signed",
-        CoreValue::Unsigned(_) => "unsigned",
-        CoreValue::Float(_) => "float",
-        CoreValue::String(_) => "string",
-        CoreValue::Snapshot(_) => "snapshot",
-        CoreValue::Bytes(_) => "bytes",
-        CoreValue::List(_) => "list",
-        CoreValue::Map(_) => "map",
-    }
-}
-
-/// Builds one compact Core value summary for route diagnostics.
-fn core_value_trace_summary(value: &CoreValue) -> String {
-    match value {
-        CoreValue::Null => "null".to_string(),
-        CoreValue::Bool(value) => format!("bool={value}"),
-        CoreValue::Signed(value) => format!("signed={value}"),
-        CoreValue::Unsigned(value) => format!("unsigned={value}"),
-        CoreValue::Float(value) => format!("float={value}"),
-        CoreValue::String(value) => format!("stringLen={}", value.chars().count()),
-        CoreValue::Snapshot(value) => format!("snapshotBytes={}", value.bytes.len()),
-        CoreValue::Bytes(value) => format!("bytesLen={}", value.len()),
-        CoreValue::List(values) => {
-            let last = values.last();
-            let lastTimestamp = last.and_then(|value| match value {
-                CoreValue::Map(fields) => {
-                    fields
-                        .get("timestamp")
-                        .and_then(|timestamp| match timestamp {
-                            CoreValue::Signed(value) => Some(value.to_string()),
-                            CoreValue::Unsigned(value) => Some(value.to_string()),
-                            _ => None,
-                        })
-                }
-                _ => None,
-            });
-            let lastSender = last.and_then(|value| match value {
-                CoreValue::Map(fields) => fields.get("sender").and_then(|sender| match sender {
-                    CoreValue::String(value) => Some(value.as_str()),
-                    _ => None,
-                }),
-                _ => None,
-            });
-            match (lastTimestamp, lastSender) {
-                (Some(timestamp), Some(sender)) => format!(
-                    "listLen={} lastTimestamp={} lastSender={} last={}",
-                    values.len(),
-                    timestamp,
-                    sender,
-                    last.map(core_value_trace_summary)
-                        .unwrap_or_else(|| "none".to_string())
-                ),
-                (Some(timestamp), None) => format!(
-                    "listLen={} lastTimestamp={} last={}",
-                    values.len(),
-                    timestamp,
-                    last.map(core_value_trace_summary)
-                        .unwrap_or_else(|| "none".to_string())
-                ),
-                _ => format!(
-                    "listLen={} last={}",
-                    values.len(),
-                    last.map(core_value_trace_summary)
-                        .unwrap_or_else(|| "none".to_string())
-                ),
-            }
-        }
-        CoreValue::Map(values) => {
-            if let Some(event_type) = values.get("eventType") {
-                let value_len = values.get("value").map(core_value_shape).unwrap_or("none");
-                let id = values
-                    .get("id")
-                    .map(core_value_trace_field)
-                    .unwrap_or_else(|| "none".to_string());
-                let block_id = values
-                    .get("blockId")
-                    .map(core_value_trace_field)
-                    .unwrap_or_else(|| "none".to_string());
-                let inline_id = values
-                    .get("inlineId")
-                    .map(core_value_trace_field)
-                    .unwrap_or_else(|| "none".to_string());
-                let parent_block_id = values
-                    .get("parentBlockId")
-                    .map(core_value_trace_field)
-                    .unwrap_or_else(|| "none".to_string());
-                let node_type = values
-                    .get("nodeType")
-                    .map(core_value_trace_field)
-                    .unwrap_or_else(|| "none".to_string());
-                let header_level = values
-                    .get("headerLevel")
-                    .map(core_value_trace_field)
-                    .unwrap_or_else(|| "none".to_string());
-                return format!(
-                    "markdown eventType={} value={} id={} blockId={} inlineId={} parentBlockId={} nodeType={} headerLevel={}",
-                    core_value_trace_field(event_type),
-                    value_len,
-                    id,
-                    block_id,
-                    inline_id,
-                    parent_block_id,
-                    node_type,
-                    header_level
-                );
-            }
-            format!("mapKeys={}", values.len())
-        }
-    }
-}
-
-/// Reads one Core value as a compact trace field string.
-fn core_value_trace_field(value: &CoreValue) -> String {
-    match value {
-        CoreValue::Null => "null".to_string(),
-        CoreValue::Bool(value) => value.to_string(),
-        CoreValue::Signed(value) => value.to_string(),
-        CoreValue::Unsigned(value) => value.to_string(),
-        CoreValue::Float(value) => value.to_string(),
-        CoreValue::String(value) => value.clone(),
-        CoreValue::Snapshot(value) => format!("snapshotBytes={}", value.bytes.len()),
-        CoreValue::Bytes(value) => format!("bytesLen={}", value.len()),
-        CoreValue::List(values) => format!("listLen={}", values.len()),
-        CoreValue::Map(values) => format!("mapKeys={}", values.len()),
-    }
 }
 
 /// Reads the embedded stream identifier from a Link argument map for logs.

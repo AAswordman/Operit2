@@ -5467,6 +5467,7 @@
   "folderPickerFolderName": "Nom du dossier",
   "folderPickerEnterValidFolderName": "Saisissez un nom de dossier valide",
   "drawerUnreadReply": "Réponse non lue",
+  "drawerDropSwap": "Échanger",
   "drawerDragConversation": "Déplacer la conversation",
   "workspaceUserscriptUnnamed": "Script sans titre",
   "hostPermissionWindowsAdminTitle": "Droits administrateur",

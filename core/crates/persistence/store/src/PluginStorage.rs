@@ -483,7 +483,6 @@ async fn openDatabase(
     origin: String,
 ) -> Result<Database, SqliteStoreError> {
     let store = SqliteStore::openWithHost(host, &manifest.path)?;
-    store.execute("PRAGMA recursive_triggers = ON", Vec::new()).await?;
     let openingManifest = manifest.clone();
     let (effectiveMerge, origin) = store.runTransaction(move |tx| {
         let manifest = openingManifest;
@@ -1504,10 +1503,16 @@ pub async fn unregisterDatabase(
     host: Arc<dyn RuntimeSqliteHost>,
     path: &str,
 ) -> Result<(), SqliteStoreError> {
+    let index = SyncIndex::subscribe(&host);
     catalog(host).await?.execute(
         "DELETE FROM plugin_databases WHERE path=?1",
         vec![SqliteValue::Text(path.to_string())],
     ).await?;
+    index.databases.rcu(|map| {
+        let mut next = (**map).clone();
+        next.remove(path);
+        next
+    });
     Ok(())
 }
 
@@ -1562,20 +1567,108 @@ pub async fn localClock(host: Arc<dyn RuntimeSqliteHost>) -> Result<SyncClock, S
     Ok(clock)
 }
 
+/// One read-only observation handle per synchronized plugin file. SQLite data_version
+/// is comparable only on that same handle. All writes use independent connections.
+struct ObservedDatabase {
+    reader: SqliteStore,
+    receipt: arc_swap::ArcSwapOption<(i64, SyncReceipt)>,
+    manifest: arc_swap::ArcSwapOption<(i64, crate::Transaction::Manifest)>,
+}
+
+/// The application owns the subscription. Uninstall detaches the observation before deletion.
+#[derive(Default)]
+pub struct SyncIndex {
+    databases: ArcSwap<BTreeMap<String, Arc<ObservedDatabase>>>,
+    catalog: tokio::sync::OnceCell<SqliteStore>,
+}
+
+impl SyncIndex {
+    /// Share observations only among callers with the same live SQLite host.
+    pub fn subscribe(host: &Arc<dyn RuntimeSqliteHost>) -> Arc<Self> {
+        type Entry = (std::sync::Weak<dyn RuntimeSqliteHost>, std::sync::Weak<SyncIndex>);
+        static ACTIVE: arc_swap::ArcSwapOption<Vec<Entry>> = arc_swap::ArcSwapOption::const_empty();
+        let key = Arc::downgrade(host);
+        loop {
+            let current = ACTIVE.load_full();
+            let mut next = current.as_deref().cloned().unwrap_or_default();
+            next.retain(|(owner, index)| owner.strong_count() > 0 && index.strong_count() > 0);
+            if let Some(index) = next.iter().find(|(owner, _)| owner.ptr_eq(&key)).and_then(|(_, i)| i.upgrade()) { return index; }
+            let index = Arc::new(Self::default());
+            next.push((key.clone(), Arc::downgrade(&index)));
+            let old = ACTIVE.compare_and_swap(&current, Some(Arc::new(next)));
+            if match (&*old, &current) { (None, None) => true, (Some(a), Some(b)) => Arc::ptr_eq(a,b), _ => false } { return index; }
+        }
+    }
+
+    /// Use a separate catalog reader so registrations by any writer change its data version.
+    async fn readCatalog(&self, host: &Arc<dyn RuntimeSqliteHost>) -> Result<&SqliteStore, SqliteStoreError> {
+        self.catalog.get_or_try_init(|| catalog(host.clone())).await
+    }
+
+    /// A plugin-only commit must move the scheduling digest even when no chat clock changes.
+    pub async fn probe(host: Arc<dyn RuntimeSqliteHost>) -> Result<String, String> {
+        let index = Self::subscribe(&host);
+        let catalog = index.readCatalog(&host).await.map_err(|e| e.to_string())?;
+        let version: i64 = catalog.queryScalar("PRAGMA data_version", vec![]).await.map_err(|e| e.to_string())?;
+        let paths = syncDatasetPaths(host.clone()).await.map_err(|e| e.to_string())?;
+        let mut versions = Vec::with_capacity(paths.len());
+        for path in paths {
+            let observed = index.observe(&host, &path).await.map(|(_, version)| version).map_err(|e| e.to_string());
+            versions.push((path, observed));
+        }
+        crate::Transaction::digest(&(version, versions))
+    }
+
+    /// Open the observation only for a catalog-selected file. Never publish a result under a newer version.
+    async fn observe(&self, host: &Arc<dyn RuntimeSqliteHost>, path: &str) -> Result<(Arc<ObservedDatabase>, i64), SqliteStoreError> {
+        let db = match self.databases.load().get(path).cloned() {
+            Some(db) => db,
+            None => {
+                let db = Arc::new(ObservedDatabase { reader: SqliteStore::openWithHost(host.clone(), path)?,
+                    receipt: Default::default(), manifest: Default::default() });
+                self.databases.rcu(|map| {
+                    let mut next = (**map).clone();
+                    next.insert(path.to_owned(), db.clone());
+                    next
+                });
+                db
+            }
+        };
+        let version = db.reader.queryScalar("PRAGMA data_version", vec![]).await?;
+        Ok((db, version))
+    }
+
+    /// A sparse receiver must cover each complete interval before we can skip planning this file.
+    async fn covered(&self, host: &Arc<dyn RuntimeSqliteHost>, path: &str, peer: &impl SyncOperationKnowledge) -> Result<bool, SqliteStoreError> {
+        let (db, version) = self.observe(host, path).await?;
+        let cached = db.receipt.load();
+        Ok(cached.as_ref().is_some_and(|entry| entry.0 == version && entry.1.ranges.iter().all(|(origin, ranges)|
+            ranges.iter().all(|[first,last]| peer.nextMissingSequence(origin, first - 1).is_none_or(|next| next > *last)))))
+    }
+}
+
 /// Reads exact committed database sequences without interpreting any merge contract.
 pub async fn receipt(
     host: Arc<dyn RuntimeSqliteHost>,
 ) -> Result<(SyncReceipt, Vec<String>), SqliteStoreError> {
+    let index = SyncIndex::subscribe(&host);
     let mut receipt = SyncReceipt::default();
     let mut errors = Vec::new();
-    for row in catalog(host.clone()).await?
+    for row in index.readCatalog(&host).await?
         .queryRows("SELECT path FROM plugin_databases WHERE sync=1", Vec::new()).await?
     {
         let path: String = row.get(0)?;
         let result = async {
-            let store = openSyncedDatabase(host.clone(), &path).await?.store;
-            crate::Transaction::compaction::prepare(&store).await?;
-            receipt.merge(crate::Transaction::receipt_index::read(&store).await?);
+            let (db, version) = index.observe(&host, &path).await?;
+            if let Some(entry) = db.receipt.load_full().filter(|entry| entry.0 == version) {
+                receipt.merge(entry.1.clone());
+            } else {
+                let store = openSyncedDatabase(host.clone(), &path).await?.store;
+                crate::Transaction::compaction::prepare(&store).await?;
+                let current = crate::Transaction::receipt_index::read(&store).await?;
+                db.receipt.store(Some(Arc::new((version, current.clone()))));
+                receipt.merge(current);
+            }
             Ok::<_, SqliteStoreError>(())
         }.await;
         if let Err(error) = result {
@@ -1615,10 +1708,15 @@ async fn withOpenDataset<R>(database: Database, path: &str, node: &str,
 
 /// Every catalog access performs the same identity checks and internal migrations as a plugin open.
 async fn openSyncedDatabase(host: Arc<dyn RuntimeSqliteHost>, path: &str) -> Result<Database, SqliteStoreError> {
-    let row = catalog(host.clone()).await?.queryOne("SELECT path,owner,kind,sync,merge FROM plugin_databases WHERE path=?1 AND sync=1", vec![SqliteValue::Text(path.into())]).await?
-        .ok_or_else(|| failure("Unknown synchronized plugin database"))?;
-    let manifest = manifestRow(row)?;
+    let manifest = synchronizedIdentity(host.clone(), path).await?;
     openDatabase(host, &manifest, String::new()).await
+}
+
+/// Select the exact synchronized owner before consulting its local change counter.
+async fn synchronizedIdentity(host: Arc<dyn RuntimeSqliteHost>, path: &str) -> Result<Manifest, SqliteStoreError> {
+    let row = SyncIndex::subscribe(&host).readCatalog(&host).await?.queryOne("SELECT path,owner,kind,sync,merge FROM plugin_databases WHERE path=?1 AND sync=1", vec![SqliteValue::Text(path.into())]).await?
+        .ok_or_else(|| failure("Unknown synchronized plugin database"))?;
+    manifestRow(row)
 }
 
 /// A complete dataset declaration lets file correction provision an absent peer database.
@@ -1690,7 +1788,7 @@ pub async fn blobDatasetPaths(host: Arc<dyn RuntimeSqliteHost>) -> Result<Vec<St
 
 /// Lists the catalog owners eligible for synchronized database operations.
 pub async fn syncDatasetPaths(host: Arc<dyn RuntimeSqliteHost>) -> Result<Vec<String>, SqliteStoreError> {
-    catalog(host).await?.queryRows("SELECT path FROM plugin_databases WHERE sync=1 ORDER BY path", vec![]).await?.iter().map(|row|row.get(0)).collect()
+    SyncIndex::subscribe(&host).readCatalog(&host).await?.queryRows("SELECT path FROM plugin_databases WHERE sync=1 ORDER BY path", vec![]).await?.iter().map(|row|row.get(0)).collect()
 }
 
 
@@ -1707,7 +1805,16 @@ pub async fn syncCoverage(host: Arc<dyn RuntimeSqliteHost>, path: &str) -> Resul
 
 /// Reads the indexed current state without constructing a complete SQL snapshot.
 pub async fn syncManifest(host: Arc<dyn RuntimeSqliteHost>, path: &str, node: &str) -> Result<crate::Transaction::Manifest, String> {
-    withSyncDataset(host, path, node, async move |dataset| dataset.manifest(validateSnapshotSchema).await).await
+    let index = SyncIndex::subscribe(&host);
+    let identity = synchronizedIdentity(host.clone(), path).await.map_err(|e|e.to_string())?;
+    let (db, version) = index.observe(&host, path).await.map_err(|e|e.to_string())?;
+    if let Some(entry) = db.manifest.load_full().filter(|entry| entry.0 == version && entry.1.node == node) {
+        return Ok(entry.1.clone());
+    }
+    let database = openDatabase(host, &identity, String::new()).await.map_err(|e|e.to_string())?;
+    let manifest = withOpenDataset(database, path, node, async move |dataset| dataset.manifest(validateSnapshotSchema).await).await?;
+    if !manifest.damaged { db.manifest.store(Some(Arc::new((version, manifest.clone())))); }
+    Ok(manifest)
 }
 
 /// Validates declared synchronized tables independently of their business row payloads.
@@ -1781,9 +1888,11 @@ pub async fn operationIdsSince<K: SyncOperationKnowledge>(
 ) -> Result<(BTreeSet<String>, Vec<String>), SqliteStoreError> {
     let mut ids = BTreeSet::new();
     let mut errors = Vec::new();
-    for row in catalog(host.clone()).await?.queryRows("SELECT path FROM plugin_databases WHERE sync=1", Vec::new()).await? {
+    let index = SyncIndex::subscribe(&host);
+    for row in index.readCatalog(&host).await?.queryRows("SELECT path FROM plugin_databases WHERE sync=1", Vec::new()).await? {
         let path: String = row.get(0)?;
         let result = async {
+            if index.covered(&host, &path, clock).await? { return Ok(()); }
             let store = openSyncedDatabase(host.clone(), &path).await?.store;
             crate::Transaction::compaction::prepare(&store).await?;
             for row in store.queryRows("SELECT origin,sequence FROM _operit_log WHERE outgoing=1", Vec::new()).await? {
@@ -1860,12 +1969,14 @@ pub async fn planOperationsSince<K: SyncOperationKnowledge>(
     let mut stores = Vec::new();
     let mut planned = Vec::new();
     let mut errors = Vec::new();
-    for row in catalog(host.clone()).await?.queryRows(
+    let index = SyncIndex::subscribe(&host);
+    for row in index.readCatalog(&host).await?.queryRows(
         "SELECT path FROM plugin_databases WHERE sync=1 ORDER BY path",
         Vec::new(),
     ).await? {
         let path: String = row.get(0)?;
         let result = async {
+            if index.covered(&host, &path, clock).await? { return Ok(None); }
             let store = openSyncedDatabase(host.clone(), &path).await?.store;
             crate::Transaction::compaction::prepare(&store).await?;
             let mut entries = Vec::new();
@@ -1908,10 +2019,11 @@ pub async fn planOperationsSince<K: SyncOperationKnowledge>(
                     }
                 }
             }
-            Ok::<_, SqliteStoreError>((store, entries))
+            Ok::<_, SqliteStoreError>(Some((store, entries)))
         }.await;
         match result {
-            Ok((store, entries)) => {
+            Ok(None) => continue,
+            Ok(Some((store, entries))) => {
                 stores.push((path, store));
                 planned.extend(entries);
             }

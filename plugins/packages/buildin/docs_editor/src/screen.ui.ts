@@ -55,7 +55,7 @@ export default function screen(ctx: ComposeDslContext): ComposeNode {
 
   const editor = ctx.UI.Box({ key: "office-editor", fillMaxSize: true, onLoad: initialize }, ready ? ctx.UI.WebView({
     key: "office", controller, url: origin, fillMaxSize: true, javaScriptEnabled: true,
-    domStorageEnabled: true, supportZoom: false, useWideViewPort: true,
+    domStorageEnabled: true, supportZoom: false, useWideViewPort: true, nestedScrollInterop: false,
     onShouldOverrideUrlLoading: request => ({ action: request.url === origin ? "allow" : "cancel" }),
     onInterceptRequest: request => {
       const asset = assets.current.get(request.url);

@@ -112,6 +112,7 @@ pub struct OperitApplication {
     pub hostManager: HostManager,
     pub chatRuntimeHolder: Arc<AsyncMutex<ChatRuntimeHolder>>,
     chatMessageSync: Arc<ChatMessageSync>,
+    pluginSyncIndex: Option<Arc<operit_store::PluginStorage::SyncIndex>>,
     pub toolRuntimeDependencies: ToolRuntimeDependencies,
     pub toolHandler: AIToolHandler,
     pub toolPkgBridgeRuntime: ToolPkgBridgeRuntime,
@@ -253,6 +254,7 @@ impl OperitApplication {
             .expect("tool runtime must bind the canonical chat record manager exactly once");
         *chatRuntimeHolder.lock().await = initializedChatRuntimeHolder;
         Self {
+            pluginSyncIndex: hostManager.runtimeSqliteHost.as_ref().map(operit_store::PluginStorage::SyncIndex::subscribe),
             applicationUpdate: super::ApplicationUpdate::ApplicationUpdateManager::new(),
             storageScan: ScanMonitor::new(),
             appStartupTimeMs: 0,
@@ -280,6 +282,7 @@ impl OperitApplication {
             hostManager: self.hostManager.clone(),
             chatRuntimeHolder: self.chatRuntimeHolder.clone(),
             chatMessageSync: self.chatMessageSync.clone(),
+            pluginSyncIndex: self.pluginSyncIndex.clone(),
             toolRuntimeDependencies: self.toolRuntimeDependencies.clone(),
             toolHandler: self.toolHandler.clone(),
             toolPkgBridgeRuntime: self.toolPkgBridgeRuntime.clone(),
@@ -1154,7 +1157,7 @@ impl OperitApplication {
             }
             let prepared = currentTimeMillis();
             let registry = app.transactionSourceRegistry()?;
-            let summary = store.synchronizationSummary(app.chatSyncClock().await).await.map_err(|e|e.to_string())?;
+            let (summary, streaming) = app.syncProbe().await?;
             let summarized = currentTimeMillis();
             let (receipt,failures) = registry.receipt().await?;
             let received = currentTimeMillis();
@@ -1201,6 +1204,7 @@ impl OperitApplication {
             let blobCount = blobs.len();
             let mut result = serde_json::to_value(&receipt).map_err(|error| error.to_string())?;
             app.chatMessageSync.advertise(&receipt, &mut result);
+            if streaming { result["streamingCheckpoint"] = serde_json::json!(true); }
             result["stateSummary"] = serde_json::json!(format!("digest:{summary}"));
             result["pending"] = serde_json::json!(pending.len());
             result["pendingOperationIds"] = serde_json::json!(pending.into_iter().map(|op|op.opId).collect::<Vec<_>>());
@@ -1295,12 +1299,20 @@ impl OperitApplication {
             .syncClock().await.map_err(|error| error.to_string())
     }
 
+    /// Capture the same local change counters for idle probes and exchange boundaries.
+    async fn syncProbe(&self) -> Result<(String, bool), String> {
+        let (summary, streaming) = self.runtimeSyncOperationStore()?.synchronizationProbe(self.chatSyncClock().await)
+            .await.map_err(|e| e.to_string())?;
+        let plugins = operit_store::PluginStorage::SyncIndex::probe(self.pluginSqliteHost()?).await;
+        Ok((operit_store::Transaction::digest(&(summary, plugins))?, streaming))
+    }
+
     /// Returns the same change boundary carried by the ordinary synchronization receipt.
     #[allow(non_snake_case)]
     pub fn syncClockDigest(&self) -> impl std::future::Future<Output = Result<serde_json::Value, String>> + 'static {
         let app = self.sharedCoreCommandRuntime();
         async move {
-            let digest = app.runtimeSyncOperationStore()?.synchronizationSummary(app.chatSyncClock().await).await.map_err(|e|e.to_string())?;
+            let (digest, _) = app.syncProbe().await?;
             Ok(serde_json::json!({"digest":digest}))
         }
     }
