@@ -17,6 +17,7 @@ import 'package:operit_ui/operit_ui.dart'
         OperitFontWeight,
         operitDesignBridgeEnabled,
         OperitDesignSource,
+        ThemePreferenceSnapshot,
         ThemeSidebarButtonSurface;
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
@@ -32,6 +33,7 @@ import '../../../common/components/AdaptiveSidePanel.dart';
 import '../../../common/contributions/PluginWorkspacePresentation.dart';
 import '../../chat/components/WorkspaceShell.dart';
 import '../../../theme/OperitGlassSurface.dart';
+import '../../../theme/OperitTheme.dart' show OperitTheme;
 import '../../../main/components/NavigationDrawerAppearance.dart';
 import '../../../common/components/M3LoadingIndicator.dart';
 import '../../../common/icons/MaterialIconNameResolver.dart';
@@ -213,6 +215,7 @@ class _ToolPkgUiLauncherScreenState extends State<ToolPkgUiLauncherScreen> {
   int _actionOwnerGeneration = 0;
   String _currentLanguageTag = 'en';
   ColorScheme? _themeScheme;
+  ThemePreferenceSnapshot? _pluginUiPreference;
   String? _error;
   final _actionScheduler = ComposeDslActionScheduler();
   Future<void>? _renderTail;
@@ -320,6 +323,7 @@ class _ToolPkgUiLauncherScreenState extends State<ToolPkgUiLauncherScreen> {
     final scheme = Theme.of(context).colorScheme;
     final themeChanged = _themeScheme != scheme;
     _themeScheme = scheme;
+    _pluginUiPreference = OperitTheme.maybeOf(context)?.themePreferenceSnapshot;
     final languageTag = _resolveCurrentLanguage();
     final shouldLoadRoute =
         !_loadedInitialRoute || languageTag != _currentLanguageTag;
@@ -356,7 +360,7 @@ class _ToolPkgUiLauncherScreenState extends State<ToolPkgUiLauncherScreen> {
       await _dispatchAction(
         _actionOwnerGeneration,
         '__operit_theme_changed',
-        pluginThemeSnapshot(scheme),
+        pluginThemeSnapshot(scheme, preference: _pluginUiPreference),
       );
       ClientLogger.v(
         'event=theme_dispatch_done package=${widget.plugin.packageName} '
@@ -1048,7 +1052,10 @@ class _ToolPkgUiLauncherScreenState extends State<ToolPkgUiLauncherScreen> {
       if (const bool.fromEnvironment('OPERIT_PROFILE_COMPOSE_STAGES'))
         '__operit_profile_compose_stages': true,
       'packageName': widget.plugin.packageName,
-      'theme': pluginThemeSnapshot(_themeScheme!),
+      'theme': pluginThemeSnapshot(
+        _themeScheme!,
+        preference: _pluginUiPreference,
+      ),
       'containerPackageName': widget.plugin.packageName,
       'toolPkgId': widget.plugin.packageName,
       '__operit_ui_package_name': widget.plugin.packageName,

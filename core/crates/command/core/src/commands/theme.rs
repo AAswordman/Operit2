@@ -27,6 +27,9 @@ pub async fn run_theme_command(
             "operit2 theme appearance-save <snapshot-json|@vfs-file>",
             "operit2 theme appearance-patch <initial-snapshot-json|@vfs-file> <preference-values-json|@vfs-file> [remove-keys-json]",
             "operit2 theme custom <snapshot-json|@vfs-file>",
+            "operit2 theme plugin-ui-style",
+            "operit2 theme plugin-ui-style-set <style-json|@vfs-file>",
+            "operit2 theme plugin-ui-style-reset [keys-json]",
         ];
         for line in usage {
             output.push_stdout_line(line);
@@ -113,6 +116,35 @@ pub async fn run_theme_command(
                 .await
                 .map_err(|error| error.to_string())?;
             json!({"customAppearance": true})
+        }
+        [command] if command == "plugin-ui-style" => {
+            json!(manager.pluginUiStyle().await.map_err(|error| error.to_string())?)
+        }
+        [command, input] if command == "plugin-ui-style-set" => {
+            manager
+                .patchPluginUiStyle(snapshot(application, input)?, Vec::new())
+                .await
+                .map_err(|error| error.to_string())?;
+            json!(manager.pluginUiStyle().await.map_err(|error| error.to_string())?)
+        }
+        [command, rest @ ..] if command == "plugin-ui-style-reset" && rest.len() <= 1 => {
+            let remove = match rest.first() {
+                Some(input) => {
+                    serde_json::from_str(&read_content_arg(&application.hostManager, input)?)
+                        .map_err(|error| error.to_string())?
+                }
+                None => manager
+                    .pluginUiStyle()
+                    .await
+                    .map_err(|error| error.to_string())?
+                    .into_keys()
+                    .collect(),
+            };
+            manager
+                .patchPluginUiStyle(BTreeMap::new(), remove)
+                .await
+                .map_err(|error| error.to_string())?;
+            json!(manager.pluginUiStyle().await.map_err(|error| error.to_string())?)
         }
         _ => return Err("Invalid theme arguments; use 'operit2 theme'".into()),
     };

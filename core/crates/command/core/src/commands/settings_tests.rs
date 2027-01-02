@@ -184,6 +184,56 @@ async fn exercise_settings() {
     .await
     .is_err());
 
+    // Plugin-owned UI style API: neutral defaults, validated edits and reset.
+    let style = execute(&mut app, &["theme", "plugin-ui-style"]).await.unwrap();
+    assert_eq!(style["pluginUiCornerRadius"], 8);
+    assert_eq!(style["pluginUiOutlineWidth"], 0);
+    assert_eq!(style["pluginUiHardShadow"], false);
+    assert_eq!(style["pluginUiSurfaceStyle"], "auto");
+    let updated = execute(
+        &mut app,
+        &[
+            "theme",
+            "plugin-ui-style-set",
+            r#"{"pluginUiCornerRadius":0,"pluginUiOutlineWidth":3,"pluginUiHardShadow":true,"pluginUiScreentone":true,"pluginUiSurfaceStyle":"inked"}"#,
+        ],
+    )
+    .await
+    .unwrap();
+    assert_eq!(updated["pluginUiCornerRadius"], 0);
+    assert_eq!(updated["pluginUiOutlineWidth"], 3);
+    assert_eq!(updated["pluginUiHardShadow"], true);
+    assert_eq!(updated["pluginUiScreentone"], true);
+    assert_eq!(updated["pluginUiSurfaceStyle"], "inked");
+    assert_eq!(
+        execute(&mut app, &["theme", "appearance"]).await.unwrap()["themeMode"],
+        "dark"
+    );
+    assert!(execute(
+        &mut app,
+        &["theme", "plugin-ui-style-set", r#"{"pluginUiCornerRadius":99}"#]
+    )
+    .await
+    .is_err());
+    assert!(execute(
+        &mut app,
+        &["theme", "plugin-ui-style-set", r#"{"themeMode":"light"}"#]
+    )
+    .await
+    .is_err());
+    let reset = execute(
+        &mut app,
+        &["theme", "plugin-ui-style-reset", r#"["pluginUiCornerRadius"]"#],
+    )
+    .await
+    .unwrap();
+    assert_eq!(reset["pluginUiCornerRadius"], 8);
+    assert_eq!(reset["pluginUiOutlineWidth"], 3);
+    let cleared = execute(&mut app, &["theme", "plugin-ui-style-reset"])
+        .await
+        .unwrap();
+    assert_eq!(cleared, style);
+
     let tts = execute(
         &mut app,
         &[

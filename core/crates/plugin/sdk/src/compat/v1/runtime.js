@@ -461,4 +461,37 @@ function __operitInstallV1Runtime(runtime) {
         }
         runtime.Tools.Files[name] = methodBuilder.build('Tools.Files.' + name);
     }
+    // Plugin-owned UI style methods: they edit only the plugin UI style contract,
+    // never the host application's own rounded geometry.
+    if (runtime.Tools && runtime.Tools.SoftwareSettings &&
+        typeof runtime.Tools.SoftwareSettings.exec === 'function') {
+        var execSettings = runtime.Tools.SoftwareSettings.exec;
+        /** @param {string[]} args */
+        async function invokePluginUiStyle(args) {
+            var raw = await execSettings(['--json', 'theme'].concat(args));
+            if (typeof raw !== 'string') return raw;
+            try { return JSON.parse(raw); } catch (_) { return raw; }
+        }
+        var styleMethods = {
+            getPluginUiStyle: function() { return invokePluginUiStyle(['plugin-ui-style']); },
+            /** @param {Record<string, any>} style */
+            setPluginUiStyle: function(style) {
+                return invokePluginUiStyle(['plugin-ui-style-set', JSON.stringify(style || {})]);
+            },
+            /** @param {string[]} [keys] */
+            resetPluginUiStyle: function(keys) {
+                var args = ['plugin-ui-style-reset'];
+                if (Array.isArray(keys) && keys.length) args.push(JSON.stringify(keys));
+                return invokePluginUiStyle(args);
+            },
+        };
+        for (var methodName of Object.keys(styleMethods)) {
+            Object.defineProperty(runtime.Tools.SoftwareSettings, methodName, {
+                value: api.method().since('2.0.0', styleMethods[methodName])
+                    .build('Tools.SoftwareSettings.' + methodName),
+                configurable: true,
+                enumerable: true,
+            });
+        }
+    }
 }
