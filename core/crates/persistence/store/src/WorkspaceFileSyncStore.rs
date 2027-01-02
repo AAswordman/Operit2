@@ -1488,6 +1488,8 @@ impl WorkspaceFileSyncStore {
         let mut policyReady = BTreeMap::new();
         let deferred = std::mem::take(&mut state.deferred);
         let mut result = Vec::new();
+        let files = self.files();
+        let mut accepted = Vec::with_capacity(64);
         for (path, snapshot) in &deferred {
             let Some(snapshot) = snapshot else { continue; };
             let root = managedDirectory(path)?;
@@ -1498,7 +1500,7 @@ impl WorkspaceFileSyncStore {
                 let ready = match policyReady.entry(root.clone()) {
                     std::collections::btree_map::Entry::Occupied(entry) => *entry.get(),
                     std::collections::btree_map::Entry::Vacant(entry) => *entry.insert(match deferred.get(&policyPath) {
-                        Some(Some(policy)) => self.files().hasBlob(&policy.reference).await?,
+                        Some(Some(policy)) => files.hasBlob(&policy.reference).await?,
                         _ => true,
                     }),
                 };
@@ -1507,9 +1509,28 @@ impl WorkspaceFileSyncStore {
             if !self.acceptsPolicyForScan(path, &root, Some(snapshot), Some(&state), &mut batch).map_err(|e| e.to_string())? { continue; }
             batch.recordSize(path, &state, Some(snapshot.reference.size))?;
             state.files.insert(path.clone(), FileStamp { size: snapshot.reference.size, modifiedAt: snapshot.modifiedAt });
-            if !self.files().hasBlob(&snapshot.reference).await? { result.push((path.clone(), snapshot.clone())); }
+            // Validate in path order before the page acquires any new leases.
+            crate::RuntimeFileSyncStore::validateBlobReference(&snapshot.reference)?;
+            accepted.push((path.clone(), snapshot.clone()));
+            if accepted.len() == 64 {
+                Self::appendMissingDownloads(&files, &mut accepted, &mut result).await?;
+            }
         }
+        Self::appendMissingDownloads(&files, &mut accepted, &mut result).await?;
         Ok(result)
+    }
+
+    /// Use the existing bounded page presence check to renew transfer leases
+    /// together, without changing per-path policy, budget or output ordering.
+    async fn appendMissingDownloads(files: &RuntimeFileSyncStore, accepted: &mut Vec<(String, RuntimeFileSnapshot)>,
+        result: &mut Vec<(String, RuntimeFileSnapshot)>) -> Result<(), String> {
+        if accepted.is_empty() { return Ok(()); }
+        let references = accepted.iter().map(|(_, snapshot)| snapshot.reference.clone()).collect::<Vec<_>>();
+        let presence = files.blobPresence(&references).await?;
+        for (entry, present) in accepted.drain(..).zip(presence) {
+            if !present? { result.push(entry); }
+        }
+        Ok(())
     }
 
     pub(crate) fn captureLimit(&self, path: &str) -> Result<Option<usize>, String> {
